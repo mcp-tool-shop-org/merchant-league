@@ -16154,21 +16154,19 @@
           "path": "crates/league-standalone/Cargo.toml"
         },
         {
+          "exports": [
+            "encode_batch_v1_1_signing_bytes"
+          ],
           "failurePaths": [
             {
               "in": "genesis",
               "kind": "err",
-              "line": 117
+              "line": 118
             },
             {
-              "in": "verify_v2_amendments",
+              "in": "encode_batch_v1_1_signing_bytes",
               "kind": "err",
-              "line": 485
-            },
-            {
-              "in": "verify_v2_amendments",
-              "kind": "err",
-              "line": 516
+              "line": 218
             },
             {
               "in": "verify_v2_amendments",
@@ -16176,47 +16174,57 @@
               "line": 526
             },
             {
+              "in": "verify_v2_amendments",
+              "kind": "err",
+              "line": 557
+            },
+            {
+              "in": "verify_v2_amendments",
+              "kind": "err",
+              "line": 567
+            },
+            {
               "in": "account_lines",
               "kind": "err",
-              "line": 591
+              "line": 632
             },
             {
               "in": "account_offers",
               "kind": "err",
-              "line": 631
+              "line": 672
             },
             {
               "in": "submit_and_accept",
               "kind": "match-err",
-              "line": 756
+              "line": 797
             },
             {
               "in": "submit_and_accept",
               "kind": "match-err",
-              "line": 767
+              "line": 808
             },
             {
               "in": "submit_and_accept",
               "kind": "err",
-              "line": 767
+              "line": 808
             },
             {
               "in": "submit_and_accept_ok",
               "kind": "err",
-              "line": 809
+              "line": 850
             },
             {
               "in": "raw_rpc_call",
               "kind": "err",
-              "line": 879
+              "line": 921
             },
             {
               "in": "raw_rpc_call",
               "kind": "err",
-              "line": 886
+              "line": 928
             }
           ],
-          "hash": "8d6ed423d58012d911d8bd55b786b19e2bfaa693e382ca76d238f856c75a6a96",
+          "hash": "32622cec8587605978e36f0305d906497e85e4dc1e6556206d81f41b116d1e1f",
           "importsFiles": [
             "crates/league-ledger/src/client.rs",
             "crates/league-standalone/src/lib.rs"
@@ -20970,7 +20978,7 @@
   ],
   "engine": "1.26.0",
   "generatedFrom": {
-    "commit": "c720a5ca85ada8fdc8ac68cf5565334cc84a345e",
+    "commit": "7485e2be0e68a66507dcdb72cb54df47e99b1bc1",
     "tracked": 704
   },
   "landings": [
@@ -22567,37 +22575,32 @@
         {
           "in": "queue_batch_all_or_nothing",
           "kind": "err",
-          "line": 498
+          "line": 506
         },
         {
           "in": "verify_queued_tx",
           "kind": "err",
-          "line": 532
+          "line": 540
         },
         {
           "in": "verify_queued_batch",
           "kind": "err",
-          "line": 570
+          "line": 578
         },
         {
           "in": "verify_queued_batch",
           "kind": "match-err",
-          "line": 580
+          "line": 588
         },
         {
           "in": "verify_queued_batch",
           "kind": "err",
-          "line": 581
+          "line": 589
         },
         {
           "in": "verify_queued_batch",
           "kind": "err",
-          "line": 615
-        },
-        {
-          "in": "submit_raw_json_tx",
-          "kind": "match-err",
-          "line": 700
+          "line": 623
         },
         {
           "in": "submit_raw_json_tx",
@@ -22606,71 +22609,76 @@
         },
         {
           "in": "submit_raw_json_tx",
+          "kind": "match-err",
+          "line": 716
+        },
+        {
+          "in": "submit_raw_json_tx",
           "kind": "err",
-          "line": 708
+          "line": 716
         },
         {
           "in": "submit_batch_all_or_nothing",
           "kind": "err",
-          "line": 723
+          "line": 731
         },
         {
           "in": "submit_batch_all_or_nothing",
           "kind": "err",
-          "line": 862
+          "line": 876
         },
         {
           "in": "submit_batch_all_or_nothing",
           "kind": "err",
-          "line": 892
+          "line": 906
         },
         {
           "in": "submit_batch_all_or_nothing",
           "kind": "match-err",
-          "line": 902
+          "line": 916
         },
         {
           "in": "submit_batch_all_or_nothing",
           "kind": "err",
-          "line": 903
+          "line": 917
         },
         {
           "in": "submit_batch_all_or_nothing",
           "kind": "err",
-          "line": 937
+          "line": 951
         },
         {
           "in": "configure_steward_authority",
           "kind": "err",
-          "line": 1085
+          "line": 1099
         },
         {
           "in": "configure_steward_authority",
           "kind": "err",
-          "line": 1100
+          "line": 1114
         },
         {
           "in": "configure_steward_authority",
           "kind": "err",
-          "line": 1107
+          "line": 1121
         },
         {
           "in": "submit_escrow_create",
           "kind": "err",
-          "line": 1334
+          "line": 1348
         },
         {
           "in": "publish_oracle_prices",
           "kind": "err",
-          "line": 1502
+          "line": 1516
         },
         {
           "in": "extract_created_ledger_index",
           "kind": "err",
-          "line": 1529
+          "line": 1543
         }
       ],
-      "hash": "d7112b82c64e153bb0707ca01fd4fd2b64defd157d0f7c28fadd2589fb0a3f98",
+      "hash": "0e3f98583f30ecb77348e3ca150878f1d1330ffcb2f722ffc7364a64b1dd77fb",
       "importOrder": [
         "crates/league-core/src/lib.rs",
         "crates/league-ledger/src/client.rs",
@@ -23164,7 +23172,7 @@
           "line": 2302
         }
       ],
-      "hash": "479b94ddee61d03e8b7378e1a313f8e3ea2a3b712189db410c94d936e492edcd",
+      "hash": "aa6bd2347a540797b0c104c1424b7624c19592ed535a91ea16e3ff76f016bbfb",
       "importOrder": [
         "crates/league-core/src/lib.rs",
         "crates/league-ledger/src/client.rs",

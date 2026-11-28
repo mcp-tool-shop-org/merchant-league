@@ -13,7 +13,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha512};
 use strum::IntoEnumIterator;
-use xrpl::core::binarycodec::{encode, encode_for_signing, encode_for_signing_batch};
+use xrpl::core::addresscodec::decode_classic_address;
+use xrpl::core::binarycodec::{encode, encode_for_signing};
 use xrpl::core::keypairs::{generate_seed, sign as keypairs_sign};
 use xrpl::models::transactions::Transaction;
 use xrpl::models::transactions::payment::Payment;
@@ -162,17 +163,21 @@ impl StandAloneAccount {
         Ok((blob_hex, local_hash))
     }
 
-    /// Produce a `BatchSigner` entry authorizing `flags` over `inner_tx_hashes` (`XLS-56`).
+    /// Produce a `BatchSigner` entry authorizing `flags` over `(outer_account, outer_seq_or_ticket, inner_tx_hashes)` (`BatchV1_1`).
     pub fn sign_batch_payload(
         &self,
+        outer_account: &str,
+        outer_seq_or_ticket: u32,
         flags: u32,
         inner_tx_hashes: &[String],
     ) -> Result<Value, StandAloneError> {
-        let id_refs: Vec<&str> = inner_tx_hashes.iter().map(String::as_str).collect();
-        let signing_hex = encode_for_signing_batch(flags, &id_refs).map_err(|err| {
-            StandAloneError::Build(format!("encode_for_signing_batch failed: {err}"))
-        })?;
-        let signing_bytes = decode_hex(&signing_hex).map_err(StandAloneError::Build)?;
+        let signing_bytes = encode_batch_v1_1_signing_bytes(
+            outer_account,
+            outer_seq_or_ticket,
+            flags,
+            inner_tx_hashes,
+            &self.wallet.classic_address,
+        )?;
         let signature = keypairs_sign(&signing_bytes, &self.wallet.private_key)
             .map_err(|err| StandAloneError::Build(format!("batch keypairs sign failed: {err}")))?;
         Ok(json!({
@@ -183,6 +188,42 @@ impl StandAloneAccount {
             }
         }))
     }
+}
+
+/// Build the exact `BatchV1_1` signing message verified by `rippled 3.4.1`
+/// (`STTx::checkBatchSingleSign`:
+/// `BCH\0 || outerAccount(20) || outerSeqOrTicket(4) || flags(4) || count(4) || txids(32*N) || signerAccount(20)`).
+pub fn encode_batch_v1_1_signing_bytes(
+    outer_account: &str,
+    outer_seq_or_ticket: u32,
+    flags: u32,
+    inner_tx_hashes: &[String],
+    batch_signer_account: &str,
+) -> Result<Vec<u8>, StandAloneError> {
+    let outer_id = decode_classic_address(outer_account)
+        .map_err(|err| StandAloneError::Build(format!("invalid outer batch Account: {err}")))?;
+    let signer_id = decode_classic_address(batch_signer_account)
+        .map_err(|err| StandAloneError::Build(format!("invalid BatchSigner Account: {err}")))?;
+    let count_u32 = u32::try_from(inner_tx_hashes.len())
+        .map_err(|_| StandAloneError::Build("batch inner tx count exceeds u32".into()))?;
+    let mut buf = Vec::with_capacity(56 + inner_tx_hashes.len() * 32);
+    buf.extend_from_slice(b"BCH\0");
+    buf.extend_from_slice(&outer_id);
+    buf.extend_from_slice(&outer_seq_or_ticket.to_be_bytes());
+    buf.extend_from_slice(&flags.to_be_bytes());
+    buf.extend_from_slice(&count_u32.to_be_bytes());
+    for tx_id in inner_tx_hashes {
+        let bytes = decode_hex(tx_id).map_err(StandAloneError::Build)?;
+        if bytes.len() != 32 {
+            return Err(StandAloneError::Build(format!(
+                "batch inner tx hash must be 32 bytes, got {}",
+                bytes.len()
+            )));
+        }
+        buf.extend_from_slice(&bytes);
+    }
+    buf.extend_from_slice(&signer_id);
+    Ok(buf)
 }
 
 /// Errors produced by `StandAlone` RPC calls, Conflict 11 checks, or transaction submissions.
@@ -874,6 +915,7 @@ fn raw_rpc_call<T: Transport>(
     if let Some(error) = result.get("error").and_then(Value::as_str) {
         let error_message = result
             .get("error_message")
+            .or_else(|| result.get("error_exception"))
             .and_then(Value::as_str)
             .map(ToString::to_string);
         return Err(StandAloneError::Rpc {
@@ -888,6 +930,7 @@ fn raw_rpc_call<T: Transport>(
             error: "error".into(),
             error_message: result
                 .get("error_message")
+                .or_else(|| result.get("error_exception"))
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
         });
@@ -1496,5 +1539,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn batch_v1_1_signing_bytes_and_error_exception_contract() {
+        let outer =
+            StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("outer gen: {e}"));
+        let cosigner =
+            StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("cosigner gen: {e}"));
+        let hashes = vec!["11".repeat(32), "22".repeat(32)];
+
+        let bytes = encode_batch_v1_1_signing_bytes(
+            outer.address(),
+            42,
+            0x0001_0000,
+            &hashes,
+            cosigner.address(),
+        )
+        .unwrap_or_else(|e| panic!("encode_batch_v1_1_signing_bytes: {e}"));
+        assert_eq!(bytes.len(), 56 + 64);
+        assert_eq!(&bytes[0..4], b"BCH\0");
+        assert_eq!(&bytes[24..28], &42_u32.to_be_bytes());
+        assert_eq!(&bytes[28..32], &0x0001_0000_u32.to_be_bytes());
+        assert_eq!(&bytes[32..36], &2_u32.to_be_bytes());
+
+        let signed = cosigner
+            .sign_batch_payload(outer.address(), 42, 0x0001_0000, &hashes)
+            .unwrap_or_else(|e| panic!("sign_batch_payload: {e}"));
+        let sig_hex = signed["BatchSigner"]["TxnSignature"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(xrpl::core::keypairs::is_valid_message(
+            &bytes,
+            sig_hex,
+            cosigner.public_key()
+        ));
+
+        assert!(
+            encode_batch_v1_1_signing_bytes("bad-addr", 1, 1, &hashes, cosigner.address()).is_err()
+        );
+        assert!(
+            encode_batch_v1_1_signing_bytes(outer.address(), 1, 1, &hashes, "bad-addr").is_err()
+        );
+        assert!(
+            encode_batch_v1_1_signing_bytes(
+                outer.address(),
+                1,
+                1,
+                &["ABCD".into()],
+                cosigner.address()
+            )
+            .is_err()
+        );
+
+        let transport = ScriptedTransport::new(vec![
+            Ok(standalone_server_info_reply(
+                Some(STANDALONE_NETWORK_ID),
+                Some(0),
+                Some(0),
+                Some("full"),
+            )),
+            Ok(json!({
+                "result": {
+                    "error": "invalidTransaction",
+                    "error_exception": "fails local checks: Invalid signature."
+                }
+            })),
+        ]);
+        let client = StandAlone::with_transport("http://127.0.0.1:5005", transport)
+            .unwrap_or_else(|e| panic!("client: {e}"));
+        assert_eq!(client.url(), "http://127.0.0.1:5005/");
+        assert!(matches!(
+            client.call("submit", json!({ "tx_blob": "00" })),
+            Err(StandAloneError::Rpc {
+                error_message: Some(ref msg),
+                ..
+            }) if msg.contains("Invalid signature")
+        ));
     }
 }

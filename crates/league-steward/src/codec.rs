@@ -422,6 +422,9 @@ pub fn queue_batch_all_or_nothing<T: Transport>(
         raw_transactions.push(json!({ "RawTransaction": inner }));
     }
 
+    let outer_seq_val = match outer_seq_or_ticket {
+        SeqOrTicket::Sequence(s) | SeqOrTicket::Ticket(s) => s,
+    };
     let mut batch_signers_with_keys: Vec<(Vec<u8>, Value)> = Vec::new();
     for signer_addr in &distinct_inner_accounts {
         if signer_addr == outer_signer.address() {
@@ -438,7 +441,12 @@ pub fn queue_batch_all_or_nothing<T: Transport>(
         let raw_id = decode_classic_address(signer_addr).map_err(|err| {
             StewardError::Protocol(format!("invalid BatchSigner classic address: {err}"))
         })?;
-        let signer_entry = signer.sign_batch_payload(TF_BATCH_ALL_OR_NOTHING, &inner_hashes)?;
+        let signer_entry = signer.sign_batch_payload(
+            outer_signer.address(),
+            outer_seq_val,
+            TF_BATCH_ALL_OR_NOTHING,
+            &inner_hashes,
+        )?;
         batch_signers_with_keys.push((raw_id.to_vec(), signer_entry));
     }
     batch_signers_with_keys.sort_by(|a, b| a.0.cmp(&b.0));
@@ -788,6 +796,7 @@ pub fn submit_batch_all_or_nothing<T: Transport>(
         raw_transactions.push(json!({ "RawTransaction": inner }));
     }
 
+    let outer_seq_val = outer_ticket.unwrap_or(outer_seq);
     let mut batch_signers_with_keys: Vec<(Vec<u8>, Value)> = Vec::new();
     for signer_addr in &distinct_inner_accounts {
         if signer_addr == outer_signer.address() {
@@ -804,7 +813,12 @@ pub fn submit_batch_all_or_nothing<T: Transport>(
         let raw_id = decode_classic_address(signer_addr).map_err(|err| {
             StewardError::Protocol(format!("invalid BatchSigner classic address: {err}"))
         })?;
-        let signer_entry = signer.sign_batch_payload(TF_BATCH_ALL_OR_NOTHING, &inner_hashes)?;
+        let signer_entry = signer.sign_batch_payload(
+            outer_signer.address(),
+            outer_seq_val,
+            TF_BATCH_ALL_OR_NOTHING,
+            &inner_hashes,
+        )?;
         batch_signers_with_keys.push((raw_id.to_vec(), signer_entry));
     }
     batch_signers_with_keys.sort_by(|a, b| a.0.cmp(&b.0));

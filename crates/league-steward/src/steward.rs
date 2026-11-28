@@ -3528,6 +3528,64 @@ mod tests {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
+                    if tx_type == "Batch"
+                        && let Some(signers) = decoded.get("BatchSigners").and_then(Value::as_array)
+                    {
+                        let outer_seq_val = decoded
+                            .get("TicketSequence")
+                            .and_then(Value::as_u64)
+                            .filter(|&t| t > 0)
+                            .or_else(|| decoded.get("Sequence").and_then(Value::as_u64))
+                            .unwrap_or(0) as u32;
+                        let flags_val =
+                            decoded.get("Flags").and_then(Value::as_u64).unwrap_or(0) as u32;
+                        let mut inner_hashes = Vec::new();
+                        if let Some(inners) =
+                            decoded.get("RawTransactions").and_then(Value::as_array)
+                        {
+                            for wrapper in inners {
+                                if let Some(inner) = wrapper.get("RawTransaction") {
+                                    let inner_blob = xrpl::core::binarycodec::encode(inner)
+                                        .map_err(|e| format!("inner encode: {e:?}"))?;
+                                    let inner_bytes =
+                                        decode_hex(&inner_blob).map_err(|e| e.to_string())?;
+                                    inner_hashes.push(transaction_hash(&inner_bytes));
+                                }
+                            }
+                        }
+                        for entry in signers {
+                            let bs = entry.get("BatchSigner").unwrap_or(entry);
+                            let signer_acct = bs
+                                .get("Account")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let spk = bs
+                                .get("SigningPubKey")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let sig = bs
+                                .get("TxnSignature")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let msg = league_standalone::client::encode_batch_v1_1_signing_bytes(
+                                &outer_acct,
+                                outer_seq_val,
+                                flags_val,
+                                &inner_hashes,
+                                signer_acct,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            if !xrpl::core::keypairs::is_valid_message(&msg, sig, spk) {
+                                return Ok(json!({
+                                    "result": {
+                                        "status": "error",
+                                        "error": "invalidTransaction",
+                                        "error_exception": "fails local checks: Invalid signature."
+                                    }
+                                }));
+                            }
+                        }
+                    }
                     if st.strict_accounts {
                         if !st.funded_accounts.contains(&outer_acct) {
                             return Ok(json!({
