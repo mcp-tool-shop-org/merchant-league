@@ -112,38 +112,53 @@ impl TicketPool {
         self.refresh_from_ledger(client, account.address())
     }
 
-    /// Reload live unused ticket sequences from validated `account_objects`.
+    /// Reload live unused ticket sequences from validated `account_objects`, following `marker`
+    /// pagination.
     pub fn refresh_from_ledger<T: Transport>(
         &mut self,
         client: &StandAlone<T>,
         address: &str,
     ) -> Result<(), StewardError> {
-        let reply = client.call(
-            "account_objects",
-            json!({
+        let mut seqs = Vec::new();
+        let mut marker: Option<Value> = None;
+        for _ in 0..64 {
+            let mut req = json!({
                 "account": address,
                 "type": "ticket",
                 "ledger_index": "validated",
                 "limit": 400
-            }),
-        )?;
-        let Some(objs) = reply.get("account_objects").and_then(Value::as_array) else {
-            return Err(StewardError::TicketPoolExhausted(
-                "account_objects reply missing account_objects array".into(),
-            ));
-        };
-        let mut seqs = Vec::with_capacity(objs.len());
-        for obj in objs {
-            if let Some(seq_u64) = obj.get("TicketSequence").and_then(Value::as_u64)
-                && let Ok(seq) = u32::try_from(seq_u64)
+            });
+            if let Some(m) = marker.take()
+                && let Some(obj) = req.as_object_mut()
             {
-                seqs.push(seq);
+                obj.insert("marker".to_string(), m);
+            }
+            let reply = client.call("account_objects", req)?;
+            let Some(objs) = reply.get("account_objects").and_then(Value::as_array) else {
+                return Err(StewardError::TicketPoolExhausted(
+                    "account_objects reply missing account_objects array".into(),
+                ));
+            };
+            for obj in objs {
+                if let Some(seq_u64) = obj.get("TicketSequence").and_then(Value::as_u64)
+                    && let Ok(seq) = u32::try_from(seq_u64)
+                {
+                    seqs.push(seq);
+                }
+            }
+            match reply.get("marker").cloned().filter(|v| !v.is_null()) {
+                Some(next) => marker = Some(next),
+                None => {
+                    seqs.sort_unstable();
+                    seqs.dedup();
+                    self.available = VecDeque::from(seqs);
+                    return Ok(());
+                }
             }
         }
-        seqs.sort_unstable();
-        seqs.dedup();
-        self.available = VecDeque::from(seqs);
-        Ok(())
+        Err(StewardError::TicketPoolExhausted(
+            "account_objects ticket pagination exceeded 64 pages".into(),
+        ))
     }
 
     /// Ensure at least `min_remaining` tickets exist, replenishing `replenish_count` if low.

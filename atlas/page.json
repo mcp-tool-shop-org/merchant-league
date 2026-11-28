@@ -117,8 +117,8 @@
       }
     ],
     "since": {
-      "commit": "c720a5ca85ada8fdc8ac68cf5565334cc84a345e",
-      "generatedAt": "2026-11-28T19:04:58.119Z"
+      "commit": "7485e2be0e68a66507dcdb72cb54df47e99b1bc1",
+      "generatedAt": "2026-11-28T20:09:55.485Z"
     },
     "unchanged": true
   },
@@ -204,7 +204,7 @@
     "Window: 180 days; a pair counts from 3 shared commits, since 12 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "7485e2be0e68a66507dcdb72cb54df47e99b1bc1",
+  "commit": "7ecf249578f7788bd3e846cb81d21cfdec16236d",
   "defaultBranch": "main",
   "derived": "16 parts, mostly Rust (434 files), JavaScript (5), shell (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 10 doors; the busiest is CI, which reaches 13 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
@@ -771,7 +771,7 @@
   ],
   "engine": "1.26.0",
   "generated": [],
-  "generatedAt": "2026-11-28T20:09:55.485Z",
+  "generatedAt": "2026-11-28T21:12:45.618Z",
   "limits": [
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
     "64 writes and 73 reads use paths built at run time and are not named here.",

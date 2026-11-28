@@ -3489,6 +3489,23 @@ mod tests {
                             }));
                         }
                     }
+                    if st.strict_accounts && lines.len() > 8 {
+                        if params.get("marker").and_then(Value::as_str) == Some("page2") {
+                            return Ok(json!({
+                                "result": {
+                                    "status": "success",
+                                    "lines": lines[8..].to_vec()
+                                }
+                            }));
+                        }
+                        return Ok(json!({
+                            "result": {
+                                "status": "success",
+                                "marker": "page2",
+                                "lines": lines[..8].to_vec()
+                            }
+                        }));
+                    }
                     Ok(json!({
                         "result": {
                             "status": "success",

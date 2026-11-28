@@ -619,44 +619,58 @@ impl<T: Transport> StandAlone<T> {
             .map_err(|err| StandAloneError::Reply(format!("invalid drops {balance:?}: {err}")))
     }
 
-    /// Fetch validated trust lines for `address`.
+    /// Fetch validated trust lines for `address`, following XRPL `marker` pagination.
     pub fn account_lines(&self, address: &str) -> Result<Vec<TrustLineBalance>, StandAloneError> {
-        let res = self.call(
-            "account_lines",
-            json!({
+        let mut out = Vec::new();
+        let mut marker: Option<Value> = None;
+        for _ in 0..64 {
+            let mut req = json!({
                 "account": address,
-                "ledger_index": "validated"
-            }),
-        )?;
-        let Some(lines) = res.get("lines").and_then(Value::as_array) else {
-            return Err(StandAloneError::Reply("missing lines array".into()));
-        };
-        let mut out = Vec::with_capacity(lines.len());
-        for item in lines {
-            let account = item
-                .get("account")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StandAloneError::Reply("trust line missing account".into()))?;
-            let currency = item
-                .get("currency")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StandAloneError::Reply("trust line missing currency".into()))?;
-            let balance = item
-                .get("balance")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StandAloneError::Reply("trust line missing balance".into()))?;
-            let limit = item
-                .get("limit")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StandAloneError::Reply("trust line missing limit".into()))?;
-            out.push(TrustLineBalance {
-                account: account.to_string(),
-                currency: currency.to_string(),
-                balance: balance.to_string(),
-                limit: limit.to_string(),
+                "ledger_index": "validated",
+                "limit": 400
             });
+            if let Some(m) = marker.take()
+                && let Some(obj) = req.as_object_mut()
+            {
+                obj.insert("marker".to_string(), m);
+            }
+            let res = self.call("account_lines", req)?;
+            let Some(lines) = res.get("lines").and_then(Value::as_array) else {
+                return Err(StandAloneError::Reply("missing lines array".into()));
+            };
+            out.reserve(lines.len());
+            for item in lines {
+                let account = item
+                    .get("account")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| StandAloneError::Reply("trust line missing account".into()))?;
+                let currency = item
+                    .get("currency")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| StandAloneError::Reply("trust line missing currency".into()))?;
+                let balance = item
+                    .get("balance")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| StandAloneError::Reply("trust line missing balance".into()))?;
+                let limit = item
+                    .get("limit")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| StandAloneError::Reply("trust line missing limit".into()))?;
+                out.push(TrustLineBalance {
+                    account: account.to_string(),
+                    currency: currency.to_string(),
+                    balance: balance.to_string(),
+                    limit: limit.to_string(),
+                });
+            }
+            match res.get("marker").cloned().filter(|v| !v.is_null()) {
+                Some(next) => marker = Some(next),
+                None => return Ok(out),
+            }
         }
-        Ok(out)
+        Err(StandAloneError::Reply(
+            "account_lines pagination exceeded 64 pages".into(),
+        ))
     }
 
     /// Fetch open validated offers for `address`.
@@ -1616,5 +1630,52 @@ mod tests {
                 ..
             }) if msg.contains("Invalid signature")
         ));
+    }
+
+    #[test]
+    fn account_lines_follows_marker_pagination_and_rejects_runaway() {
+        let transport = ScriptedTransport::new(vec![
+            Ok(standalone_server_info_reply(
+                Some(STANDALONE_NETWORK_ID),
+                Some(0),
+                Some(0),
+                Some("full"),
+            )),
+            Ok(json!({
+                "result": {
+                    "status": "success",
+                    "marker": "cursor-2",
+                    "lines": [{
+                        "account": "rSeat1",
+                        "currency": "CRED",
+                        "balance": "-10",
+                        "limit": "1000"
+                    }]
+                }
+            })),
+            Ok(json!({
+                "result": {
+                    "status": "success",
+                    "lines": [{
+                        "account": "rSeat2",
+                        "currency": "CRED",
+                        "balance": "-20",
+                        "limit": "1000"
+                    }]
+                }
+            })),
+        ]);
+        let client = StandAlone::with_transport("http://127.0.0.1:5005", transport)
+            .unwrap_or_else(|e| panic!("client: {e}"));
+        let lines = client
+            .account_lines("rSteward")
+            .unwrap_or_else(|e| panic!("account_lines: {e}"));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].account, "rSeat1");
+        assert_eq!(lines[1].account, "rSeat2");
+        let reqs = client.transport.requests.borrow();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[2].1["params"][0]["marker"], "cursor-2");
+        assert_eq!(reqs[2].1["params"][0]["limit"], 400);
     }
 }
