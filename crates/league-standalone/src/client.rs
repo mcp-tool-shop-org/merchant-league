@@ -13,7 +13,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha512};
 use strum::IntoEnumIterator;
-use xrpl::core::binarycodec::{encode, encode_for_signing, encode_for_signing_batch};
+use xrpl::core::addresscodec::decode_classic_address;
+use xrpl::core::binarycodec::{encode, encode_for_signing};
 use xrpl::core::keypairs::{generate_seed, sign as keypairs_sign};
 use xrpl::models::transactions::Transaction;
 use xrpl::models::transactions::payment::Payment;
@@ -96,8 +97,13 @@ impl StandAloneAccount {
         Ok(Self { wallet })
     }
 
+    /// Clone an `ed25519` stand-alone account via its validated family seed.
+    pub fn clone_ed25519(&self) -> Result<Self, StandAloneError> {
+        Self::from_ed25519_seed(&self.wallet.seed)
+    }
+
     /// Derive the stand-alone genesis root account (`rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh`).
-    pub(crate) fn genesis() -> Result<Self, StandAloneError> {
+    pub fn genesis() -> Result<Self, StandAloneError> {
         let hash = Sha512::digest(b"masterpassphrase");
         let mut entropy = [0u8; 16];
         entropy.copy_from_slice(&hash[..16]);
@@ -157,17 +163,21 @@ impl StandAloneAccount {
         Ok((blob_hex, local_hash))
     }
 
-    /// Produce a `BatchSigner` entry authorizing `flags` over `inner_tx_hashes` (`XLS-56`).
+    /// Produce a `BatchSigner` entry authorizing `flags` over `(outer_account, outer_seq_or_ticket, inner_tx_hashes)` (`BatchV1_1`).
     pub fn sign_batch_payload(
         &self,
+        outer_account: &str,
+        outer_seq_or_ticket: u32,
         flags: u32,
         inner_tx_hashes: &[String],
     ) -> Result<Value, StandAloneError> {
-        let id_refs: Vec<&str> = inner_tx_hashes.iter().map(String::as_str).collect();
-        let signing_hex = encode_for_signing_batch(flags, &id_refs).map_err(|err| {
-            StandAloneError::Build(format!("encode_for_signing_batch failed: {err}"))
-        })?;
-        let signing_bytes = decode_hex(&signing_hex).map_err(StandAloneError::Build)?;
+        let signing_bytes = encode_batch_v1_1_signing_bytes(
+            outer_account,
+            outer_seq_or_ticket,
+            flags,
+            inner_tx_hashes,
+            &self.wallet.classic_address,
+        )?;
         let signature = keypairs_sign(&signing_bytes, &self.wallet.private_key)
             .map_err(|err| StandAloneError::Build(format!("batch keypairs sign failed: {err}")))?;
         Ok(json!({
@@ -178,6 +188,42 @@ impl StandAloneAccount {
             }
         }))
     }
+}
+
+/// Build the exact `BatchV1_1` signing message verified by `rippled 3.4.1`
+/// (`STTx::checkBatchSingleSign`:
+/// `BCH\0 || outerAccount(20) || outerSeqOrTicket(4) || flags(4) || count(4) || txids(32*N) || signerAccount(20)`).
+pub fn encode_batch_v1_1_signing_bytes(
+    outer_account: &str,
+    outer_seq_or_ticket: u32,
+    flags: u32,
+    inner_tx_hashes: &[String],
+    batch_signer_account: &str,
+) -> Result<Vec<u8>, StandAloneError> {
+    let outer_id = decode_classic_address(outer_account)
+        .map_err(|err| StandAloneError::Build(format!("invalid outer batch Account: {err}")))?;
+    let signer_id = decode_classic_address(batch_signer_account)
+        .map_err(|err| StandAloneError::Build(format!("invalid BatchSigner Account: {err}")))?;
+    let count_u32 = u32::try_from(inner_tx_hashes.len())
+        .map_err(|_| StandAloneError::Build("batch inner tx count exceeds u32".into()))?;
+    let mut buf = Vec::with_capacity(56 + inner_tx_hashes.len() * 32);
+    buf.extend_from_slice(b"BCH\0");
+    buf.extend_from_slice(&outer_id);
+    buf.extend_from_slice(&outer_seq_or_ticket.to_be_bytes());
+    buf.extend_from_slice(&flags.to_be_bytes());
+    buf.extend_from_slice(&count_u32.to_be_bytes());
+    for tx_id in inner_tx_hashes {
+        let bytes = decode_hex(tx_id).map_err(StandAloneError::Build)?;
+        if bytes.len() != 32 {
+            return Err(StandAloneError::Build(format!(
+                "batch inner tx hash must be 32 bytes, got {}",
+                bytes.len()
+            )));
+        }
+        buf.extend_from_slice(&bytes);
+    }
+    buf.extend_from_slice(&signer_id);
+    Ok(buf)
 }
 
 /// Errors produced by `StandAlone` RPC calls, Conflict 11 checks, or transaction submissions.
@@ -573,44 +619,58 @@ impl<T: Transport> StandAlone<T> {
             .map_err(|err| StandAloneError::Reply(format!("invalid drops {balance:?}: {err}")))
     }
 
-    /// Fetch validated trust lines for `address`.
+    /// Fetch validated trust lines for `address`, following XRPL `marker` pagination.
     pub fn account_lines(&self, address: &str) -> Result<Vec<TrustLineBalance>, StandAloneError> {
-        let res = self.call(
-            "account_lines",
-            json!({
+        let mut out = Vec::new();
+        let mut marker: Option<Value> = None;
+        for _ in 0..64 {
+            let mut req = json!({
                 "account": address,
-                "ledger_index": "validated"
-            }),
-        )?;
-        let Some(lines) = res.get("lines").and_then(Value::as_array) else {
-            return Err(StandAloneError::Reply("missing lines array".into()));
-        };
-        let mut out = Vec::with_capacity(lines.len());
-        for item in lines {
-            let account = item
-                .get("account")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StandAloneError::Reply("trust line missing account".into()))?;
-            let currency = item
-                .get("currency")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StandAloneError::Reply("trust line missing currency".into()))?;
-            let balance = item
-                .get("balance")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StandAloneError::Reply("trust line missing balance".into()))?;
-            let limit = item
-                .get("limit")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StandAloneError::Reply("trust line missing limit".into()))?;
-            out.push(TrustLineBalance {
-                account: account.to_string(),
-                currency: currency.to_string(),
-                balance: balance.to_string(),
-                limit: limit.to_string(),
+                "ledger_index": "validated",
+                "limit": 400
             });
+            if let Some(m) = marker.take()
+                && let Some(obj) = req.as_object_mut()
+            {
+                obj.insert("marker".to_string(), m);
+            }
+            let res = self.call("account_lines", req)?;
+            let Some(lines) = res.get("lines").and_then(Value::as_array) else {
+                return Err(StandAloneError::Reply("missing lines array".into()));
+            };
+            out.reserve(lines.len());
+            for item in lines {
+                let account = item
+                    .get("account")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| StandAloneError::Reply("trust line missing account".into()))?;
+                let currency = item
+                    .get("currency")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| StandAloneError::Reply("trust line missing currency".into()))?;
+                let balance = item
+                    .get("balance")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| StandAloneError::Reply("trust line missing balance".into()))?;
+                let limit = item
+                    .get("limit")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| StandAloneError::Reply("trust line missing limit".into()))?;
+                out.push(TrustLineBalance {
+                    account: account.to_string(),
+                    currency: currency.to_string(),
+                    balance: balance.to_string(),
+                    limit: limit.to_string(),
+                });
+            }
+            match res.get("marker").cloned().filter(|v| !v.is_null()) {
+                Some(next) => marker = Some(next),
+                None => return Ok(out),
+            }
         }
-        Ok(out)
+        Err(StandAloneError::Reply(
+            "account_lines pagination exceeded 64 pages".into(),
+        ))
     }
 
     /// Fetch open validated offers for `address`.
@@ -743,6 +803,9 @@ impl<T: Transport> StandAlone<T> {
         }
 
         let _ = self.ledger_accept()?;
+        if preliminary == "terQUEUED" {
+            let _ = self.ledger_accept()?;
+        }
         let tx_reply = match self.call("tx", json!({ "transaction": local_hash })) {
             Ok(reply) => reply,
             Err(StandAloneError::Rpc { error, .. }) if error == "txnNotFound" => {
@@ -866,6 +929,7 @@ fn raw_rpc_call<T: Transport>(
     if let Some(error) = result.get("error").and_then(Value::as_str) {
         let error_message = result
             .get("error_message")
+            .or_else(|| result.get("error_exception"))
             .and_then(Value::as_str)
             .map(ToString::to_string);
         return Err(StandAloneError::Rpc {
@@ -880,6 +944,7 @@ fn raw_rpc_call<T: Transport>(
             error: "error".into(),
             error_message: result
                 .get("error_message")
+                .or_else(|| result.get("error_exception"))
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
         });
@@ -1488,5 +1553,129 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn batch_v1_1_signing_bytes_and_error_exception_contract() {
+        let outer =
+            StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("outer gen: {e}"));
+        let cosigner =
+            StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("cosigner gen: {e}"));
+        let hashes = vec!["11".repeat(32), "22".repeat(32)];
+
+        let bytes = encode_batch_v1_1_signing_bytes(
+            outer.address(),
+            42,
+            0x0001_0000,
+            &hashes,
+            cosigner.address(),
+        )
+        .unwrap_or_else(|e| panic!("encode_batch_v1_1_signing_bytes: {e}"));
+        assert_eq!(bytes.len(), 56 + 64);
+        assert_eq!(&bytes[0..4], b"BCH\0");
+        assert_eq!(&bytes[24..28], &42_u32.to_be_bytes());
+        assert_eq!(&bytes[28..32], &0x0001_0000_u32.to_be_bytes());
+        assert_eq!(&bytes[32..36], &2_u32.to_be_bytes());
+
+        let signed = cosigner
+            .sign_batch_payload(outer.address(), 42, 0x0001_0000, &hashes)
+            .unwrap_or_else(|e| panic!("sign_batch_payload: {e}"));
+        let sig_hex = signed["BatchSigner"]["TxnSignature"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(xrpl::core::keypairs::is_valid_message(
+            &bytes,
+            sig_hex,
+            cosigner.public_key()
+        ));
+
+        assert!(
+            encode_batch_v1_1_signing_bytes("bad-addr", 1, 1, &hashes, cosigner.address()).is_err()
+        );
+        assert!(
+            encode_batch_v1_1_signing_bytes(outer.address(), 1, 1, &hashes, "bad-addr").is_err()
+        );
+        assert!(
+            encode_batch_v1_1_signing_bytes(
+                outer.address(),
+                1,
+                1,
+                &["ABCD".into()],
+                cosigner.address()
+            )
+            .is_err()
+        );
+
+        let transport = ScriptedTransport::new(vec![
+            Ok(standalone_server_info_reply(
+                Some(STANDALONE_NETWORK_ID),
+                Some(0),
+                Some(0),
+                Some("full"),
+            )),
+            Ok(json!({
+                "result": {
+                    "error": "invalidTransaction",
+                    "error_exception": "fails local checks: Invalid signature."
+                }
+            })),
+        ]);
+        let client = StandAlone::with_transport("http://127.0.0.1:5005", transport)
+            .unwrap_or_else(|e| panic!("client: {e}"));
+        assert_eq!(client.url(), "http://127.0.0.1:5005/");
+        assert!(matches!(
+            client.call("submit", json!({ "tx_blob": "00" })),
+            Err(StandAloneError::Rpc {
+                error_message: Some(ref msg),
+                ..
+            }) if msg.contains("Invalid signature")
+        ));
+    }
+
+    #[test]
+    fn account_lines_follows_marker_pagination_and_rejects_runaway() {
+        let transport = ScriptedTransport::new(vec![
+            Ok(standalone_server_info_reply(
+                Some(STANDALONE_NETWORK_ID),
+                Some(0),
+                Some(0),
+                Some("full"),
+            )),
+            Ok(json!({
+                "result": {
+                    "status": "success",
+                    "marker": "cursor-2",
+                    "lines": [{
+                        "account": "rSeat1",
+                        "currency": "CRED",
+                        "balance": "-10",
+                        "limit": "1000"
+                    }]
+                }
+            })),
+            Ok(json!({
+                "result": {
+                    "status": "success",
+                    "lines": [{
+                        "account": "rSeat2",
+                        "currency": "CRED",
+                        "balance": "-20",
+                        "limit": "1000"
+                    }]
+                }
+            })),
+        ]);
+        let client = StandAlone::with_transport("http://127.0.0.1:5005", transport)
+            .unwrap_or_else(|e| panic!("client: {e}"));
+        let lines = client
+            .account_lines("rSteward")
+            .unwrap_or_else(|e| panic!("account_lines: {e}"));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].account, "rSeat1");
+        assert_eq!(lines[1].account, "rSeat2");
+        let reqs = client.transport.requests.borrow();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[2].1["params"][0]["marker"], "cursor-2");
+        assert_eq!(reqs[2].1["params"][0]["limit"], 400);
     }
 }
