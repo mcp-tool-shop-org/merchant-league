@@ -22,8 +22,8 @@ use crate::archivist::MaterializedArchivistState;
 use crate::codec::{
     ASF_ALLOW_TRUSTLINE_CLAWBACK, ASF_ALLOW_TRUSTLINE_LOCKING, ASF_DEFAULT_RIPPLE,
     ASF_DISALLOW_XRP, ASF_REQUIRE_AUTH, LSF_ALLOW_TRUSTLINE_CLAWBACK, LSF_ALLOW_TRUSTLINE_LOCKING,
-    LSF_DEFAULT_RIPPLE, LSF_DISALLOW_XRP, LSF_REQUIRE_AUTH, QueuedBatch, QueuedTx,
-    REGENT_DELEGATE_PERMISSIONS, SeqOrTicket, TF_SET_AUTH, TF_SET_NO_RIPPLE, TicketPool,
+    LSF_DEFAULT_RIPPLE, LSF_DISALLOW_XRP, LSF_REQUIRE_AUTH, MAX_BATCH_INNER_TXS, QueuedBatch,
+    QueuedTx, REGENT_DELEGATE_PERMISSIONS, SeqOrTicket, TF_SET_AUTH, TF_SET_NO_RIPPLE, TicketPool,
     extract_created_ledger_index, open_ledger_unit_fee_drops, payment_iou_json,
     queue_batch_all_or_nothing, queue_raw_json_tx, split_batch_chunks, verify_queued_batch,
     verify_queued_tx,
@@ -33,8 +33,8 @@ use crate::reserve::StewardReservePool;
 
 const PHOENIX_ACCOUNT_XRP_DROPS: u64 = 5_000_000_000;
 const PHOENIX_TRUST_LINE_LIMIT: &str = "1000000";
-const PHOENIX_STEWARD_TICKETS: u32 = 40;
-const PHOENIX_SEAT_TICKETS: u32 = 40;
+const PHOENIX_STEWARD_TICKETS: u32 = 240;
+const PHOENIX_SEAT_TICKETS: u32 = 80;
 const PHOENIX_MIN_UNIT_FEE_DROPS: u64 = 100_000;
 const RIPPLE_TO_UNIX_EPOCH_SECS: u64 = 946_684_800;
 
@@ -128,50 +128,58 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
 
     // =========================================================================
     // WAVE 1 (ledger_accept #1):
-    // - Fund Steward + all seats (first atomic Batch) + Regents via genesis BatchV1_1
+    // - Fund any Standing Regents via standalone genesis Payments (direct openView apply),
+    //   then fund Steward + all seats atomically via genesis's single final BatchV1_1
     // =========================================================================
     let mut wave1_batches = Vec::<QueuedBatch>::new();
+    let mut wave1_txs = Vec::<QueuedTx>::new();
 
-    // First funding chunk always contains Steward + all seats (<= 7 accounts <= 8 max legs) so
+    for acc in regent_accounts.iter().flatten() {
+        wave1_txs.push(queue_seq_tx(
+            client,
+            &genesis,
+            xrp_payment_json(genesis.address(), acc.address(), PHOENIX_ACCOUNT_XRP_DROPS),
+            last_ledger,
+        )?);
+    }
+
+    // Core funding chunk always contains Steward + all seats (<= 7 accounts <= 8 max legs) so
     // Steward and every seat are created atomically in one transaction.
-    let mut funding_legs = Vec::with_capacity(1 + 2 * n);
-    funding_legs.push(xrp_payment_json(
+    let mut core_funding_legs = Vec::with_capacity(1 + n);
+    core_funding_legs.push(xrp_payment_json(
         genesis.address(),
         steward_account.address(),
         PHOENIX_ACCOUNT_XRP_DROPS,
     ));
     for acc in seat_accounts {
-        funding_legs.push(xrp_payment_json(
+        core_funding_legs.push(xrp_payment_json(
             genesis.address(),
             acc.address(),
             PHOENIX_ACCOUNT_XRP_DROPS,
         ));
     }
-    for acc in regent_accounts.iter().flatten() {
-        funding_legs.push(xrp_payment_json(
-            genesis.address(),
-            acc.address(),
-            PHOENIX_ACCOUNT_XRP_DROPS,
-        ));
-    }
-    let funded_total_drops = (funding_legs.len() as u64).saturating_mul(PHOENIX_ACCOUNT_XRP_DROPS);
+    let funded_total_drops = ((wave1_txs.len() + core_funding_legs.len()) as u64)
+        .saturating_mul(PHOENIX_ACCOUNT_XRP_DROPS);
     reserve_pool.record_phoenix_rehydration_funding(funded_total_drops)?;
 
-    for chunk in split_batch_chunks(&funding_legs) {
-        wave1_batches.push(queue_seq_batch(
-            client,
-            &genesis,
-            chunk,
-            &[],
-            base_fee,
-            last_ledger,
-        )?);
-    }
+    wave1_batches.push(queue_seq_batch(
+        client,
+        &genesis,
+        core_funding_legs,
+        &[],
+        base_fee,
+        last_ledger,
+    )?);
 
     // Close Wave 1 ledger (#1) so Steward, seat, and regent accounts exist on validated ledger.
     let _ = client.ledger_accept()?;
     let mut closes_used = 1_u64;
 
+    for (idx, qtx) in wave1_txs.iter().enumerate() {
+        let _ = verify_queued_tx(client, qtx).map_err(|e| {
+            StewardError::PhoenixRehydrationFailed(format!("wave1 tx #{idx} verify: {e}"))
+        })?;
+    }
     let wave1_batch_count = wave1_batches.len();
     for (idx, qb) in wave1_batches.iter().enumerate() {
         let verified = verify_queued_batch(client, qb).map_err(|e| {
@@ -183,41 +191,35 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
 
     // =========================================================================
     // WAVE 2 (ledger_accept #2):
-    // - Configure Steward Authority flags via atomic 5-leg BatchV1_1 (OwnerCount == 0)
+    // - Configure Steward Authority flags via standalone Sequence txs (OwnerCount == 0)
     // - Allocate TicketCreate pools for Steward and every seat
-    // - Recreate table + cartel PermissionedDomains & CredentialCreate objects
+    // - Recreate table + cartel PermissionedDomains & CredentialCreate (ending with <= 1 Batch)
     // - Configure seat DelegateSet for Standing Regents
     // =========================================================================
     let mut wave2_batches = Vec::<QueuedBatch>::new();
     let mut wave2_txs = Vec::<QueuedTx>::new();
 
     // 2a. Steward genesis flags (exact order: RequireAuth -> Clawback -> Locking -> DefaultRipple -> DisallowXRP).
-    let flag_legs: Vec<Value> = [
+    for flag in [
         ASF_REQUIRE_AUTH,
         ASF_ALLOW_TRUSTLINE_CLAWBACK,
         ASF_ALLOW_TRUSTLINE_LOCKING,
         ASF_DEFAULT_RIPPLE,
         ASF_DISALLOW_XRP,
-    ]
-    .into_iter()
-    .map(|flag| {
-        json!({
-            "TransactionType": "AccountSet",
-            "Account": steward_account.address(),
-            "SetFlag": flag
-        })
-    })
-    .collect();
-    wave2_batches.push(queue_seq_batch(
-        client,
-        steward_account,
-        flag_legs,
-        &[],
-        base_fee,
-        last_ledger,
-    )?);
+    ] {
+        wave2_txs.push(queue_seq_tx(
+            client,
+            steward_account,
+            json!({
+                "TransactionType": "AccountSet",
+                "Account": steward_account.address(),
+                "SetFlag": flag
+            }),
+            last_ledger,
+        )?);
+    }
 
-    // 2b. Steward TicketCreate pool (used for 1-drop commit escrows and post-rehydrate turns).
+    // 2b. Steward TicketCreate pool (used for 1-drop commit escrows, Wave 3, and post-rehydrate turns).
     wave2_txs.push(queue_seq_tx(
         client,
         steward_account,
@@ -317,15 +319,34 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
             seat_expected_creds[usize::from(ch.holder)].push(name.to_string());
         }
     }
-    queue_batch_or_single_txs(
-        client,
-        steward_account,
-        cred_create_legs,
-        base_fee,
-        last_ledger,
-        &mut wave2_batches,
-        &mut wave2_txs,
-    )?;
+    // Emit any overflow prefix sequentially so at most ONE BatchV1_1 runs last on steward_account.
+    if cred_create_legs.len() > MAX_BATCH_INNER_TXS {
+        let split_at = cred_create_legs.len() - MAX_BATCH_INNER_TXS;
+        for leg in cred_create_legs.drain(..split_at) {
+            wave2_txs.push(queue_seq_tx(client, steward_account, leg, last_ledger)?);
+        }
+    }
+    match cred_create_legs.len() {
+        0 => {}
+        1 => {
+            wave2_txs.push(queue_seq_tx(
+                client,
+                steward_account,
+                cred_create_legs.remove(0),
+                last_ledger,
+            )?);
+        }
+        _ => {
+            wave2_batches.push(queue_seq_batch(
+                client,
+                steward_account,
+                cred_create_legs,
+                &[],
+                base_fee,
+                last_ledger,
+            )?);
+        }
+    }
 
     // 2e. Seat TicketCreate pools + DelegateSet for Standing Regents (sequential Sequences per seat).
     for (s_idx, acc) in seat_accounts.iter().enumerate().take(n) {
@@ -406,13 +427,14 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
 
     // =========================================================================
     // WAVE 3 (ledger_accept #3):
-    // - Pure-Sequence outer Steward BatchV1_1 envelopes in strict open-ledger order:
+    // - Pure Wave-2-validated TicketSequence outer & inner Steward BatchV1_1 envelopes
+    //   and standalone OracleSet/commit transactions in ascending TicketSequence order:
     //   3a. Seat CredentialAccept batches (credentials validated in Wave 2)
     //   3b. Paired [seat TrustSet(tfSetNoRipple), steward TrustSet(tfSetfAuth)]
     //   3c. Atomic native PREIMAGE-SHA-256 TokenEscrow vaults (BatchV1_1)
     //   3d. Mint pre-wipe free CRED + 2N commodity balances
     //   3e. Native CheckCreate objects (BatchV1_1) & standalone OracleSet Turn prices
-    // - 3f. Standalone mid-turn 1-drop XRP commit EscrowCreate objects (via seat tickets)
+    //   3f. Standalone mid-turn 1-drop XRP commit EscrowCreate objects (via seat tickets)
     // =========================================================================
     let (_, wave2_ripple_close) = client.validated_close_time()?;
 
@@ -427,8 +449,7 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
     let mut wave3_batches = Vec::<QueuedBatch>::new();
     let mut wave3_txs = Vec::<QueuedTx>::new();
 
-    // 3a. Seat CredentialAccept packed across seats into outer-Steward pure-Sequence BatchV1_1 chunks
-    // (always >= 2*n >= 4 entries since each seat holds Identity + CreditTier credentials).
+    // 3a. Seat CredentialAccept packed across seats into outer-Steward Ticket BatchV1_1 chunks.
     let mut accept_entries = Vec::<(usize, Value)>::new();
     for (s_idx, seat_acc) in seat_accounts.iter().enumerate().take(n) {
         for cred_ascii in &seat_expected_creds[s_idx] {
@@ -455,11 +476,14 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
                 .into_iter()
                 .map(|i| &seat_accounts[i])
                 .collect();
-            wave3_batches.push(queue_seq_batch(
+            wave3_batches.push(queue_steward_ticket_batch(
                 client,
                 steward_account,
                 inner_legs,
                 &signers,
+                &mut steward_tickets,
+                &materialized.seat_addresses,
+                &mut seat_tickets,
                 base_fee,
                 last_ledger,
             )?);
@@ -467,8 +491,7 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
     }
 
     // 3b. Paired [seat TrustSet(tfSetNoRipple), steward TrustSet(tfSetfAuth)] multi-signer batches
-    // packed across seats (`chunks(4)` = 2..=8 legs per Batch) using pure Sequence so every trust line
-    // is created and authorized strictly before any mint, native escrow, or check creation executes.
+    // packed across seats (`chunks(4)` = 2..=8 legs per Batch) using validated TicketSequence.
     let mut pair_entries = Vec::<(usize, [Value; 2])>::with_capacity(n * all_currencies.len());
     for (s_idx, seat_acc) in seat_accounts.iter().enumerate().take(n) {
         for cur in &all_currencies {
@@ -507,11 +530,14 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
             .into_iter()
             .map(|i| &seat_accounts[i])
             .collect();
-        wave3_batches.push(queue_seq_batch(
+        wave3_batches.push(queue_steward_ticket_batch(
             client,
             steward_account,
             flat_legs,
             &signers,
+            &mut steward_tickets,
+            &materialized.seat_addresses,
+            &mut seat_tickets,
             base_fee,
             last_ledger,
         )?);
@@ -582,11 +608,14 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
             }
 
             if atomic_legs.len() <= 8 {
-                let qb = queue_seq_batch(
+                let qb = queue_steward_ticket_batch(
                     client,
                     steward_account,
                     atomic_legs,
                     &[seat_acc],
+                    &mut steward_tickets,
+                    &materialized.seat_addresses,
+                    &mut seat_tickets,
                     base_fee,
                     last_ledger,
                 )?;
@@ -633,17 +662,35 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
     }
 
     // 3d. Steward holds 0 net balance; seat balances plus locked native escrows equal total minted IOUs.
-    queue_batch_or_single_txs(
-        client,
-        steward_account,
-        mint_legs,
-        base_fee,
-        last_ledger,
-        &mut wave3_batches,
-        &mut wave3_txs,
-    )?;
+    match mint_legs.len() {
+        0 => {}
+        1 => {
+            wave3_txs.push(queue_steward_ticket_tx(
+                client,
+                steward_account,
+                mint_legs.remove(0),
+                &mut steward_tickets,
+                last_ledger,
+            )?);
+        }
+        _ => {
+            for chunk in split_batch_chunks(&mint_legs) {
+                wave3_batches.push(queue_steward_ticket_batch(
+                    client,
+                    steward_account,
+                    chunk,
+                    &[],
+                    &mut steward_tickets,
+                    &materialized.seat_addresses,
+                    &mut seat_tickets,
+                    base_fee,
+                    last_ledger,
+                )?);
+            }
+        }
+    }
 
-    // 3e. Re-create open native Checks inside Steward outer-Sequence BatchV1_1 after 3b + publish
+    // 3e. Re-create open native Checks inside Steward Ticket BatchV1_1 after 3b + publish
     // current-turn OracleSet state (<= 10 PriceDataSeries entries per doc).
     let mut check_legs =
         Vec::<(u64, usize, Value)>::with_capacity(materialized.native_checks.len());
@@ -735,11 +782,14 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
                 "TransactionType": "AccountSet",
                 "Account": steward_account.address()
             });
-            let qb = queue_seq_batch(
+            let qb = queue_steward_ticket_batch(
                 client,
                 steward_account,
                 vec![check0, noop_leg],
                 &[&seat_accounts[d_idx0]],
+                &mut steward_tickets,
+                &materialized.seat_addresses,
+                &mut seat_tickets,
                 base_fee,
                 last_ledger,
             )?;
@@ -761,11 +811,14 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
                     .into_iter()
                     .map(|i| &seat_accounts[i])
                     .collect();
-                let qb = queue_seq_batch(
+                let qb = queue_steward_ticket_batch(
                     client,
                     steward_account,
                     inner_legs,
                     &signers,
+                    &mut steward_tickets,
+                    &materialized.seat_addresses,
+                    &mut seat_tickets,
                     base_fee,
                     last_ledger,
                 )?;
@@ -776,7 +829,13 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
         }
     }
     for oracle in oracle_jsons {
-        wave3_txs.push(queue_seq_tx(client, steward_account, oracle, last_ledger)?);
+        wave3_txs.push(queue_steward_ticket_tx(
+            client,
+            steward_account,
+            oracle,
+            &mut steward_tickets,
+            last_ledger,
+        )?);
     }
 
     // 3f. Re-create mid-turn 1-drop commit escrows if wipe happened during Commit before Reveal.
@@ -984,34 +1043,88 @@ fn queue_seq_batch<T: Transport>(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn queue_batch_or_single_txs<T: Transport>(
-    client: &StandAlone<T>,
-    signer: &StandAloneAccount,
-    mut legs: Vec<Value>,
-    base_fee: u64,
-    last_ledger: u32,
-    batches_out: &mut Vec<QueuedBatch>,
-    txs_out: &mut Vec<QueuedTx>,
+fn assign_inner_tickets(
+    legs: &mut [Value],
+    steward_address: &str,
+    steward_tickets: &mut TicketPool,
+    seat_addresses: &[String],
+    seat_tickets: &mut [TicketPool],
 ) -> Result<(), StewardError> {
-    if legs.is_empty() {
-        return Ok(());
-    }
-    if legs.len() == 1 {
-        txs_out.push(queue_seq_tx(client, signer, legs.remove(0), last_ledger)?);
-        return Ok(());
-    }
-    for chunk in split_batch_chunks(&legs) {
-        batches_out.push(queue_seq_batch(
-            client,
-            signer,
-            chunk,
-            &[],
-            base_fee,
-            last_ledger,
-        )?);
+    for leg in legs {
+        let acct = leg
+            .get("Account")
+            .and_then(Value::as_str)
+            .ok_or_else(|| StewardError::Protocol("inner Batch leg missing Account".into()))?
+            .to_string();
+        let ticket = if acct == steward_address {
+            pop_ticket_or_err(steward_tickets, "steward inner batch leg")?
+        } else if let Some(s_idx) = seat_addresses.iter().position(|addr| addr == &acct) {
+            pop_ticket_or_err(&mut seat_tickets[s_idx], "seat inner batch leg")?
+        } else {
+            return Err(StewardError::PhoenixRehydrationFailed(format!(
+                "unexpected inner batch Account {acct}"
+            )));
+        };
+        let obj = leg
+            .as_object_mut()
+            .ok_or_else(|| StewardError::Protocol("inner Batch leg must be JSON object".into()))?;
+        obj.insert("Sequence".to_string(), Value::from(0_u32));
+        obj.insert("TicketSequence".to_string(), Value::from(ticket));
     }
     Ok(())
+}
+
+fn queue_steward_ticket_tx<T: Transport>(
+    client: &StandAlone<T>,
+    steward_account: &StandAloneAccount,
+    tx_json: Value,
+    steward_tickets: &mut TicketPool,
+    last_ledger: u32,
+) -> Result<QueuedTx, StewardError> {
+    let ticket = pop_ticket_or_err(steward_tickets, "steward Wave 3 tx")?;
+    let fee = open_ledger_unit_fee_drops(client, PHOENIX_MIN_UNIT_FEE_DROPS).to_string();
+    queue_raw_json_tx(
+        client,
+        steward_account,
+        tx_json,
+        Some(&fee),
+        SeqOrTicket::Ticket(ticket),
+        last_ledger,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn queue_steward_ticket_batch<T: Transport>(
+    client: &StandAlone<T>,
+    steward_account: &StandAloneAccount,
+    mut legs: Vec<Value>,
+    extra_signers: &[&StandAloneAccount],
+    steward_tickets: &mut TicketPool,
+    seat_addresses: &[String],
+    seat_tickets: &mut [TicketPool],
+    base_fee: u64,
+    last_ledger: u32,
+) -> Result<QueuedBatch, StewardError> {
+    let outer_ticket = pop_ticket_or_err(steward_tickets, "steward Wave 3 outer Batch")?;
+    assign_inner_tickets(
+        &mut legs,
+        steward_account.address(),
+        steward_tickets,
+        seat_addresses,
+        seat_tickets,
+    )?;
+    let mut empty_cursor = BTreeMap::new();
+    let wave_unit_fee = base_fee.max(PHOENIX_MIN_UNIT_FEE_DROPS);
+    queue_batch_all_or_nothing(
+        client,
+        steward_account,
+        legs,
+        extra_signers,
+        SeqOrTicket::Ticket(outer_ticket),
+        &mut empty_cursor,
+        wave_unit_fee,
+        last_ledger,
+    )
 }
 
 fn verify_steward_flags_after_wave1<T: Transport>(
@@ -1342,35 +1455,113 @@ mod tests {
             ));
         }
 
-        // 3. queue_batch_or_single_txs and ticket pool exhaustion + empty-leg / single-leg coverage.
+        // 3. Wave 3 ticket helpers + exhaustion / unknown-account guards.
         mode.set(0);
-        let mut batches = Vec::new();
-        let mut txs = Vec::new();
+        let mut steward_tp = TicketPool::default();
         assert!(
-            queue_batch_or_single_txs(
+            steward_tp
+                .refresh_from_ledger(&client, st_acc.address())
+                .is_ok()
+        );
+        let mut single_seat_tp = TicketPool::default();
+        assert!(
+            single_seat_tp
+                .refresh_from_ledger(&client, &mat.seat_addresses[0])
+                .is_ok()
+        );
+        let mut seat_tps = vec![
+            single_seat_tp,
+            TicketPool::default(),
+            TicketPool::default(),
+            TicketPool::default(),
+        ];
+
+        let mut ok_legs = vec![
+            json!({ "TransactionType": "AccountSet", "Account": st_acc.address() }),
+            json!({ "TransactionType": "AccountSet", "Account": &mat.seat_addresses[0] }),
+        ];
+        assert!(
+            queue_steward_ticket_batch(
                 &client,
                 &st_acc,
-                Vec::new(),
+                ok_legs.clone(),
+                &[&seat_accs[0]],
+                &mut steward_tp,
+                &mat.seat_addresses,
+                &mut seat_tps,
                 10,
                 50,
-                &mut batches,
-                &mut txs,
             )
             .is_ok()
         );
+        // After outer + inner steward ticket (2 tickets consumed from [10, 11]), steward_tp is empty.
         assert!(
-            queue_batch_or_single_txs(
+            queue_steward_ticket_tx(
                 &client,
                 &st_acc,
-                vec![json!({ "TransactionType": "AccountSet", "Account": st_acc.address() })],
+                json!({ "TransactionType": "AccountSet", "Account": st_acc.address() }),
+                &mut steward_tp,
+                50,
+            )
+            .is_err()
+        );
+        assert!(
+            queue_steward_ticket_batch(
+                &client,
+                &st_acc,
+                ok_legs.clone(),
+                &[&seat_accs[0]],
+                &mut steward_tp,
+                &mat.seat_addresses,
+                &mut seat_tps,
                 10,
                 50,
-                &mut batches,
-                &mut txs,
+            )
+            .is_err()
+        );
+        let mut bad_legs =
+            vec![json!({ "TransactionType": "AccountSet", "Account": "rNotASeatAccount" })];
+        assert!(matches!(
+            assign_inner_tickets(
+                &mut bad_legs,
+                st_acc.address(),
+                &mut steward_tp,
+                &mat.seat_addresses,
+                &mut seat_tps,
+            ),
+            Err(StewardError::PhoenixRehydrationFailed(_))
+        ));
+        assert!(matches!(
+            assign_inner_tickets(
+                &mut ok_legs[..1],
+                st_acc.address(),
+                &mut steward_tp,
+                &mat.seat_addresses,
+                &mut seat_tps,
+            ),
+            Err(StewardError::TicketPoolExhausted(_))
+        ));
+        // seat_tps[0] has ticket 11 left, then runs empty on second pop.
+        assert!(
+            assign_inner_tickets(
+                &mut ok_legs[1..],
+                st_acc.address(),
+                &mut steward_tp,
+                &mat.seat_addresses,
+                &mut seat_tps,
             )
             .is_ok()
         );
-        assert_eq!(txs.len(), 1);
+        assert!(matches!(
+            assign_inner_tickets(
+                &mut ok_legs[1..],
+                st_acc.address(),
+                &mut steward_tp,
+                &mat.seat_addresses,
+                &mut seat_tps,
+            ),
+            Err(StewardError::TicketPoolExhausted(_))
+        ));
 
         let mut tp = TicketPool::default();
         assert!(matches!(

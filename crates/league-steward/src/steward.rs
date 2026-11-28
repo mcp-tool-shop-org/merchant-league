@@ -2763,8 +2763,11 @@ mod tests {
         strict_accounts: bool,
         funded_accounts: BTreeSet<String>,
         account_seq: BTreeMap<String, u32>,
+        open_seq: BTreeMap<String, u32>,
         account_flags: BTreeMap<String, u32>,
         tickets: BTreeMap<String, Vec<u32>>,
+        open_tickets: BTreeMap<String, Vec<u32>>,
+        pending_open_txs: Vec<(String, bool, u32, String, Value)>,
         // (holder, issuer, currency) -> milli
         lines: BTreeMap<(String, String, String), Units>,
         escrows: BTreeMap<(String, u32), (String, String, Units, String)>, // (owner, seq) -> (dest, currency, amt, cond)
@@ -2801,8 +2804,11 @@ mod tests {
             st.funded_accounts
                 .insert(league_standalone::GENESIS_ACCOUNT_ADDRESS.to_string());
             st.account_seq.clear();
+            st.open_seq.clear();
             st.account_flags.clear();
             st.tickets.clear();
+            st.open_tickets.clear();
+            st.pending_open_txs.clear();
             st.lines.clear();
             st.escrows.clear();
             st.checks.clear();
@@ -3263,6 +3269,128 @@ mod tests {
                 "ledger_accept" => {
                     st.ledger_seq += 1;
                     st.close_time += 10;
+                    if st.strict_accounts {
+                        let mut pending = std::mem::take(&mut st.pending_open_txs);
+                        pending.sort_by(|a, b| {
+                            a.0.cmp(&b.0)
+                                .then_with(|| a.1.cmp(&b.1))
+                                .then_with(|| a.2.cmp(&b.2))
+                                .then_with(|| a.3.cmp(&b.3))
+                        });
+                        for (acct, is_ticket, eff_seq, tx_hash, decoded) in pending {
+                            if !st.funded_accounts.contains(&acct) {
+                                continue;
+                            }
+                            let outer_ok = if is_ticket {
+                                st.tickets
+                                    .get(&acct)
+                                    .is_some_and(|list| list.contains(&eff_seq))
+                            } else {
+                                eff_seq == st.account_seq.get(&acct).copied().unwrap_or(1)
+                            };
+                            if !outer_ok {
+                                continue;
+                            }
+                            let tx_type = decoded
+                                .get("TransactionType")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            if tx_type == "Batch" {
+                                let mut tmp_seq = st.account_seq.clone();
+                                let mut tmp_tickets = st.tickets.clone();
+                                if is_ticket {
+                                    if let Some(list) = tmp_tickets.get_mut(&acct) {
+                                        list.retain(|&v| v != eff_seq);
+                                    }
+                                } else {
+                                    tmp_seq.insert(acct.clone(), eff_seq + 1);
+                                }
+                                let mut batch_ok = true;
+                                if let Some(inners) =
+                                    decoded.get("RawTransactions").and_then(Value::as_array)
+                                {
+                                    for wrapper in inners {
+                                        if let Some(inner) = wrapper.get("RawTransaction") {
+                                            let inner_acct = inner
+                                                .get("Account")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or_default();
+                                            if let Some(t) =
+                                                inner.get("TicketSequence").and_then(Value::as_u64)
+                                            {
+                                                let t_u32 = t as u32;
+                                                let has_t = tmp_tickets
+                                                    .get(inner_acct)
+                                                    .is_some_and(|list| list.contains(&t_u32));
+                                                if !has_t {
+                                                    batch_ok = false;
+                                                    break;
+                                                }
+                                                if let Some(list) = tmp_tickets.get_mut(inner_acct)
+                                                {
+                                                    list.retain(|&v| v != t_u32);
+                                                }
+                                            } else if let Some(s) =
+                                                inner.get("Sequence").and_then(Value::as_u64)
+                                                && s > 0
+                                            {
+                                                let expected =
+                                                    tmp_seq.get(inner_acct).copied().unwrap_or(1);
+                                                if (s as u32) != expected {
+                                                    batch_ok = false;
+                                                    break;
+                                                }
+                                                tmp_seq
+                                                    .insert(inner_acct.to_string(), (s as u32) + 1);
+                                            }
+                                        }
+                                    }
+                                }
+                                if !batch_ok {
+                                    continue;
+                                }
+                                if is_ticket {
+                                    if let Some(list) = st.tickets.get_mut(&acct) {
+                                        list.retain(|&v| v != eff_seq);
+                                    }
+                                } else {
+                                    st.account_seq.insert(acct.clone(), eff_seq + 1);
+                                }
+                                if let Some(inners) =
+                                    decoded.get("RawTransactions").and_then(Value::as_array)
+                                {
+                                    for wrapper in inners {
+                                        if let Some(inner) = wrapper.get("RawTransaction") {
+                                            let inner_blob = xrpl::core::binarycodec::encode(inner)
+                                                .map_err(|e| format!("inner encode: {e:?}"))?;
+                                            let inner_bytes = decode_hex(&inner_blob)
+                                                .map_err(|e| e.to_string())?;
+                                            let inner_hash = transaction_hash(&inner_bytes);
+                                            let _ = Self::apply_single_tx(
+                                                &mut st,
+                                                inner,
+                                                &inner_hash,
+                                                Some(&tx_hash),
+                                            );
+                                        }
+                                    }
+                                }
+                                let outer_record = json!({
+                                    "status": "success",
+                                    "validated": true,
+                                    "ledger_index": st.ledger_seq,
+                                    "tx_json": decoded,
+                                    "hash": tx_hash,
+                                    "meta": { "TransactionResult": "tesSUCCESS" }
+                                });
+                                st.txs.insert(tx_hash, outer_record);
+                            } else {
+                                let _ = Self::apply_single_tx(&mut st, &decoded, &tx_hash, None);
+                            }
+                        }
+                        st.open_seq = st.account_seq.clone();
+                        st.open_tickets = st.tickets.clone();
+                    }
                     Ok(json!({
                         "result": {
                             "status": "success",
@@ -3284,7 +3412,16 @@ mod tests {
                             }
                         }));
                     }
-                    let seq = st.account_seq.get(&acct).copied().unwrap_or(1);
+                    let use_open =
+                        params.get("ledger_index").and_then(Value::as_str) == Some("current");
+                    let seq = if use_open && st.strict_accounts {
+                        st.open_seq
+                            .get(&acct)
+                            .copied()
+                            .unwrap_or_else(|| st.account_seq.get(&acct).copied().unwrap_or(1))
+                    } else {
+                        st.account_seq.get(&acct).copied().unwrap_or(1)
+                    };
                     let flags = st.account_flags.get(&acct).copied().unwrap_or(0);
                     Ok(json!({
                         "result": {
@@ -3386,69 +3523,88 @@ mod tests {
                         .get("TransactionType")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    if tx_type == "Batch" {
-                        let outer_acct = decoded
-                            .get("Account")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string();
-                        if st.strict_accounts {
-                            let mut tmp_seq = st.account_seq.clone();
-                            if let Some(s) = decoded.get("Sequence").and_then(Value::as_u64)
-                                && s > 0
-                            {
-                                let expected = tmp_seq.get(&outer_acct).copied().unwrap_or(1);
-                                let got = s as u32;
-                                if got != expected {
-                                    let code = if got > expected {
-                                        "terPRE_SEQ"
-                                    } else {
-                                        "tefPAST_SEQ"
-                                    };
-                                    return Ok(json!({
-                                        "result": {
-                                            "status": "success",
-                                            "accepted": false,
-                                            "engine_result": code
-                                        }
-                                    }));
+                    let outer_acct = decoded
+                        .get("Account")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    if st.strict_accounts {
+                        if !st.funded_accounts.contains(&outer_acct) {
+                            return Ok(json!({
+                                "result": {
+                                    "status": "success",
+                                    "accepted": false,
+                                    "engine_result": "terNO_ACCOUNT"
                                 }
-                                tmp_seq.insert(outer_acct.clone(), got + 1);
-                            }
-                            if let Some(inners) =
-                                decoded.get("RawTransactions").and_then(Value::as_array)
-                            {
-                                for wrapper in inners {
-                                    if let Some(inner) = wrapper.get("RawTransaction")
-                                        && let Some(s) =
-                                            inner.get("Sequence").and_then(Value::as_u64)
-                                        && s > 0
-                                    {
-                                        let acct = inner
-                                            .get("Account")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or_default();
-                                        let expected = tmp_seq.get(acct).copied().unwrap_or(1);
-                                        let got = s as u32;
-                                        if got != expected {
-                                            let code = if got > expected {
-                                                "terPRE_SEQ"
-                                            } else {
-                                                "tefPAST_SEQ"
-                                            };
-                                            return Ok(json!({
-                                                "result": {
-                                                    "status": "success",
-                                                    "accepted": false,
-                                                    "engine_result": code
-                                                }
-                                            }));
-                                        }
-                                        tmp_seq.insert(acct.to_string(), got + 1);
-                                    }
-                                }
-                            }
+                            }));
                         }
+                        let seq_opt = decoded.get("Sequence").and_then(Value::as_u64);
+                        let ticket_opt = decoded.get("TicketSequence").and_then(Value::as_u64);
+                        let (is_ticket, eff_seq) = if let Some(t) = ticket_opt {
+                            let t_u32 = t as u32;
+                            let has_ticket = st
+                                .open_tickets
+                                .get(&outer_acct)
+                                .is_some_and(|list| list.contains(&t_u32));
+                            if !has_ticket {
+                                return Ok(json!({
+                                    "result": {
+                                        "status": "success",
+                                        "accepted": false,
+                                        "engine_result": "tefNO_TICKET"
+                                    }
+                                }));
+                            }
+                            if let Some(list) = st.open_tickets.get_mut(&outer_acct) {
+                                list.retain(|&v| v != t_u32);
+                            }
+                            (true, t_u32)
+                        } else {
+                            let got = seq_opt.unwrap_or(0) as u32;
+                            let expected =
+                                st.open_seq.get(&outer_acct).copied().unwrap_or_else(|| {
+                                    st.account_seq.get(&outer_acct).copied().unwrap_or(1)
+                                });
+                            if got != expected {
+                                let code = if got > expected {
+                                    "terPRE_SEQ"
+                                } else {
+                                    "tefPAST_SEQ"
+                                };
+                                return Ok(json!({
+                                    "result": {
+                                        "status": "success",
+                                        "accepted": false,
+                                        "engine_result": code
+                                    }
+                                }));
+                            }
+                            st.open_seq.insert(outer_acct.clone(), got + 1);
+                            (false, got)
+                        };
+                        if tx_type == "TicketCreate" {
+                            let count = decoded
+                                .get("TicketCount")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0) as u32;
+                            let base = eff_seq + 1;
+                            let list = st.open_tickets.entry(outer_acct.clone()).or_default();
+                            for i in 0..count {
+                                list.push(base + i);
+                            }
+                            st.open_seq.insert(outer_acct.clone(), base + count);
+                        }
+                        st.pending_open_txs
+                            .push((outer_acct, is_ticket, eff_seq, tx_hash, decoded));
+                        return Ok(json!({
+                            "result": {
+                                "status": "success",
+                                "accepted": true,
+                                "engine_result": "tesSUCCESS"
+                            }
+                        }));
+                    }
+                    if tx_type == "Batch" {
                         if let Some(t) = decoded.get("TicketSequence").and_then(Value::as_u64) {
                             if let Some(list) = st.tickets.get_mut(&outer_acct) {
                                 list.retain(|&v| u64::from(v) != t);
@@ -3494,31 +3650,6 @@ mod tests {
                             }
                         }))
                     } else {
-                        if st.strict_accounts
-                            && let Some(s) = decoded.get("Sequence").and_then(Value::as_u64)
-                            && s > 0
-                        {
-                            let acct = decoded
-                                .get("Account")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default();
-                            let expected = st.account_seq.get(acct).copied().unwrap_or(1);
-                            let got = s as u32;
-                            if got != expected {
-                                let code = if got > expected {
-                                    "terPRE_SEQ"
-                                } else {
-                                    "tefPAST_SEQ"
-                                };
-                                return Ok(json!({
-                                    "result": {
-                                        "status": "success",
-                                        "accepted": false,
-                                        "engine_result": code
-                                    }
-                                }));
-                            }
-                        }
                         let (res, _) = Self::apply_single_tx(&mut st, &decoded, &tx_hash, None);
                         Ok(json!({
                             "result": {
@@ -4953,6 +5084,33 @@ mod tests {
             .is_err()
         );
         let mut bad_cursor = BTreeMap::from([(genesis.address().to_string(), cur_seq + 3)]);
+        let bad_inner_batch = crate::codec::queue_batch_all_or_nothing(
+            &post_client4,
+            &genesis,
+            vec![
+                json!({
+                    "TransactionType": "Payment",
+                    "Account": genesis.address(),
+                    "Destination": s0_addr,
+                    "Amount": "1000000"
+                }),
+                json!({
+                    "TransactionType": "Payment",
+                    "Account": genesis.address(),
+                    "Destination": s0_addr,
+                    "Amount": "1000000"
+                }),
+            ],
+            &[],
+            crate::codec::SeqOrTicket::Sequence(cur_seq),
+            &mut bad_cursor,
+            10,
+            200,
+        )?;
+        let _ = post_client4.ledger_accept()?;
+        assert!(crate::codec::verify_queued_batch(&post_client4, &bad_inner_batch).is_err());
+
+        let mut empty_cursor = BTreeMap::new();
         assert!(
             crate::codec::queue_batch_all_or_nothing(
                 &post_client4,
@@ -4962,18 +5120,20 @@ mod tests {
                         "TransactionType": "Payment",
                         "Account": genesis.address(),
                         "Destination": s0_addr,
-                        "Amount": "1000000"
+                        "Amount": "1000000",
+                        "TicketSequence": 999999
                     }),
                     json!({
                         "TransactionType": "Payment",
                         "Account": genesis.address(),
                         "Destination": s0_addr,
-                        "Amount": "1000000"
+                        "Amount": "1000000",
+                        "TicketSequence": 999998
                     }),
                 ],
                 &[],
-                crate::codec::SeqOrTicket::Sequence(cur_seq),
-                &mut bad_cursor,
+                crate::codec::SeqOrTicket::Ticket(999_997),
+                &mut empty_cursor,
                 10,
                 200,
             )
