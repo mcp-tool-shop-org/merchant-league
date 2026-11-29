@@ -4886,6 +4886,8 @@ impl RemoteTuiSession {
                         return Ok(());
                     }
                 };
+                let _ = self.refresh_state();
+                let active_turn = self.active_talk_turn().unwrap_or_else(|| obs.turn.max(1));
                 let pair = (self.seat, payload.recipient_seat);
                 let seq = self
                     .whisper_next_seq
@@ -4895,7 +4897,7 @@ impl RemoteTuiSession {
                     .saturating_add(1);
                 let unsigned = UnsignedWhisperEnvelope {
                     table_id: self.snapshot.table_id,
-                    turn: obs.turn.max(1),
+                    turn: active_turn,
                     sub_round: self.snapshot.whisper_inbox.current_sub_round.max(1),
                     sender_seat: self.seat,
                     recipient_seat: payload.recipient_seat,

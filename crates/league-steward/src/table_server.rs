@@ -277,15 +277,9 @@ where
         }
 
         if existing_key.is_none() {
-            let mut cfg = self.whisper_coord.config().clone();
-            if let Some(entry) = cfg.seats.iter_mut().find(|s| s.seat == req.seat) {
-                entry.ed25519_pubkey_hex = pub_lower.clone();
-            }
-            let (turn, sub_round) = self.whisper_coord.active_window();
-            let snap = self.whisper_coord.to_snapshot();
-            self.whisper_coord =
-                WhisperRelayCoordinator::from_snapshot(cfg, turn, sub_round, &snap)
-                    .map_err(|e| (409, format!("cannot update whisper registry: {e}")))?;
+            self.whisper_coord
+                .update_seat_pubkey(req.seat, pub_lower.clone())
+                .map_err(|e| (409, format!("cannot update whisper registry: {e}")))?;
             self.registered_pubkeys.insert(req.seat, pub_lower);
             if self.registered_pubkeys.len() == usize::from(self.steward.seat_count()) {
                 self.turn_opened_at = Instant::now();
@@ -1605,6 +1599,18 @@ mod tests {
         ] {
             assert!(!merged_tx.contains(leaked), "leaked PII `{leaked}`");
         }
+        for marker in [
+            "[REDACTED_EMAIL]",
+            "[REDACTED_PHONE]",
+            "[REDACTED_ID]",
+            "[REDACTED_PATH]",
+            "[REDACTED_HANDLE]",
+        ] {
+            assert!(
+                merged_tx.contains(marker),
+                "missing redaction marker `{marker}` in `{merged_tx}`"
+            );
+        }
         assert!(rep1.frames[0].text.contains("Transcript:"));
 
         // Post-conversion / Completed reconnect with NO_COLOR=1 and --screen-reader on Seat 0,
@@ -2171,6 +2177,153 @@ mod tests {
             )
             .starts_with("HTTP/1.1 200 OK")
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_whisper_survives_late_seat_joins_and_scrubs_transcript() {
+        let dir = std::env::temp_dir().join(format!(
+            "ml_step7b_late_join_whisper_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        for s in 0..4_u8 {
+            must(std::fs::create_dir_all(dir.join(format!("s{s}"))), "mkdir");
+        }
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(TableId(9704), &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 17, deal),
+            "bootstrap",
+        );
+        let mut coord = must(
+            StewardTableCoordinator::new(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::SeasonMode,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+            ),
+            "coord",
+        );
+
+        let mut ks0 = must(LocalKeyStore::open(&dir.join("s0")), "ks0");
+        let pub0 = must(ks0.ensure_seat_key(TableId(9704), 0), "pub0");
+        let join0_sig = must(
+            ks0.sign_domain_bytes(
+                TableId(9704),
+                0,
+                league_relay::REMOTE_JOIN_DOMAIN_TAG,
+                &league_relay::remote_join_signing_bytes(
+                    TableId(9704),
+                    0,
+                    SeatIdentity::Human,
+                    &pub0,
+                ),
+            ),
+            "join0 sig",
+        );
+        must(
+            coord
+                .handle_join(&SignedJoinRequest {
+                    table_id: TableId(9704),
+                    seat: 0,
+                    claimed_identity: SeatIdentity::Human,
+                    ed25519_pubkey_hex: pub0,
+                    signature: join0_sig,
+                })
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "join0",
+        );
+
+        // Seat 0 submits a whisper with synthetic PII BEFORE seats 1..=3 finish joining.
+        let unsigned = league_relay::UnsignedWhisperEnvelope {
+            table_id: TableId(9704),
+            turn: 1,
+            sub_round: 1,
+            sender_seat: 0,
+            recipient_seat: 1,
+            envelope_seq: 1,
+            header: IntentHeader::SpotOffer {
+                side: OfferSide::Sell,
+                good: AssetId::Raw(0),
+                whole_units: 1,
+                unit_price_cred: 1_500,
+                domain_id: None,
+            },
+            untrusted_body: "Live hello S1! Reach trader.synthetic@example.test, +1-555-019-4821, ID 000-12-3456, /home/synth_player/notes.txt, @synth_desk.".to_owned(),
+        };
+        let signed = must(ks0.sign_whisper(&unsigned), "sign whisper");
+        let signed_val = must(serde_json::to_value(&signed), "whisper json");
+        must(
+            coord
+                .handle_whisper_submit(&signed_val)
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "submit whisper",
+        );
+
+        for (seat, id) in [
+            (1_u8, SeatIdentity::Human),
+            (2_u8, SeatIdentity::AiSyndicate),
+            (3_u8, SeatIdentity::AiSyndicate),
+        ] {
+            let mut ks = must(LocalKeyStore::open(&dir.join(format!("s{seat}"))), "ks");
+            let pk = must(ks.ensure_seat_key(TableId(9704), seat), "pk");
+            let sig = must(
+                ks.sign_domain_bytes(
+                    TableId(9704),
+                    seat,
+                    league_relay::REMOTE_JOIN_DOMAIN_TAG,
+                    &league_relay::remote_join_signing_bytes(TableId(9704), seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id: TableId(9704),
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "late join",
+            );
+        }
+
+        let release = must(
+            coord
+                .handle_whisper_tick()
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "release whisper",
+        );
+        assert_eq!(release.accepted_count, 1);
+
+        let src = coord.transcript_source_for_seat(1);
+        assert_eq!(src.entries.len(), 1);
+        let (merged_tx, _) = league_relay::scrub_personal_details(&src.entries[0].text);
+        for marker in [
+            "[REDACTED_EMAIL]",
+            "[REDACTED_PHONE]",
+            "[REDACTED_ID]",
+            "[REDACTED_PATH]",
+            "[REDACTED_HANDLE]",
+        ] {
+            assert!(
+                merged_tx.contains(marker),
+                "missing redaction marker `{marker}` in `{merged_tx}`"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

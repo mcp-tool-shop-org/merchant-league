@@ -437,6 +437,23 @@ impl WhisperRelayCoordinator {
         &self.drops
     }
 
+    /// Updates a joined seat's registered Ed25519 pubkey in place without clearing buffered
+    /// sub-round whispers or drop telemetry.
+    pub fn update_seat_pubkey(
+        &mut self,
+        seat: u8,
+        ed25519_pubkey_hex: String,
+    ) -> Result<(), RelayError> {
+        decode_ed25519_pubkey_bytes(&ed25519_pubkey_hex)?;
+        let Some(entry) = self.config.seats.iter_mut().find(|s| s.seat == seat) else {
+            return Err(RelayError::SeatConfig(format!(
+                "seat index {seat} out of range for whisper table keys"
+            )));
+        };
+        entry.ed25519_pubkey_hex = ed25519_pubkey_hex;
+        Ok(())
+    }
+
     /// Open a new `(turn, sub_round)` window after the previous sub-round barrier released.
     pub fn advance_window(&mut self, turn: u8, sub_round: u8) -> Result<(), RelayError> {
         if turn == 0 || sub_round == 0 {
@@ -2727,5 +2744,42 @@ mod tests {
         assert!(cred_summary.contains("dom=0"));
 
         server.shutdown();
+    }
+
+    #[test]
+    fn update_seat_pubkey_preserves_pending_whispers() {
+        let cfg = test_config();
+        let (k0, _, _) = test_keys();
+        let mut coord =
+            WhisperRelayCoordinator::new(cfg, 1, 1).unwrap_or_else(|e| panic!("new coord: {e}"));
+        let env0 = sign_whisper_envelope(
+            &UnsignedWhisperEnvelope {
+                table_id: TableId(77),
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Sell,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: 1_500,
+                    domain_id: None,
+                },
+                untrusted_body: "Queued before seat 2 updates key.".to_owned(),
+            },
+            &k0,
+        )
+        .unwrap_or_else(|e| panic!("sign env0: {e}"));
+        assert!(coord.ingest_signed_envelope(&env0).is_ok());
+        assert_eq!(coord.pending_count(), 1);
+
+        let new_k2 = ed25519_pubkey_hex_from_secret(&[0x44; 32]);
+        assert!(coord.update_seat_pubkey(2, new_k2.clone()).is_ok());
+        assert_eq!(coord.config().seats[2].ed25519_pubkey_hex, new_k2);
+        assert_eq!(coord.pending_count(), 1);
+        assert!(coord.update_seat_pubkey(9, new_k2).is_err());
+        assert!(coord.update_seat_pubkey(1, "not-hex".to_owned()).is_err());
     }
 }

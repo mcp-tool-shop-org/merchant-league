@@ -2311,7 +2311,6 @@ fn run_remote_ai_join(
             let signed = keystore.sign_whisper(&unsigned)?;
             if client.submit_whisper(&signed).is_ok() {
                 seq_by_pair.insert((args.seat, recipient), seq);
-                let _ = client.release_whisper_tick();
             }
             sent_intro_whisper = true;
         }
