@@ -2204,6 +2204,7 @@ fn club_and_eval_tables_refuse_each_others_inputs_and_bad_seeds() {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: rec.newly_drawn_shocks.clone(),
         });
@@ -2286,6 +2287,7 @@ fn club_and_eval_tables_refuse_each_others_inputs_and_bad_seeds() {
             turn_beacon: b,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(p.to_vec()),
             drawn_shocks: rec.newly_drawn_shocks.clone(),
         });

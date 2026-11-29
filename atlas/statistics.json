@@ -348,18 +348,18 @@
         "path": "CLAUDE.md"
       },
       {
-        "commits": 38,
-        "lines": 8989,
+        "commits": 39,
+        "lines": 9121,
         "path": "Cargo.lock"
       },
       {
-        "commits": 17,
-        "lines": 94,
+        "commits": 18,
+        "lines": 100,
         "path": "Cargo.toml"
       },
       {
-        "commits": 1,
-        "lines": 27,
+        "commits": 2,
+        "lines": 29,
         "path": "Dockerfile"
       },
       {
@@ -418,8 +418,8 @@
         "path": "SHIP_GATE.md"
       },
       {
-        "commits": 97,
-        "lines": 2086,
+        "commits": 98,
+        "lines": 2099,
         "path": "atlas/README.md"
       },
       {
@@ -428,18 +428,18 @@
         "path": "atlas/boundaries.yaml"
       },
       {
-        "commits": 97,
-        "lines": 7825,
+        "commits": 98,
+        "lines": 7858,
         "path": "atlas/page.json"
       },
       {
-        "commits": 97,
-        "lines": 27218,
+        "commits": 98,
+        "lines": 27412,
         "path": "atlas/statistics.json"
       },
       {
-        "commits": 97,
-        "lines": 106138,
+        "commits": 98,
+        "lines": 106211,
         "path": "atlas/structure.json"
       },
       {
@@ -1058,8 +1058,8 @@
         "path": "crates/league-ledger/tests/vectors/xrpljs-keypairs-api.json"
       },
       {
-        "commits": 13,
-        "lines": 46,
+        "commits": 14,
+        "lines": 48,
         "path": "crates/league-relay/Cargo.toml"
       },
       {
@@ -2108,18 +2108,53 @@
         "path": "site/tsconfig.json"
       },
       {
+        "commits": 1,
+        "lines": 47,
+        "path": "vendor/vrf-r255/Cargo.toml"
+      },
+      {
+        "commits": 1,
+        "lines": 21,
+        "path": "vendor/vrf-r255/Cargo.toml.orig"
+      },
+      {
+        "commits": 1,
+        "lines": 202,
+        "path": "vendor/vrf-r255/LICENSE-APACHE"
+      },
+      {
+        "commits": 1,
+        "lines": 21,
+        "path": "vendor/vrf-r255/LICENSE-MIT"
+      },
+      {
+        "commits": 1,
+        "lines": 44,
+        "path": "vendor/vrf-r255/README.md"
+      },
+      {
+        "commits": 1,
+        "lines": 27,
+        "path": "vendor/vrf-r255/VENDORED.md"
+      },
+      {
+        "commits": 1,
+        "lines": 399,
+        "path": "vendor/vrf-r255/src/lib.rs"
+      },
+      {
         "commits": 2,
         "lines": 8724,
         "path": "vendor/xrpl-rust/Cargo.lock"
       },
       {
-        "commits": 4,
-        "lines": 732,
+        "commits": 5,
+        "lines": 734,
         "path": "vendor/xrpl-rust/Cargo.toml"
       },
       {
-        "commits": 4,
-        "lines": 403,
+        "commits": 5,
+        "lines": 405,
         "path": "vendor/xrpl-rust/Cargo.toml.orig"
       },
       {
@@ -2138,8 +2173,8 @@
         "path": "vendor/xrpl-rust/README.md"
       },
       {
-        "commits": 14,
-        "lines": 214,
+        "commits": 15,
+        "lines": 219,
         "path": "vendor/xrpl-rust/VENDORED.md"
       },
       {
@@ -2608,8 +2643,8 @@
         "path": "vendor/xrpl-rust/src/core/exceptions.rs"
       },
       {
-        "commits": 2,
-        "lines": 1124,
+        "commits": 3,
+        "lines": 1128,
         "path": "vendor/xrpl-rust/src/core/keypairs/algorithms.rs"
       },
       {
@@ -3918,38 +3953,38 @@
     "level": "low",
     "reason": "fewer than 25 source files reach 10 revisions in the window"
   },
-  "generatedAt": "2026-11-29T22:52:13.841Z",
+  "generatedAt": "2026-11-29T23:51:45.021Z",
   "generatedFrom": {
-    "commit": "b9653eba367982f6865ac00b15330f41002ca06f"
+    "commit": "774215e1363a07cc0557bd265ef4354a96b87f92"
   },
   "pairs": [
     {
       "a": "CHANGELOG.md",
       "b": "atlas/README.md",
-      "either": 101,
+      "either": 102,
       "shared": 58,
-      "strength": 0.574257
+      "strength": 0.568627
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/page.json",
-      "either": 101,
+      "either": 102,
       "shared": 58,
-      "strength": 0.574257
+      "strength": 0.568627
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/statistics.json",
-      "either": 101,
+      "either": 102,
       "shared": 58,
-      "strength": 0.574257
+      "strength": 0.568627
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/structure.json",
-      "either": 101,
+      "either": 102,
       "shared": 58,
-      "strength": 0.574257
+      "strength": 0.568627
     },
     {
       "a": "README.es.md",
@@ -4157,43 +4192,43 @@
     {
       "a": "atlas/README.md",
       "b": "atlas/page.json",
-      "either": 78,
-      "shared": 78,
+      "either": 79,
+      "shared": 79,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/statistics.json",
-      "either": 78,
-      "shared": 78,
+      "either": 79,
+      "shared": 79,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/structure.json",
-      "either": 78,
-      "shared": 78,
+      "either": 79,
+      "shared": 79,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/statistics.json",
-      "either": 78,
-      "shared": 78,
+      "either": 79,
+      "shared": 79,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/structure.json",
-      "either": 78,
-      "shared": 78,
+      "either": 79,
+      "shared": 79,
       "strength": 1
     },
     {
       "a": "atlas/statistics.json",
       "b": "atlas/structure.json",
-      "either": 78,
-      "shared": 78,
+      "either": 79,
+      "shared": 79,
       "strength": 1
     },
     {
@@ -4921,8 +4956,8 @@
     "floor": "fallen",
     "floorHeld": false,
     "floorTrigger": "revision-depth",
-    "headDate": "2026-11-29T16:02:14-05:00",
-    "inScopeFiles": 730,
+    "headDate": "2026-11-29T18:33:15-05:00",
+    "inScopeFiles": 723,
     "pinnedStart": null,
     "priorFloor": "fallen",
     "qualifyingCommits": 120,
@@ -4930,7 +4965,7 @@
     "revisions": 5,
     "shared": 10,
     "sharedFloorUsed": 3,
-    "since": "2026-06-02T21:02:14.000Z",
+    "since": "2026-06-02T23:33:15.000Z",
     "sourceExtensions": [
       ".js",
       ".mjs",

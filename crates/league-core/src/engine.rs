@@ -13,11 +13,12 @@ pub use league_seat_types::{
 
 use crate::commit::{
     AtomicSwapProposal, CommitmentHash, ContractDeliveryOrder, ConverterRunOrder, CouncilPlatform,
-    CouncilVoteBallot, DrandBeaconAuthStatus, DualEscrowProposal, EscrowFinishUnlock, IntentPledge,
-    IntentTarget, MandateReveal, OrderReveal, PrivateMandate, RevealSalt, RngDomain,
-    SealedOrderBundle, break_tie_with_turn_beacon, close_roll_bps_from_beacon,
-    compute_order_commitment, derive_drand_beacon, derive_turn_beacon, draw_shocks_for_turn,
-    expand_turn_stream, raw_zero_preimage_condition_hash, verify_and_extract_eval_vrf_beacon,
+    CouncilVoteBallot, DrandBeaconAuthStatus, DrandLedgerAnchorProof, DualEscrowProposal,
+    EscrowFinishUnlock, IntentPledge, IntentTarget, MandateReveal, OrderReveal, PrivateMandate,
+    RevealSalt, RngDomain, SealedOrderBundle, break_tie_with_turn_beacon,
+    close_roll_bps_from_beacon, compute_order_commitment, derive_drand_beacon, derive_turn_beacon,
+    draw_shocks_for_turn, expand_turn_stream, raw_zero_preimage_condition_hash,
+    verify_and_extract_eval_vrf_beacon, verify_drand_quicknet_anchored_beacon,
     verify_drand_quicknet_beacon, verify_mandate_reveal, verify_order_reveal,
     verify_preimage_condition,
 };
@@ -1318,6 +1319,48 @@ impl TurnEngine {
         let beacon = derive_drand_beacon(drand_signature)?;
         let DrandBeaconAuthStatus::Authenticated = verify_drand_quicknet_beacon(
             &schedule,
+            Turn(self.state.turn),
+            drand_round,
+            drand_signature,
+            beacon,
+        )?;
+        self.sweep_turn_detailed(beacon)
+    }
+
+    /// Executes the 8-step deterministic `Sweep` for a Game-mode turn using an `ExternalDrand`
+    /// `quicknet` round and 48-byte signature bound to a consensus-anchored XRPL header chain
+    /// [`DrandLedgerAnchorProof`] (`[L_last ..= L_anchor]`, Phase 4a Card 4a.2).
+    pub fn sweep_turn_with_anchored_drand(
+        &mut self,
+        anchor: &DrandLedgerAnchorProof,
+        drand_round: u64,
+        drand_signature: &[u8],
+    ) -> Result<SweepReceipt, EngineError> {
+        Ok(self
+            .sweep_turn_with_anchored_drand_detailed(anchor, drand_round, drand_signature)?
+            .0)
+    }
+
+    /// [`TurnEngine::sweep_turn_with_anchored_drand`], also returning the Sweep's per-seat breakdown.
+    pub(crate) fn sweep_turn_with_anchored_drand_detailed(
+        &mut self,
+        anchor: &DrandLedgerAnchorProof,
+        drand_round: u64,
+        drand_signature: &[u8],
+    ) -> Result<(SweepReceipt, SweepSeatDetails), EngineError> {
+        if self.state.spec.mode != TableMode::Game {
+            return Err(EngineError::InvalidConfig(
+                "sweep_turn_with_anchored_drand requires TableMode::Game".to_owned(),
+            ));
+        }
+        if self.state.phase != TurnPhase::Reveal {
+            return Err(EngineError::InvalidPhase(
+                "sweep_turn_with_anchored_drand requires Reveal phase".to_owned(),
+            ));
+        }
+        let beacon = derive_drand_beacon(drand_signature)?;
+        let DrandBeaconAuthStatus::Authenticated = verify_drand_quicknet_anchored_beacon(
+            anchor,
             Turn(self.state.turn),
             drand_round,
             drand_signature,

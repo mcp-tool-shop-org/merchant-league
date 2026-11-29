@@ -11,9 +11,9 @@ use sha2::{Digest, Sha256};
 
 use crate::commit::{
     CommitmentHash, DRAND_QUICKNET_GENESIS_UNIX, DRAND_QUICKNET_PERIOD_SECS, DrandBeaconAuthStatus,
-    MandateReveal, OrderReveal, SealedEvalSeed, SealedMandateDeal, draw_shocks_for_turn,
-    validate_eval_vrf_pubkey, verify_drand_quicknet_beacon, verify_eval_vrf_beacon,
-    verify_sealed_mandate_deal,
+    DrandLedgerAnchorProof, MandateReveal, OrderReveal, SealedEvalSeed, SealedMandateDeal,
+    draw_shocks_for_turn, validate_eval_vrf_pubkey, verify_drand_quicknet_anchored_beacon,
+    verify_drand_quicknet_beacon, verify_eval_vrf_beacon, verify_sealed_mandate_deal,
 };
 use crate::contracts::MarketAction;
 use crate::engine::{SweepReceipt, TurnEngine, TurnPhase};
@@ -513,6 +513,10 @@ pub struct LoggedTurn {
     /// Optional 48-byte drand `quicknet` BLS12-381 signature required under `ExternalDrand` (`M2`).
     #[serde(default)]
     pub drand_signature: Option<Vec<u8>>,
+    /// Optional pinned XRPL consensus header chain `[L_last ..= L_anchor]` proving
+    /// front-running-immune `drand quicknet` round selection (Phase 4a Card 4a.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drand_anchor: Option<DrandLedgerAnchorProof>,
     /// Optional 80-byte VRF proof (RFC 9381 ECVRF construction with C2SP's `ristretto255`
     /// ciphersuite, `vrf-r255 0.1.0`) required under `EvalVrf` (`#31`).
     #[serde(default)]
@@ -1269,11 +1273,13 @@ fn replay_season_inner(
     let mut receipts = Vec::with_capacity(log.turns.len());
     let mut state_digests = Vec::with_capacity(log.turns.len());
     let mut prev_drand_round: Option<u64> = None;
+    let mut prev_anchor_ledger_index: Option<u64> = None;
     let mut rejected_market_actions = Vec::new();
     let mut drand_beacon_auth_status = None;
 
     enum TurnSource<'a> {
         Drand(u64, &'a [u8]),
+        AnchoredDrand(&'a DrandLedgerAnchorProof, u64, &'a [u8]),
         EvalVrf(&'a [u8]),
     }
 
@@ -1297,6 +1303,7 @@ fn replay_season_inner(
                 if logged.drand_round.is_some()
                     || logged.drand_signature.is_some()
                     || logged.commit_deadline_unix.is_some()
+                    || logged.drand_anchor.is_some()
                 {
                     return Err(EngineError::InvalidOrder(format!(
                         "turn {} carries drand fields in {:?} mode",
@@ -1348,40 +1355,70 @@ fn replay_season_inner(
                         logged.turn
                     )));
                 };
-                let Some(ref schedule) = drand_schedule else {
-                    return Err(EngineError::InvalidConfig(
-                        "ExternalDrand replay requires TableSpec::drand_schedule".to_owned(),
-                    ));
-                };
-                let auth_status @ DrandBeaconAuthStatus::Authenticated =
-                    verify_drand_quicknet_beacon(
-                        schedule,
-                        Turn(logged.turn),
-                        round,
-                        drand_signature,
-                        logged.turn_beacon,
-                    )?;
-                if let Some(deadline_unix) = logged.commit_deadline_unix {
-                    let round_unix = round
-                        .checked_sub(1)
-                        .and_then(|offset| offset.checked_mul(DRAND_QUICKNET_PERIOD_SECS))
-                        .and_then(|secs| DRAND_QUICKNET_GENESIS_UNIX.checked_add(secs))
-                        .ok_or_else(|| {
-                            EngineError::InvalidOrder(format!(
-                                "turn {} drand_round {round} timestamp overflow",
-                                logged.turn
-                            ))
-                        })?;
-                    if round_unix <= deadline_unix {
+                if let Some(ref anchor) = logged.drand_anchor {
+                    if logged.commit_deadline_unix != Some(anchor.commit_close_unix) {
                         return Err(EngineError::InvalidOrder(format!(
-                            "turn {} drand_round {round} timestamp ({round_unix}) is not strictly after commit_deadline_unix ({deadline_unix})",
-                            logged.turn
+                            "turn {} commit_deadline_unix ({:?}) must equal drand_anchor.commit_close_unix ({})",
+                            logged.turn, logged.commit_deadline_unix, anchor.commit_close_unix
                         )));
                     }
+                    let (_, anchor_header) = anchor.validate_chain()?;
+                    if prev_anchor_ledger_index
+                        .is_some_and(|prev| anchor_header.ledger_index <= prev)
+                    {
+                        return Err(EngineError::InvalidOrder(format!(
+                            "turn {} drand_anchor L_anchor ledger {} is not strictly increasing",
+                            logged.turn, anchor_header.ledger_index
+                        )));
+                    }
+                    let auth_status @ DrandBeaconAuthStatus::Authenticated =
+                        verify_drand_quicknet_anchored_beacon(
+                            anchor,
+                            Turn(logged.turn),
+                            round,
+                            drand_signature,
+                            logged.turn_beacon,
+                        )?;
+                    drand_beacon_auth_status = Some(auth_status);
+                    prev_drand_round = Some(round);
+                    prev_anchor_ledger_index = Some(anchor_header.ledger_index);
+                    TurnSource::AnchoredDrand(anchor, round, drand_signature.as_slice())
+                } else {
+                    let Some(ref schedule) = drand_schedule else {
+                        return Err(EngineError::InvalidConfig(
+                            "ExternalDrand replay requires TableSpec::drand_schedule".to_owned(),
+                        ));
+                    };
+                    let auth_status @ DrandBeaconAuthStatus::Authenticated =
+                        verify_drand_quicknet_beacon(
+                            schedule,
+                            Turn(logged.turn),
+                            round,
+                            drand_signature,
+                            logged.turn_beacon,
+                        )?;
+                    if let Some(deadline_unix) = logged.commit_deadline_unix {
+                        let round_unix = round
+                            .checked_sub(1)
+                            .and_then(|offset| offset.checked_mul(DRAND_QUICKNET_PERIOD_SECS))
+                            .and_then(|secs| DRAND_QUICKNET_GENESIS_UNIX.checked_add(secs))
+                            .ok_or_else(|| {
+                                EngineError::InvalidOrder(format!(
+                                    "turn {} drand_round {round} timestamp overflow",
+                                    logged.turn
+                                ))
+                            })?;
+                        if round_unix <= deadline_unix {
+                            return Err(EngineError::InvalidOrder(format!(
+                                "turn {} drand_round {round} timestamp ({round_unix}) is not strictly after commit_deadline_unix ({deadline_unix})",
+                                logged.turn
+                            )));
+                        }
+                    }
+                    drand_beacon_auth_status = Some(auth_status);
+                    prev_drand_round = Some(round);
+                    TurnSource::Drand(round, drand_signature.as_slice())
                 }
-                drand_beacon_auth_status = Some(auth_status);
-                prev_drand_round = Some(round);
-                TurnSource::Drand(round, drand_signature.as_slice())
             }
         };
 
@@ -1452,6 +1489,9 @@ fn replay_season_inner(
         }
         let (receipt, details) = match verified_source {
             TurnSource::Drand(round, sig) => engine.sweep_turn_with_drand_detailed(round, sig)?,
+            TurnSource::AnchoredDrand(anchor, round, sig) => {
+                engine.sweep_turn_with_anchored_drand_detailed(anchor, round, sig)?
+            }
             TurnSource::EvalVrf(proof) => engine.sweep_turn_with_eval_vrf_detailed(proof)?,
         };
         if let (Some(sec), Some(at_turn_start)) = (section.as_deref_mut(), at_turn_start) {
@@ -1606,6 +1646,7 @@ mod tests {
                 turn_beacon: beacon,
                 drand_round: None,
                 drand_signature: None,
+                drand_anchor: None,
                 eval_vrf_proof: Some(proof.to_vec()),
                 drawn_shocks: receipt.newly_drawn_shocks.clone(),
             });
@@ -1655,6 +1696,7 @@ mod tests {
             turn_beacon: [0; 32],
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: None,
             drawn_shocks: Vec::new(),
         });
@@ -1746,6 +1788,7 @@ mod tests {
                 turn_beacon: beacon,
                 drand_round: Some(round),
                 drand_signature: Some(sig),
+                drand_anchor: None,
                 eval_vrf_proof: None,
                 drawn_shocks: receipt.newly_drawn_shocks,
             });
@@ -1778,5 +1821,217 @@ mod tests {
             replay_season(&bad_equal),
             Err(EngineError::InvalidOrder(_))
         ));
+    }
+
+    #[test]
+    fn replay_season_verifies_anchored_drand_full_season_and_rejects_tampering() {
+        use crate::commit::{
+            RevealSalt, SealedOrderBundle, XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME,
+            XRPL_RIPPLE_EPOCH_UNIX, XrplLedgerHeaderRef, compute_order_commitment,
+        };
+        use crate::types::TableId;
+        use sha2::{Digest, Sha256};
+
+        #[derive(Deserialize)]
+        struct VectorEntry {
+            round: u64,
+            signature: String,
+        }
+        #[derive(Deserialize)]
+        struct VectorFile {
+            beacons: Vec<VectorEntry>,
+        }
+        let vectors: VectorFile =
+            serde_json::from_str(include_str!("../tests/vectors/drand_quicknet_vectors.json"))
+                .unwrap_or_else(|e| panic!("vectors parse: {e}"));
+        let sig_for_round = |target: u64| -> Vec<u8> {
+            let entry = vectors
+                .beacons
+                .iter()
+                .find(|b| b.round == target)
+                .unwrap_or_else(|| panic!("missing round {target}"));
+            hex::decode(&entry.signature).unwrap_or_else(|e| panic!("hex decode: {e}"))
+        };
+        let hash_for =
+            |seq: u64| -> String { hex::encode_upper(Sha256::digest(seq.to_be_bytes())) };
+
+        let schedule = crate::commit::DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let tid = TableId(5252);
+        let (spec, deal) = TableSpec::standard_game_chiral_ring_with_mandates(tid, 4, 11, schedule)
+            .unwrap_or_else(|e| panic!("game spec: {e}"));
+        let mut engine = TurnEngine::new(spec.clone()).unwrap_or_else(|e| panic!("engine: {e}"));
+        let mut turns = Vec::new();
+        let mut base_ledger: u64 = 10_000;
+        let mut base_unix = DRAND_QUICKNET_GENESIS_UNIX + 6;
+
+        for t in 1..=crate::types::HARD_TURN_CAP {
+            if engine.state().phase != TurnPhase::TalkAndMarket {
+                break;
+            }
+            assert!(engine.advance_to_commit().is_ok());
+            let mut commitments = BTreeMap::new();
+            let mut reveals = BTreeMap::new();
+            for s in 0..4u8 {
+                let ord_rev = OrderReveal {
+                    bundle: SealedOrderBundle::default(),
+                    salt: RevealSalt([s.wrapping_add(t).wrapping_add(3).max(1); 32]),
+                };
+                let ch = compute_order_commitment(tid, Turn(t), Seat(s), &ord_rev)
+                    .unwrap_or_else(|e| panic!("commit: {e}"));
+                assert!(engine.submit_order_commitment(Seat(s), ch).is_ok());
+                commitments.insert(s, ch);
+                reveals.insert(s, ord_rev);
+            }
+            assert!(engine.advance_to_reveal().is_ok());
+            for (&s, r) in &reveals {
+                assert!(engine.submit_order_reveal(Seat(s), r.clone()).is_ok());
+            }
+
+            // Include an sLCF_NoConsensusTime intermediate ledger on even turns.
+            let headers = if t % 2 == 0 {
+                vec![
+                    XrplLedgerHeaderRef {
+                        ledger_index: base_ledger,
+                        ledger_hash: hash_for(base_ledger),
+                        parent_hash: hash_for(base_ledger - 1),
+                        close_time_ripple: base_unix - XRPL_RIPPLE_EPOCH_UNIX,
+                        close_time_resolution: 10,
+                        close_flags: 0,
+                    },
+                    XrplLedgerHeaderRef {
+                        ledger_index: base_ledger + 1,
+                        ledger_hash: hash_for(base_ledger + 1),
+                        parent_hash: hash_for(base_ledger),
+                        close_time_ripple: (base_unix + 1) - XRPL_RIPPLE_EPOCH_UNIX,
+                        close_time_resolution: 10,
+                        close_flags: XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME,
+                    },
+                    XrplLedgerHeaderRef {
+                        ledger_index: base_ledger + 2,
+                        ledger_hash: hash_for(base_ledger + 2),
+                        parent_hash: hash_for(base_ledger + 1),
+                        close_time_ripple: (base_unix + 4) - XRPL_RIPPLE_EPOCH_UNIX,
+                        close_time_resolution: 10,
+                        close_flags: 0,
+                    },
+                ]
+            } else {
+                vec![
+                    XrplLedgerHeaderRef {
+                        ledger_index: base_ledger,
+                        ledger_hash: hash_for(base_ledger),
+                        parent_hash: hash_for(base_ledger - 1),
+                        close_time_ripple: base_unix - XRPL_RIPPLE_EPOCH_UNIX,
+                        close_time_resolution: 10,
+                        close_flags: 0,
+                    },
+                    XrplLedgerHeaderRef {
+                        ledger_index: base_ledger + 1,
+                        ledger_hash: hash_for(base_ledger + 1),
+                        parent_hash: hash_for(base_ledger),
+                        close_time_ripple: (base_unix + 4) - XRPL_RIPPLE_EPOCH_UNIX,
+                        close_time_resolution: 10,
+                        close_flags: 0,
+                    },
+                ]
+            };
+            let anchor = DrandLedgerAnchorProof {
+                commit_close_unix: base_unix,
+                headers,
+            };
+            let round = anchor
+                .target_drand_round()
+                .unwrap_or_else(|e| panic!("target round turn {t}: {e}"));
+            let sig = sig_for_round(round);
+            let beacon =
+                crate::commit::derive_drand_beacon(&sig).unwrap_or_else(|e| panic!("beacon: {e}"));
+            let receipt = engine
+                .sweep_turn_with_anchored_drand(&anchor, round, &sig)
+                .unwrap_or_else(|e| panic!("anchored sweep turn {t}: {e}"));
+            turns.push(LoggedTurn {
+                turn: t,
+                market_actions: Vec::new(),
+                cancel_lock_at: None,
+                commit_deadline_unix: Some(base_unix),
+                commitments,
+                reveals,
+                turn_beacon: beacon,
+                drand_round: Some(round),
+                drand_signature: Some(sig),
+                drand_anchor: Some(anchor),
+                eval_vrf_proof: None,
+                drawn_shocks: receipt.newly_drawn_shocks,
+            });
+            base_ledger += 5;
+            base_unix += 12;
+            if receipt.season_closed {
+                break;
+            }
+        }
+        let live_board = engine
+            .finalize_season()
+            .unwrap_or_else(|e| panic!("finalize: {e}"));
+        let clear_seed = ReplayLayoutSeed::try_clear(11).unwrap_or_else(|e| panic!("seed: {e}"));
+        let log = SeasonReplayLog {
+            spec,
+            mode: TableMode::Game,
+            seed: clear_seed,
+            beacon_mode: ReplayBeaconMode::ExternalDrand,
+            eval_vrf_pubkey: None,
+            sealed_mandate_deal: deal,
+            mandate_commits: vec![None; 4],
+            turns,
+            mandate_reveals: vec![None; 4],
+        };
+
+        // JSON round-trip preserves `drand_anchor` and replays bit-identically offline.
+        let json = SeasonReplayLog::to_json_pretty_bytes(&log)
+            .unwrap_or_else(|e| panic!("serialize anchored replay: {e}"));
+        let parsed = SeasonReplayLog::from_json_slice(&json)
+            .unwrap_or_else(|e| panic!("deserialize anchored replay: {e}"));
+        assert_eq!(parsed, log);
+        let out = replay_season(&parsed).unwrap_or_else(|e| panic!("anchored replay ok: {e}"));
+        assert_eq!(out.scoreboard, live_board);
+        assert_eq!(
+            out.drand_beacon_auth_status,
+            Some(DrandBeaconAuthStatus::Authenticated)
+        );
+
+        // Tamper 1: mismatched commit_deadline_unix vs anchor.commit_close_unix fails closed.
+        let mut bad_deadline = log.clone();
+        bad_deadline.turns[0].commit_deadline_unix = Some(DRAND_QUICKNET_GENESIS_UNIX + 7);
+        assert!(matches!(
+            replay_season(&bad_deadline),
+            Err(EngineError::InvalidOrder(_))
+        ));
+
+        // Tamper 2: non-increasing anchor ledger index across turns fails closed.
+        let mut rewind_anchor = log.clone();
+        if let Some(ref mut a1) = rewind_anchor.turns[1].drand_anchor {
+            for (offset, h) in a1.headers.iter_mut().enumerate() {
+                h.ledger_index = 9_999 + offset as u64;
+            }
+        }
+        assert!(matches!(
+            replay_season(&rewind_anchor),
+            Err(EngineError::InvalidOrder(_))
+        ));
+
+        // Tamper 3: Eval/Club mode rejects drand_anchor cleanly.
+        let mut club_with_anchor = log;
+        club_with_anchor.mode = TableMode::Club;
+        club_with_anchor.spec.mode = TableMode::Club;
+        club_with_anchor.spec.drand_schedule = None;
+        club_with_anchor.beacon_mode = ReplayBeaconMode::EvalVrf;
+        let eval_pk = [7u8; 32];
+        club_with_anchor.spec.eval_vrf_pubkey = Some(eval_pk);
+        club_with_anchor.eval_vrf_pubkey = Some(eval_pk);
+        club_with_anchor.turns[0].drand_round = None;
+        club_with_anchor.turns[0].drand_signature = None;
+        club_with_anchor.turns[0].commit_deadline_unix = None;
+        assert!(replay_season(&club_with_anchor).is_err());
     }
 }

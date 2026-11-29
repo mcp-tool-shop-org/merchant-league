@@ -108,6 +108,10 @@ pub enum StewardError {
     /// Standing Regent delegated transaction violated safety policy (e.g. embedded in `Batch`,
     /// unpermitted transaction type, or XRP burn/self-payment).
     RegentPolicyViolation(String),
+    /// Multi-relay `drand quicknet` fetch or BLS12-381 verification failed across all configured relays.
+    DrandRelayFailed(String),
+    /// Consensus-anchored XRPL header resolution (`[L_last ..= L_anchor]`) failed or found an invalid chain.
+    DrandAnchorFailed(String),
     /// Protocol or encoding invariant failure.
     Protocol(String),
 }
@@ -218,6 +222,15 @@ impl fmt::Display for StewardError {
             Self::RegentPolicyViolation(msg) => {
                 write!(f, "regent delegated transaction refused: {msg}")
             }
+            Self::DrandRelayFailed(msg) => {
+                write!(f, "drand quicknet multi-relay fetch failed: {msg}")
+            }
+            Self::DrandAnchorFailed(msg) => {
+                write!(
+                    f,
+                    "drand L_anchor consensus header resolution failed: {msg}"
+                )
+            }
             Self::Protocol(msg) => write!(f, "steward protocol error: {msg}"),
         }
     }
@@ -247,6 +260,8 @@ impl StewardError {
             Self::PhoenixRehydrationFailed(_) => "STEWARD_PHOENIX_FAILED",
             Self::HistoryGap { .. } => "STEWARD_HISTORY_GAP",
             Self::RegentPolicyViolation(_) => "STEWARD_REGENT_POLICY",
+            Self::DrandRelayFailed(_) => "STEWARD_DRAND_RELAY",
+            Self::DrandAnchorFailed(_) => "STEWARD_DRAND_ANCHOR",
             Self::Protocol(_) => "STEWARD_PROTOCOL",
         }
     }
@@ -350,6 +365,20 @@ impl ToStructuredError for StewardError {
                 scrub_secret_text(&self.to_string()),
                 "submit Standing Regent delegated actions standalone using only permitted non-burn game transaction types",
                 false,
+            )
+            .with_cause(msg),
+            Self::DrandRelayFailed(msg) => StructuredError::new(
+                self.code(),
+                scrub_secret_text(&self.to_string()),
+                "verify League of Entropy quicknet relays (api*.drand.sh v2 / drand.cloudflare.com v1) are reachable and retry once the target round has published",
+                true,
+            )
+            .with_cause(msg),
+            Self::DrandAnchorFailed(msg) => StructuredError::new(
+                self.code(),
+                scrub_secret_text(&self.to_string()),
+                "ensure validated XRPL headers cover L_last through the first consensus-time L_anchor (close_flags & 0x01 == 0) with valid parent_hash continuity",
+                true,
             )
             .with_cause(msg),
             Self::Protocol(msg) => StructuredError::new(
@@ -496,6 +525,16 @@ mod tests {
                 StewardError::RegentPolicyViolation(format!("batch delegate {ed_seed}")),
                 "STEWARD_REGENT_POLICY",
                 false,
+            ),
+            (
+                StewardError::DrandRelayFailed(format!("all relays failed {ed_seed}")),
+                "STEWARD_DRAND_RELAY",
+                true,
+            ),
+            (
+                StewardError::DrandAnchorFailed(format!("anchor gap {secp_seed}")),
+                "STEWARD_DRAND_ANCHOR",
+                true,
             ),
             (
                 StewardError::Protocol(format!("OPENROUTER_API_KEY=sk-or-secret999 {ed_seed}")),

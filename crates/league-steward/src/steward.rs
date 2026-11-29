@@ -7,11 +7,12 @@ use std::fmt::Write as _;
 
 use league_core::{
     AssetId, CommitmentHash, CreditTier, DRAND_QUICKNET_GENESIS_UNIX, DRAND_QUICKNET_PERIOD_SECS,
-    DrandBeaconAuthStatus, DrandSchedule, EngineError, FinalScoreboard, LoggedTurn, MandateReveal,
-    MarketAction, OrderReveal, PublicSweepReceipt, PublicTableSpec, ReplayOutcome,
-    SealedMandateDeal, SeasonReplayLog, Seat, SeatIdentity, TableId, TableMode, TableSpec, Turn,
-    TurnEngine, TurnPhase, Units, compute_mandate_commitment, compute_season_metrics,
-    derive_drand_beacon, eval_vrf_alpha, replay_season, replay_season_with_state_predicates,
+    DrandBeaconAuthStatus, DrandLedgerAnchorProof, DrandSchedule, EngineError, FinalScoreboard,
+    LoggedTurn, MandateReveal, MarketAction, OrderReveal, PublicSweepReceipt, PublicTableSpec,
+    ReplayOutcome, SealedMandateDeal, SeasonReplayLog, Seat, SeatIdentity, TableId, TableMode,
+    TableSpec, Turn, TurnEngine, TurnPhase, Units, compute_mandate_commitment,
+    compute_season_metrics, derive_drand_beacon, eval_vrf_alpha, replay_season,
+    replay_season_with_state_predicates,
 };
 use league_ledger::client::Transport;
 use league_season::{WipeProbeInput, WipeSignal, detect_ledger_wipe, ledger_went_backwards};
@@ -1896,6 +1897,27 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
         drand_round: u64,
         drand_signature: &[u8],
     ) -> Result<TurnSettlementSummary, StewardError> {
+        self.sweep_turn_impl(None, drand_round, drand_signature)
+    }
+
+    /// Execute Phase-3 Sweep with a consensus-anchored `drand quicknet` proof
+    /// ([`DrandLedgerAnchorProof`], Phase 4a Card 4a.2), pinning `[L_last ..= L_anchor]` into
+    /// both [`LoggedTurn`] and [`ArchivistEvent::TurnSwept`] for offline replay and Phoenix recovery.
+    pub fn sweep_turn_with_anchor(
+        &mut self,
+        anchor: &DrandLedgerAnchorProof,
+        drand_round: u64,
+        drand_signature: &[u8],
+    ) -> Result<TurnSettlementSummary, StewardError> {
+        self.sweep_turn_impl(Some(anchor), drand_round, drand_signature)
+    }
+
+    fn sweep_turn_impl(
+        &mut self,
+        anchor: Option<&DrandLedgerAnchorProof>,
+        drand_round: u64,
+        drand_signature: &[u8],
+    ) -> Result<TurnSettlementSummary, StewardError> {
         let _ = self.observe_validated_header()?;
         let turn = self.engine.state().turn;
         let round_unix = drand_round
@@ -1903,12 +1925,14 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
             .and_then(|off| off.checked_mul(DRAND_QUICKNET_PERIOD_SECS))
             .and_then(|secs| DRAND_QUICKNET_GENESIS_UNIX.checked_add(secs))
             .ok_or_else(|| StewardError::Protocol("drand_round timestamp overflow".into()))?;
-        if round_unix <= self.window.commit_close_unix {
+        let commit_deadline_unix =
+            anchor.map_or(self.window.commit_close_unix, |a| a.commit_close_unix);
+        if round_unix <= commit_deadline_unix {
             return Err(StewardError::BeaconNotPostCommit {
                 turn,
                 round: drand_round,
                 round_unix,
-                deadline_unix: self.window.commit_close_unix,
+                deadline_unix: commit_deadline_unix,
             });
         }
 
@@ -1922,9 +1946,16 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
             }
         }
         let turn_beacon = derive_drand_beacon(drand_signature)?;
-        let receipt = self
-            .engine
-            .sweep_turn_with_drand(drand_round, drand_signature)?;
+        let receipt = if let Some(anchor_proof) = anchor {
+            self.engine.sweep_turn_with_anchored_drand(
+                anchor_proof,
+                drand_round,
+                drand_signature,
+            )?
+        } else {
+            self.engine
+                .sweep_turn_with_drand(drand_round, drand_signature)?
+        };
         self.live_state_digests.push(receipt.post_state_digest);
 
         // 1. Settle native XRPL conditional escrows unlocked or expired in Step 2.
@@ -2080,11 +2111,11 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
         // 6. Assert strict `0` milli-unit parity across every seat & Steward trust line.
         self.assert_account_lines_parity()?;
 
-        // 7. Record LoggedTurn for offline `replay_season` verification (`#51` deadline included).
+        // 7. Record LoggedTurn for offline `replay_season` verification (`#51` + Card 4a.2 `L_anchor`).
         let public_receipt = public_sweep_receipt_from_turn_engine_receipt(&receipt);
         let cancel_lock_engaged = self.turn_cancel_lock_at.is_some();
         let rejected_market_actions = self.turn_rejected_count;
-        let commit_deadline_unix = self.window.commit_close_unix;
+        let cloned_anchor = anchor.cloned();
         self.logged_turns.push(LoggedTurn {
             turn,
             market_actions: std::mem::take(&mut self.turn_market_actions),
@@ -2095,6 +2126,7 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
             turn_beacon,
             drand_round: Some(drand_round),
             drand_signature: Some(drand_signature.to_vec()),
+            drand_anchor: cloned_anchor.clone(),
             eval_vrf_proof: None,
             drawn_shocks: receipt.newly_drawn_shocks.clone(),
         });
@@ -2134,6 +2166,7 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
             turn,
             drand_round,
             drand_signature: drand_signature.to_vec(),
+            drand_anchor: cloned_anchor,
             commit_deadline_unix,
             post_state_digest: receipt.post_state_digest,
             settled_ledger_index,
@@ -5368,6 +5401,97 @@ pub(crate) mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn scripted_sweep_turn_with_anchor_persists_archivist_and_materializes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use league_core::{
+            XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME, XRPL_RIPPLE_EPOCH_UNIX, XrplLedgerHeaderRef,
+        };
+
+        let schedule = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let table_id = TableId(519);
+        let (spec, deal) =
+            TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 7, schedule)?;
+        let node = ScriptedXrplNode::new();
+        let client = StandAlone::with_transport("http://127.0.0.1:5005", node)?;
+        let mut steward = GameTableSteward::bootstrap(&client, spec, 7, deal)?;
+
+        steward.advance_to_commit()?;
+        let mut reveals = Vec::new();
+        for s in 0..4_u8 {
+            let rev = OrderReveal {
+                bundle: SealedOrderBundle::default(),
+                salt: RevealSalt([s + 11; 32]),
+            };
+            let ch = compute_order_commitment(table_id, Turn(1), Seat(s), &rev)?;
+            steward.submit_seat_commit_via_xrpld(s, ch, [s + 21; 32])?;
+            reveals.push((s, rev));
+        }
+        steward.advance_to_reveal()?;
+        for (s, rev) in reveals {
+            steward.submit_seat_reveal_via_xrpld(s, rev)?;
+        }
+
+        let hash_for = |seq: u64| hex::encode_upper(Sha256::digest(seq.to_be_bytes()));
+        let base_unix = DRAND_QUICKNET_GENESIS_UNIX + 6;
+        let anchor = DrandLedgerAnchorProof {
+            commit_close_unix: base_unix,
+            headers: vec![
+                XrplLedgerHeaderRef {
+                    ledger_index: 700,
+                    ledger_hash: hash_for(700),
+                    parent_hash: hash_for(699),
+                    close_time_ripple: base_unix - XRPL_RIPPLE_EPOCH_UNIX,
+                    close_time_resolution: 10,
+                    close_flags: 0,
+                },
+                XrplLedgerHeaderRef {
+                    ledger_index: 701,
+                    ledger_hash: hash_for(701),
+                    parent_hash: hash_for(700),
+                    close_time_ripple: (base_unix + 1) - XRPL_RIPPLE_EPOCH_UNIX,
+                    close_time_resolution: 10,
+                    close_flags: XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME,
+                },
+                XrplLedgerHeaderRef {
+                    ledger_index: 702,
+                    ledger_hash: hash_for(702),
+                    parent_hash: hash_for(701),
+                    close_time_ripple: (base_unix + 6) - XRPL_RIPPLE_EPOCH_UNIX,
+                    close_time_resolution: 10,
+                    close_flags: 0,
+                },
+            ],
+        };
+        let target_round = anchor.target_drand_round()?;
+        assert_eq!(target_round, 9);
+
+        // Pre-commit round is refused cleanly before sweep.
+        let sig_early = quicknet_sig_for_round(2);
+        assert!(matches!(
+            steward.sweep_turn_with_anchor(&anchor, 2, &sig_early),
+            Err(StewardError::BeaconNotPostCommit { .. })
+        ));
+
+        let sig_9 = quicknet_sig_for_round(target_round);
+        let summary = steward.sweep_turn_with_anchor(&anchor, target_round, &sig_9)?;
+        assert_eq!(summary.turn, 1);
+
+        // Archivist mirror JSON round-trip preserves `drand_anchor` and materializes bit-identically.
+        let mirror_bytes = steward.archivist().to_json_bytes()?;
+        let reloaded = crate::ArchivistMirror::from_json_slice(&mirror_bytes)?;
+        let mat = reloaded.materialize()?;
+        assert_eq!(mat.logged_turns.len(), 1);
+        assert_eq!(mat.logged_turns[0].drand_round, Some(9));
+        assert_eq!(mat.logged_turns[0].commit_deadline_unix, Some(base_unix));
+        assert_eq!(mat.logged_turns[0].drand_anchor.as_ref(), Some(&anchor));
+        assert_eq!(mat.live_state_digests, steward.live_state_digests());
         Ok(())
     }
 }

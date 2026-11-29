@@ -619,6 +619,7 @@ fn quiet_season_log(n: u8) -> (SeasonReplayLog, TurnEngine) {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: receipt.newly_drawn_shocks.clone(),
         });
@@ -1363,6 +1364,7 @@ fn rich_season_log() -> SeasonReplayLog {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(prf.to_vec()),
             drawn_shocks: receipt.newly_drawn_shocks,
         });

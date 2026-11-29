@@ -1379,7 +1379,7 @@ const PRODUCTION_ALLOWED_MODS: [&str; 12] = [
     "types",
 ];
 
-const ALLOWED_TURN_ENGINE_PUB_FNS: [&str; 21] = [
+const ALLOWED_TURN_ENGINE_PUB_FNS: [&str; 22] = [
     "new",
     "state",
     "public_receipts",
@@ -1399,6 +1399,7 @@ const ALLOWED_TURN_ENGINE_PUB_FNS: [&str; 21] = [
     "sweep_turn_seeded",
     "sweep_turn_with_eval_vrf",
     "sweep_turn_with_drand",
+    "sweep_turn_with_anchored_drand",
     "submit_mandate_reveal",
     "finalize_season",
 ];
@@ -1496,7 +1497,7 @@ const ALLOWED_OBSERVATION_PUB_FNS: [&str; 4] = [
     "preview_seat_bundle",
 ];
 
-const PRODUCTION_ALLOWED_REEXPORTS: [&str; 270] = [
+const PRODUCTION_ALLOWED_REEXPORTS: [&str; 281] = [
     // bot (landed in Part B)
     "bot::ClubBot",
     "bot::ClubBotDecision",
@@ -1523,6 +1524,10 @@ const PRODUCTION_ALLOWED_REEXPORTS: [&str; 270] = [
     "commit::CouncilPlatform",
     "commit::CouncilVoteBallot",
     "commit::DEFAULT_SHOCK_DRAW_TURNS",
+    "commit::DRAND_ANCHOR_COMMIT_FLOOR_MARGIN_SECS",
+    "commit::DRAND_ANCHOR_CONSENSUS_MARGIN_SECS",
+    "commit::DRAND_ANCHOR_MAX_RESOLUTION_SECS",
+    "commit::DRAND_ANCHOR_MIN_RESOLUTION_SECS",
     "commit::DRAND_QUICKNET_CHAIN_HASH",
     "commit::DRAND_QUICKNET_DST",
     "commit::DRAND_QUICKNET_GENESIS_UNIX",
@@ -1532,6 +1537,7 @@ const PRODUCTION_ALLOWED_REEXPORTS: [&str; 270] = [
     "commit::DRAND_QUICKNET_SCHEME_ID",
     "commit::DRAND_QUICKNET_SIGNATURE_BYTES",
     "commit::DrandBeaconAuthStatus",
+    "commit::DrandLedgerAnchorProof",
     "commit::DrandSchedule",
     "commit::DualEscrowProposal",
     "commit::EVAL_VRF_PROOF_BYTES",
@@ -1552,6 +1558,9 @@ const PRODUCTION_ALLOWED_REEXPORTS: [&str; 270] = [
     "commit::SealedEvalSeed",
     "commit::SealedMandateDeal",
     "commit::SealedOrderBundle",
+    "commit::XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME",
+    "commit::XRPL_RIPPLE_EPOCH_UNIX",
+    "commit::XrplLedgerHeaderRef",
     "commit::beacon_roll_bps",
     "commit::bonus_equity_for_completion_bps",
     "commit::bonus_points_milli_for_completion_bps",
@@ -1567,7 +1576,9 @@ const PRODUCTION_ALLOWED_REEXPORTS: [&str; 270] = [
     "commit::default_graded_mandate_deck",
     "commit::derive_drand_beacon",
     "commit::derive_turn_beacon",
+    "commit::drand_quicknet_round_at_or_after",
     "commit::drand_quicknet_round_for_close",
+    "commit::drand_quicknet_round_timestamp",
     "commit::drand_quicknet_signature_status",
     "commit::draw_shocks_for_turn",
     "commit::eval_vrf_alpha",
@@ -1576,6 +1587,7 @@ const PRODUCTION_ALLOWED_REEXPORTS: [&str; 270] = [
     "commit::standings_tie_key",
     "commit::validate_eval_vrf_pubkey",
     "commit::verify_and_extract_eval_vrf_beacon",
+    "commit::verify_drand_quicknet_anchored_beacon",
     "commit::verify_drand_quicknet_beacon",
     "commit::verify_eval_vrf_beacon",
     "commit::verify_mandate_reveal",
@@ -2543,6 +2555,7 @@ fn check_pub_fn_body_and_return(
                 | "sweep_turn_seeded"
                 | "sweep_turn_with_eval_vrf"
                 | "sweep_turn_with_drand"
+                | "sweep_turn_with_anchored_drand"
         );
     if !allowed_live_sweep {
         for w in body_tokens.windows(4) {
@@ -2618,6 +2631,7 @@ fn check_pub_fn_body_and_return(
                                 | "sweep_turn_seeded"
                                 | "sweep_turn_with_eval_vrf"
                                 | "sweep_turn_with_drand"
+                                | "sweep_turn_with_anchored_drand"
                         ))
                 {
                     return Err(format!(

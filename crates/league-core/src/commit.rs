@@ -865,6 +865,295 @@ pub fn verify_drand_quicknet_beacon(
     Ok(auth_status)
 }
 
+/// XRPL Ripple epoch offset in Unix seconds (`2000-01-01T00:00:00Z`).
+pub const XRPL_RIPPLE_EPOCH_UNIX: u64 = 946_684_800;
+
+/// XRPL ledger header `close_flags` bit indicating validators reached state consensus
+/// without agreeing on a rounded close time (`sLCF_NoConsensusTime`, forcing
+/// `close_time = parent_close_time + 1`).
+pub const XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME: u32 = 0x01;
+
+/// Minimum valid XRPL ledger header `close_time_resolution` in seconds (`Uint8` header range `2..=120`).
+pub const DRAND_ANCHOR_MIN_RESOLUTION_SECS: u32 = 2;
+
+/// Maximum valid XRPL ledger header `close_time_resolution` in seconds (`Uint8` header range `2..=120`).
+pub const DRAND_ANCHOR_MAX_RESOLUTION_SECS: u32 = 120;
+
+/// Additional seconds added above `T_commit_close + R_anchor` in the `L_anchor` commit-cutoff bound
+/// (yields `>= +15s` at standard XRPL `R_anchor = 10s`, defeating midpoint close-time rounding).
+pub const DRAND_ANCHOR_COMMIT_FLOOR_MARGIN_SECS: u64 = 5;
+
+/// Cross-network NTP and propagation safety margin added above
+/// `T_close_unix(L_anchor) + floor(R_anchor / 2)`.
+pub const DRAND_ANCHOR_CONSENSUS_MARGIN_SECS: u64 = 6;
+
+/// Minimal validated XRPL ledger header fields pinned in an offline [`DrandLedgerAnchorProof`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XrplLedgerHeaderRef {
+    /// Validated XRPL ledger sequence (`ledger_index`).
+    pub ledger_index: u64,
+    /// Canonical 64-hex XRPL ledger hash (`ledger_hash`).
+    pub ledger_hash: String,
+    /// Canonical 64-hex parent ledger hash (`parent_hash`).
+    pub parent_hash: String,
+    /// Validated `close_time` in XRPL Ripple-epoch seconds.
+    pub close_time_ripple: u64,
+    /// Validated `close_time_resolution` in seconds (`2..=120` on `L_anchor`).
+    pub close_time_resolution: u32,
+    /// Validated `close_flags` bitmask (`0x01` = [`XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME`]).
+    pub close_flags: u32,
+}
+
+impl XrplLedgerHeaderRef {
+    /// Converts `close_time_ripple` into UTC Unix seconds (`close_time_ripple + 946_684_800`).
+    pub fn close_time_unix(&self) -> Result<u64, EngineError> {
+        self.close_time_ripple
+            .checked_add(XRPL_RIPPLE_EPOCH_UNIX)
+            .ok_or_else(|| {
+                EngineError::InvalidOrder(format!(
+                    "ledger {} close_time_ripple {} overflows Unix seconds",
+                    self.ledger_index, self.close_time_ripple
+                ))
+            })
+    }
+
+    /// Returns `true` when `sLCF_NoConsensusTime` (`close_flags & 0x01 != 0`) is set.
+    #[must_use]
+    pub const fn has_no_consensus_time(&self) -> bool {
+        (self.close_flags & XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME) != 0
+    }
+}
+
+fn validate_ledger_hash_hex(label: &str, hash: &str) -> Result<(), EngineError> {
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(EngineError::InvalidOrder(format!(
+            "{label} must be 64 ASCII hex characters, got len {}",
+            hash.len()
+        )));
+    }
+    if hash.bytes().all(|b| b == b'0') {
+        return Err(EngineError::InvalidOrder(format!(
+            "{label} must not be all-zero"
+        )));
+    }
+    Ok(())
+}
+
+/// Maps a drand `quicknet` round (`>= 1`) to its publication timestamp in UTC Unix seconds:
+/// `1_692_803_367 + 3 * (round - 1)`.
+pub fn drand_quicknet_round_timestamp(round: u64) -> Result<u64, EngineError> {
+    if round == 0 {
+        return Err(EngineError::InvalidOrder(
+            "drand quicknet round must be >= 1".to_owned(),
+        ));
+    }
+    round
+        .checked_sub(1)
+        .and_then(|offset| offset.checked_mul(DRAND_QUICKNET_PERIOD_SECS))
+        .and_then(|secs| DRAND_QUICKNET_GENESIS_UNIX.checked_add(secs))
+        .ok_or_else(|| {
+            EngineError::InvalidOrder(format!("drand quicknet round {round} timestamp overflow"))
+        })
+}
+
+/// Returns the earliest League of Entropy drand `quicknet` round (`>= 1`) whose publication
+/// timestamp is at or after `min_unix_secs`:
+/// `floor((min_unix_secs - 1_692_803_367 + 2) / 3) + 1`.
+pub fn drand_quicknet_round_at_or_after(min_unix_secs: u64) -> Result<u64, EngineError> {
+    if min_unix_secs < DRAND_QUICKNET_GENESIS_UNIX {
+        return Err(EngineError::InvalidOrder(format!(
+            "minimum beacon timestamp {min_unix_secs} precedes drand quicknet genesis {DRAND_QUICKNET_GENESIS_UNIX}"
+        )));
+    }
+    let delta = min_unix_secs - DRAND_QUICKNET_GENESIS_UNIX;
+    // `DRAND_QUICKNET_GENESIS_UNIX > 2`, so `div_ceil + 1 <= u64::MAX`.
+    Ok(delta.div_ceil(DRAND_QUICKNET_PERIOD_SECS) + 1)
+}
+
+/// Pinned contiguous XRPL validated header chain `[L_last ..= L_anchor]` proving consensus-anchored
+/// `drand quicknet` round selection immune to XRPL 10-second `close_time_resolution` rounding
+/// and `sLCF_NoConsensusTime` lookahead (Phase 4a Card 4a.2).
+///
+/// Offline verifiers assert:
+/// 1. `headers.len() >= 2` with contiguous `ledger_index`, valid 64-hex `parent_hash == prev.ledger_hash`,
+///    and strictly increasing `close_time_unix`.
+/// 2. `T_close_unix(L_last) <= commit_close_unix < T_close_unix(headers[1])`.
+/// 3. Every strictly intermediate header (`headers[1..len - 1]`) has `sLCF_NoConsensusTime` set
+///    (`close_flags & 0x01 != 0`), preventing anchor-skipping / round grinding.
+/// 4. `L_anchor` (`headers[len - 1]`) has `close_flags & 0x01 == 0` and
+///    `close_time_resolution in 2..=120`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrandLedgerAnchorProof {
+    /// Phase-2 commit cutoff `T_commit_close(t)` in UTC Unix seconds.
+    pub commit_close_unix: u64,
+    /// Contiguous validated XRPL headers `[L_last, ..., L_anchor]` (`len >= 2`).
+    pub headers: Vec<XrplLedgerHeaderRef>,
+}
+
+impl DrandLedgerAnchorProof {
+    /// Validates the full pinned header chain `[L_last ..= L_anchor]` and returns
+    /// `(L_last, L_anchor)`.
+    pub fn validate_chain(
+        &self,
+    ) -> Result<(&XrplLedgerHeaderRef, &XrplLedgerHeaderRef), EngineError> {
+        if self.headers.len() < 2 {
+            return Err(EngineError::InvalidOrder(format!(
+                "drand anchor proof requires at least 2 headers [L_last, L_anchor], got {}",
+                self.headers.len()
+            )));
+        }
+
+        for (idx, hdr) in self.headers.iter().enumerate() {
+            validate_ledger_hash_hex(&format!("headers[{idx}].ledger_hash"), &hdr.ledger_hash)?;
+            validate_ledger_hash_hex(&format!("headers[{idx}].parent_hash"), &hdr.parent_hash)?;
+            if hdr.ledger_hash.eq_ignore_ascii_case(&hdr.parent_hash) {
+                return Err(EngineError::InvalidOrder(format!(
+                    "headers[{idx}] ledger_hash equals parent_hash"
+                )));
+            }
+            let _ = hdr.close_time_unix()?;
+        }
+
+        for pair in self.headers.windows(2) {
+            let prev = &pair[0];
+            let next = &pair[1];
+            let expected_idx = prev.ledger_index.checked_add(1).ok_or_else(|| {
+                EngineError::InvalidOrder("drand anchor ledger_index overflow".to_owned())
+            })?;
+            if next.ledger_index != expected_idx {
+                return Err(EngineError::InvalidOrder(format!(
+                    "drand anchor chain gap: expected ledger_index {expected_idx}, got {}",
+                    next.ledger_index
+                )));
+            }
+            if !next.parent_hash.eq_ignore_ascii_case(&prev.ledger_hash) {
+                return Err(EngineError::InvalidOrder(format!(
+                    "drand anchor parent_hash mismatch at ledger {}",
+                    next.ledger_index
+                )));
+            }
+            if next.close_time_unix()? <= prev.close_time_unix()? {
+                return Err(EngineError::InvalidOrder(format!(
+                    "drand anchor close_time did not strictly increase at ledger {}",
+                    next.ledger_index
+                )));
+            }
+        }
+
+        let l_last = &self.headers[0];
+        let first_after = &self.headers[1];
+        if l_last.close_time_unix()? > self.commit_close_unix {
+            return Err(EngineError::InvalidOrder(format!(
+                "L_last ledger {} close_time_unix ({}) exceeds commit_close_unix ({})",
+                l_last.ledger_index,
+                l_last.close_time_unix()?,
+                self.commit_close_unix
+            )));
+        }
+        if first_after.close_time_unix()? <= self.commit_close_unix {
+            return Err(EngineError::InvalidOrder(format!(
+                "ledger {} immediately after L_last has close_time_unix ({}) <= commit_close_unix ({})",
+                first_after.ledger_index,
+                first_after.close_time_unix()?,
+                self.commit_close_unix
+            )));
+        }
+
+        let last_idx = self.headers.len() - 1;
+        for intermediate in &self.headers[1..last_idx] {
+            if !intermediate.has_no_consensus_time() {
+                return Err(EngineError::InvalidOrder(format!(
+                    "intermediate ledger {} had consensus time (close_flags={}) and could not be skipped for L_anchor",
+                    intermediate.ledger_index, intermediate.close_flags
+                )));
+            }
+        }
+
+        let l_anchor = &self.headers[last_idx];
+        if l_anchor.has_no_consensus_time() {
+            return Err(EngineError::InvalidOrder(format!(
+                "L_anchor ledger {} has sLCF_NoConsensusTime set (close_flags={})",
+                l_anchor.ledger_index, l_anchor.close_flags
+            )));
+        }
+        if !(DRAND_ANCHOR_MIN_RESOLUTION_SECS..=DRAND_ANCHOR_MAX_RESOLUTION_SECS)
+            .contains(&l_anchor.close_time_resolution)
+        {
+            return Err(EngineError::InvalidOrder(format!(
+                "L_anchor ledger {} close_time_resolution {} outside valid range {DRAND_ANCHOR_MIN_RESOLUTION_SECS}..={DRAND_ANCHOR_MAX_RESOLUTION_SECS}",
+                l_anchor.ledger_index, l_anchor.close_time_resolution
+            )));
+        }
+
+        Ok((l_last, l_anchor))
+    }
+
+    /// Computes the exact safe minimum beacon publication timestamp `T_min_beacon(t)`:
+    /// `max(commit_close_unix + R_anchor + 5, T_close_unix(L_anchor) + floor(R_anchor / 2) + 6)`.
+    pub fn min_beacon_unix(&self) -> Result<u64, EngineError> {
+        let (_, l_anchor) = self.validate_chain()?;
+        let r = u64::from(l_anchor.close_time_resolution);
+        let commit_bound = self
+            .commit_close_unix
+            .checked_add(r)
+            .and_then(|v| v.checked_add(DRAND_ANCHOR_COMMIT_FLOOR_MARGIN_SECS))
+            .ok_or_else(|| {
+                EngineError::InvalidOrder("drand anchor commit_bound timestamp overflow".to_owned())
+            })?;
+        let anchor_bound = l_anchor
+            .close_time_unix()?
+            .checked_add(r / 2)
+            .and_then(|v| v.checked_add(DRAND_ANCHOR_CONSENSUS_MARGIN_SECS))
+            .ok_or_else(|| {
+                EngineError::InvalidOrder("drand anchor consensus_bound overflow".to_owned())
+            })?;
+        Ok(commit_bound.max(anchor_bound))
+    }
+
+    /// Computes the unique consensus-anchored drand `quicknet` target round `r_target(t)`
+    /// for this anchor proof.
+    pub fn target_drand_round(&self) -> Result<u64, EngineError> {
+        drand_quicknet_round_at_or_after(self.min_beacon_unix()?)
+    }
+}
+
+/// Validates and authenticates an `ExternalDrand` turn beacon bound to a pinned XRPL
+/// [`DrandLedgerAnchorProof`], confirming header-chain integrity, `drand_round == target_drand_round`,
+/// offline BLS12-381 signature validity against [`DRAND_QUICKNET_PUBLIC_KEY`], and
+/// `expected_beacon == SHA-256(drand_signature)`.
+pub fn verify_drand_quicknet_anchored_beacon(
+    anchor: &DrandLedgerAnchorProof,
+    turn: Turn,
+    drand_round: u64,
+    drand_signature: &[u8],
+    expected_beacon: [u8; 32],
+) -> Result<DrandBeaconAuthStatus, EngineError> {
+    let min_beacon_unix = anchor.min_beacon_unix()?;
+    let target_round = drand_quicknet_round_at_or_after(min_beacon_unix)?;
+    if drand_round != target_round {
+        return Err(EngineError::InvalidOrder(format!(
+            "turn {} expected L_anchor drand quicknet round {target_round}, got {drand_round}",
+            turn.0
+        )));
+    }
+    let round_unix = drand_quicknet_round_timestamp(drand_round)?;
+    if round_unix < min_beacon_unix {
+        return Err(EngineError::InvalidOrder(format!(
+            "turn {} drand round {drand_round} timestamp ({round_unix}) precedes T_min_beacon ({min_beacon_unix})",
+            turn.0
+        )));
+    }
+    let auth_status = drand_quicknet_signature_status(drand_round, drand_signature)?;
+    let derived = derive_drand_beacon(drand_signature)?;
+    if derived != expected_beacon {
+        return Err(EngineError::InvalidOrder(format!(
+            "turn {} turn_beacon does not equal SHA-256(drand_signature)",
+            turn.0
+        )));
+    }
+    Ok(auth_status)
+}
+
 /// Byte length of a compressed `ristretto255` public key for the RFC 9381 ECVRF construction
 /// with C2SP's `ristretto255` ciphersuite (`c2sp.org/vrf-r255`, `vrf-r255 0.1.0`; not an
 /// IANA-registered suite in RFC 9381).
@@ -1223,5 +1512,310 @@ mod tests {
             serde_json::to_string(&legacy).ok().as_deref(),
             Some("\"authenticated\"")
         );
+    }
+
+    fn test_hash(seed: u8) -> String {
+        hex::encode_upper(Sha256::digest([b'H', seed]))
+    }
+
+    fn make_header(
+        ledger_index: u64,
+        parent_hash: String,
+        ledger_hash: String,
+        close_time_unix: u64,
+        close_time_resolution: u32,
+        close_flags: u32,
+    ) -> XrplLedgerHeaderRef {
+        XrplLedgerHeaderRef {
+            ledger_index,
+            ledger_hash,
+            parent_hash,
+            close_time_ripple: close_time_unix - XRPL_RIPPLE_EPOCH_UNIX,
+            close_time_resolution,
+            close_flags,
+        }
+    }
+
+    #[test]
+    fn drand_anchor_matches_seed71_arithmetic_and_round_ceiling() {
+        // Exact Seed #71 Track B rounding proof:
+        // T_commit_close = 1_764_440_001, L_anchor closes at 1_764_440_005 with R = 10s
+        // -> T_min_beacon = max(1_764_440_016, 1_764_440_016) = 1_764_440_016
+        // -> r_target = 23_878_884 (publishes at 1_764_440_016, +15s past commit close).
+        let h0 = test_hash(0);
+        let h1 = test_hash(1);
+        let h2 = test_hash(2);
+        let proof = DrandLedgerAnchorProof {
+            commit_close_unix: 1_764_440_001,
+            headers: vec![
+                make_header(100, h0, h1.clone(), 1_764_440_001, 10, 0),
+                make_header(101, h1, h2, 1_764_440_005, 10, 0),
+            ],
+        };
+        assert_eq!(proof.min_beacon_unix(), Ok(1_764_440_016));
+        assert_eq!(proof.target_drand_round(), Ok(23_878_884));
+        assert_eq!(
+            drand_quicknet_round_timestamp(23_878_884),
+            Ok(1_764_440_016)
+        );
+
+        // Ceiling check across every mod-3 remainder.
+        assert_eq!(
+            drand_quicknet_round_at_or_after(DRAND_QUICKNET_GENESIS_UNIX),
+            Ok(1)
+        );
+        assert_eq!(
+            drand_quicknet_round_at_or_after(DRAND_QUICKNET_GENESIS_UNIX + 1),
+            Ok(2)
+        );
+        assert_eq!(
+            drand_quicknet_round_at_or_after(DRAND_QUICKNET_GENESIS_UNIX + 3),
+            Ok(2)
+        );
+        assert_eq!(
+            drand_quicknet_round_at_or_after(DRAND_QUICKNET_GENESIS_UNIX + 4),
+            Ok(3)
+        );
+        assert_eq!(
+            drand_quicknet_round_timestamp(1),
+            Ok(DRAND_QUICKNET_GENESIS_UNIX)
+        );
+        assert!(matches!(
+            drand_quicknet_round_timestamp(0),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        assert!(matches!(
+            drand_quicknet_round_timestamp(u64::MAX),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        assert!(matches!(
+            drand_quicknet_round_at_or_after(DRAND_QUICKNET_GENESIS_UNIX - 1),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        assert_eq!(
+            drand_quicknet_round_at_or_after(u64::MAX),
+            Ok((u64::MAX - DRAND_QUICKNET_GENESIS_UNIX).div_ceil(3) + 1)
+        );
+    }
+
+    #[test]
+    fn drand_anchor_accepts_no_consensus_intermediates_and_verifies_real_quicknet_vector() {
+        let vectors = load_vectors();
+        // L_last at G+6, two sLCF_NoConsensusTime intermediates at G+7 and G+8, L_anchor at G+12 (R=10):
+        // T_min_beacon = max(G+6+15, G+12+5+6) = max(G+21, G+23) = G+23 -> round ceil(23/3)+1 = 9 (t=G+24).
+        let h0 = test_hash(10);
+        let h1 = test_hash(11);
+        let h2 = test_hash(12);
+        let h3 = test_hash(13);
+        let h4 = test_hash(14);
+        let proof = DrandLedgerAnchorProof {
+            commit_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 6,
+            headers: vec![
+                make_header(50, h0, h1.clone(), DRAND_QUICKNET_GENESIS_UNIX + 6, 10, 0),
+                make_header(
+                    51,
+                    h1,
+                    h2.clone(),
+                    DRAND_QUICKNET_GENESIS_UNIX + 7,
+                    10,
+                    XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME,
+                ),
+                make_header(
+                    52,
+                    h2,
+                    h3.clone(),
+                    DRAND_QUICKNET_GENESIS_UNIX + 8,
+                    10,
+                    XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME,
+                ),
+                make_header(53, h3, h4, DRAND_QUICKNET_GENESIS_UNIX + 12, 10, 0),
+            ],
+        };
+        assert_eq!(
+            proof.min_beacon_unix(),
+            Ok(DRAND_QUICKNET_GENESIS_UNIX + 23)
+        );
+        let target_round = match proof.target_drand_round() {
+            Ok(r) => r,
+            Err(e) => panic!("target round: {e}"),
+        };
+        assert_eq!(target_round, 9);
+
+        let vec_9 = match vectors.beacons.iter().find(|v| v.round == 9) {
+            Some(v) => v,
+            None => panic!("round 9 missing"),
+        };
+        let sig_9 = decode_hex_vec(&vec_9.signature);
+        let beacon_9 = match derive_drand_beacon(&sig_9) {
+            Ok(b) => b,
+            Err(e) => panic!("beacon 9: {e}"),
+        };
+        assert_eq!(
+            verify_drand_quicknet_anchored_beacon(&proof, Turn(1), 9, &sig_9, beacon_9),
+            Ok(DrandBeaconAuthStatus::Authenticated)
+        );
+
+        // Wrong round (front-run attempt at round 8 or grind attempt at round 10) must fail.
+        let vec_8 = match vectors.beacons.iter().find(|v| v.round == 8) {
+            Some(v) => v,
+            None => panic!("round 8 missing"),
+        };
+        let sig_8 = decode_hex_vec(&vec_8.signature);
+        let beacon_8 = match derive_drand_beacon(&sig_8) {
+            Ok(b) => b,
+            Err(e) => panic!("beacon 8: {e}"),
+        };
+        assert!(matches!(
+            verify_drand_quicknet_anchored_beacon(&proof, Turn(1), 8, &sig_8, beacon_8),
+            Err(EngineError::InvalidOrder(_))
+        ));
+
+        // Mismatched beacon digest must fail.
+        let mut wrong_beacon = beacon_9;
+        wrong_beacon[0] ^= 0x01;
+        assert!(matches!(
+            verify_drand_quicknet_anchored_beacon(&proof, Turn(1), 9, &sig_9, wrong_beacon),
+            Err(EngineError::InvalidOrder(_))
+        ));
+    }
+
+    #[test]
+    fn drand_anchor_rejects_all_chain_tampering_and_grinding_attempts() {
+        let h0 = test_hash(20);
+        let h1 = test_hash(21);
+        let h2 = test_hash(22);
+        let h3 = test_hash(23);
+        let valid_two = DrandLedgerAnchorProof {
+            commit_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 6,
+            headers: vec![
+                make_header(
+                    10,
+                    h0.clone(),
+                    h1.clone(),
+                    DRAND_QUICKNET_GENESIS_UNIX + 6,
+                    10,
+                    0,
+                ),
+                make_header(
+                    11,
+                    h1.clone(),
+                    h2.clone(),
+                    DRAND_QUICKNET_GENESIS_UNIX + 10,
+                    10,
+                    0,
+                ),
+            ],
+        };
+        assert!(valid_two.validate_chain().is_ok());
+
+        // 1. Fewer than 2 headers.
+        let mut too_short = valid_two.clone();
+        too_short.headers.truncate(1);
+        assert!(matches!(
+            too_short.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+
+        // 2. Malformed, all-zero, or self-referencing hashes.
+        let mut bad_hex = valid_two.clone();
+        bad_hex.headers[0].ledger_hash = "not-hex".to_owned();
+        assert!(matches!(
+            bad_hex.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        let mut zero_hash = valid_two.clone();
+        zero_hash.headers[0].parent_hash = "0".repeat(64);
+        assert!(matches!(
+            zero_hash.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        let mut self_parent = valid_two.clone();
+        self_parent.headers[0].parent_hash = self_parent.headers[0].ledger_hash.clone();
+        assert!(matches!(
+            self_parent.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+
+        // 3. Non-consecutive ledger_index, broken parent_hash, non-increasing close_time.
+        let mut gap = valid_two.clone();
+        gap.headers[1].ledger_index = 12;
+        assert!(matches!(
+            gap.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        let mut broken_parent = valid_two.clone();
+        broken_parent.headers[1].parent_hash = h3.clone();
+        assert!(matches!(
+            broken_parent.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        let mut non_inc = valid_two.clone();
+        non_inc.headers[1].close_time_ripple = non_inc.headers[0].close_time_ripple;
+        assert!(matches!(
+            non_inc.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+
+        // 4. L_last after commit_close_unix or headers[1] <= commit_close_unix.
+        let mut late_last = valid_two.clone();
+        late_last.commit_close_unix = DRAND_QUICKNET_GENESIS_UNIX + 5;
+        assert!(matches!(
+            late_last.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        let mut early_after = valid_two.clone();
+        early_after.commit_close_unix = DRAND_QUICKNET_GENESIS_UNIX + 10;
+        assert!(matches!(
+            early_after.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+
+        // 5. Anti-grinding: skipping an earlier consensus-time header must fail.
+        let grinding = DrandLedgerAnchorProof {
+            commit_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 6,
+            headers: vec![
+                make_header(10, h0, h1.clone(), DRAND_QUICKNET_GENESIS_UNIX + 6, 10, 0),
+                make_header(11, h1, h2.clone(), DRAND_QUICKNET_GENESIS_UNIX + 10, 10, 0),
+                make_header(12, h2, h3, DRAND_QUICKNET_GENESIS_UNIX + 14, 10, 0),
+            ],
+        };
+        assert!(matches!(
+            grinding.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+
+        // 6. L_anchor has sLCF_NoConsensusTime set or out-of-range close_time_resolution.
+        let mut no_consensus_anchor = valid_two.clone();
+        no_consensus_anchor.headers[1].close_flags = XRPL_CLOSE_FLAG_NO_CONSENSUS_TIME;
+        assert!(matches!(
+            no_consensus_anchor.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        let mut bad_res_low = valid_two.clone();
+        bad_res_low.headers[1].close_time_resolution = 1;
+        assert!(matches!(
+            bad_res_low.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        let mut bad_res_high = valid_two.clone();
+        bad_res_high.headers[1].close_time_resolution = 121;
+        assert!(matches!(
+            bad_res_high.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+
+        // 7. Timestamp overflow checks.
+        let mut overflow_hdr = valid_two.clone();
+        overflow_hdr.headers[1].close_time_ripple = u64::MAX;
+        assert!(matches!(
+            overflow_hdr.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
+        let mut overflow_idx = valid_two;
+        overflow_idx.headers[0].ledger_index = u64::MAX;
+        assert!(matches!(
+            overflow_idx.validate_chain(),
+            Err(EngineError::InvalidOrder(_))
+        ));
     }
 }

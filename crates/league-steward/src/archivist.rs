@@ -217,6 +217,9 @@ pub enum ArchivistEvent {
         drand_round: u64,
         /// 48-byte BLS12-381 `drand` signature.
         drand_signature: Vec<u8>,
+        /// Optional pinned XRPL `[L_last ..= L_anchor]` consensus anchor proof (Phase 4a Card 4a.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drand_anchor: Option<league_core::DrandLedgerAnchorProof>,
         /// Post-commit deadline Unix timestamp (`#51`).
         commit_deadline_unix: u64,
         /// Post-Sweep canonical `EngineState` SHA-256 digest.
@@ -620,6 +623,7 @@ fn apply_event(
             turn,
             drand_round,
             drand_signature,
+            drand_anchor,
             commit_deadline_unix,
             post_state_digest,
             settled_ledger_index,
@@ -631,9 +635,13 @@ fn apply_event(
         } => {
             ensure_turn(st, *turn)?;
             let turn_beacon = derive_drand_beacon(drand_signature)?;
-            let receipt = st
-                .engine
-                .sweep_turn_with_drand(*drand_round, drand_signature)?;
+            let receipt = if let Some(anchor) = drand_anchor {
+                st.engine
+                    .sweep_turn_with_anchored_drand(anchor, *drand_round, drand_signature)?
+            } else {
+                st.engine
+                    .sweep_turn_with_drand(*drand_round, drand_signature)?
+            };
             let engine_digest = st.engine.state_digest()?;
             if receipt.post_state_digest != *post_state_digest
                 || engine_digest != *post_state_digest
@@ -678,6 +686,7 @@ fn apply_event(
                 turn_beacon,
                 drand_round: Some(*drand_round),
                 drand_signature: Some(drand_signature.clone()),
+                drand_anchor: drand_anchor.clone(),
                 eval_vrf_proof: None,
                 drawn_shocks: receipt.newly_drawn_shocks,
             });
