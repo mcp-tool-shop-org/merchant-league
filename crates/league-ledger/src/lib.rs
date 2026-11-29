@@ -16,7 +16,8 @@ pub mod escrow;
 
 pub use escrow::{
     ESCROW_FINISH_DEFAULT_FEE_DROPS, ESCROW_FINISH_FULFILLMENT_BYTES, condition_hex,
-    escrow_condition, escrow_finish_min_fee_drops, fulfillment_hex,
+    escrow_condition, escrow_finish_base_drops_for_fulfillment, escrow_finish_min_fee_drops,
+    fulfillment_hex,
 };
 pub use league_error::{StructuredError, ToStructuredError, scrub_secret_text};
 
@@ -25,17 +26,65 @@ pub(crate) fn upper_hex(bytes: &[u8]) -> String {
 }
 
 /// The Testnet's network id, as its servers report it in `server_info`
-/// (measured on 2026-11-14: rippled 3.4.1, `network_id` 1).
+/// (measured on 2026-11-29: `xrpld 3.5.0-rc6`, `network_id` 1).
 pub const TESTNET_NETWORK_ID: u32 = 1;
 
-/// The public Testnet JSON-RPC endpoint.
+/// Maximum XRPL `network_id` whose transactions MUST omit `NetworkID` from canonical
+/// transaction JSON (`XLS-38` / `rippled`: `network_id <= 1024`, including Testnet `1`,
+/// rejects explicit `NetworkID` with `telNETWORK_ID_MAKES_TX_NON_CANONICAL`).
+pub const NETWORK_ID_OMIT_MAX: u32 = 1024;
+
+/// Return `Some(network_id)` only when canonical XRPL serialization requires the
+/// `NetworkID` field (`network_id > 1024`, such as stand-alone `21337`), and `None`
+/// when `NetworkID` must be omitted (including public Testnet `network_id == 1`).
+#[must_use]
+pub const fn canonical_tx_network_id(network_id: u32) -> Option<u32> {
+    if network_id > NETWORK_ID_OMIT_MAX {
+        Some(network_id)
+    } else {
+        None
+    }
+}
+
+/// The primary public Testnet JSON-RPC endpoint.
 pub const TESTNET_JSON_RPC: &str = "https://s.altnet.rippletest.net:51234";
+
+/// Secondary archival Clio JSON-RPC endpoint on the public Testnet.
+pub const TESTNET_CLIO_RPC: &str = "https://clio.altnet.rippletest.net:51234";
+
+/// Tertiary public Testnet JSON-RPC endpoint operated by XRPL Labs.
+pub const TESTNET_XRPL_LABS_RPC: &str = "https://testnet.xrpl-labs.com";
+
+/// Ordered public Testnet JSON-RPC failover pool (primary -> archival Clio -> tertiary).
+pub const TESTNET_RPC_ENDPOINTS: &[&str] =
+    &[TESTNET_JSON_RPC, TESTNET_CLIO_RPC, TESTNET_XRPL_LABS_RPC];
 
 /// The public Testnet WebSocket endpoint.
 pub const TESTNET_WEBSOCKET: &str = "wss://s.altnet.rippletest.net:51233";
 
 /// The public Testnet faucet. Called once per player per season.
 pub const TESTNET_FAUCET: &str = "https://faucet.altnet.rippletest.net/accounts";
+
+/// Active XRPL amendments that Steward must verify as `enabled: true` via `feature` RPC
+/// on public Testnet boot (verified live on `s.altnet` `xrpld 3.5.0-rc6`, 2026-11-29).
+///
+/// Retired core-protocol features (`Checks`, `TicketBatch`, `Clawback`) report
+/// `enabled: false, supported: true` in `feature` RPC once retired into core protocol
+/// and MUST NOT be asserted `enabled: true` here.
+pub const TESTNET_REQUIRED_AMENDMENTS: &[&str] = &[
+    "BatchV1_1",
+    "fixBatchV1_2",
+    "PermissionDelegationV1_1",
+    "fixCleanup3_4_0",
+    "TokenEscrow",
+    "PermissionedDomains",
+    "Credentials",
+    "PriceOracle",
+];
+
+/// Core-protocol features that `xrpld 3.5+` reports as `enabled: false` in `feature` RPC
+/// because they have been retired into core protocol rather than disabled.
+pub const TESTNET_RETIRED_CORE_FEATURES: &[&str] = &["Checks", "TicketBatch", "Clawback"];
 
 /// A server is not the Testnet, so the game will not use it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,8 +203,34 @@ mod tests {
 
     #[test]
     fn every_known_endpoint_is_a_testnet_host() {
-        for url in [TESTNET_JSON_RPC, TESTNET_WEBSOCKET, TESTNET_FAUCET] {
-            assert!(url.contains(".altnet.rippletest.net"), "{url}");
+        for url in [
+            TESTNET_JSON_RPC,
+            TESTNET_CLIO_RPC,
+            TESTNET_XRPL_LABS_RPC,
+            TESTNET_WEBSOCKET,
+            TESTNET_FAUCET,
+        ] {
+            let is_known_testnet =
+                url.contains(".altnet.rippletest.net") || url.contains("testnet.xrpl-labs.com");
+            assert!(is_known_testnet, "{url}");
+        }
+        assert_eq!(TESTNET_RPC_ENDPOINTS.len(), 3);
+        assert_eq!(TESTNET_RPC_ENDPOINTS[0], TESTNET_JSON_RPC);
+    }
+
+    #[test]
+    fn canonical_network_id_omits_testnet_and_keeps_standalone() {
+        assert_eq!(canonical_tx_network_id(0), None);
+        assert_eq!(canonical_tx_network_id(TESTNET_NETWORK_ID), None);
+        assert_eq!(canonical_tx_network_id(NETWORK_ID_OMIT_MAX), None);
+        assert_eq!(canonical_tx_network_id(1025), Some(1025));
+        assert_eq!(canonical_tx_network_id(21_337), Some(21_337));
+        assert_eq!(TESTNET_REQUIRED_AMENDMENTS.len(), 8);
+        for retired in TESTNET_RETIRED_CORE_FEATURES {
+            assert!(
+                !TESTNET_REQUIRED_AMENDMENTS.contains(retired),
+                "retired core feature {retired} must not be asserted in TESTNET_REQUIRED_AMENDMENTS"
+            );
         }
     }
 

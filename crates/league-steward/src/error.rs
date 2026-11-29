@@ -4,6 +4,7 @@ use std::fmt;
 
 use league_core::{EngineError, Units};
 use league_error::{StructuredError, ToStructuredError, scrub_secret_text};
+use league_ledger::client::LedgerError;
 use league_standalone::client::StandAloneError;
 
 use crate::firewall::IngressDropRecord;
@@ -13,6 +14,8 @@ use crate::firewall::IngressDropRecord;
 pub enum StewardError {
     /// Underlying stand-alone `xrpld` harness or RPC error.
     StandAlone(StandAloneError),
+    /// Underlying public XRPL Testnet client or failover RPC error.
+    Ledger(LedgerError),
     /// Pure-state `TurnEngine` or replay verification error.
     Engine(EngineError),
     /// Ledger index fell backwards beyond [`league_season::LEDGER_LAG_TOLERANCE`].
@@ -92,6 +95,19 @@ pub enum StewardError {
     ArchivistIntegrity(String),
     /// 3-wave Phoenix state rehydration failed or exceeded the 3-ledger-close budget.
     PhoenixRehydrationFailed(String),
+    /// RPC node's `complete_ledgers` has a gap covering `[start_ledger..=end_ledger]`,
+    /// blocking safe `tefMAX_LEDGER` expiry determination.
+    HistoryGap {
+        /// First ledger index `A` where the transaction could have landed.
+        start_ledger: u64,
+        /// `LastLedgerSequence` upper bound.
+        end_ledger: u64,
+        /// Raw `complete_ledgers` range string reported by the RPC node.
+        complete_ledgers: String,
+    },
+    /// Standing Regent delegated transaction violated safety policy (e.g. embedded in `Batch`,
+    /// unpermitted transaction type, or XRP burn/self-payment).
+    RegentPolicyViolation(String),
     /// Protocol or encoding invariant failure.
     Protocol(String),
 }
@@ -99,6 +115,12 @@ pub enum StewardError {
 impl From<StandAloneError> for StewardError {
     fn from(value: StandAloneError) -> Self {
         Self::StandAlone(value)
+    }
+}
+
+impl From<LedgerError> for StewardError {
+    fn from(value: LedgerError) -> Self {
+        Self::Ledger(value)
     }
 }
 
@@ -112,6 +134,7 @@ impl fmt::Display for StewardError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StandAlone(err) => write!(f, "{err}"),
+            Self::Ledger(err) => write!(f, "{err}"),
             Self::Engine(err) => write!(f, "{err}"),
             Self::LedgerRewind {
                 previous_ledger,
@@ -184,6 +207,17 @@ impl fmt::Display for StewardError {
             Self::PhoenixRehydrationFailed(msg) => {
                 write!(f, "phoenix state rehydration failed: {msg}")
             }
+            Self::HistoryGap {
+                start_ledger,
+                end_ledger,
+                complete_ledgers,
+            } => write!(
+                f,
+                "complete_ledgers {complete_ledgers:?} does not cover [{start_ledger}..={end_ledger}]; refusing to declare expiry"
+            ),
+            Self::RegentPolicyViolation(msg) => {
+                write!(f, "regent delegated transaction refused: {msg}")
+            }
             Self::Protocol(msg) => write!(f, "steward protocol error: {msg}"),
         }
     }
@@ -197,6 +231,7 @@ impl StewardError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::StandAlone(err) => err.code(),
+            Self::Ledger(err) => err.code(),
             Self::Engine(err) => err.code(),
             Self::LedgerRewind { .. } => "STEWARD_LEDGER_REWIND",
             Self::GenesisFlagsMismatch(_) => "STEWARD_GENESIS_FLAGS",
@@ -210,6 +245,8 @@ impl StewardError {
             Self::BalanceDivergence { .. } => "STEWARD_BALANCE_DIVERGENCE",
             Self::ArchivistIntegrity(_) => "STEWARD_ARCHIVIST_INTEGRITY",
             Self::PhoenixRehydrationFailed(_) => "STEWARD_PHOENIX_FAILED",
+            Self::HistoryGap { .. } => "STEWARD_HISTORY_GAP",
+            Self::RegentPolicyViolation(_) => "STEWARD_REGENT_POLICY",
             Self::Protocol(_) => "STEWARD_PROTOCOL",
         }
     }
@@ -219,6 +256,7 @@ impl ToStructuredError for StewardError {
     fn to_structured_error(&self) -> StructuredError {
         match self {
             Self::StandAlone(err) => err.to_structured_error(),
+            Self::Ledger(err) => err.to_structured_error(),
             Self::Engine(err) => err.to_structured_error(),
             Self::LedgerRewind { .. } => StructuredError::new(
                 self.code(),
@@ -298,6 +336,22 @@ impl ToStructuredError for StewardError {
                 false,
             )
             .with_cause(msg),
+            Self::HistoryGap {
+                complete_ledgers, ..
+            } => StructuredError::new(
+                self.code(),
+                scrub_secret_text(&self.to_string()),
+                "fail over to an archival Testnet Clio RPC node covering the full [A..=LLS] window before retrying",
+                true,
+            )
+            .with_cause(complete_ledgers),
+            Self::RegentPolicyViolation(msg) => StructuredError::new(
+                self.code(),
+                scrub_secret_text(&self.to_string()),
+                "submit Standing Regent delegated actions standalone using only permitted non-burn game transaction types",
+                false,
+            )
+            .with_cause(msg),
             Self::Protocol(msg) => StructuredError::new(
                 self.code(),
                 scrub_secret_text(&self.to_string()),
@@ -327,6 +381,11 @@ mod tests {
             (
                 StewardError::StandAlone(StandAloneError::Transport(format!("Bearer {ed_seed}"))),
                 "STANDALONE_TRANSPORT",
+                true,
+            ),
+            (
+                StewardError::from(LedgerError::Transport(format!("Bearer {ed_seed}"))),
+                "LEDGER_TRANSPORT",
                 true,
             ),
             (
@@ -422,6 +481,20 @@ mod tests {
             (
                 StewardError::PhoenixRehydrationFailed(format!("budget exceeded {secp_seed}")),
                 "STEWARD_PHOENIX_FAILED",
+                false,
+            ),
+            (
+                StewardError::HistoryGap {
+                    start_ledger: 16_100,
+                    end_ledger: 16_120,
+                    complete_ledgers: "16111-98793".into(),
+                },
+                "STEWARD_HISTORY_GAP",
+                true,
+            ),
+            (
+                StewardError::RegentPolicyViolation(format!("batch delegate {ed_seed}")),
+                "STEWARD_REGENT_POLICY",
                 false,
             ),
             (
