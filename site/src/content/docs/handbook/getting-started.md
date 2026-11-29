@@ -36,7 +36,7 @@ It runs, in order:
 1. `cargo fmt --all --check`
 2. `cargo clippy --all-targets --workspace --locked -- -D warnings`
 3. `cargo test --workspace --locked`
-4. the coverage floor of 90% of lines, when `cargo-llvm-cov` is installed
+4. the coverage floor (`90%` of lines in `verify.sh`; `92%` in CI with Codecov OIDC and a `90%` patch floor), when `cargo-llvm-cov` is installed
 5. `cargo audit --deny warnings`, when `cargo-audit` is installed
 6. the Testnet-only tripwire (`scripts/check-testnet-only.sh`)
 7. the copy tripwire, which fails on text that frames the game as a source of income (`scripts/check-copy.sh`)
@@ -76,8 +76,8 @@ Training mode runs games against a private `xrpld` node in Docker. Its live test
 # one container: start it, check server_info, tear it down
 LEAGUE_XRPLD_LIVE=smoke cargo test -p league-standalone --test standalone_live --locked
 
-# the full conformance suite, as CI runs it
-LEAGUE_XRPLD_LIVE=full cargo test -p league-standalone --test standalone_live --locked -- --test-threads=1
+# the full stand-alone conformance and Steward Game Mode suites, as CI runs them
+LEAGUE_XRPLD_LIVE=full cargo test -p league-standalone -p league-steward --locked -- --test-threads=1
 ```
 
 The harness pulls one pinned image (`xrplf/xrpld:3.4.1`, by its manifest digest), runs at most one container at a time with 2 CPUs and 2 GB of memory, binds its port to `127.0.0.1` only, and removes the container after each run; a container left behind by a killed run is swept away when the next one starts. The [Security](../security/) page has the full list of limits.

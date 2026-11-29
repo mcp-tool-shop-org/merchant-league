@@ -5,8 +5,8 @@ sidebar:
   order: 7
 ---
 
-:::caution[Prototype]
-Prototype, source only. Offline **Club Mode** in `league-tui` is playable from source across a full 24–32 turn season (public-Testnet Game mode is not built yet, and no container image is published). `4: Diplomatic Desk` seat-to-seat whispers are not in Club Mode yet.
+:::caution[Prototype · source only]
+Offline **Club Mode** in `league-tui` is playable from source across a full 24–32 turn season (keeping `4: Diplomatic Desk (Disabled)` disabled in offline hot-seat mode). In loopback **Game Mode** (`league-tui --join <url> --seat <0..=5> --save-dir <dir>`), Tab `4: Diplomatic Desk` is active with typed `IntentHeader` whispers, the `[Verified on XRPL Ledger #...]` drawer, `SeasonMode`/`LiveClub` presets, and opt-in scrubbed transcript export (`t` on End-of-Season Tab 4). Public-Testnet networking (Phase 4) comes next, and no container image is published yet.
 :::
 
 ## Launching and setting up a table (Lobby)

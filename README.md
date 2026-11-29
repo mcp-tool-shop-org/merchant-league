@@ -8,13 +8,14 @@
 
 <p align="center">
   <a href="https://github.com/mcp-tool-shop-org/merchant-league/actions/workflows/ci.yml"><img src="https://github.com/mcp-tool-shop-org/merchant-league/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://codecov.io/gh/mcp-tool-shop-org/merchant-league"><img src="https://codecov.io/gh/mcp-tool-shop-org/merchant-league/graph/badge.svg" alt="Coverage"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
   <a href="https://mcp-tool-shop-org.github.io/merchant-league/"><img src="https://img.shields.io/badge/landing-page-2ea44f.svg" alt="Landing Page"></a>
 </p>
 
 A slow-turn trading and politics game for four to six seats, played on the XRP Ledger **Testnet**. Seats can be people or AI players, at the same table and under the same rules.
 
-**Status: prototype, under active design.** Offline **Club Mode** in `league-tui` is playable from source on one shared terminal (4–6 human and `ClubBot` seats from Lobby through end-of-season scoreboard and replay export; private whispers are not in Club Mode yet), and the automated **Evaluation Mode** harness (`league-eval` over `league-relay` and `league-core`'s `EvalHost`) drives `play`, `branch`, and `select` workflows across `off`, `control`, and `on` arms with pinned seat briefs and serving-manifest checks (CI runs mock transports only, with no model calls). Public-Testnet Game mode is not built yet. Tagged releases are source-only prototypes, with no published binaries and no published container image. Testnet only: no real money, and no path to Mainnet.
+**Status: prototype, under active design.** Offline **Club Mode** in `league-tui` is playable from source on one shared terminal (`4–6` human and `ClubBot` seats from Lobby through end-of-season scoreboard and replay export, with `NO_COLOR` glyphs and `--screen-reader`). Automated **Evaluation Mode** (`league-eval`, `league-scorer`, `league-relay`) runs `talk` and `--communication silent` arms, scripted baselines, 4-seat Latin-square `seed-block` manifests, blind checkpoint-verified decision scoring, and seed-clustered `report` inference (CI uses mock transports only, with no model calls). **Game Mode Phases 0–3** are built and verified end-to-end against stand-alone `xrpld 3.4.1` and loopback HTTP (`league-steward` `BatchV1_1` + `Clawback` clearing, `MemoData` firewall, offline BLS12-381 `drand quicknet` verification, Ed25519 whisper relay with typed `IntentHeader`s, Archivist mirror + 3-wave Phoenix recovery, Diplomatic Desk tab, verified-on-ledger drawer, and remote `league-tui --join` / `league-relay --join` with `SeasonMode`/`LiveClub` presets and opt-in scrubbed transcript export). Public-Testnet Game Mode networking and Playtest 1 (Phase 4) are next. Tagged releases are source-only prototypes (`publish = false`), with no published binaries and no published container image. Testnet only: no real money, and no path to Mainnet.
 
 ## The game
 
@@ -40,18 +41,19 @@ Both modes share one rules engine. A game replays exactly from its seed and its 
 
 | Crate | What it does |
 | --- | --- |
-| `league-core` | The rules engine: turn phases, contracts, scoring, season close, replay, state predicates, and isolated `ClubHost` / `EvalHost` session hosts |
+| `league-core` | The rules engine: turn phases, contracts, scoring, season close, exact replay, offline BLS12-381 `drand quicknet` verification, state predicates, and isolated `ClubHost` / `EvalHost` session hosts |
 | `league-error` | Shared `#![no_std]` structured error representation and credential/secret text scrubber |
 | `league-seat-types` | `#![no_std]` seat-safe observations, preview DTOs, turn intents, and terminal screen view models |
-| `league-seat-ui` | `#![no_std]` Club Mode lobby, composer, reveal, and end-of-season screen renderers and key state machine |
+| `league-seat-ui` | `#![no_std]` Club Mode and remote Game Mode lobby, composer, Diplomatic Desk, ledger drawer, accessibility (`NO_COLOR`, `--screen-reader`), reveal, and end-of-season renderers |
 | `league-gen` | The table generator, with its fairness checks, commodity glossary, and seed pools |
 | `league-ledger` | The XRPL Testnet client. It refuses any network that is not the Testnet |
-| `league-standalone` | The stand-alone `xrpld` harness for training mode, in a pinned, resource-capped container |
-| `league-season` | The Testnet's announced reset dates, and a check that spots an unannounced reset |
-| `league-relay` | The automated AI-seat HTTP relay (`local` OpenAI-compatible and `openrouter`), strict token/scrubber filters, `eval_mode`, and `--preview-tool <off\|control\|on>` arms |
+| `league-standalone` | The stand-alone `xrpld` harness for training mode and Game Mode qualification, in a pinned, resource-capped container |
+| `league-steward` | Game Mode Steward settlement (`BatchV1_1` + `Clawback` clearing, `DelegateSet` Standing Regent, `MemoData` firewall), Archivist mirror, 3-wave Phoenix rehydrator, and loopback `--join` table coordinator |
+| `league-season` | The Testnet's announced reset dates, and wipe detection driving Phoenix recovery |
+| `league-relay` | The automated AI-seat HTTP relay (`local` OpenAI-compatible and `openrouter`), Ed25519 whisper relay with typed `IntentHeader`s, `--join` remote AI seats, strict token/scrubber filters, `eval_mode`, and `--preview-tool <off\|control\|on>` arms |
 | `league-eval` | The Evaluation Mode harness (`play`, `branch`, `select` across `talk` and `--communication silent` conditions, plus `"ClubBot"`, `"random-legal"`, `"always-defect"`, and `"tit-for-tat"` baselines), 4-seat Latin-square `seed-block` manifest generator, pinned seat wrapper enforcement, `--serving-manifest` startup checks, and per-decision regret-input logging, plus `build-blind-inputs`, `verify-checkpoints`, `freeze`, `join`, and seed-clustered `report` |
 | `league-scorer` | The arm-blind, deterministic decision scorer for Evaluation Mode (`candidates`, `score`); it does not depend on `league-eval` or `league-relay` |
-| `league-tui` | The offline Club Mode terminal host: Lobby setup, four-zone hot-seat turns, Privacy Curtain with optional PINs, timed passes, mid-turn save/resume, end-of-season scoreboard, and replay export |
+| `league-tui` | The terminal client: offline Club Mode (Lobby, four-zone hot-seat turns, Privacy Curtain with optional PINs, timed passes, mid-turn save/resume, replay export) plus loopback Game Mode (`--join`, Diplomatic Desk, verified-on-ledger drawer, `.league/` Ed25519 keystore, `SeasonMode`/`LiveClub` presets, opt-in scrubbed transcript export) |
 
 ## Play a season
 
@@ -81,10 +83,11 @@ cargo test --workspace --locked
 
 CI builds and tests on Linux, and the workspace is developed on Windows. Other platforms are untested.
 
-Docker is needed for building and running the local Club Mode container image or running the stand-alone `xrpld` harness (the harness tests are skipped unless you ask for them):
+Docker is needed for building and running the local Club Mode container image or running the stand-alone `xrpld` harness and Steward integration suites (live Docker tests are skipped unless you ask for them):
 
 ```bash
 LEAGUE_XRPLD_LIVE=smoke cargo test -p league-standalone --test standalone_live --locked
+LEAGUE_XRPLD_LIVE=full cargo test -p league-standalone -p league-steward --locked -- --test-threads=1
 ```
 
 `bash scripts/verify.sh` runs the checks CI runs, except the stand-alone Docker harness and the Atlas map check. Coverage, `cargo audit`, the site build, and the held Club Mode container smoke gate run only when `cargo-llvm-cov`, `cargo-audit`, `npm`, and Linux `docker` (with POSIX `python3` `pty`/`fcntl`/`termios`) are available, and the script names any check it skipped.
@@ -124,9 +127,12 @@ See [`SECURITY.md`](SECURITY.md) for the threat model and how to report a vulner
 
 - [Handbook](https://mcp-tool-shop-org.github.io/merchant-league/handbook/)
 - [Design v2](docs/design-v2.md): the rules, the economy and the two modes
-- [Paper test](docs/paper-test.md): the first playtests, played on paper with AI seats
+- [Game mode protocol](docs/game-mode-protocol.md): Steward `BatchV1_1` + `Clawback` clearing, `MemoData` firewall, Ed25519 whispers, and remote `--join` sessions
+- [Club mode design](docs/club-mode-design.md): offline hot-seat TUI architecture, Privacy Curtain, and save/resume contract
+- [Evaluation harness](docs/eval-harness.md) & [Decision scorer](docs/decision-scorer.md): fixed-scaffold AI benchmarks, `seed-block`, blind scoring, and `report`
 - [Stand-alone `xrpld` harness](docs/standalone-xrpld.md)
-- [Receipts](docs/receipts/): live Testnet checks. The Testnet is wiped from time to time (next on 2026-11-25), so their transaction hashes stop resolving afterwards; what they recorded, and the test vectors, stay the evidence.
+- [Paper test](docs/paper-test.md): the first playtests, played on paper with AI seats
+- [Receipts](docs/receipts/): live Testnet checks. The Testnet is wiped periodically (for example, the 2026-11-25 reset), so older transaction hashes stop resolving afterwards; what they recorded, and the test vectors, stay the evidence.
 
 ## Support
 

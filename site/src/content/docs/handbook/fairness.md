@@ -35,8 +35,8 @@ Every other seed is unassigned and refused. A table's stated purpose must match 
 
 The game's randomness (shocks, the closing roll and tie-breaks) comes from a beacon, never from a seat's own choices. It is built in `league-core`:
 
-- **Game mode** (not built yet) is designed to take each turn's beacon from a public [drand](https://drand.love/) round (the quicknet chain) published **after** the turn's commit deadline, so no seat's choices can steer it. Today the engine checks that a beacon matches its round's signature hash; verifying the signature itself against drand's key is not built yet ([#29](https://github.com/mcp-tool-shop-org/merchant-league/issues/29)).
-- **Evaluation runs** (`Eval` mode) use a verifiable random function instead. Its seed is sealed by the studio's orchestrator, away from every seat, and anyone can check its output against the published key afterwards.
+- **Game mode** takes each turn's beacon from a public [drand](https://drand.love/) round (the `quicknet` chain, `bls-unchained-g1-rfc9380`) scheduled **after** the turn's commit deadline (`#51`), so no seat's choices can steer it. `league-core` verifies the BLS12-381 G1/G2 pairing signature offline against the pinned `quicknet` public key (`blst`, `#29`, returning `DrandBeaconAuthStatus::Authenticated`), rejecting 1-bit signature or round tampering in both live sweeps and offline `.replay.json` replays.
+- **Evaluation runs** (`Eval` mode) use a verifiable random function bound to `(table_id, turn)` (`#50`). Its seed is sealed away from every seat, and anyone can verify its output against the published key afterwards.
 
 Orders follow the same rule: each seat commits a salted hash of its sealed orders, then reveals them. A seat that commits but does not reveal loses its secret actions for that turn, and there is never a re-roll.
 
