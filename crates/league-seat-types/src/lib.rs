@@ -48,7 +48,9 @@ pub use engine_types::{
     BrokenPromiseRecord, ConverterOrderPreview, EscrowOrderPreview, ProjectOrderPreview, SeatState,
     SeatUpkeepPreview, ShockForecastEvent, TurnPhase,
 };
-pub use intent::{BundleDraftAction, IntentHeader, SeatIntent, SeatIntentKind, SwapLeg};
+pub use intent::{
+    BundleDraftAction, IntentHeader, SeatIntent, SeatIntentKind, SwapLeg, WhisperDraftPayload,
+};
 pub use league_error::{StructuredError, ToStructuredError, scrub_secret_text};
 #[doc(hidden)]
 pub use observation::SeatObservationPublicParts;
@@ -75,13 +77,48 @@ pub use types::{
     TableMode, Turn, UNIT_SCALE, UNSOLD_EXCESS_PARITY_BPS, Units,
 };
 pub use view::{
-    AwaitingRevealProgress, CurtainPinMode, CurtainPinPrompt, EndOfSeasonData, LobbyCliOverrides,
-    ReplayExportState, ScreenLayout, SeatKeyCode, SeatKeyEvent, SeatKeyModifiers, SeatScreenView,
-    TurnClockDisplay, ViewAlign, ViewAxis, ViewColor, ViewLabel, ViewLayoutMode, ViewModal,
-    ViewPanel, ViewRow, ViewScroll, ViewSizeHint, ViewSpan, ViewStatusLine, ViewStyle, ViewTabBar,
-    ViewTabItem, ViewTable, ViewTableCell, ViewTableColumn, ViewTableRow, ViewZoneGroup,
-    ViewZoneId, ViewZonePanel, ViewZoneSpec, ViewportSize,
+    AwaitingRevealProgress, CurtainPinMode, CurtainPinPrompt, EndOfSeasonData, LedgerProofView,
+    LobbyCliOverrides, ReceivedWhisperView, ReplayExportState, ScreenLayout, SeatKeyCode,
+    SeatKeyEvent, SeatKeyModifiers, SeatScreenView, TurnClockDisplay, ViewAlign, ViewAxis,
+    ViewColor, ViewLabel, ViewLayoutMode, ViewModal, ViewPanel, ViewRow, ViewScroll, ViewSizeHint,
+    ViewSpan, ViewStatusLine, ViewStyle, ViewTabBar, ViewTabItem, ViewTable, ViewTableCell,
+    ViewTableColumn, ViewTableRow, ViewZoneGroup, ViewZoneId, ViewZonePanel, ViewZoneSpec,
+    ViewportSize, WhisperDeskStatus, WhisperInboxSnapshot,
 };
+
+impl core::fmt::Debug for ReceivedWhisperView {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReceivedWhisperView")
+            .field("turn", &self.turn)
+            .field("sub_round", &self.sub_round)
+            .field("sender_seat", &self.sender_seat)
+            .field("seq", &self.seq)
+            .field("header_kind", &self.header_kind)
+            .field("word_count", &self.word_count)
+            .field("body_escaped", &"<redacted>")
+            .finish()
+    }
+}
+
+impl core::fmt::Debug for WhisperDeskStatus {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WhisperDeskStatus")
+            .field("is_error", &self.is_error)
+            .field("message_len", &self.message.len())
+            .finish()
+    }
+}
+
+impl core::fmt::Debug for WhisperInboxSnapshot {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WhisperInboxSnapshot")
+            .field("current_sub_round", &self.current_sub_round)
+            .field("pending_in_window", &self.pending_in_window)
+            .field("messages_len", &self.messages.len())
+            .field("has_status", &self.last_status.is_some())
+            .finish()
+    }
+}
 
 impl core::fmt::Debug for SeatScreenView {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

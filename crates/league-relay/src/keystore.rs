@@ -1,0 +1,490 @@
+//! Local `.league/` Ed25519 session key store for `league-tui` diplomatic whispers.
+//!
+//! Secret key bytes live strictly inside this module, are zeroized on drop, are never printed in
+//! `Debug` or logs, and are never returned to UI/seat layers.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use league_seat_types::TableId;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
+
+use crate::error::RelayError;
+use crate::whisper_relay::{
+    SignedWhisperEnvelope, UnsignedWhisperEnvelope, ed25519_pubkey_hex_from_secret,
+    sign_whisper_envelope,
+};
+
+/// Schema version tag written into `.league/*.ed25519.json` key files.
+pub const KEYSTORE_SCHEMA_VERSION: &str = "ml.keystore.v1";
+
+/// Directory name created under the TUI save root and listed in `.gitignore`.
+pub const LEAGUE_KEYSTORE_DIR_NAME: &str = ".league";
+
+struct SeatSigningKey {
+    secret: [u8; 32],
+    pubkey_hex: String,
+}
+
+impl Drop for SeatSigningKey {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
+}
+
+impl fmt::Debug for SeatSigningKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SeatSigningKey(<redacted>)")
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyStoreDiskRecord {
+    version: String,
+    table_id: u64,
+    seat: u8,
+    ed25519_pubkey_hex: String,
+    ed25519_secret_hex: String,
+}
+
+impl Drop for KeyStoreDiskRecord {
+    fn drop(&mut self) {
+        self.ed25519_secret_hex.zeroize();
+    }
+}
+
+/// Manages git-ignored `.league/` Ed25519 session keypairs for local seats.
+pub struct LocalKeyStore {
+    dir: PathBuf,
+    keys: BTreeMap<(u64, u8), SeatSigningKey>,
+}
+
+impl fmt::Debug for LocalKeyStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LocalKeyStore(<redacted>)")
+    }
+}
+
+impl LocalKeyStore {
+    /// Opens or creates `<base_dir>/.league/` (`0o700` on Unix) without creating any key file yet.
+    pub fn open(base_dir: &Path) -> Result<Self, RelayError> {
+        let dir = if base_dir.file_name().and_then(|n| n.to_str()) == Some(LEAGUE_KEYSTORE_DIR_NAME)
+        {
+            base_dir.to_path_buf()
+        } else {
+            base_dir.join(LEAGUE_KEYSTORE_DIR_NAME)
+        };
+        fs::create_dir_all(&dir).map_err(|e| {
+            RelayError::Io(format!(
+                "failed to create local keystore directory {}: {e}",
+                dir.display()
+            ))
+        })?;
+        restrict_dir_permissions(&dir)?;
+        Ok(Self {
+            dir,
+            keys: BTreeMap::new(),
+        })
+    }
+
+    /// Returns the `.league/` directory path managed by this store.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Canonical key file path for `(table_id, seat)`.
+    #[must_use]
+    pub fn key_file_path(&self, table_id: TableId, seat: u8) -> PathBuf {
+        self.dir
+            .join(format!("table-{}-seat-{seat}.ed25519.json", table_id.0))
+    }
+
+    /// Loads an existing keypair from `.league/` or generates a fresh CSPRNG keypair (`0o600`),
+    /// returning strictly the 64-hex Ed25519 verifying key (never secret bytes).
+    pub fn ensure_seat_key(&mut self, table_id: TableId, seat: u8) -> Result<String, RelayError> {
+        let cache_key = (table_id.0, seat);
+        if let Some(existing) = self.keys.get(&cache_key) {
+            return Ok(existing.pubkey_hex.clone());
+        }
+
+        let path = self.key_file_path(table_id, seat);
+        let key = if path.exists() {
+            load_and_verify_key_file(&path, table_id, seat)?
+        } else {
+            let mut secret = generate_nonzero_secret()?;
+            let pubkey_hex = ed25519_pubkey_hex_from_secret(&secret);
+            let write_res = write_key_file_atomic(&path, table_id, seat, &pubkey_hex, &secret);
+            if let Err(err) = write_res {
+                secret.zeroize();
+                return Err(err);
+            }
+            SeatSigningKey { secret, pubkey_hex }
+        };
+        let pubkey_hex = key.pubkey_hex.clone();
+        self.keys.insert(cache_key, key);
+        Ok(pubkey_hex)
+    }
+
+    /// Ensures the sender seat's keypair is loaded and signs `unsigned` without exposing secret
+    /// key material to the caller.
+    pub fn sign_whisper(
+        &mut self,
+        unsigned: &UnsignedWhisperEnvelope,
+    ) -> Result<SignedWhisperEnvelope, RelayError> {
+        let _ = self.ensure_seat_key(unsigned.table_id, unsigned.sender_seat)?;
+        let Some(key) = self.keys.get(&(unsigned.table_id.0, unsigned.sender_seat)) else {
+            return Err(RelayError::SeatConfig(
+                "local Ed25519 seat key missing after ensure_seat_key".to_owned(),
+            ));
+        };
+        sign_whisper_envelope(unsigned, &key.secret)
+    }
+}
+
+fn generate_nonzero_secret() -> Result<[u8; 32], RelayError> {
+    let mut secret = [0u8; 32];
+    for _ in 0..8 {
+        getrandom::fill(&mut secret).map_err(|e| {
+            RelayError::Io(format!("OS CSPRNG failed generating seat whisper key: {e}"))
+        })?;
+        if secret != [0u8; 32] {
+            return Ok(secret);
+        }
+    }
+    Err(RelayError::Io(
+        "OS CSPRNG returned degenerate zero seed for seat whisper key".to_owned(),
+    ))
+}
+
+fn load_and_verify_key_file(
+    path: &Path,
+    table_id: TableId,
+    seat: u8,
+) -> Result<SeatSigningKey, RelayError> {
+    let raw = fs::read_to_string(path).map_err(|e| {
+        RelayError::Io(format!(
+            "failed to read keystore file {}: {e}",
+            path.display()
+        ))
+    })?;
+    let mut record: KeyStoreDiskRecord = serde_json::from_str(&raw).map_err(|e| {
+        RelayError::CorruptLog(format!(
+            "malformed keystore JSON in {}: {e}",
+            path.display()
+        ))
+    })?;
+    let mut raw_owned = raw;
+    raw_owned.zeroize();
+
+    if record.version != KEYSTORE_SCHEMA_VERSION
+        || record.table_id != table_id.0
+        || record.seat != seat
+    {
+        return Err(RelayError::CorruptLog(format!(
+            "keystore metadata mismatch in {} for table {} seat {}",
+            path.display(),
+            table_id.0,
+            seat
+        )));
+    }
+    let decoded = hex::decode(record.ed25519_secret_hex.trim()).map_err(|_| {
+        RelayError::CorruptLog(format!("invalid hex seed in keystore {}", path.display()))
+    })?;
+    let secret: [u8; 32] = decoded.try_into().map_err(|_| {
+        RelayError::CorruptLog(format!(
+            "invalid seed byte length in keystore {}",
+            path.display()
+        ))
+    })?;
+    if secret == [0u8; 32] {
+        return Err(RelayError::CorruptLog(format!(
+            "degenerate all-zero seed rejected in keystore {}",
+            path.display()
+        )));
+    }
+    let derived_pub = ed25519_pubkey_hex_from_secret(&secret);
+    if !derived_pub.eq_ignore_ascii_case(record.ed25519_pubkey_hex.trim()) {
+        return Err(RelayError::CorruptLog(format!(
+            "pubkey mismatch against stored secret in keystore {}",
+            path.display()
+        )));
+    }
+    record.ed25519_secret_hex.zeroize();
+    Ok(SeatSigningKey {
+        secret,
+        pubkey_hex: derived_pub,
+    })
+}
+
+fn write_key_file_atomic(
+    target: &Path,
+    table_id: TableId,
+    seat: u8,
+    pubkey_hex: &str,
+    secret: &[u8; 32],
+) -> Result<(), RelayError> {
+    let secret_hex = hex::encode(secret);
+    let record = KeyStoreDiskRecord {
+        version: KEYSTORE_SCHEMA_VERSION.to_owned(),
+        table_id: table_id.0,
+        seat,
+        ed25519_pubkey_hex: pubkey_hex.to_owned(),
+        ed25519_secret_hex: secret_hex,
+    };
+    let mut json = serde_json::to_string_pretty(&record)
+        .map_err(|e| RelayError::Io(format!("failed to serialize local keystore record: {e}")))?;
+    json.push('\n');
+
+    let parent = target
+        .parent()
+        .ok_or_else(|| RelayError::Io("keystore target path has no parent directory".to_owned()))?;
+    let tmp_name = format!(
+        ".tmp-table-{}-seat-{}-{}.ed25519.json",
+        table_id.0,
+        seat,
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = create_restricted_temp_file(&tmp_path)?;
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    json.zeroize();
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(RelayError::Io(format!(
+            "failed to write keystore temp file {}: {err}",
+            tmp_path.display()
+        )));
+    }
+    fs::rename(&tmp_path, target).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        RelayError::Io(format!(
+            "failed to finalize keystore file {}: {e}",
+            target.display()
+        ))
+    })?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict_dir_permissions(dir: &Path) -> Result<(), RelayError> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+        RelayError::Io(format!(
+            "failed to restrict keystore directory {}: {e}",
+            dir.display()
+        ))
+    })
+}
+
+#[cfg(not(unix))]
+fn restrict_dir_permissions(_dir: &Path) -> Result<(), RelayError> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_restricted_temp_file(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn create_restricted_temp_file(path: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::whisper_relay::{SeatSessionPubkey, WhisperRelayCoordinator, WhisperTableConfig};
+    use league_seat_types::{AssetId, IntentHeader, OfferSide, TableMode};
+
+    #[test]
+    fn keystore_generates_persists_redacts_and_signs_whispers() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let mut store = LocalKeyStore::open(tmp.path()).unwrap_or_else(|e| panic!("open: {e}"));
+        assert!(store.dir().ends_with(".league"));
+        assert!(store.dir().exists());
+
+        let pub0 = store
+            .ensure_seat_key(TableId(91), 0)
+            .unwrap_or_else(|e| panic!("ensure seat 0: {e}"));
+        let pub1 = store
+            .ensure_seat_key(TableId(91), 1)
+            .unwrap_or_else(|e| panic!("ensure seat 1: {e}"));
+        assert_eq!(pub0.len(), 64);
+        assert_eq!(pub1.len(), 64);
+        assert_ne!(pub0, pub1);
+
+        let key_path = store.key_file_path(TableId(91), 0);
+        let key_json = fs::read_to_string(&key_path).unwrap_or_else(|e| panic!("read key: {e}"));
+        assert!(key_json.contains("ed25519_secret_hex"));
+        let dbg = format!("{store:?}");
+        assert_eq!(dbg, "LocalKeyStore(<redacted>)");
+        // Ensure no secret hex from disk ever leaks in Debug formatting.
+        let disk_rec: serde_json::Value =
+            serde_json::from_str(&key_json).unwrap_or_else(|e| panic!("json: {e}"));
+        let secret_hex = disk_rec["ed25519_secret_hex"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(!dbg.contains(&secret_hex));
+        assert!(!pub0.eq_ignore_ascii_case(&secret_hex));
+
+        // Re-opening loads identical public key without regenerating.
+        let mut store_reloaded =
+            LocalKeyStore::open(tmp.path()).unwrap_or_else(|e| panic!("reopen: {e}"));
+        let pub0_again = store_reloaded
+            .ensure_seat_key(TableId(91), 0)
+            .unwrap_or_else(|e| panic!("reload seat 0: {e}"));
+        assert_eq!(pub0_again, pub0);
+
+        // Signed envelope passes strict WhisperRelayCoordinator verification.
+        let env = store_reloaded
+            .sign_whisper(&UnsignedWhisperEnvelope {
+                table_id: TableId(91),
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 2,
+                    unit_price_cred: 1_500,
+                    domain_id: None,
+                },
+                untrusted_body: "Bidding 2 Raw(0).".to_owned(),
+            })
+            .unwrap_or_else(|e| panic!("sign whisper: {e}"));
+        let cfg = WhisperTableConfig {
+            table_id: TableId(91),
+            mode: TableMode::Game,
+            seat_count: 2,
+            seats: vec![
+                SeatSessionPubkey {
+                    seat: 0,
+                    guild: "Alpha".to_owned(),
+                    ed25519_pubkey_hex: pub0,
+                },
+                SeatSessionPubkey {
+                    seat: 1,
+                    guild: "Beta".to_owned(),
+                    ed25519_pubkey_hex: pub1,
+                },
+            ],
+        };
+        let mut coord =
+            WhisperRelayCoordinator::new(cfg, 1, 1).unwrap_or_else(|e| panic!("coord: {e}"));
+        assert!(coord.ingest_signed_envelope(&env).is_ok());
+
+        // Zero seed file on disk is rejected fail-closed.
+        let bad_path = store.key_file_path(TableId(91), 2);
+        let bad_json = serde_json::json!({
+            "version": KEYSTORE_SCHEMA_VERSION,
+            "table_id": 91_u64,
+            "seat": 2_u8,
+            "ed25519_pubkey_hex": "00".repeat(32),
+            "ed25519_secret_hex": "00".repeat(32)
+        });
+        fs::write(&bad_path, bad_json.to_string()).unwrap_or_else(|e| panic!("write bad: {e}"));
+        assert!(store_reloaded.ensure_seat_key(TableId(91), 2).is_err());
+
+        // Cached re-ensure returns identical pubkey, opening `.league` directly reuses path,
+        // and every malformed/mismatched key file variant fails closed.
+        let cached_again = store_reloaded
+            .ensure_seat_key(TableId(91), 0)
+            .unwrap_or_else(|e| panic!("cache hit: {e}"));
+        assert_eq!(cached_again, pub0_again);
+        let direct_store = LocalKeyStore::open(store.dir()).unwrap_or_else(|e| panic!("dir: {e}"));
+        assert_eq!(direct_store.dir(), store.dir());
+        assert_eq!(
+            format!("{:?}", store_reloaded.keys.values().next()),
+            "Some(SeatSigningKey(<redacted>))"
+        );
+
+        let malformed = store_reloaded.key_file_path(TableId(91), 3);
+        fs::write(&malformed, "{not json").unwrap_or_else(|e| panic!("write malformed: {e}"));
+        assert!(store_reloaded.ensure_seat_key(TableId(91), 3).is_err());
+
+        let wrong_meta = store_reloaded.key_file_path(TableId(91), 4);
+        fs::write(
+            &wrong_meta,
+            serde_json::json!({
+                "version": KEYSTORE_SCHEMA_VERSION,
+                "table_id": 999_u64,
+                "seat": 4_u8,
+                "ed25519_pubkey_hex": "11".repeat(32),
+                "ed25519_secret_hex": "11".repeat(32)
+            })
+            .to_string(),
+        )
+        .unwrap_or_else(|e| panic!("write wrong_meta: {e}"));
+        assert!(store_reloaded.ensure_seat_key(TableId(91), 4).is_err());
+
+        let bad_hex = store_reloaded.key_file_path(TableId(91), 5);
+        fs::write(
+            &bad_hex,
+            serde_json::json!({
+                "version": KEYSTORE_SCHEMA_VERSION,
+                "table_id": 91_u64,
+                "seat": 5_u8,
+                "ed25519_pubkey_hex": "11".repeat(32),
+                "ed25519_secret_hex": "zzzz"
+            })
+            .to_string(),
+        )
+        .unwrap_or_else(|e| panic!("write bad_hex: {e}"));
+        assert!(store_reloaded.ensure_seat_key(TableId(91), 5).is_err());
+
+        let short_seed = store_reloaded.key_file_path(TableId(91), 6);
+        fs::write(
+            &short_seed,
+            serde_json::json!({
+                "version": KEYSTORE_SCHEMA_VERSION,
+                "table_id": 91_u64,
+                "seat": 6_u8,
+                "ed25519_pubkey_hex": "11".repeat(32),
+                "ed25519_secret_hex": "11".repeat(16)
+            })
+            .to_string(),
+        )
+        .unwrap_or_else(|e| panic!("write short_seed: {e}"));
+        assert!(store_reloaded.ensure_seat_key(TableId(91), 6).is_err());
+
+        let pub_mismatch = store_reloaded.key_file_path(TableId(91), 7);
+        fs::write(
+            &pub_mismatch,
+            serde_json::json!({
+                "version": KEYSTORE_SCHEMA_VERSION,
+                "table_id": 91_u64,
+                "seat": 7_u8,
+                "ed25519_pubkey_hex": "ff".repeat(32),
+                "ed25519_secret_hex": "11".repeat(32)
+            })
+            .to_string(),
+        )
+        .unwrap_or_else(|e| panic!("write pub_mismatch: {e}"));
+        assert!(store_reloaded.ensure_seat_key(TableId(91), 7).is_err());
+    }
+}

@@ -1118,6 +1118,72 @@ pub struct EndOfSeasonData {
     pub predicate_turns: Vec<TurnPredicateRecord>,
 }
 
+/// Delivered diplomatic whisper formatted as inert untrusted display text for Tab 4.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReceivedWhisperView {
+    /// Turn number when this whisper was released.
+    pub turn: u8,
+    /// Discrete sub-round index inside `turn`.
+    pub sub_round: u8,
+    /// Sender seat index (`0..seat_count`).
+    pub sender_seat: u8,
+    /// Escaped sender guild label (marked untrusted).
+    pub sender_guild_escaped: String,
+    /// Sender-monotonic envelope sequence number.
+    pub seq: u64,
+    /// Closed 5-variant intent kind label (`SpotOffer`, `AtomicSwap`, `EscrowDeal`, `CreditCheck`, `DiplomaticPledge`).
+    pub header_kind: String,
+    /// Escaped single-line typed header summary.
+    pub header_summary_escaped: String,
+    /// Escaped single-line untrusted whisper body text.
+    pub body_escaped: String,
+    /// Combined sanitized word count reported by Step 6a `sanitize_whisper`.
+    pub word_count: u16,
+}
+
+/// Plain host-to-seat status banner for the Diplomatic Desk whisper composer.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WhisperDeskStatus {
+    /// `true` when the last send/tick action was refused before dispatch or rejected by the relay.
+    pub is_error: bool,
+    /// Plain-language status or refusal notice shown to the active seat.
+    pub message: String,
+}
+
+/// Per-seat diplomatic whisper inbox snapshot pushed by `league-tui` into `SeatUiState`.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WhisperInboxSnapshot {
+    /// Active whisper relay sub-round index.
+    pub current_sub_round: u8,
+    /// Count of signed envelopes queued in the active window waiting for tick release.
+    pub pending_in_window: u16,
+    /// Delivered whispers addressed to the active seat, marked untrusted and escaped.
+    #[serde(default)]
+    pub messages: Vec<ReceivedWhisperView>,
+    /// Optional latest refusal or delivery notice from the host/relay.
+    #[serde(default)]
+    pub last_status: Option<WhisperDeskStatus>,
+}
+
+/// Public ledger verification summary shown on request inside the tucked ledger proof drawer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LedgerProofView {
+    /// Highest validated ledger index observed for table settlement (`0` when offline/unconnected).
+    pub validated_ledger_index: u32,
+    /// Network ID reported by the connected validator node (`21337` standalone, `1` Testnet).
+    pub network_id: u32,
+    /// Public Steward authority classic `r...` address (never a seed or secret).
+    pub authority_address: String,
+    /// Permissioned table domain identifier (`0x...` hex or domain label).
+    pub table_domain_id: String,
+    /// Number of settled outer sweep batches verified on ledger.
+    pub verified_batches: u32,
+    /// Number of verified inner batch legs executed on ledger.
+    pub verified_inner_legs: u32,
+    /// Latest turn settled against the ledger proof.
+    pub last_settled_turn: u8,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

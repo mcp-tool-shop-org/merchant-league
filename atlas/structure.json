@@ -2709,7 +2709,7 @@
           "testsInside": true
         },
         {
-          "hash": "887132ec0b2b7ba2e70275d438731f02d86c541c002c507ec4b482b476738c27",
+          "hash": "b415a741f64031db289448be5d3be57979b3a7a9c787d7b1e2cc045adbc50fc8",
           "importsFiles": [
             "crates/league-core/src/lib.rs"
           ],
@@ -2786,7 +2786,7 @@
       "testRunners": [
         "cargo test"
       ],
-      "testedBy": 36,
+      "testedBy": 37,
       "unresolvedSites": 0
     },
     {
@@ -2844,7 +2844,7 @@
       "testRunners": [
         "cargo test"
       ],
-      "testedBy": 13,
+      "testedBy": 14,
       "unresolvedSites": 0
     },
     {
@@ -7389,7 +7389,7 @@
       "testRunners": [
         "cargo test"
       ],
-      "testedBy": 10,
+      "testedBy": 11,
       "unresolvedSites": 0
     },
     {
@@ -7724,7 +7724,7 @@
       "dynamicReads": 18,
       "dynamicSpawns": 0,
       "dynamicSpawnsInTests": 0,
-      "dynamicWrites": 32,
+      "dynamicWrites": 34,
       "entryPoints": [
         "crates/league-relay/src/lib.rs",
         "crates/league-relay/src/main.rs"
@@ -7732,7 +7732,7 @@
       "externals": 0,
       "files": [
         {
-          "hash": "7af83c47703ac3ae54da30a0c6c94ac53f8c3a024cdaab7a2099d25d4415975a",
+          "hash": "32feb2facd9de03369082a53f9ae76e4b499bb1369403cd2e402afb108239d0d",
           "path": "crates/league-relay/Cargo.toml"
         },
         {
@@ -9860,10 +9860,73 @@
           "path": "crates/league-relay/src/error.rs"
         },
         {
-          "hash": "63614d25727aa6d1609b62428a723ce445a0b756029fd6510248845a0d85c618",
+          "failurePaths": [
+            {
+              "in": "ensure_seat_key",
+              "kind": "match-err",
+              "line": 123
+            },
+            {
+              "in": "ensure_seat_key",
+              "kind": "err",
+              "line": 125
+            },
+            {
+              "in": "sign_whisper",
+              "kind": "err",
+              "line": 142
+            },
+            {
+              "in": "generate_nonzero_secret",
+              "kind": "err",
+              "line": 160
+            },
+            {
+              "in": "load_and_verify_key_file",
+              "kind": "err",
+              "line": 189
+            },
+            {
+              "in": "load_and_verify_key_file",
+              "kind": "err",
+              "line": 206
+            },
+            {
+              "in": "load_and_verify_key_file",
+              "kind": "err",
+              "line": 213
+            },
+            {
+              "in": "write_key_file_atomic",
+              "kind": "match-err",
+              "line": 262
+            },
+            {
+              "in": "write_key_file_atomic",
+              "kind": "err",
+              "line": 264
+            }
+          ],
+          "hash": "868a4e0c33d543acaff05eabcc0f6ad7c1f2aea7bafa37d1a0603dca249e1ea7",
+          "importOrder": [
+            "crates/league-seat-types/src/lib.rs",
+            "crates/league-relay/src/error.rs",
+            "crates/league-relay/src/whisper_relay.rs"
+          ],
+          "importsFiles": [
+            "crates/league-relay/src/error.rs",
+            "crates/league-relay/src/whisper_relay.rs",
+            "crates/league-seat-types/src/lib.rs"
+          ],
+          "path": "crates/league-relay/src/keystore.rs",
+          "testsInside": true
+        },
+        {
+          "hash": "715993626cad32229c6346d3a1ee062d32c7f9a3c6ecde37a50f103a322ac705",
           "importsFiles": [
             "crates/league-relay/src/cli.rs",
             "crates/league-relay/src/error.rs",
+            "crates/league-relay/src/keystore.rs",
             "crates/league-relay/src/relay.rs",
             "crates/league-relay/src/seats.rs",
             "crates/league-relay/src/secret.rs",
@@ -11757,187 +11820,193 @@
         {
           "exports": [
             "batch_to_negotiation_inputs",
+            "check_whisper_word_limit",
+            "delivered_to_received_view",
             "ed25519_pubkey_hex_from_secret",
+            "escape_untrusted_display_text",
             "escape_untrusted_message_json_str",
+            "format_intent_header_summary",
+            "load_ledger_proof_file",
+            "load_tui_script_file",
+            "load_tui_script_report",
+            "measure_whisper_draft_budget",
             "render_untrusted_message_frame",
             "sign_whisper_envelope",
-            "whisper_envelope_signing_bytes"
+            "whisper_envelope_signing_bytes",
+            "write_ledger_proof_file",
+            "write_tui_script_file",
+            "write_tui_script_report"
           ],
           "failurePaths": [
             {
               "in": "validate",
               "kind": "err",
-              "line": 63
+              "line": 74
             },
             {
               "in": "validate",
               "kind": "err",
-              "line": 69
+              "line": 80
             },
             {
               "in": "validate",
               "kind": "err",
-              "line": 75
+              "line": 86
             },
             {
               "in": "validate",
               "kind": "err",
-              "line": 85
+              "line": 96
             },
             {
               "in": "validate",
               "kind": "err",
-              "line": 91
+              "line": 102
             },
             {
               "in": "validate",
               "kind": "err",
-              "line": 98
+              "line": 109
             },
             {
               "in": "validate",
               "kind": "err",
-              "line": 105
+              "line": 116
             },
             {
               "in": "new",
               "kind": "err",
-              "line": 315
+              "line": 326
             },
             {
               "in": "from_snapshot",
               "kind": "err",
-              "line": 339
+              "line": 350
             },
             {
               "in": "from_snapshot",
               "kind": "err",
-              "line": 351
+              "line": 362
             },
             {
               "in": "from_snapshot",
               "kind": "err",
-              "line": 360
+              "line": 371
             },
             {
               "in": "from_snapshot",
               "kind": "err",
-              "line": 367
+              "line": 378
             },
             {
               "in": "from_snapshot",
               "kind": "err",
-              "line": 375
+              "line": 386
             },
             {
               "in": "advance_window",
               "kind": "err",
-              "line": 432
+              "line": 443
             },
             {
               "in": "advance_window",
               "kind": "err",
-              "line": 437
+              "line": 448
             },
             {
               "in": "advance_window",
               "kind": "err",
-              "line": 444
+              "line": 455
             },
             {
               "in": "ingest_signed_envelope",
               "kind": "err",
-              "line": 461
+              "line": 472
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 481
+              "line": 492
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 494
+              "line": 505
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 503
+              "line": 514
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 515
+              "line": 526
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 527
+              "line": 538
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 537
+              "line": 548
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 545
+              "line": 556
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 553
+              "line": 564
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 561
+              "line": 572
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 570
+              "line": 581
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 579
+              "line": 590
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 587
+              "line": 598
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 595
+              "line": 606
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 603
+              "line": 614
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 615
+              "line": 626
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 627
+              "line": 638
             },
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 635
-            },
-            {
-              "in": "ingest_raw_envelope_value",
-              "kind": "err",
-              "line": 655
+              "line": 646
             },
             {
               "in": "ingest_raw_envelope_value",
@@ -11947,35 +12016,180 @@
             {
               "in": "ingest_raw_envelope_value",
               "kind": "err",
-              "line": 674
+              "line": 677
+            },
+            {
+              "in": "ingest_raw_envelope_value",
+              "kind": "err",
+              "line": 685
             },
             {
               "in": "release_sub_round",
               "kind": "err",
-              "line": 714
+              "line": 725
             },
             {
               "in": "batch_to_negotiation_inputs",
               "kind": "err",
-              "line": 789
+              "line": 800
             },
             {
               "in": "whisper_envelope_signing_bytes",
               "kind": "err",
-              "line": 826
+              "line": 837
             },
             {
               "in": "decode_ed25519_pubkey_bytes",
               "kind": "err",
-              "line": 916
+              "line": 927
             },
             {
               "in": "verify_envelope_signature",
               "kind": "err",
-              "line": 943
+              "line": 954
+            },
+            {
+              "in": "check_whisper_word_limit",
+              "kind": "match-err",
+              "line": 1053
+            },
+            {
+              "in": "check_whisper_word_limit",
+              "kind": "err",
+              "line": 1053
+            },
+            {
+              "in": "check_whisper_word_limit",
+              "kind": "err",
+              "line": 1056
+            },
+            {
+              "in": "register",
+              "kind": "err",
+              "line": 1304
+            },
+            {
+              "in": "register",
+              "kind": "err",
+              "line": 1309
+            },
+            {
+              "in": "register",
+              "kind": "err",
+              "line": 1318
+            },
+            {
+              "in": "register",
+              "kind": "err",
+              "line": 1324
+            },
+            {
+              "in": "submit_raw",
+              "kind": "err",
+              "line": 1357
+            },
+            {
+              "in": "submit_raw",
+              "kind": "match-err",
+              "line": 1361
+            },
+            {
+              "in": "submit_raw",
+              "kind": "err",
+              "line": 1363
+            },
+            {
+              "in": "spawn_with_state",
+              "kind": "match-err",
+              "line": 1509
+            },
+            {
+              "in": "spawn_with_state",
+              "kind": "match-err",
+              "line": 1512
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1588
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1590
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1592
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1601
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1606
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1608
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1619
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1621
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1628
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1639
+            },
+            {
+              "in": "handle_loopback_http_conn",
+              "kind": "match-err",
+              "line": 1641
+            },
+            {
+              "in": "connect_loopback",
+              "kind": "err",
+              "line": 1679
+            },
+            {
+              "in": "connect_loopback",
+              "kind": "err",
+              "line": 1691
+            },
+            {
+              "in": "register_seat_pubkey",
+              "kind": "err",
+              "line": 1727
+            },
+            {
+              "in": "submit_envelope",
+              "kind": "err",
+              "line": 1751
+            },
+            {
+              "in": "load_ledger_proof_file",
+              "kind": "err",
+              "line": 1827
             }
           ],
-          "hash": "43a5c430ebe0a9b42c8c7319fddd11f5f71bf2e5380a9cde0067f0c101ac876b",
+          "hash": "338147cb7d3bb0dea42bb297c3c3527effdfdf28f68d9450ea21ef3a0dda3328",
           "importsFiles": [
             "crates/league-relay/src/error.rs",
             "crates/league-relay/src/wording.rs",
@@ -12332,11 +12546,11 @@
       "origin": "authored",
       "outsidePlaces": [
         {
-          "reads": 13,
+          "reads": 17,
           "where": [
             "caller"
           ],
-          "writes": 9
+          "writes": 15
         },
         {
           "reads": 0,
@@ -12346,13 +12560,13 @@
           "writes": 1
         }
       ],
-      "outsideReads": 13,
-      "outsideWrites": 10,
+      "outsideReads": 17,
+      "outsideWrites": 16,
       "role": "code",
       "testRunners": [
         "cargo test"
       ],
-      "testedBy": 16,
+      "testedBy": 19,
       "unresolvedSites": 0
     },
     {
@@ -15540,7 +15754,7 @@
               "line": 338
             }
           ],
-          "hash": "83a1731668ca74ca1ccf057158857c761d08e5f794ba914863485978b594578c",
+          "hash": "5dfd14568880abab9e379b68db2e877f52c838121e4c54074f68d7a5d7cd50fa",
           "importsFiles": [
             "crates/league-seat-types/src/commit.rs",
             "crates/league-seat-types/src/contracts.rs",
@@ -15550,7 +15764,7 @@
           "path": "crates/league-seat-types/src/intent.rs"
         },
         {
-          "hash": "2b50a8caa7027035022285f8e44c4dbed09d50b41343017f371a88b55ab47097",
+          "hash": "805cea776fc851162671b8c9aeae092d7e7473f7db862dc7197685e86bb6db82",
           "importOrder": [
             "crates/league-seat-types/src/commit.rs",
             "crates/league-seat-types/src/contracts.rs",
@@ -15651,7 +15865,7 @@
           "path": "crates/league-seat-types/src/types.rs"
         },
         {
-          "hash": "d9cae37926f9f65140826bf16471446bc5eda7b7e7a6579a2b9de76ad21f7cf9",
+          "hash": "88627946dbe16de5b2a027fcd88db489997f6bee955295d1f63f5d2dd26a3634",
           "importsFiles": [
             "crates/league-seat-types/src/commit.rs",
             "crates/league-seat-types/src/observation.rs",
@@ -15673,7 +15887,7 @@
       "testRunners": [
         "cargo test"
       ],
-      "testedBy": 10,
+      "testedBy": 11,
       "unresolvedSites": 0
     },
     {
@@ -15705,7 +15919,7 @@
             "market_field_count",
             "preview_selected_asset"
           ],
-          "hash": "e205f0404bc5168835d931e3aa9e8e67a4e09f92da6ed1475c116b94ba265854",
+          "hash": "94ed058ec723f6c446fb428ffcdd97ab7177eb9e27e56ecd764b186a61be96aa",
           "importsFiles": [
             "crates/league-seat-types/src/lib.rs",
             "crates/league-seat-ui/src/render.rs",
@@ -15733,7 +15947,7 @@
             "render_turn_screen",
             "title_view"
           ],
-          "hash": "2336fa66745f9f6ae297439974550e1982b16df72ca7d3d463ac2ddb8280d72a",
+          "hash": "aa77678951d1840cceb8108ea17cea85fdac2fcf39d97cec2b618befdb66aceb",
           "importsFiles": [
             "crates/league-seat-types/src/lib.rs",
             "crates/league-seat-ui/src/composer.rs",
@@ -16106,7 +16320,7 @@
             "screen_reader_target_and_total",
             "strip_colors_in_view"
           ],
-          "hash": "fad85549149cf62e130e13545b3cf7893805c83898f18852460e71c9d15fb01a",
+          "hash": "5d31cfd9b5f333743927f9a644f830f4cccc1165e976ee917485c76d4b2269ca",
           "importsFiles": [
             "crates/league-seat-types/src/lib.rs",
             "crates/league-seat-ui/src/composer.rs",
@@ -16118,7 +16332,7 @@
           "exports": [
             "visible_bundle_sections"
           ],
-          "hash": "2a4bf3f77734ed0da14e27949581f066605c4dc5f32fa5618df819fc9a4f2a7f",
+          "hash": "f0966e0405051a8968b3a8a8a48fb490fd5525ac481235dfd2ce1200f6002c74",
           "importsFiles": [
             "crates/league-seat-types/src/lib.rs"
           ],
@@ -16135,7 +16349,7 @@
       "testRunners": [
         "cargo test"
       ],
-      "testedBy": 1,
+      "testedBy": 2,
       "testedInside": true,
       "unresolvedSites": 0
     },
@@ -16600,11 +16814,11 @@
       "externals": 0,
       "files": [
         {
-          "hash": "e9a634592f3355a8e45af3ff8f9c390b8b6dc9e6e6ee0715686591855a42669e",
+          "hash": "6bffcf08ae9d72a3b7a7c9b5773190d1931aea2ad7492af0fa2c3803eea6ea30",
           "path": "crates/league-tui/Cargo.toml"
         },
         {
-          "entry": "validate_resume_autosave_target",
+          "entry": "run_scripted_session",
           "entryRule": 4,
           "exports": [
             "draw_screen_view",
@@ -16614,6 +16828,7 @@
             "map_crossterm_key",
             "panic_hook_log_level",
             "parse_club_table_id_from_filename",
+            "run_scripted_session",
             "scrub_tui_diagnostic_text",
             "set_panic_hook_log_level",
             "validate_resume_autosave_target"
@@ -16622,259 +16837,330 @@
             {
               "in": "parse",
               "kind": "err",
-              "line": 79
+              "line": 88
             },
             {
               "in": "parse",
               "kind": "err",
-              "line": 134
+              "line": 143
             },
             {
               "in": "extract_revealed_mandates",
               "kind": "err",
-              "line": 1090
+              "line": 1142
             },
             {
               "in": "write_atomic_file_bytes",
               "kind": "match-err",
-              "line": 1139
+              "line": 1191
             },
             {
               "in": "write_atomic_file_bytes",
               "kind": "err",
-              "line": 1140
+              "line": 1192
             },
             {
               "in": "expire_active_seat_pass",
               "kind": "match-err",
-              "line": 1496
+              "line": 1564
             },
             {
               "in": "maybe_autosave",
               "kind": "match-err",
-              "line": 1567
+              "line": 1635
             },
             {
               "in": "maybe_autosave",
               "kind": "err",
-              "line": 1577
+              "line": 1645
             },
             {
               "in": "write_save_and_seal",
               "kind": "err",
-              "line": 1885
+              "line": 1953
             },
             {
               "in": "wipe_seal_after_season_export",
               "kind": "err",
-              "line": 1988
+              "line": 2236
             },
             {
               "in": "wipe_seal_after_season_export",
               "kind": "err",
-              "line": 1995
+              "line": 2243
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 2382
+              "line": 2633
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 2385
+              "line": 2636
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 2438
-            },
-            {
-              "in": "handle_key_event",
-              "kind": "err",
-              "line": 2441
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "err",
-              "line": 2469
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "err",
-              "line": 2479
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "err",
-              "line": 2511
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "err",
-              "line": 2532
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "err",
-              "line": 2543
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "err",
-              "line": 2566
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "err",
-              "line": 2575
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "err",
-              "line": 2608
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "err",
-              "line": 2639
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "match-err",
-              "line": 2657
-            },
-            {
-              "in": "apply_seat_intent",
-              "kind": "err",
-              "line": 2659
-            },
-            {
-              "in": "apply_post_season_intent",
-              "kind": "err",
-              "line": 2673
-            },
-            {
-              "in": "apply_post_season_intent",
-              "kind": "err",
               "line": 2689
             },
             {
-              "in": "apply_post_season_intent",
+              "in": "handle_key_event",
+              "kind": "err",
+              "line": 2692
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 2720
+            },
+            {
+              "in": "apply_seat_intent",
               "kind": "err",
               "line": 2730
             },
             {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 2777
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 2798
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 2809
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 2832
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 2841
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 2874
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 2911
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "match-err",
+              "line": 2917
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "match-err",
+              "line": 2925
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 2972
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 2993
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "match-err",
+              "line": 3008
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "match-err",
+              "line": 3032
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "match-err",
+              "line": 3056
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 3067
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "match-err",
+              "line": 3085
+            },
+            {
+              "in": "apply_seat_intent",
+              "kind": "err",
+              "line": 3087
+            },
+            {
+              "in": "apply_post_season_intent",
+              "kind": "err",
+              "line": 3102
+            },
+            {
+              "in": "apply_post_season_intent",
+              "kind": "err",
+              "line": 3118
+            },
+            {
+              "in": "apply_post_season_intent",
+              "kind": "err",
+              "line": 3159
+            },
+            {
               "in": "apply_post_season_intent",
               "kind": "match-err",
-              "line": 2753
+              "line": 3182
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 2758
+              "line": 3187
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 2778
+              "line": 3207
             },
             {
               "in": "apply_post_season_intent",
               "kind": "match-err",
-              "line": 2780
+              "line": 3209
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 2794
+              "line": 3223
             },
             {
               "in": "apply_post_season_intent",
               "kind": "match-err",
-              "line": 2797
+              "line": 3226
             },
             {
               "in": "apply_post_season_intent",
               "kind": "match-err",
-              "line": 2800
+              "line": 3229
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 2815
+              "line": 3244
             },
             {
               "in": "apply_post_season_intent",
               "kind": "match-err",
-              "line": 2825
+              "line": 3254
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 2842
+              "line": 3271
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 2851
+              "line": 3280
             },
             {
               "in": "validate_resume_autosave_target",
               "kind": "err",
-              "line": 3084
+              "line": 3513
             },
             {
               "in": "validate_resume_autosave_target",
               "kind": "err",
-              "line": 3109
+              "line": 3538
             },
             {
               "in": "inspect_save_dir_for_new_season",
               "kind": "err",
-              "line": 3164
+              "line": 3593
             },
             {
               "in": "check_explicit_table_slot_in_dir",
               "kind": "err",
-              "line": 3186
+              "line": 3615
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 3416
+              "line": 3845
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 3424
+              "line": 3853
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 3450
+              "line": 3879
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 3457
+              "line": 3886
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 3471
+              "line": 3900
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 3482
+              "line": 3911
+            },
+            {
+              "in": "parse_script_key_event",
+              "kind": "err",
+              "line": 4001
+            },
+            {
+              "in": "run_scripted_session",
+              "kind": "err",
+              "line": 4049
+            },
+            {
+              "in": "run_scripted_session",
+              "kind": "err",
+              "line": 4079
+            },
+            {
+              "in": "run_scripted_session",
+              "kind": "match-err",
+              "line": 4146
+            },
+            {
+              "in": "run_scripted_session",
+              "kind": "err",
+              "line": 4151
+            },
+            {
+              "in": "run_scripted_session",
+              "kind": "err",
+              "line": 4156
             }
           ],
-          "hash": "395f71e6ec68853e90c8f90c120e5907213deb1600f5f8f665942603ed9483a3",
+          "hash": "f79ab69d8a111757b324c2ad5ba70001dc76f7780f1ae6e603bdc6789f47143a",
           "importsFiles": [
             "crates/league-core/src/club/host.rs",
             "crates/league-core/src/lib.rs",
             "crates/league-gen/src/lib.rs",
+            "crates/league-relay/src/lib.rs",
             "crates/league-seat-types/src/lib.rs",
             "crates/league-seat-ui/src/lib.rs"
           ],
@@ -16883,7 +17169,7 @@
             {
               "calls": [
                 {
-                  "line": 284,
+                  "line": 294,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -16898,7 +17184,23 @@
             {
               "calls": [
                 {
-                  "line": 580,
+                  "line": 294,
+                  "name": "scrub_secret_text",
+                  "target": {
+                    "file": "crates/league-core/src/lib.rs"
+                  },
+                  "via": "scrub_tui_diagnostic_text"
+                }
+              ],
+              "exported": false,
+              "invokedAtTopLevel": false,
+              "isDefaultExport": false,
+              "name": "scrub_player_alert_jargon"
+            },
+            {
+              "calls": [
+                {
+                  "line": 632,
                   "name": "from_plain",
                   "receiver": "ViewRow",
                   "target": {
@@ -16914,7 +17216,7 @@
             {
               "calls": [
                 {
-                  "line": 592,
+                  "line": 644,
                   "name": "Char",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -16922,7 +17224,7 @@
                   }
                 },
                 {
-                  "line": 607,
+                  "line": 659,
                   "name": "F",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -16930,7 +17232,7 @@
                   }
                 },
                 {
-                  "line": 616,
+                  "line": 668,
                   "name": "new",
                   "receiver": "SeatKeyEvent",
                   "target": {
@@ -16938,7 +17240,7 @@
                   }
                 },
                 {
-                  "line": 619,
+                  "line": 671,
                   "name": "Char",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -16946,7 +17248,7 @@
                   }
                 },
                 {
-                  "line": 623,
+                  "line": 675,
                   "name": "repeated",
                   "receiver": "SeatKeyEvent",
                   "target": {
@@ -16962,14 +17264,14 @@
             {
               "calls": [
                 {
-                  "line": 1073,
+                  "line": 1125,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 1071,
+                  "line": 1123,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -16985,7 +17287,7 @@
             {
               "calls": [
                 {
-                  "line": 1081,
+                  "line": 1133,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17001,7 +17303,7 @@
               "calls": [
                 {
                   "branch": "log.mandate_reveals.len() != seat_count",
-                  "line": 1073,
+                  "line": 1125,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17010,7 +17312,7 @@
                 },
                 {
                   "branch": "log.mandate_reveals.len() != seat_count",
-                  "line": 1071,
+                  "line": 1123,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17027,7 +17329,7 @@
             {
               "calls": [
                 {
-                  "line": 1164,
+                  "line": 1216,
                   "name": "Turn",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17042,14 +17344,14 @@
             {
               "calls": [
                 {
-                  "line": 3051,
+                  "line": 3480,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 3049,
+                  "line": 3478,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17057,14 +17359,14 @@
                   }
                 },
                 {
-                  "line": 3064,
+                  "line": 3493,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 3062,
+                  "line": 3491,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17073,7 +17375,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3086,
+                  "line": 3515,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17081,7 +17383,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3084,
+                  "line": 3513,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17090,7 +17392,7 @@
                 },
                 {
                   "branch": "(k_path.exists() && !is_same_existing_file(&k_path, resumed…",
-                  "line": 3111,
+                  "line": 3540,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17098,7 +17400,7 @@
                 },
                 {
                   "branch": "(k_path.exists() && !is_same_existing_file(&k_path, resumed…",
-                  "line": 3109,
+                  "line": 3538,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17115,21 +17417,21 @@
               "calls": [
                 {
                   "branch": "!dir.exists()",
-                  "line": 3126,
+                  "line": 3555,
                   "name": "TableId",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 3131,
+                  "line": 3560,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 3129,
+                  "line": 3558,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17137,14 +17439,14 @@
                   }
                 },
                 {
-                  "line": 3145,
+                  "line": 3574,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 3143,
+                  "line": 3572,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17153,7 +17455,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3166,
+                  "line": 3595,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17161,7 +17463,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3164,
+                  "line": 3593,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17169,7 +17471,7 @@
                   }
                 },
                 {
-                  "line": 3175,
+                  "line": 3604,
                   "name": "TableId",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17185,7 +17487,7 @@
               "calls": [
                 {
                   "branch": "!dir.exists()",
-                  "line": 3126,
+                  "line": 3555,
                   "name": "TableId",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17193,7 +17495,7 @@
                   "via": "inspect_save_dir_for_new_season"
                 },
                 {
-                  "line": 3131,
+                  "line": 3560,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17201,7 +17503,7 @@
                   "via": "inspect_save_dir_for_new_season"
                 },
                 {
-                  "line": 3129,
+                  "line": 3558,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17210,7 +17512,7 @@
                   "via": "inspect_save_dir_for_new_season"
                 },
                 {
-                  "line": 3145,
+                  "line": 3574,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17218,7 +17520,7 @@
                   "via": "inspect_save_dir_for_new_season"
                 },
                 {
-                  "line": 3143,
+                  "line": 3572,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17228,7 +17530,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3166,
+                  "line": 3595,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17237,7 +17539,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3164,
+                  "line": 3593,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17246,7 +17548,7 @@
                   "via": "inspect_save_dir_for_new_season"
                 },
                 {
-                  "line": 3175,
+                  "line": 3604,
                   "name": "TableId",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17255,7 +17557,7 @@
                 },
                 {
                   "branch": "dir.join(format!(\"{base}.save.json\")).exists() || dir.join(…",
-                  "line": 3188,
+                  "line": 3617,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17263,7 +17565,7 @@
                 },
                 {
                   "branch": "dir.join(format!(\"{base}.save.json\")).exists() || dir.join(…",
-                  "line": 3186,
+                  "line": 3615,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -17275,6 +17577,164 @@
               "invokedAtTopLevel": false,
               "isDefaultExport": false,
               "name": "check_explicit_table_slot_in_dir"
+            },
+            {
+              "calls": [
+                {
+                  "branch": "let (Some(ch), None) = (chars.next(), chars.next())",
+                  "line": 3973,
+                  "name": "Char",
+                  "receiver": "SeatKeyCode",
+                  "target": {
+                    "file": "crates/league-seat-types/src/lib.rs"
+                  }
+                },
+                {
+                  "line": 3992,
+                  "name": "F",
+                  "receiver": "SeatKeyCode",
+                  "target": {
+                    "file": "crates/league-seat-types/src/lib.rs"
+                  }
+                },
+                {
+                  "line": 3995,
+                  "name": "Char",
+                  "receiver": "SeatKeyCode",
+                  "target": {
+                    "file": "crates/league-seat-types/src/lib.rs"
+                  }
+                }
+              ],
+              "exported": false,
+              "invokedAtTopLevel": false,
+              "isDefaultExport": false,
+              "name": "parse_script_key_event"
+            },
+            {
+              "calls": [
+                {
+                  "line": 294,
+                  "name": "scrub_secret_text",
+                  "target": {
+                    "file": "crates/league-core/src/lib.rs"
+                  },
+                  "via": "scrub_tui_diagnostic_text"
+                }
+              ],
+              "exported": false,
+              "invokedAtTopLevel": false,
+              "isDefaultExport": false,
+              "name": "create_terminal"
+            },
+            {
+              "calls": [
+                {
+                  "line": 4060,
+                  "name": "default",
+                  "receiver": "GeneratorConfig",
+                  "target": {
+                    "file": "crates/league-gen/src/lib.rs"
+                  }
+                },
+                {
+                  "line": 4068,
+                  "name": "is_reserved_test_seed",
+                  "target": {
+                    "file": "crates/league-gen/src/lib.rs"
+                  }
+                },
+                {
+                  "line": 4068,
+                  "name": "seed_pool",
+                  "target": {
+                    "file": "crates/league-gen/src/lib.rs"
+                  }
+                },
+                {
+                  "line": 4071,
+                  "name": "generate_ring_table_for_setup",
+                  "target": {
+                    "file": "crates/league-gen/src/lib.rs"
+                  }
+                },
+                {
+                  "line": 4084,
+                  "name": "TableId",
+                  "target": {
+                    "file": "crates/league-core/src/lib.rs"
+                  }
+                },
+                {
+                  "line": 4093,
+                  "name": "load_ledger_proof_file",
+                  "target": {
+                    "file": "crates/league-relay/src/lib.rs"
+                  }
+                },
+                {
+                  "line": 294,
+                  "name": "scrub_secret_text",
+                  "target": {
+                    "file": "crates/league-core/src/lib.rs"
+                  },
+                  "via": "scrub_tui_diagnostic_text"
+                },
+                {
+                  "line": 4105,
+                  "name": "load_tui_script_file",
+                  "target": {
+                    "file": "crates/league-relay/src/lib.rs"
+                  }
+                },
+                {
+                  "line": 4109,
+                  "name": "new",
+                  "receiver": "ViewportSize",
+                  "target": {
+                    "file": "crates/league-seat-types/src/lib.rs"
+                  }
+                },
+                {
+                  "branch": "let (Some(ch), None) = (chars.next(), chars.next())",
+                  "line": 3973,
+                  "name": "Char",
+                  "receiver": "SeatKeyCode",
+                  "target": {
+                    "file": "crates/league-seat-types/src/lib.rs"
+                  },
+                  "via": "parse_script_key_event"
+                },
+                {
+                  "line": 3992,
+                  "name": "F",
+                  "receiver": "SeatKeyCode",
+                  "target": {
+                    "file": "crates/league-seat-types/src/lib.rs"
+                  },
+                  "via": "parse_script_key_event"
+                },
+                {
+                  "line": 3995,
+                  "name": "Char",
+                  "receiver": "SeatKeyCode",
+                  "target": {
+                    "file": "crates/league-seat-types/src/lib.rs"
+                  },
+                  "via": "parse_script_key_event"
+                },
+                {
+                  "line": 4187,
+                  "name": "write_tui_script_report",
+                  "target": {
+                    "file": "crates/league-relay/src/lib.rs"
+                  }
+                }
+              ],
+              "exported": true,
+              "invokedAtTopLevel": false,
+              "isDefaultExport": false,
+              "name": "run_scripted_session"
             }
           ],
           "testsInside": true
@@ -17286,52 +17746,42 @@
             {
               "in": "take_flag_value",
               "kind": "err",
-              "line": 114
+              "line": 120
             },
             {
               "in": "take_flag_value",
               "kind": "err",
-              "line": 119
+              "line": 125
             },
             {
               "in": "set_log_level_checked",
               "kind": "err",
-              "line": 133
+              "line": 139
             },
             {
               "in": "parse_args",
               "kind": "match-err",
-              "line": 253
+              "line": 259
             },
             {
               "in": "parse_args",
               "kind": "match-err",
-              "line": 260
+              "line": 266
             },
             {
               "in": "parse_args",
               "kind": "match-err",
-              "line": 270
+              "line": 276
             },
             {
               "in": "parse_args",
               "kind": "match-err",
-              "line": 333
+              "line": 339
             },
             {
               "in": "parse_args",
               "kind": "match-err",
-              "line": 337
-            },
-            {
-              "in": "parse_args",
-              "kind": "match-err",
-              "line": 355
-            },
-            {
-              "in": "parse_args",
-              "kind": "match-err",
-              "line": 359
+              "line": 343
             },
             {
               "in": "parse_args",
@@ -17341,94 +17791,135 @@
             {
               "in": "parse_args",
               "kind": "match-err",
-              "line": 372
+              "line": 365
             },
             {
               "in": "parse_args",
               "kind": "match-err",
-              "line": 384
+              "line": 367
             },
             {
               "in": "parse_args",
               "kind": "match-err",
-              "line": 397
+              "line": 378
             },
             {
               "in": "parse_args",
               "kind": "match-err",
-              "line": 408
+              "line": 390
+            },
+            {
+              "in": "parse_args",
+              "kind": "match-err",
+              "line": 403
+            },
+            {
+              "in": "parse_args",
+              "kind": "match-err",
+              "line": 414
+            },
+            {
+              "in": "parse_args",
+              "kind": "match-err",
+              "line": 421
+            },
+            {
+              "in": "parse_args",
+              "kind": "match-err",
+              "line": 426
+            },
+            {
+              "in": "parse_args",
+              "kind": "match-err",
+              "line": 444
+            },
+            {
+              "in": "parse_args",
+              "kind": "match-err",
+              "line": 464
+            },
+            {
+              "in": "parse_args",
+              "kind": "match-err",
+              "line": 471
+            },
+            {
+              "in": "parse_args",
+              "kind": "match-err",
+              "line": 478
             },
             {
               "in": "run_session_loop_with_sink",
               "kind": "match-err",
-              "line": 603
+              "line": 673
             },
             {
               "in": "run_session_loop_with_sink",
               "kind": "err",
-              "line": 614
+              "line": 684
             },
             {
               "in": "run_session_loop_with_sink",
               "kind": "match-err",
-              "line": 648
+              "line": 718
             },
             {
               "in": "default_dev_ring_table",
               "kind": "err",
-              "line": 683
+              "line": 753
             },
             {
               "in": "resolve_resume_paths_checked",
               "kind": "err",
-              "line": 697
+              "line": 767
             },
             {
               "in": "resolve_resume_paths_checked",
               "kind": "err",
-              "line": 775
+              "line": 845
             },
             {
               "in": "build_session_for_cli",
               "kind": "err",
-              "line": 806
+              "line": 876
             },
             {
               "in": "run_lobby_loop_with_sink",
               "kind": "match-err",
-              "line": 911
+              "line": 981
             },
             {
               "in": "run_interactive",
               "kind": "err",
-              "line": 933
+              "line": 1039
             },
             {
               "in": "run_interactive",
               "kind": "err",
-              "line": 964
+              "line": 1071
             },
             {
               "in": "run_interactive",
               "kind": "err",
-              "line": 987
+              "line": 1095
             },
             {
               "in": "dispatch_cli_with_env",
               "kind": "match-err",
-              "line": 1051
+              "line": 1159
             },
             {
               "in": "dispatch_cli_with_env",
               "kind": "match-err",
-              "line": 1064
+              "line": 1172
             }
           ],
-          "hash": "5d390bcd34af6af751a56e3a1a3308d2460ff17760082be53f21ae7f1d462593",
+          "hash": "e166ffc136291673d3c01bc0973070376bd864b148743a3ec12b4fa6f3148793",
           "importsFiles": [
             "crates/league-core/src/club/host.rs",
             "crates/league-core/src/lib.rs",
             "crates/league-gen/src/lib.rs",
+            "crates/league-relay/src/lib.rs",
             "crates/league-seat-types/src/lib.rs",
             "crates/league-seat-ui/src/lib.rs",
             "crates/league-tui/src/host.rs"
@@ -17438,7 +17929,7 @@
             {
               "calls": [
                 {
-                  "line": 114,
+                  "line": 120,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17454,7 +17945,7 @@
               "calls": [
                 {
                   "branch": "let Some(prev) = *slot && prev != next",
-                  "line": 133,
+                  "line": 139,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17469,14 +17960,14 @@
             {
               "calls": [
                 {
-                  "line": 144,
+                  "line": 150,
                   "name": "default",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 149,
+                  "line": 155,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17491,7 +17982,7 @@
             {
               "calls": [
                 {
-                  "line": 176,
+                  "line": 182,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17507,7 +17998,7 @@
               "calls": [
                 {
                   "branch": "let Some(raw_env) = env_reader(host::LEAGUE_LOG_LEVEL_ENV) …",
-                  "line": 225,
+                  "line": 231,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17522,7 +18013,7 @@
             {
               "calls": [
                 {
-                  "line": 114,
+                  "line": 120,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17531,14 +18022,14 @@
                 },
                 {
                   "branch": "opts.untimed",
-                  "line": 264,
+                  "line": 270,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 271,
+                  "line": 277,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17546,7 +18037,7 @@
                 },
                 {
                   "branch": "!(MIN_TURN_CLOCK_SECS..=MAX_TURN_CLOCK_SECS).contains(&secs)",
-                  "line": 282,
+                  "line": 288,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17554,7 +18045,7 @@
                 },
                 {
                   "branch": "inline_val.is_some()",
-                  "line": 291,
+                  "line": 297,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17562,7 +18053,7 @@
                 },
                 {
                   "branch": "opts.turn_clock_secs.is_some()",
-                  "line": 296,
+                  "line": 302,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17570,14 +18061,14 @@
                 },
                 {
                   "branch": "inline_val.is_some()",
-                  "line": 305,
+                  "line": 311,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 335,
+                  "line": 341,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17585,14 +18076,14 @@
                 },
                 {
                   "branch": "let Some(prev) = seen_error_format && prev != parsed",
-                  "line": 342,
+                  "line": 348,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 357,
+                  "line": 363,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17600,7 +18091,7 @@
                 },
                 {
                   "branch": "let Some(prev) = *slot && prev != next",
-                  "line": 133,
+                  "line": 139,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17609,21 +18100,51 @@
                 },
                 {
                   "branch": "inline_val.is_some()",
-                  "line": 368,
+                  "line": 374,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 416,
+                  "line": 429,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                },
+                {
+                  "branch": "seat >= 6",
+                  "line": 434,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                },
+                {
+                  "line": 447,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                },
+                {
+                  "branch": "tid == 0",
+                  "line": 452,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                },
+                {
+                  "line": 486,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 414,
+                  "line": 484,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17638,7 +18159,7 @@
             {
               "calls": [
                 {
-                  "line": 458,
+                  "line": 528,
                   "name": "scrub_tui_diagnostic_text",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17653,7 +18174,7 @@
             {
               "calls": [
                 {
-                  "line": 458,
+                  "line": 528,
                   "name": "scrub_tui_diagnostic_text",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17669,21 +18190,21 @@
             {
               "calls": [
                 {
-                  "line": 498,
+                  "line": 568,
                   "name": "set_panic_hook_log_level",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 500,
+                  "line": 570,
                   "name": "panic_hook_log_level",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 458,
+                  "line": 528,
                   "name": "scrub_tui_diagnostic_text",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17699,28 +18220,28 @@
             {
               "calls": [
                 {
-                  "line": 517,
+                  "line": 587,
                   "name": "title_view",
                   "target": {
                     "file": "crates/league-seat-ui/src/lib.rs"
                   }
                 },
                 {
-                  "line": 518,
+                  "line": 588,
                   "name": "draw_screen_view",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 524,
+                  "line": 594,
                   "name": "map_crossterm_key",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 525,
+                  "line": 595,
                   "name": "action_for",
                   "target": {
                     "file": "crates/league-seat-ui/src/lib.rs"
@@ -17735,14 +18256,14 @@
             {
               "calls": [
                 {
-                  "line": 546,
+                  "line": 616,
                   "name": "new",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 591,
+                  "line": 661,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17750,7 +18271,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 591,
+                  "line": 661,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17758,7 +18279,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 597,
+                  "line": 667,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17766,7 +18287,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 597,
+                  "line": 667,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17774,7 +18295,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 607,
+                  "line": 677,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17782,7 +18303,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 607,
+                  "line": 677,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17791,7 +18312,7 @@
                 },
                 {
                   "branch": "let Some(err) = render_err",
-                  "line": 614,
+                  "line": 684,
                   "name": "SessionHalted",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17799,7 +18320,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 618,
+                  "line": 688,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17807,7 +18328,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 618,
+                  "line": 688,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17815,7 +18336,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 619,
+                  "line": 689,
                   "name": "new",
                   "receiver": "ViewportSize",
                   "target": {
@@ -17824,7 +18345,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 622,
+                  "line": 692,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17832,7 +18353,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 622,
+                  "line": 692,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17840,7 +18361,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 641,
+                  "line": 711,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -17848,7 +18369,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 641,
+                  "line": 711,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17856,7 +18377,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 647,
+                  "line": 717,
                   "name": "map_crossterm_key",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17872,42 +18393,42 @@
             {
               "calls": [
                 {
-                  "line": 591,
+                  "line": 661,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 591,
+                  "line": 661,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 597,
+                  "line": 667,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 597,
+                  "line": 667,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 607,
+                  "line": 677,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 607,
+                  "line": 677,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17915,28 +18436,28 @@
                 },
                 {
                   "branch": "let Some(err) = render_err",
-                  "line": 614,
+                  "line": 684,
                   "name": "SessionHalted",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 618,
+                  "line": 688,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 618,
+                  "line": 688,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 619,
+                  "line": 689,
                   "name": "new",
                   "receiver": "ViewportSize",
                   "target": {
@@ -17944,35 +18465,35 @@
                   }
                 },
                 {
-                  "line": 622,
+                  "line": 692,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 622,
+                  "line": 692,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 641,
+                  "line": 711,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 641,
+                  "line": 711,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 647,
+                  "line": 717,
                   "name": "map_crossterm_key",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -17987,7 +18508,7 @@
             {
               "calls": [
                 {
-                  "line": 667,
+                  "line": 737,
                   "name": "default",
                   "receiver": "GeneratorConfig",
                   "target": {
@@ -17995,21 +18516,21 @@
                   }
                 },
                 {
-                  "line": 674,
+                  "line": 744,
                   "name": "is_reserved_test_seed",
                   "target": {
                     "file": "crates/league-gen/src/lib.rs"
                   }
                 },
                 {
-                  "line": 674,
+                  "line": 744,
                   "name": "seed_pool",
                   "target": {
                     "file": "crates/league-gen/src/lib.rs"
                   }
                 },
                 {
-                  "line": 677,
+                  "line": 747,
                   "name": "generate_ring_table_for_setup",
                   "target": {
                     "file": "crates/league-gen/src/lib.rs"
@@ -18025,37 +18546,6 @@
               "calls": [
                 {
                   "branch": "!target.exists()",
-                  "line": 697,
-                  "name": "InvalidResumeTarget",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  }
-                },
-                {
-                  "branch": "target.is_dir()",
-                  "line": 705,
-                  "name": "InvalidResumeTarget",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  }
-                },
-                {
-                  "branch": "target.is_dir()",
-                  "line": 739,
-                  "name": "parse_club_table_id_from_filename",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  }
-                },
-                {
-                  "branch": "target.is_dir()",
-                  "line": 759,
-                  "name": "InvalidResumeTarget",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  }
-                },
-                {
                   "line": 767,
                   "name": "InvalidResumeTarget",
                   "target": {
@@ -18063,8 +18553,39 @@
                   }
                 },
                 {
-                  "branch": "!seal.exists()",
+                  "branch": "target.is_dir()",
                   "line": 775,
+                  "name": "InvalidResumeTarget",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                },
+                {
+                  "branch": "target.is_dir()",
+                  "line": 809,
+                  "name": "parse_club_table_id_from_filename",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                },
+                {
+                  "branch": "target.is_dir()",
+                  "line": 829,
+                  "name": "InvalidResumeTarget",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                },
+                {
+                  "line": 837,
+                  "name": "InvalidResumeTarget",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                },
+                {
+                  "branch": "!seal.exists()",
+                  "line": 845,
                   "name": "InvalidResumeTarget",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18079,7 +18600,7 @@
             {
               "calls": [
                 {
-                  "line": 806,
+                  "line": 876,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18087,41 +18608,6 @@
                 },
                 {
                   "branch": "!target.exists()",
-                  "line": 697,
-                  "name": "InvalidResumeTarget",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "resolve_resume_paths_checked"
-                },
-                {
-                  "branch": "target.is_dir()",
-                  "line": 705,
-                  "name": "InvalidResumeTarget",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "resolve_resume_paths_checked"
-                },
-                {
-                  "branch": "target.is_dir()",
-                  "line": 739,
-                  "name": "parse_club_table_id_from_filename",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "resolve_resume_paths_checked"
-                },
-                {
-                  "branch": "target.is_dir()",
-                  "line": 759,
-                  "name": "InvalidResumeTarget",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "resolve_resume_paths_checked"
-                },
-                {
                   "line": 767,
                   "name": "InvalidResumeTarget",
                   "target": {
@@ -18130,7 +18616,7 @@
                   "via": "resolve_resume_paths_checked"
                 },
                 {
-                  "branch": "!seal.exists()",
+                  "branch": "target.is_dir()",
                   "line": 775,
                   "name": "InvalidResumeTarget",
                   "target": {
@@ -18139,14 +18625,49 @@
                   "via": "resolve_resume_paths_checked"
                 },
                 {
-                  "line": 811,
+                  "branch": "target.is_dir()",
+                  "line": 809,
+                  "name": "parse_club_table_id_from_filename",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "resolve_resume_paths_checked"
+                },
+                {
+                  "branch": "target.is_dir()",
+                  "line": 829,
+                  "name": "InvalidResumeTarget",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "resolve_resume_paths_checked"
+                },
+                {
+                  "line": 837,
+                  "name": "InvalidResumeTarget",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "resolve_resume_paths_checked"
+                },
+                {
+                  "branch": "!seal.exists()",
+                  "line": 845,
+                  "name": "InvalidResumeTarget",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "resolve_resume_paths_checked"
+                },
+                {
+                  "line": 881,
                   "name": "read_save_and_seal",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 816,
+                  "line": 886,
                   "name": "validate_resume_autosave_target",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18161,14 +18682,14 @@
             {
               "calls": [
                 {
-                  "line": 853,
+                  "line": 923,
                   "name": "new",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 876,
+                  "line": 946,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -18176,7 +18697,7 @@
                   "via": "run_lobby_loop_with_sink"
                 },
                 {
-                  "line": 876,
+                  "line": 946,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18184,7 +18705,7 @@
                   "via": "run_lobby_loop_with_sink"
                 },
                 {
-                  "line": 883,
+                  "line": 953,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -18192,7 +18713,7 @@
                   "via": "run_lobby_loop_with_sink"
                 },
                 {
-                  "line": 883,
+                  "line": 953,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18200,7 +18721,7 @@
                   "via": "run_lobby_loop_with_sink"
                 },
                 {
-                  "line": 884,
+                  "line": 954,
                   "name": "new",
                   "receiver": "ViewportSize",
                   "target": {
@@ -18209,7 +18730,7 @@
                   "via": "run_lobby_loop_with_sink"
                 },
                 {
-                  "line": 887,
+                  "line": 957,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -18217,7 +18738,7 @@
                   "via": "run_lobby_loop_with_sink"
                 },
                 {
-                  "line": 887,
+                  "line": 957,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18225,7 +18746,7 @@
                   "via": "run_lobby_loop_with_sink"
                 },
                 {
-                  "line": 892,
+                  "line": 962,
                   "name": "map_crossterm_key",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18241,42 +18762,42 @@
             {
               "calls": [
                 {
-                  "line": 871,
+                  "line": 941,
                   "name": "new",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 876,
+                  "line": 946,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 876,
+                  "line": 946,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 883,
+                  "line": 953,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 883,
+                  "line": 953,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 884,
+                  "line": 954,
                   "name": "new",
                   "receiver": "ViewportSize",
                   "target": {
@@ -18284,21 +18805,21 @@
                   }
                 },
                 {
-                  "line": 887,
+                  "line": 957,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 887,
+                  "line": 957,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 892,
+                  "line": 962,
                   "name": "map_crossterm_key",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18313,7 +18834,44 @@
             {
               "calls": [
                 {
-                  "line": 806,
+                  "line": 1006,
+                  "name": "load_ledger_proof_file",
+                  "target": {
+                    "file": "crates/league-relay/src/lib.rs"
+                  }
+                },
+                {
+                  "line": 1007,
+                  "name": "scrub_tui_diagnostic_text",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                },
+                {
+                  "line": 1007,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                }
+              ],
+              "exported": false,
+              "invokedAtTopLevel": false,
+              "isDefaultExport": false,
+              "name": "maybe_configure_cli_diplomacy"
+            },
+            {
+              "calls": [
+                {
+                  "branch": "let Some(script_path) = &opts.script_path",
+                  "line": 1025,
+                  "name": "run_scripted_session",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  }
+                },
+                {
+                  "line": 876,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18322,41 +18880,6 @@
                 },
                 {
                   "branch": "!target.exists()",
-                  "line": 697,
-                  "name": "InvalidResumeTarget",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "resolve_resume_paths_checked"
-                },
-                {
-                  "branch": "target.is_dir()",
-                  "line": 705,
-                  "name": "InvalidResumeTarget",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "resolve_resume_paths_checked"
-                },
-                {
-                  "branch": "target.is_dir()",
-                  "line": 739,
-                  "name": "parse_club_table_id_from_filename",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "resolve_resume_paths_checked"
-                },
-                {
-                  "branch": "target.is_dir()",
-                  "line": 759,
-                  "name": "InvalidResumeTarget",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "resolve_resume_paths_checked"
-                },
-                {
                   "line": 767,
                   "name": "InvalidResumeTarget",
                   "target": {
@@ -18365,7 +18888,7 @@
                   "via": "resolve_resume_paths_checked"
                 },
                 {
-                  "branch": "!seal.exists()",
+                  "branch": "target.is_dir()",
                   "line": 775,
                   "name": "InvalidResumeTarget",
                   "target": {
@@ -18374,7 +18897,42 @@
                   "via": "resolve_resume_paths_checked"
                 },
                 {
-                  "line": 811,
+                  "branch": "target.is_dir()",
+                  "line": 809,
+                  "name": "parse_club_table_id_from_filename",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "resolve_resume_paths_checked"
+                },
+                {
+                  "branch": "target.is_dir()",
+                  "line": 829,
+                  "name": "InvalidResumeTarget",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "resolve_resume_paths_checked"
+                },
+                {
+                  "line": 837,
+                  "name": "InvalidResumeTarget",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "resolve_resume_paths_checked"
+                },
+                {
+                  "branch": "!seal.exists()",
+                  "line": 845,
+                  "name": "InvalidResumeTarget",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "resolve_resume_paths_checked"
+                },
+                {
+                  "line": 881,
                   "name": "read_save_and_seal",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18382,7 +18940,7 @@
                   "via": "build_session_for_cli"
                 },
                 {
-                  "line": 816,
+                  "line": 886,
                   "name": "validate_resume_autosave_target",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18390,49 +18948,73 @@
                   "via": "build_session_for_cli"
                 },
                 {
-                  "line": 947,
+                  "line": 1006,
+                  "name": "load_ledger_proof_file",
+                  "target": {
+                    "file": "crates/league-relay/src/lib.rs"
+                  },
+                  "via": "maybe_configure_cli_diplomacy"
+                },
+                {
+                  "line": 1007,
+                  "name": "scrub_tui_diagnostic_text",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "maybe_configure_cli_diplomacy"
+                },
+                {
+                  "line": 1007,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "maybe_configure_cli_diplomacy"
+                },
+                {
+                  "line": 1054,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 947,
+                  "line": 1054,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 951,
+                  "line": 1058,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 951,
+                  "line": 1058,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 954,
+                  "line": 1061,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 954,
+                  "line": 1061,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 591,
+                  "line": 661,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -18440,7 +19022,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 591,
+                  "line": 661,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18448,7 +19030,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 597,
+                  "line": 667,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -18456,7 +19038,7 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 597,
+                  "line": 667,
                   "name": "TerminalIo",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18464,43 +19046,10 @@
                   "via": "run_session_loop_with_sink"
                 },
                 {
-                  "line": 607,
+                  "line": 677,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
-                  },
-                  "via": "run_session_loop_with_sink"
-                },
-                {
-                  "line": 607,
-                  "name": "TerminalIo",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "run_session_loop_with_sink"
-                },
-                {
-                  "branch": "let Some(err) = render_err",
-                  "line": 614,
-                  "name": "SessionHalted",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "run_session_loop_with_sink"
-                },
-                {
-                  "line": 618,
-                  "name": "scrub_secret_text",
-                  "target": {
-                    "file": "crates/league-core/src/lib.rs"
-                  },
-                  "via": "run_session_loop_with_sink"
-                },
-                {
-                  "line": 618,
-                  "name": "TerminalIo",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
                   },
                   "via": "run_session_loop_with_sink"
                 }
@@ -18514,7 +19063,7 @@
             {
               "calls": [
                 {
-                  "line": 144,
+                  "line": 150,
                   "name": "default",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18522,7 +19071,7 @@
                   "via": "infer_error_format_best_effort"
                 },
                 {
-                  "line": 149,
+                  "line": 155,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18530,14 +19079,14 @@
                   "via": "infer_error_format_best_effort"
                 },
                 {
-                  "line": 1017,
+                  "line": 1125,
                   "name": "set_panic_hook_log_level",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 114,
+                  "line": 120,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18546,7 +19095,7 @@
                 },
                 {
                   "branch": "opts.untimed",
-                  "line": 264,
+                  "line": 270,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18554,7 +19103,7 @@
                   "via": "parse_args"
                 },
                 {
-                  "line": 271,
+                  "line": 277,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18563,7 +19112,7 @@
                 },
                 {
                   "branch": "!(MIN_TURN_CLOCK_SECS..=MAX_TURN_CLOCK_SECS).contains(&secs)",
-                  "line": 282,
+                  "line": 288,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18572,7 +19121,7 @@
                 },
                 {
                   "branch": "inline_val.is_some()",
-                  "line": 291,
+                  "line": 297,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18581,7 +19130,7 @@
                 },
                 {
                   "branch": "opts.turn_clock_secs.is_some()",
-                  "line": 296,
+                  "line": 302,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18590,7 +19139,7 @@
                 },
                 {
                   "branch": "inline_val.is_some()",
-                  "line": 305,
+                  "line": 311,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18598,7 +19147,7 @@
                   "via": "parse_args"
                 },
                 {
-                  "line": 335,
+                  "line": 341,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18607,7 +19156,7 @@
                 },
                 {
                   "branch": "let Some(prev) = seen_error_format && prev != parsed",
-                  "line": 342,
+                  "line": 348,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18615,7 +19164,7 @@
                   "via": "parse_args"
                 },
                 {
-                  "line": 357,
+                  "line": 363,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18624,7 +19173,7 @@
                 },
                 {
                   "branch": "let Some(prev) = *slot && prev != next",
-                  "line": 133,
+                  "line": 139,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18633,7 +19182,7 @@
                 },
                 {
                   "branch": "inline_val.is_some()",
-                  "line": 368,
+                  "line": 374,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18641,7 +19190,41 @@
                   "via": "parse_args"
                 },
                 {
-                  "line": 416,
+                  "line": 429,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "parse_args"
+                },
+                {
+                  "branch": "seat >= 6",
+                  "line": 434,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "parse_args"
+                },
+                {
+                  "line": 447,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "parse_args"
+                },
+                {
+                  "branch": "tid == 0",
+                  "line": 452,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "parse_args"
+                },
+                {
+                  "line": 486,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -18649,7 +19232,7 @@
                   "via": "parse_args"
                 },
                 {
-                  "line": 414,
+                  "line": 484,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18658,7 +19241,7 @@
                 },
                 {
                   "branch": "let Some(raw_env) = env_reader(host::LEAGUE_LOG_LEVEL_ENV) …",
-                  "line": 225,
+                  "line": 231,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18666,14 +19249,14 @@
                   "via": "resolve_log_level"
                 },
                 {
-                  "line": 1057,
+                  "line": 1165,
                   "name": "set_panic_hook_log_level",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
                   }
                 },
                 {
-                  "line": 1058,
+                  "line": 1166,
                   "name": "new",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18688,7 +19271,7 @@
             {
               "calls": [
                 {
-                  "line": 176,
+                  "line": 182,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18696,7 +19279,7 @@
                   "via": "infer_log_level_best_effort"
                 },
                 {
-                  "line": 498,
+                  "line": 568,
                   "name": "set_panic_hook_log_level",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18704,7 +19287,7 @@
                   "via": "install_redacting_panic_hook_with_level"
                 },
                 {
-                  "line": 500,
+                  "line": 570,
                   "name": "panic_hook_log_level",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18714,14 +19297,14 @@
                 {
                   "inner": [
                     {
-                      "line": 284,
+                      "line": 294,
                       "name": "scrub_secret_text",
                       "target": {
                         "file": "crates/league-core/src/lib.rs"
                       }
                     }
                   ],
-                  "line": 458,
+                  "line": 528,
                   "name": "scrub_tui_diagnostic_text",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18729,7 +19312,7 @@
                   "via": "format_panic_output"
                 },
                 {
-                  "line": 144,
+                  "line": 150,
                   "name": "default",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18737,7 +19320,7 @@
                   "via": "infer_error_format_best_effort"
                 },
                 {
-                  "line": 149,
+                  "line": 155,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18745,7 +19328,7 @@
                   "via": "infer_error_format_best_effort"
                 },
                 {
-                  "line": 1017,
+                  "line": 1125,
                   "name": "set_panic_hook_log_level",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18753,7 +19336,7 @@
                   "via": "dispatch_cli_with_env"
                 },
                 {
-                  "line": 114,
+                  "line": 120,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18762,7 +19345,7 @@
                 },
                 {
                   "branch": "opts.untimed",
-                  "line": 264,
+                  "line": 270,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18770,7 +19353,7 @@
                   "via": "parse_args"
                 },
                 {
-                  "line": 271,
+                  "line": 277,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18779,7 +19362,7 @@
                 },
                 {
                   "branch": "!(MIN_TURN_CLOCK_SECS..=MAX_TURN_CLOCK_SECS).contains(&secs)",
-                  "line": 282,
+                  "line": 288,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18788,7 +19371,7 @@
                 },
                 {
                   "branch": "inline_val.is_some()",
-                  "line": 291,
+                  "line": 297,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18797,7 +19380,7 @@
                 },
                 {
                   "branch": "opts.turn_clock_secs.is_some()",
-                  "line": 296,
+                  "line": 302,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18806,7 +19389,7 @@
                 },
                 {
                   "branch": "inline_val.is_some()",
-                  "line": 305,
+                  "line": 311,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18814,7 +19397,7 @@
                   "via": "parse_args"
                 },
                 {
-                  "line": 335,
+                  "line": 341,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18823,7 +19406,7 @@
                 },
                 {
                   "branch": "let Some(prev) = seen_error_format && prev != parsed",
-                  "line": 342,
+                  "line": 348,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18831,7 +19414,7 @@
                   "via": "parse_args"
                 },
                 {
-                  "line": 357,
+                  "line": 363,
                   "name": "parse",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18840,7 +19423,7 @@
                 },
                 {
                   "branch": "let Some(prev) = *slot && prev != next",
-                  "line": 133,
+                  "line": 139,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18849,7 +19432,7 @@
                 },
                 {
                   "branch": "inline_val.is_some()",
-                  "line": 368,
+                  "line": 374,
                   "name": "InvalidUsage",
                   "target": {
                     "file": "crates/league-tui/src/host.rs"
@@ -18857,52 +19440,69 @@
                   "via": "parse_args"
                 },
                 {
-                  "line": 416,
+                  "line": 429,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "parse_args"
+                },
+                {
+                  "branch": "seat >= 6",
+                  "line": 434,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "parse_args"
+                },
+                {
+                  "line": 447,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "parse_args"
+                },
+                {
+                  "branch": "tid == 0",
+                  "line": 452,
+                  "name": "InvalidUsage",
+                  "target": {
+                    "file": "crates/league-tui/src/host.rs"
+                  },
+                  "via": "parse_args"
+                },
+                {
+                  "line": 486,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   },
                   "via": "parse_args"
-                },
-                {
-                  "line": 414,
-                  "name": "InvalidUsage",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "parse_args"
-                },
-                {
-                  "branch": "let Some(raw_env) = env_reader(host::LEAGUE_LOG_LEVEL_ENV) …",
-                  "line": 225,
-                  "name": "parse",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "resolve_log_level"
-                },
-                {
-                  "line": 1057,
-                  "name": "set_panic_hook_log_level",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "dispatch_cli_with_env"
-                },
-                {
-                  "line": 1058,
-                  "name": "new",
-                  "target": {
-                    "file": "crates/league-tui/src/host.rs"
-                  },
-                  "via": "dispatch_cli_with_env"
                 }
               ],
               "exported": false,
               "invokedAtTopLevel": true,
               "isDefaultExport": false,
-              "name": "main"
+              "name": "main",
+              "truncated": true
             }
+          ],
+          "testsInside": true
+        },
+        {
+          "hash": "ac0339b8eb909bc0a58779dfc75aa39277eee4a9279f0bff3b1619c762a9fa34",
+          "importsFiles": [
+            "crates/league-relay/src/lib.rs",
+            "crates/league-seat-types/src/lib.rs"
+          ],
+          "path": "crates/league-tui/tests/diplomatic_desk_cli.rs",
+          "spawns": [
+            "crates/league-tui/src/main.rs"
+          ],
+          "spawnsInstalled": [
+            "crates/league-tui/src/main.rs"
           ],
           "testsInside": true
         }
@@ -18928,7 +19528,7 @@
       "testRunners": [
         "cargo test"
       ],
-      "testedBy": 2,
+      "testedBy": 3,
       "testedInside": true,
       "unresolvedSites": 0
     },
@@ -18965,7 +19565,7 @@
           "path": "CLAUDE.md"
         },
         {
-          "hash": "8761720cef75c17eb2e152b42512af68003a35c46060061d3dc7dcf1daf55dd3",
+          "hash": "997e5c541aa03d89bf47a8ad08ddb5057c7b58df9f1b701af7d9fef53ca855bd",
           "path": "Cargo.lock"
         },
         {
@@ -19442,7 +20042,7 @@
         {
           "boundary": "league-relay",
           "depth": 0,
-          "files": 14
+          "files": 15
         },
         {
           "boundary": "league-scorer",
@@ -19472,7 +20072,7 @@
         {
           "boundary": "league-tui",
           "depth": 0,
-          "files": 2
+          "files": 3
         },
         {
           "boundary": "scripts",
@@ -19804,6 +20404,13 @@
           "via": "cargo test"
         },
         {
+          "job": "check",
+          "matched": true,
+          "path": "crates/league-relay/src/keystore.rs",
+          "runKind": "executes",
+          "via": "cargo test"
+        },
+        {
           "job": "audit",
           "matched": true,
           "path": "crates/league-relay/src/lib.rs",
@@ -20121,7 +20728,7 @@
           "via": "astro build"
         }
       ],
-      "runsCount": 78,
+      "runsCount": 79,
       "secrets": [],
       "sends": {
         "deploysPages": false,
@@ -20136,14 +20743,14 @@
       "stages": [],
       "tests": [
         {
-          "files": 90,
+          "files": 92,
           "job": "check",
           "runner": "cargo test",
           "step": "Test (doc tests)"
         },
         {
           "coverage": true,
-          "files": 90,
+          "files": 92,
           "job": "check",
           "runner": "cargo test",
           "step": "Coverage"
@@ -20382,7 +20989,7 @@
             "file": "crates/league-relay/src/lib.rs",
             "from": "crates/league-eval/src/main.rs"
           },
-          "files": 9
+          "files": 10
         },
         {
           "boundary": "league-core",
@@ -20416,7 +21023,7 @@
           "depth": 3,
           "enters": {
             "file": "crates/league-seat-types/src/lib.rs",
-            "from": "crates/league-relay/src/whisper_relay.rs"
+            "from": "crates/league-relay/src/keystore.rs"
           },
           "files": 12
         }
@@ -20616,7 +21223,7 @@
         {
           "boundary": "league-relay",
           "depth": 0,
-          "files": 10
+          "files": 11
         },
         {
           "boundary": "league-core",
@@ -20641,7 +21248,7 @@
           "depth": 3,
           "enters": {
             "file": "crates/league-seat-types/src/lib.rs",
-            "from": "crates/league-relay/src/whisper_relay.rs"
+            "from": "crates/league-relay/src/keystore.rs"
           },
           "files": 12
         }
@@ -20770,6 +21377,15 @@
           "depth": 1,
           "enters": {
             "file": "crates/league-gen/src/lib.rs",
+            "from": "crates/league-tui/src/main.rs"
+          },
+          "files": 10
+        },
+        {
+          "boundary": "league-relay",
+          "depth": 1,
+          "enters": {
+            "file": "crates/league-relay/src/lib.rs",
             "from": "crates/league-tui/src/main.rs"
           },
           "files": 10
@@ -20973,6 +21589,11 @@
     {
       "from": "league-tui",
       "kind": "file",
+      "to": "league-relay"
+    },
+    {
+      "from": "league-tui",
+      "kind": "file",
       "to": "league-seat-types"
     },
     {
@@ -20983,8 +21604,8 @@
   ],
   "engine": "1.26.0",
   "generatedFrom": {
-    "commit": "7ecf249578f7788bd3e846cb81d21cfdec16236d",
-    "tracked": 704
+    "commit": "09894639aebd9f5414c740613f2a537b7e75e41b",
+    "tracked": 706
   },
   "landings": [
     {
@@ -21516,6 +22137,16 @@
           "by": "crates/league-eval/Cargo.toml",
           "call": "configuration",
           "confidence": "config"
+        },
+        {
+          "by": "crates/league-steward/Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
+        },
+        {
+          "by": "crates/league-tui/Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
         }
       ],
       "target": "crates/league-relay",
@@ -21634,6 +22265,11 @@
         },
         {
           "by": "crates/league-seat-ui/Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
+        },
+        {
+          "by": "crates/league-steward/Cargo.toml",
           "call": "configuration",
           "confidence": "config"
         },
@@ -22405,10 +23041,10 @@
   "overlaps": [],
   "submodules": [],
   "symlinks": [],
-  "testFiles": 144,
+  "testFiles": 146,
   "unassigned": [
     {
-      "hash": "1fd3681ea2c56464c160eda4cc0a9cba2926f9b3935ec52fafd1742def030026",
+      "hash": "7a69076fd11b7ef73f9655762b2154468bfbfa9278b659dfd4fee260abd008cb",
       "path": "crates/league-steward/Cargo.toml"
     },
     {
@@ -22999,147 +23635,137 @@
         {
           "in": "from_archivist_mirror",
           "kind": "err",
-          "line": 731
+          "line": 746
         },
         {
           "in": "from_archivist_mirror",
           "kind": "err",
-          "line": 736
+          "line": 751
         },
         {
           "in": "from_archivist_mirror",
           "kind": "err",
-          "line": 742
+          "line": 757
         },
         {
           "in": "detect_wipe",
           "kind": "match-err",
-          "line": 884
+          "line": 899
         },
         {
           "in": "detect_wipe",
           "kind": "match-err",
-          "line": 885
+          "line": 900
         },
         {
           "in": "detect_wipe",
           "kind": "err",
-          "line": 885
+          "line": 900
         },
         {
           "in": "observe_validated_header",
           "kind": "err",
-          "line": 1160
+          "line": 1175
         },
         {
           "in": "advance_to_cancel_lock",
           "kind": "err",
-          "line": 1198
+          "line": 1213
         },
         {
           "in": "submit_market_action",
           "kind": "match-err",
-          "line": 1237
+          "line": 1252
         },
         {
           "in": "submit_market_action",
           "kind": "err",
-          "line": 1249
+          "line": 1264
         },
         {
           "in": "submit_market_action",
           "kind": "err",
-          "line": 1255
+          "line": 1270
         },
         {
           "in": "submit_market_action",
           "kind": "err",
-          "line": 1325
+          "line": 1340
         },
         {
           "in": "submit_market_action",
           "kind": "err",
-          "line": 1413
+          "line": 1428
         },
         {
           "in": "submit_market_action",
           "kind": "err",
-          "line": 1475
+          "line": 1490
         },
         {
           "in": "submit_seat_commit_via_xrpld",
           "kind": "err",
-          "line": 1565
+          "line": 1580
         },
         {
           "in": "ingest_commit_tx_with_escrow",
           "kind": "match-err",
-          "line": 1624
+          "line": 1639
         },
         {
           "in": "ingest_commit_tx_with_escrow",
           "kind": "err",
-          "line": 1628
+          "line": 1643
         },
         {
           "in": "ingest_commit_tx_with_escrow",
           "kind": "err",
-          "line": 1633
+          "line": 1648
         },
         {
           "in": "submit_seat_reveal_via_xrpld",
           "kind": "err",
-          "line": 1697
+          "line": 1712
         },
         {
           "in": "exercise_regent_delegation_on_xrpld",
           "kind": "err",
-          "line": 1756
+          "line": 1771
         },
         {
           "in": "sweep_turn",
           "kind": "err",
-          "line": 1795
+          "line": 1810
         },
         {
           "in": "sweep_turn",
           "kind": "err",
-          "line": 1844
+          "line": 1859
         },
         {
           "in": "sweep_turn",
           "kind": "err",
-          "line": 1868
+          "line": 1883
         },
         {
           "in": "sweep_turn",
           "kind": "err",
-          "line": 1907
+          "line": 1922
         },
         {
           "in": "sweep_turn",
           "kind": "err",
-          "line": 1941
+          "line": 1956
         },
         {
           "in": "finalize_and_verify_replay",
           "kind": "err",
-          "line": 2052
+          "line": 2067
         },
         {
           "in": "finalize_and_verify_replay",
           "kind": "err",
-          "line": 2078
-        },
-        {
-          "in": "finalize_and_verify_replay",
-          "kind": "err",
-          "line": 2083
-        },
-        {
-          "in": "finalize_and_verify_replay",
-          "kind": "err",
-          "line": 2088
+          "line": 2093
         },
         {
           "in": "finalize_and_verify_replay",
@@ -23149,12 +23775,17 @@
         {
           "in": "finalize_and_verify_replay",
           "kind": "err",
-          "line": 2107
+          "line": 2103
         },
         {
-          "in": "assert_account_lines_parity",
+          "in": "finalize_and_verify_replay",
           "kind": "err",
-          "line": 2140
+          "line": 2113
+        },
+        {
+          "in": "finalize_and_verify_replay",
+          "kind": "err",
+          "line": 2122
         },
         {
           "in": "assert_account_lines_parity",
@@ -23164,25 +23795,30 @@
         {
           "in": "assert_account_lines_parity",
           "kind": "err",
-          "line": 2167
+          "line": 2170
         },
         {
           "in": "assert_account_lines_parity",
           "kind": "err",
-          "line": 2188
+          "line": 2182
+        },
+        {
+          "in": "assert_account_lines_parity",
+          "kind": "err",
+          "line": 2203
         },
         {
           "in": "mirror_seat_free_delta_after_action",
           "kind": "err",
-          "line": 2233
+          "line": 2248
         },
         {
           "in": "reconcile_balances_via_batch",
           "kind": "err",
-          "line": 2302
+          "line": 2317
         }
       ],
-      "hash": "b6ddcf268f67fd9c6e1bff60181475c226055b7d66471e3b6b7865271b0f296a",
+      "hash": "09a49e0b25609fb56bf841fec16d3cf50c21a8db6527d9244c16ac0380e4d82c",
       "importOrder": [
         "crates/league-core/src/lib.rs",
         "crates/league-ledger/src/client.rs",
@@ -23196,12 +23832,14 @@
         "crates/league-steward/src/firewall.rs",
         "crates/league-steward/src/phoenix.rs",
         "crates/league-steward/src/reserve.rs",
+        "crates/league-seat-types/src/lib.rs",
         "crates/league-standalone/src/lib.rs"
       ],
       "importsFiles": [
         "crates/league-core/src/lib.rs",
         "crates/league-ledger/src/client.rs",
         "crates/league-season/src/lib.rs",
+        "crates/league-seat-types/src/lib.rs",
         "crates/league-standalone/src/client.rs",
         "crates/league-standalone/src/conformance.rs",
         "crates/league-standalone/src/lib.rs",
@@ -23217,10 +23855,22 @@
       "testsInside": true
     },
     {
-      "hash": "608ffed28c7813927fe49617d7ee8cb3381527c9fa8c61c7b20e4b2ac4a31984",
+      "hash": "e71584a1de27d563b7f71c6c4a6723766a3b338f4b221506f0521a8c8eddbe0d",
+      "importOrder": [
+        "crates/league-core/src/lib.rs",
+        "crates/league-ledger/src/client.rs",
+        "crates/league-standalone/src/client.rs",
+        "crates/league-standalone/src/conformance.rs",
+        "crates/league-standalone/src/docker.rs",
+        "crates/league-standalone/src/lib.rs",
+        "crates/league-steward/src/codec.rs",
+        "crates/league-steward/src/lib.rs",
+        "crates/league-relay/src/lib.rs"
+      ],
       "importsFiles": [
         "crates/league-core/src/lib.rs",
         "crates/league-ledger/src/client.rs",
+        "crates/league-relay/src/lib.rs",
         "crates/league-standalone/src/client.rs",
         "crates/league-standalone/src/conformance.rs",
         "crates/league-standalone/src/docker.rs",

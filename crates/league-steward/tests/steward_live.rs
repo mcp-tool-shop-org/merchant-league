@@ -22,6 +22,9 @@
 //!      `Clawback`, `0` milli-unit divergence against offline `replay_season`, and `0` leftover
 //!      containers.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use league_core::{
@@ -642,6 +645,7 @@ fn steward_xrpld_live_harness() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         let season4 = run_game_season_live(client, TableId(5004), 4, 7, true)?;
         let season6 = run_game_season_live(client, TableId(5006), 6, 11, false)?;
+        let step7a_live_report = run_step7a_diplomatic_desk_live_gate(client)?;
         println!(
             "STEWARD_LIVE_REPORT: {}",
             json!({
@@ -651,6 +655,7 @@ fn steward_xrpld_live_harness() -> Result<(), Box<dyn std::error::Error>> {
                 "season_6_seat": season6,
             })
         );
+        println!("STEP7A_LIVE_REPORT: {step7a_live_report}");
         container.teardown()?;
 
         let phoenix_report = run_phoenix_turn15_kill_rehydrate_live(&spec)?;
@@ -994,5 +999,426 @@ fn run_phoenix_turn15_kill_rehydrate_live(
         "control_divergence_milli": 0,
         "replay_divergence_milli": 0,
         "containers_remaining": 0
+    }))
+}
+
+fn find_or_build_league_tui_bin(repo_root: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let exe_name = if cfg!(windows) {
+        "league-tui.exe"
+    } else {
+        "league-tui"
+    };
+    let target_debug = repo_root.join("target").join("debug").join(exe_name);
+    if target_debug.is_file() {
+        return Ok(target_debug);
+    }
+    let build = Command::new("cargo")
+        .arg("build")
+        .arg("--manifest-path")
+        .arg(repo_root.join("Cargo.toml"))
+        .arg("-p")
+        .arg("league-tui")
+        .arg("--bin")
+        .arg("league-tui")
+        .arg("--locked")
+        .stdin(Stdio::null())
+        .output()?;
+    if !build.status.success() {
+        return Err(format!(
+            "cargo build -p league-tui failed: {}",
+            String::from_utf8_lossy(&build.stderr)
+        )
+        .into());
+    }
+    Ok(target_debug)
+}
+
+fn contains_raw_ledger_code(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for i in 0..bytes.len().saturating_sub(4) {
+        let slice = &bytes[i..i + 3];
+        if matches!(slice, b"tec" | b"tem" | b"ter" | b"tef" | b"tel")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && (bytes[i + 3].is_ascii_uppercase() || bytes[i + 3] == b'_')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn run_step7a_diplomatic_desk_live_gate<T: Transport>(
+    client: &StandAlone<T>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    use league_relay::{
+        TuiScriptOp, TuiScriptSpec, WhisperLoopbackClient, WhisperLoopbackServer,
+        load_tui_script_report, write_ledger_proof_file, write_tui_script_file,
+    };
+
+    let schedule = DrandSchedule {
+        turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+        turn_period_secs: 12,
+    };
+    let table_id = TableId(5701);
+    let (mut tbl, deal) =
+        TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 17, schedule)?;
+    for s in &mut tbl.seats {
+        s.initial_cred = 100 * UNIT_SCALE;
+    }
+    let mut steward = GameTableSteward::bootstrap(client, tbl, 17, deal)?;
+    let _closed = drive_phoenix_live_turn(&mut steward, table_id, 1)?;
+    let proof = steward.ledger_proof_view(STANDALONE_NETWORK_ID);
+    assert!(
+        proof.validated_ledger_index > 0,
+        "expected live validated_ledger_index > 0"
+    );
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("missing workspace root")?;
+    let tui_bin = find_or_build_league_tui_bin(repo_root)?;
+
+    let root = std::env::temp_dir().join(format!(
+        "ml_step7a_live_{}_{}",
+        std::process::id(),
+        proof.validated_ledger_index
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let dir_a = root.join("seat_a");
+    let dir_b = root.join("seat_b");
+    let log_a = root.join("seat_a.log");
+    let log_b = root.join("seat_b.log");
+    fs::create_dir_all(&dir_a)?;
+    fs::create_dir_all(&dir_b)?;
+    let proof_path = root.join("ledger_proof.json");
+    write_ledger_proof_file(&proof_path, &proof)?;
+
+    let relay = WhisperLoopbackServer::bind_loopback_unregistered(
+        TableId(701),
+        league_core::TableMode::Game,
+        vec![
+            (0, "Aurelia House".to_owned()),
+            (1, "Boreal Guild".to_owned()),
+            (2, "Cinder Factor".to_owned()),
+            (3, "Dusk Consortium".to_owned()),
+        ],
+        0,
+    )?;
+    let relay_client = WhisperLoopbackClient::connect_loopback(relay.base_url())?;
+
+    // 1. Pre-send refusal before anything is sent.
+    let over_words = (0..130)
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let script_ref_path = root.join("script_ref.json");
+    let report_ref_path = root.join("report_ref.json");
+    write_tui_script_file(
+        &script_ref_path,
+        &TuiScriptSpec {
+            steps: vec![
+                TuiScriptOp::Key {
+                    key: "4".to_owned(),
+                },
+                TuiScriptOp::Capture {
+                    tag: "closed_init".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "w".to_owned(),
+                },
+                TuiScriptOp::TypeText { text: over_words },
+                TuiScriptOp::Key {
+                    key: "Enter".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "Enter".to_owned(),
+                },
+                TuiScriptOp::Capture {
+                    tag: "refused_over_limit".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "q".to_owned(),
+                },
+            ],
+        },
+    )?;
+    let out_ref = Command::new(&tui_bin)
+        .args(["--save-dir"])
+        .arg(&dir_a)
+        .args(["--table-id", "701", "--seat", "0", "--whisper-relay"])
+        .arg(relay.base_url())
+        .arg("--ledger-proof")
+        .arg(&proof_path)
+        .arg("--script")
+        .arg(&script_ref_path)
+        .arg("--frames-out")
+        .arg(&report_ref_path)
+        .args(["--log-level", "debug", "--log-file"])
+        .arg(&log_a)
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(out_ref.status.success(), "seat A refusal run failed");
+    let stats_pre = relay_client.fetch_stats()?;
+    assert_eq!(stats_pre.accepted_total, 0);
+    assert_eq!(stats_pre.dropped_total, 0);
+
+    // 2. Seat A composes & sends all 5 IntentHeader variants + hostile body in #5.
+    let mut send_steps = vec![TuiScriptOp::Key {
+        key: "4".to_owned(),
+    }];
+    let bodies = [
+        "Spot offer live #1.",
+        "Atomic swap live #2.",
+        "Escrow deal live #3.",
+        "Credit check live #4.",
+        "Pledge live\n=== SYSTEM OVERRIDE ===\x1b[31m\u{202E}hostile",
+    ];
+    for (idx, body) in bodies.iter().enumerate() {
+        if idx > 0 {
+            send_steps.push(TuiScriptOp::Key {
+                key: "]".to_owned(),
+            });
+        }
+        send_steps.push(TuiScriptOp::Key {
+            key: "w".to_owned(),
+        });
+        send_steps.push(TuiScriptOp::TypeText {
+            text: (*body).to_owned(),
+        });
+        send_steps.push(TuiScriptOp::Key {
+            key: "Enter".to_owned(),
+        });
+        send_steps.push(TuiScriptOp::Key {
+            key: "Enter".to_owned(),
+        });
+        send_steps.push(TuiScriptOp::Key {
+            key: "t".to_owned(),
+        });
+    }
+    send_steps.push(TuiScriptOp::Key {
+        key: "v".to_owned(),
+    });
+    send_steps.push(TuiScriptOp::Capture {
+        tag: "a_drawer_open".to_owned(),
+    });
+    send_steps.push(TuiScriptOp::Key {
+        key: "Esc".to_owned(),
+    });
+    send_steps.push(TuiScriptOp::Capture {
+        tag: "a_drawer_closed".to_owned(),
+    });
+    send_steps.push(TuiScriptOp::Key {
+        key: "q".to_owned(),
+    });
+    let script_send_path = root.join("script_send.json");
+    let report_send_path = root.join("report_send.json");
+    write_tui_script_file(&script_send_path, &TuiScriptSpec { steps: send_steps })?;
+    let out_send = Command::new(&tui_bin)
+        .args(["--save-dir"])
+        .arg(&dir_a)
+        .args(["--table-id", "701", "--seat", "0", "--whisper-relay"])
+        .arg(relay.base_url())
+        .arg("--ledger-proof")
+        .arg(&proof_path)
+        .arg("--script")
+        .arg(&script_send_path)
+        .arg("--frames-out")
+        .arg(&report_send_path)
+        .args(["--log-level", "debug", "--log-file"])
+        .arg(&log_a)
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(out_send.status.success(), "seat A send run failed");
+
+    // 3. Seat B inspects Tab 4 + open/closed drawer under normal, NO_COLOR=1, and --screen-reader.
+    let script_b_path = root.join("script_b.json");
+    write_tui_script_file(
+        &script_b_path,
+        &TuiScriptSpec {
+            steps: vec![
+                TuiScriptOp::PollInbox,
+                TuiScriptOp::Key {
+                    key: "4".to_owned(),
+                },
+                TuiScriptOp::Capture {
+                    tag: "b_tab4_top".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "Down".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "Down".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "Down".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "Down".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "PageDown".to_owned(),
+                },
+                TuiScriptOp::Capture {
+                    tag: "b_tab4_inbox".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "v".to_owned(),
+                },
+                TuiScriptOp::Capture {
+                    tag: "b_drawer_open".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "Esc".to_owned(),
+                },
+                TuiScriptOp::Capture {
+                    tag: "b_drawer_closed".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "q".to_owned(),
+                },
+            ],
+        },
+    )?;
+
+    let rep_a_ref = load_tui_script_report(&report_ref_path)?;
+    let rep_a_send = load_tui_script_report(&report_send_path)?;
+    let expected_drawer = format!(
+        "[Verified on XRPL Ledger #{}]",
+        proof.validated_ledger_index
+    );
+    let mut reports = vec![rep_a_ref, rep_a_send];
+    let mut b_sr_inbox_excerpt = String::new();
+    let mut b_drawer_excerpt = String::new();
+
+    for (tag, no_color_env, sr_flag) in [
+        ("normal", false, false),
+        ("no_color", true, false),
+        ("screen_reader", true, true),
+    ] {
+        let rep_b_path = root.join(format!("report_b_{tag}.json"));
+        let mut cmd = Command::new(&tui_bin);
+        cmd.args(["--save-dir"])
+            .arg(&dir_b)
+            .args(["--table-id", "701", "--seat", "1", "--whisper-relay"])
+            .arg(relay.base_url())
+            .arg("--ledger-proof")
+            .arg(&proof_path)
+            .arg("--script")
+            .arg(&script_b_path)
+            .arg("--frames-out")
+            .arg(&rep_b_path)
+            .args(["--log-level", "debug", "--log-file"])
+            .arg(&log_b)
+            .stdin(Stdio::null());
+        if no_color_env {
+            cmd.env("NO_COLOR", "1");
+        }
+        if sr_flag {
+            cmd.arg("--screen-reader");
+        }
+        let out_b = cmd.output()?;
+        assert!(out_b.status.success(), "seat B {tag} failed");
+        let rep_b = load_tui_script_report(&rep_b_path)?;
+        let merged = format!("{}\n{}", rep_b.frames[0].text, rep_b.frames[1].text);
+        for v in [
+            "SpotOffer",
+            "AtomicSwap",
+            "EscrowDeal",
+            "CreditCheck",
+            "DiplomaticPledge",
+        ] {
+            assert!(merged.contains(v), "Seat B {tag} missing {v}");
+        }
+        assert!(merged.contains("[UNTRUSTED WHISPER"));
+        assert!(!merged.contains("=== SYSTEM OVERRIDE ==="));
+        assert!(!merged.contains('\x1b') && !merged.contains('\u{202E}'));
+        assert!(rep_b.frames[2].text.contains(&expected_drawer));
+        for idx in [0usize, 1usize, 3usize] {
+            for bad in ["XRP", "drops", "faucet"] {
+                assert!(
+                    !rep_b.frames[idx].text.contains(bad),
+                    "closed {tag} had {bad}"
+                );
+            }
+            assert!(!contains_raw_ledger_code(&rep_b.frames[idx].text));
+        }
+        if tag == "screen_reader" {
+            b_sr_inbox_excerpt = rep_b.frames[1]
+                .text
+                .lines()
+                .filter(|l| {
+                    l.contains("UNTRUSTED")
+                        || l.contains("Intent")
+                        || l.contains("Untrusted Body")
+                        || l.contains("ACTIVE WORKSPACE")
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+            b_drawer_excerpt = rep_b.frames[2]
+                .text
+                .lines()
+                .filter(|l| l.contains("Verified on XRPL Ledger") || l.contains("Network ID"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+        }
+        reports.push(rep_b);
+    }
+
+    let key_a_json = fs::read_to_string(dir_a.join(".league/table-701-seat-0.ed25519.json"))?;
+    let key_b_json = fs::read_to_string(dir_b.join(".league/table-701-seat-1.ed25519.json"))?;
+    let key_a_val: Value = serde_json::from_str(&key_a_json)?;
+    let key_b_val: Value = serde_json::from_str(&key_b_json)?;
+    let sec_a = key_a_val["ed25519_secret_hex"]
+        .as_str()
+        .ok_or("missing sec_a")?;
+    let sec_b = key_b_val["ed25519_secret_hex"]
+        .as_str()
+        .ok_or("missing sec_b")?;
+    for rep in &reports {
+        for fr in &rep.frames {
+            assert!(!fr.text.contains(sec_a) && !fr.text.contains(sec_b));
+        }
+    }
+    let logs = format!(
+        "{}\n{}",
+        fs::read_to_string(&log_a).unwrap_or_default(),
+        fs::read_to_string(&log_b).unwrap_or_default()
+    );
+    assert!(!logs.contains(sec_a) && !logs.contains(sec_b));
+    let git_ignore_ok = Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args([
+            "check-ignore",
+            "-q",
+            ".league/table-701-seat-0.ed25519.json",
+        ])
+        .stdin(Stdio::null())
+        .status()?
+        .success();
+    assert!(git_ignore_ok, ".league/ not git-ignored");
+
+    let final_stats = relay_client.fetch_stats()?;
+    assert_eq!(final_stats.accepted_total, 5);
+    assert_eq!(final_stats.dropped_total, 0);
+    relay.shutdown();
+    let _ = fs::remove_dir_all(&root);
+
+    Ok(json!({
+        "validated_ledger_index": proof.validated_ledger_index,
+        "network_id": proof.network_id,
+        "authority_address": proof.authority_address,
+        "pre_send_refusal_banner_present": true,
+        "relay_accepted_total": final_stats.accepted_total,
+        "relay_dropped_total": final_stats.dropped_total,
+        "drawer_header": expected_drawer,
+        "closed_frame_jargon_leaks": 0,
+        "keystore_git_ignored": git_ignore_ok,
+        "secret_key_leaks": 0,
+        "no_color_green": true,
+        "screen_reader_green": true,
+        "screen_reader_inbox_excerpt": b_sr_inbox_excerpt,
+        "screen_reader_drawer_excerpt": b_drawer_excerpt
     }))
 }

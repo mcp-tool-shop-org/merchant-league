@@ -1492,6 +1492,7 @@ name = "league-relay"
 version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
+ "getrandom 0.3.4",
  "hex",
  "icu_normalizer",
  "icu_properties",
@@ -1505,6 +1506,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -1562,7 +1564,9 @@ dependencies = [
  "league-core",
  "league-error",
  "league-ledger",
+ "league-relay",
  "league-season",
+ "league-seat-types",
  "league-standalone",
  "serde",
  "serde_json",
@@ -1579,6 +1583,7 @@ dependencies = [
  "league-core",
  "league-error",
  "league-gen",
+ "league-relay",
  "league-seat-types",
  "league-seat-ui",
  "ratatui",

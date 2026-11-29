@@ -6,10 +6,11 @@ use core::fmt;
 use league_seat_types::{
     AssetId, AtomicSwapProposal, BondProposal, BondSettlementMode, CharterBidOrder, CharterRole,
     CheckProposal, CommitmentHash, ContractDeliveryOrder, ConverterRunOrder, CouncilPlatform,
-    CouncilVoteBallot, DualEscrowProposal, EscrowFinishUnlock, EscrowProposal, IntentPledge,
-    IntentTarget, MarketAction, OfferProposal, OfferSide, PreimageSecret, PreviewTieMode,
-    ProjectDeliveryOrder, SealedOrderBundle, Seat, SeatIntent, SeatKeyCode, SeatKeyEvent,
-    SeatObservation, SeatScreenView, TurnClockDisplay, Units, WhatIfPreview,
+    CouncilVoteBallot, DualEscrowProposal, EscrowFinishUnlock, EscrowProposal, IntentHeader,
+    IntentPledge, IntentTarget, LedgerProofView, MarketAction, OfferProposal, OfferSide,
+    PreimageSecret, PreviewTieMode, ProjectDeliveryOrder, SealedOrderBundle, Seat, SeatIntent,
+    SeatKeyCode, SeatKeyEvent, SeatObservation, SeatScreenView, SwapLeg, TurnClockDisplay, Units,
+    WhatIfPreview, WhisperInboxSnapshot,
 };
 
 /// Pass label rendered inside the Curtain hand-off screen and header banner.
@@ -43,16 +44,19 @@ pub enum CenterTab {
     WorkshopDealsPolitics,
     /// Tab 3: Human What-If Sandbox (`preview_what_if`).
     WhatIfSandbox,
+    /// Tab 4: Off-ledger Diplomatic Desk typed whisper composer & untrusted inbox.
+    DiplomaticDesk,
 }
 
 impl CenterTab {
-    /// Zero-based index inside the center tab strip (`0..=2`).
+    /// Zero-based index inside the center tab strip (`0..=3`).
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
             Self::MarketAndContracts => 0,
             Self::WorkshopDealsPolitics => 1,
             Self::WhatIfSandbox => 2,
+            Self::DiplomaticDesk => 3,
         }
     }
 
@@ -62,10 +66,12 @@ impl CenterTab {
         match (self, forward) {
             (Self::MarketAndContracts, true) => Self::WorkshopDealsPolitics,
             (Self::WorkshopDealsPolitics, true) => Self::WhatIfSandbox,
-            (Self::WhatIfSandbox, true) => Self::MarketAndContracts,
-            (Self::MarketAndContracts, false) => Self::WhatIfSandbox,
+            (Self::WhatIfSandbox, true) => Self::DiplomaticDesk,
+            (Self::DiplomaticDesk, true) => Self::MarketAndContracts,
+            (Self::MarketAndContracts, false) => Self::DiplomaticDesk,
             (Self::WorkshopDealsPolitics, false) => Self::MarketAndContracts,
             (Self::WhatIfSandbox, false) => Self::WorkshopDealsPolitics,
+            (Self::DiplomaticDesk, false) => Self::WhatIfSandbox,
         }
     }
 }
@@ -722,6 +728,147 @@ impl fmt::Debug for BundleComposerFields {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DiplomaticIntentKind {
+    #[default]
+    SpotOffer,
+    AtomicSwap,
+    EscrowDeal,
+    CreditCheck,
+    DiplomaticPledge,
+}
+
+pub(crate) const ALL_DIPLOMATIC_INTENTS: [DiplomaticIntentKind; 5] = [
+    DiplomaticIntentKind::SpotOffer,
+    DiplomaticIntentKind::AtomicSwap,
+    DiplomaticIntentKind::EscrowDeal,
+    DiplomaticIntentKind::CreditCheck,
+    DiplomaticIntentKind::DiplomaticPledge,
+];
+
+impl DiplomaticIntentKind {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::SpotOffer => "SpotOffer",
+            Self::AtomicSwap => "AtomicSwap",
+            Self::EscrowDeal => "EscrowDeal",
+            Self::CreditCheck => "CreditCheck",
+            Self::DiplomaticPledge => "DiplomaticPledge",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct WhisperComposerFields {
+    pub(crate) intent_idx: usize,
+    pub(crate) field_idx: usize,
+    pub(crate) recipient_seat: u8,
+    pub(crate) side_buy: bool,
+    pub(crate) good_idx: u8,
+    pub(crate) whole_units: u32,
+    pub(crate) price_cred: Units,
+    pub(crate) swap_units: Units,
+    pub(crate) amount_cred: Units,
+    pub(crate) honor_weight: Units,
+}
+
+impl Default for WhisperComposerFields {
+    fn default() -> Self {
+        Self {
+            intent_idx: 0,
+            field_idx: 0,
+            recipient_seat: 1,
+            side_buy: true,
+            good_idx: 0,
+            whole_units: 2,
+            price_cred: 1_200,
+            swap_units: 1_000,
+            amount_cred: 2_000,
+            honor_weight: 250,
+        }
+    }
+}
+
+impl WhisperComposerFields {
+    pub(crate) fn selected_kind(&self) -> DiplomaticIntentKind {
+        ALL_DIPLOMATIC_INTENTS[self.intent_idx % ALL_DIPLOMATIC_INTENTS.len()]
+    }
+
+    pub(crate) fn resolved_recipient(&self, obs: &SeatObservation) -> u8 {
+        let n = obs.spec.seat_count.max(2);
+        let candidate = self.recipient_seat % n;
+        if candidate == obs.seat {
+            (obs.seat + 1) % n
+        } else {
+            candidate
+        }
+    }
+
+    pub(crate) fn build_header(&self, obs: &SeatObservation) -> IntentHeader {
+        let n = obs.spec.seat_count.max(1);
+        let g0 = self.good_idx % n;
+        let g1 = (self.good_idx + 1) % n;
+        let rec = self.resolved_recipient(obs);
+        let t = obs.turn.max(1);
+        let cancel_turn = t.saturating_add(4).clamp(2, 32);
+        let finish_turn = t.saturating_add(1).min(cancel_turn - 1);
+        let exp_turn = t.saturating_add(3).clamp(1, 32);
+        let office_turn = (t.saturating_add(3) / 4).saturating_mul(4).clamp(4, 32);
+
+        match self.selected_kind() {
+            DiplomaticIntentKind::SpotOffer => IntentHeader::SpotOffer {
+                side: if self.side_buy {
+                    OfferSide::Buy
+                } else {
+                    OfferSide::Sell
+                },
+                good: AssetId::Raw(g0),
+                whole_units: self.whole_units.max(1),
+                unit_price_cred: self.price_cred.max(1),
+                domain_id: None,
+            },
+            DiplomaticIntentKind::AtomicSwap => IntentHeader::AtomicSwap {
+                give_legs: alloc::vec![SwapLeg {
+                    asset: AssetId::Raw(g0),
+                    units: self.swap_units.max(1),
+                }],
+                receive_legs: alloc::vec![SwapLeg {
+                    asset: AssetId::Refined(g1),
+                    units: self.swap_units.max(1),
+                }],
+                swap_id: Some(1),
+                domain_id: None,
+            },
+            DiplomaticIntentKind::EscrowDeal => IntentHeader::EscrowDeal {
+                amount_cred: self.amount_cred.max(1),
+                finish_after_turn: Some(finish_turn),
+                cancel_after_turn: cancel_turn,
+                condition_hex: Some(CommitmentHash([0xAB; 32])),
+                bond: None,
+            },
+            DiplomaticIntentKind::CreditCheck => IntentHeader::CreditCheck {
+                send_max_cred: self.amount_cred.max(1),
+                deliver_min_cred: Some((self.amount_cred / 2).max(1)),
+                due_turn: Some(t),
+                expiration_turn: exp_turn,
+            },
+            DiplomaticIntentKind::DiplomaticPledge => IntentHeader::DiplomaticPledge {
+                target: IntentTarget::VoteForSeat {
+                    office_turn,
+                    candidate: rec,
+                },
+                honor_weight: Some(self.honor_weight),
+            },
+        }
+    }
+}
+
+impl fmt::Debug for WhisperComposerFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WhisperComposerFields(<redacted>)")
+    }
+}
+
 /// Host-owned per-seat UI state passed into `league-seat-ui` strictly for one seat at a time.
 ///
 /// Every non-scalar / text-bearing field stays `pub(crate)` behind typed accessors, and
@@ -737,18 +884,24 @@ pub struct SeatUiState {
     pub(crate) chronicle_scroll: usize,
     pub(crate) chronicle_receipt_idx: usize,
     pub(crate) chronicle_open: bool,
+    pub(crate) ledger_drawer_open: bool,
+    pub(crate) ledger_drawer_scroll: usize,
+    pub(crate) ledger_proof: Option<LedgerProofView>,
     pub(crate) plain_codes: bool,
     pub(crate) no_color: bool,
     pub(crate) screen_reader: bool,
     pub(crate) resume_digest_open: bool,
     pub(crate) screen_reader_scroll: usize,
     pub(crate) composer_edit_active: bool,
+    pub(crate) whisper_edit_active: bool,
     pub(crate) notes_edit_active: bool,
     pub(crate) composer_draft: String,
     pub(crate) whisper_draft: String,
     pub(crate) notes_draft: String,
     pub(crate) market_fields: MarketComposerFields,
     pub(crate) bundle_fields: BundleComposerFields,
+    pub(crate) whisper_fields: WhisperComposerFields,
+    pub(crate) whisper_inbox: WhisperInboxSnapshot,
     pub(crate) tie_mode: PreviewTieMode,
     pub(crate) assumed_cancelled_offer_ids: Vec<u64>,
     pub(crate) assumed_bounced_check_ids: Vec<u64>,
@@ -776,11 +929,39 @@ impl SeatUiState {
         let selection = self.selection;
         let no_color = self.no_color;
         let screen_reader = self.screen_reader;
+        let ledger_proof = self.ledger_proof.clone();
         *self = Self::new();
         self.active_tab = active_tab;
         self.selection = selection;
         self.no_color = no_color;
         self.screen_reader = screen_reader;
+        self.ledger_proof = ledger_proof;
+    }
+
+    /// Updates the delivered whisper inbox and relay notice displayed in Tab 4 (`Diplomatic Desk`).
+    pub fn set_whisper_inbox(&mut self, inbox: WhisperInboxSnapshot) {
+        self.whisper_inbox = inbox;
+    }
+
+    /// Sets public verified ledger metadata displayed only on request inside the ledger drawer.
+    pub fn set_ledger_proof(&mut self, proof: Option<LedgerProofView>) {
+        self.ledger_proof = proof;
+    }
+
+    /// Opens or closes the `[Verified on XRPL Ledger #...]` drawer modal.
+    pub fn set_ledger_drawer_open(&mut self, open: bool) {
+        self.ledger_drawer_open = open;
+        if open {
+            self.ledger_drawer_scroll = 0;
+            self.screen_reader_scroll = 0;
+            self.chronicle_open = false;
+        }
+    }
+
+    /// Returns `true` when the `[Verified on XRPL Ledger #...]` drawer modal is open.
+    #[must_use]
+    pub const fn ledger_drawer_open(&self) -> bool {
+        self.ledger_drawer_open
     }
 
     /// Updates the host-supplied turn clock countdown display.
@@ -827,6 +1008,7 @@ impl SeatUiState {
         self.chronicle_open = open;
         if open {
             self.chronicle_scroll = 0;
+            self.ledger_drawer_open = false;
         }
     }
 
@@ -901,10 +1083,15 @@ impl SeatUiState {
         &self.composer_draft
     }
 
-    /// Returns the active free-text whisper buffer (always empty in Part B1).
+    /// Returns the active free-text whisper buffer.
     #[must_use]
     pub fn whisper_draft(&self) -> &str {
         &self.whisper_draft
+    }
+
+    /// Clears the active free-text whisper buffer after a successful send.
+    pub fn clear_whisper_draft(&mut self) {
+        self.whisper_draft.clear();
     }
 
     /// Returns the active personal free-text notes buffer.
