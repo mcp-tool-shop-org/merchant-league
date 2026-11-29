@@ -58,6 +58,7 @@ where
     delivered_whispers: BTreeMap<u8, Vec<DeliveredWhisper>>,
     whisper_history: Vec<TranscriptRawEntry>,
     registered_pubkeys: BTreeMap<u8, String>,
+    initial_seat_identities: Vec<league_core::SeatIdentity>,
     market_seqs: BTreeMap<u8, u64>,
     turn_opened_at: Instant,
     turn_bundles: BTreeMap<u8, SealedOrderBundle>,
@@ -95,6 +96,12 @@ where
         };
         let whisper_coord = WhisperRelayCoordinator::new(whisper_cfg, steward.turn().max(1), 1)
             .map_err(|e| StewardError::Protocol(format!("whisper init failed: {e}")))?;
+        let initial_seat_identities = steward
+            .public_spec()
+            .seats
+            .iter()
+            .map(|s| s.identity)
+            .collect();
         Ok(Self {
             steward,
             config: StewardTableConfig {
@@ -106,6 +113,7 @@ where
             delivered_whispers: BTreeMap::new(),
             whisper_history: Vec::new(),
             registered_pubkeys: BTreeMap::new(),
+            initial_seat_identities,
             market_seqs: BTreeMap::new(),
             turn_opened_at: Instant::now(),
             turn_bundles: BTreeMap::new(),
@@ -152,6 +160,7 @@ where
             mode: TableMode::Game,
             seat_count: self.steward.seat_count(),
             seat_identities: self.steward.seat_identities(),
+            initial_seat_identities: self.initial_seat_identities.clone(),
             preset: self.config.preset,
             clock_scale: self.config.clock_scale,
             turn: self.steward.turn(),
@@ -218,18 +227,14 @@ where
             ));
         }
         let identities = self.steward.seat_identities();
-        let Some(&expected_id) = identities.get(usize::from(req.seat)) else {
+        let Some(&live_id) = identities.get(usize::from(req.seat)) else {
             return Err((400, format!("seat {} out of range", req.seat)));
         };
-        if req.claimed_identity != expected_id {
-            return Err((
-                403,
-                format!(
-                    "seat {} requires identity {:?}, refused {:?}",
-                    req.seat, expected_id, req.claimed_identity
-                ),
-            ));
-        }
+        let initial_id = self
+            .initial_seat_identities
+            .get(usize::from(req.seat))
+            .copied()
+            .unwrap_or(live_id);
         let payload = remote_join_signing_bytes(
             req.table_id,
             req.seat,
@@ -245,14 +250,33 @@ where
         .map_err(|e| (401, format!("invalid join Ed25519 signature: {e}")))?;
 
         let pub_lower = req.ed25519_pubkey_hex.to_ascii_lowercase();
-        if let Some(existing) = self.registered_pubkeys.get(&req.seat) {
-            if *existing != pub_lower {
-                return Err((
-                    409,
-                    format!("seat {} already bound to a different Ed25519 key", req.seat),
-                ));
-            }
-        } else {
+        let existing_key = self.registered_pubkeys.get(&req.seat);
+        if let Some(existing) = existing_key
+            && *existing != pub_lower
+        {
+            return Err((
+                409,
+                format!("seat {} already bound to a different Ed25519 key", req.seat),
+            ));
+        }
+
+        let already_bound_to_caller = existing_key == Some(&pub_lower);
+        let is_completed = self.completed.is_some() || self.steward.phase() == TurnPhase::Completed;
+        let identity_allowed = req.claimed_identity == live_id
+            || (req.claimed_identity == league_core::SeatIdentity::Human
+                && initial_id == league_core::SeatIdentity::Human
+                && (already_bound_to_caller || is_completed));
+        if !identity_allowed {
+            return Err((
+                403,
+                format!(
+                    "seat {} requires identity {:?} (initial {:?}), refused {:?}",
+                    req.seat, live_id, initial_id, req.claimed_identity
+                ),
+            ));
+        }
+
+        if existing_key.is_none() {
             let mut cfg = self.whisper_coord.config().clone();
             if let Some(entry) = cfg.seats.iter_mut().find(|s| s.seat == req.seat) {
                 entry.ed25519_pubkey_hex = pub_lower.clone();
@@ -1115,6 +1139,89 @@ mod tests {
             &[RegentTimeoutRecord { turn: 2, seat: 1 }]
         );
 
+        // Turns 3 & 4: let Seat 1 time out twice more -> 3 consecutive missed turns converts Seat 1
+        // from Human -> AiSyndicate while initial_seat_identities retains Human.
+        for turn_num in 3..=4_u8 {
+            let mut ths = Vec::new();
+            for s in [0_u8, 2_u8, 3_u8] {
+                let cli_c = cli.clone();
+                let dir_s = dir.join(format!("s{s}"));
+                ths.push(std::thread::spawn(move || {
+                    let mut k = must(LocalKeyStore::open(&dir_s), "open");
+                    cli_c.submit_turn_bundle(
+                        &mut k,
+                        TableId(9701),
+                        turn_num,
+                        s,
+                        SealedOrderBundle::default(),
+                    )
+                }));
+            }
+            let dl = Instant::now() + Duration::from_secs(5);
+            while srv.coordinator().steward().turn() == turn_num && Instant::now() < dl {
+                must(srv.poll_once(), "poll timeout conversion");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            for h in ths {
+                let res = h.join().unwrap_or_else(|_| panic!("turn thread panicked"));
+                must(res, "submit turn");
+            }
+        }
+        let info_post = srv.coordinator().table_info();
+        assert_eq!(info_post.seat_identities[1], SeatIdentity::AiSyndicate);
+        assert_eq!(info_post.initial_seat_identities[1], SeatIdentity::Human);
+
+        // Bound Seat 1 can reconnect mid-season as Human with its bound key; hijack key (409) &
+        // fresh Human claim on native AiSyndicate Seat 2 (403) remain refused.
+        let cli_s1 = cli.clone();
+        let dir_s1 = dir.join("s1");
+        let h_s1 = std::thread::spawn(move || {
+            let mut k = must(LocalKeyStore::open(&dir_s1), "open s1");
+            cli_s1.join_seat(&mut k, TableId(9701), 1, SeatIdentity::Human)
+        });
+        while !h_s1.is_finished() {
+            must(srv.poll_once(), "poll converted reconnect");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        must(
+            h_s1.join().unwrap_or_else(|_| panic!("s1 reconnect")),
+            "bound seat 1 reconnect ok",
+        );
+
+        let cli_bad_key = cli.clone();
+        let dir_hijack_s1 = dir.join("hijack");
+        let h_bad_key = std::thread::spawn(move || {
+            let mut k = must(LocalKeyStore::open(&dir_hijack_s1), "open hijack");
+            cli_bad_key.join_seat(&mut k, TableId(9701), 1, SeatIdentity::Human)
+        });
+        while !h_bad_key.is_finished() {
+            must(srv.poll_once(), "poll bad key s1");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            h_bad_key
+                .join()
+                .unwrap_or_else(|_| panic!("bad key"))
+                .is_err()
+        );
+
+        let cli_native_ai = cli.clone();
+        let dir_s2_claim = dir.join("claim_s2");
+        let h_native_ai = std::thread::spawn(move || {
+            let mut k = must(LocalKeyStore::open(&dir_s2_claim), "open claim_s2");
+            cli_native_ai.join_seat(&mut k, TableId(9701), 2, SeatIdentity::Human)
+        });
+        while !h_native_ai.is_finished() {
+            must(srv.poll_once(), "poll native ai refuse");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            h_native_ai
+                .join()
+                .unwrap_or_else(|_| panic!("native ai"))
+                .is_err()
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1499,6 +1606,136 @@ mod tests {
             assert!(!merged_tx.contains(leaked), "leaked PII `{leaked}`");
         }
         assert!(rep1.frames[0].text.contains("Transcript:"));
+
+        // Post-conversion / Completed reconnect with NO_COLOR=1 and --screen-reader on Seat 0,
+        // plus refusal when claiming Human on native AiSyndicate Seat 2.
+        assert_eq!(
+            srv.coordinator().table_info().seat_identities[0],
+            SeatIdentity::AiSyndicate
+        );
+        let snap_script = root.join("snap_a11y.json");
+        must(
+            write_tui_script_file(
+                &snap_script,
+                &TuiScriptSpec {
+                    steps: vec![
+                        TuiScriptOp::Capture {
+                            tag: "eos_tab1".to_owned(),
+                        },
+                        TuiScriptOp::Key {
+                            key: "4".to_owned(),
+                        },
+                        TuiScriptOp::Capture {
+                            tag: "eos_tab4".to_owned(),
+                        },
+                    ],
+                },
+            ),
+            "write snap script",
+        );
+        for (tag, use_sr) in [("no_color", false), ("screen_reader", true)] {
+            let frames_out = root.join(format!("snap_{tag}.json"));
+            let mut cmd = Command::new(&tui_bin);
+            cmd.args(["--join", srv.base_url(), "--seat", "0", "--save-dir"])
+                .arg(&dir0)
+                .arg("--script")
+                .arg(&snap_script)
+                .arg("--frames-out")
+                .arg(&frames_out)
+                .env("NO_COLOR", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if use_sr {
+                cmd.arg("--screen-reader");
+            }
+            let mut ch_opt = Some(must(cmd.spawn(), "spawn snap"));
+            let dl = Instant::now() + Duration::from_secs(15);
+            let mut out_opt: Option<std::process::Output> = None;
+            while Instant::now() < dl {
+                must(srv.poll_once(), "poll snap");
+                let exited = match ch_opt.as_mut() {
+                    Some(c) => must(c.try_wait(), "try_wait snap").is_some(),
+                    None => true,
+                };
+                if exited {
+                    if let Some(c) = ch_opt.take() {
+                        out_opt = Some(must(c.wait_with_output(), "snap output"));
+                    }
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let out = match out_opt {
+                Some(o) => o,
+                None => {
+                    if let Some(mut c) = ch_opt.take() {
+                        let _ = c.kill();
+                        let o = must(c.wait_with_output(), "snap kill output");
+                        panic!(
+                            "{tag} snap timed out: stdout={} stderr={}",
+                            String::from_utf8_lossy(&o.stdout),
+                            String::from_utf8_lossy(&o.stderr)
+                        );
+                    }
+                    panic!("{tag} snap timed out");
+                }
+            };
+            assert!(
+                out.status.success(),
+                "{tag} snap failed ({}): stdout={} stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let rep = must(load_tui_script_report(&frames_out), "load snap frames");
+            for fr in &rep.frames {
+                assert!(!fr.text.contains('\x1b'), "ANSI escape leaked in {tag}");
+            }
+        }
+
+        let dir_native_ai = root.join("native_ai_refuse");
+        must(std::fs::create_dir_all(&dir_native_ai), "mkdir native ai");
+        let mut ch_refuse_opt = Some(must(
+            Command::new(&tui_bin)
+                .args(["--join", srv.base_url(), "--seat", "2", "--save-dir"])
+                .arg(&dir_native_ai)
+                .arg("--script")
+                .arg(&snap_script)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn(),
+            "spawn native ai refuse",
+        ));
+        let dl_refuse = Instant::now() + Duration::from_secs(15);
+        let mut out_refuse: Option<std::process::Output> = None;
+        while Instant::now() < dl_refuse {
+            must(srv.poll_once(), "poll native ai refuse");
+            let exited = match ch_refuse_opt.as_mut() {
+                Some(c) => must(c.try_wait(), "try_wait native ai").is_some(),
+                None => true,
+            };
+            if exited {
+                if let Some(c) = ch_refuse_opt.take() {
+                    out_refuse = Some(must(c.wait_with_output(), "native ai output"));
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let refuse_res = match out_refuse {
+            Some(o) => o,
+            None => {
+                if let Some(mut c) = ch_refuse_opt.take() {
+                    let _ = c.kill();
+                    must(c.wait_with_output(), "native ai kill output")
+                } else {
+                    panic!("native ai timed out");
+                }
+            }
+        };
+        assert!(!refuse_res.status.success());
 
         let _ = std::fs::remove_dir_all(&root);
     }

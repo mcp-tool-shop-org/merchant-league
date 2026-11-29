@@ -4328,16 +4328,31 @@ impl RemoteTuiSession {
                 expected.cli_name()
             )));
         }
-        let Some(identity) = info.seat_identities.get(usize::from(seat)).copied() else {
+        let Some(live_identity) = info.seat_identities.get(usize::from(seat)).copied() else {
             return Err(TuiError::InvalidUsage(format!(
                 "--seat {seat} out of range for remote table seat_count {}",
                 info.seat_count
             )));
         };
-        if identity != SeatIdentity::Human {
+        let initial_identity = info
+            .initial_seat_identities
+            .get(usize::from(seat))
+            .copied()
+            .unwrap_or(live_identity);
+        let bound_key_exists = save_dir
+            .join(league_relay::LEAGUE_KEYSTORE_DIR_NAME)
+            .join(format!(
+                "table-{}-seat-{seat}.ed25519.json",
+                info.table_id.0
+            ))
+            .is_file();
+        let can_claim_human = live_identity == SeatIdentity::Human
+            || (initial_identity == SeatIdentity::Human
+                && (bound_key_exists || info.phase == TurnPhase::Completed));
+        if !can_claim_human {
             return Err(TuiError::InvalidUsage(format!(
-                "remote seat {seat} is {:?}; league-tui --join claims SeatIdentity::Human seats (use league-relay --join for disclosed AI seats)",
-                identity
+                "remote seat {seat} is {:?} (initial {:?}); league-tui --join claims SeatIdentity::Human seats (use league-relay --join for disclosed AI seats)",
+                live_identity, initial_identity
             )));
         }
         let mut keystore = LocalKeyStore::open(save_dir)
@@ -11299,6 +11314,12 @@ mod tests {
             turn: 1,
             phase: TurnPhase::TalkAndMarket,
             seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
                 SeatIdentity::Human,
                 SeatIdentity::AiSyndicate,
                 SeatIdentity::AiSyndicate,

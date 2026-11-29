@@ -48,8 +48,11 @@ pub struct RemoteTableInfo {
     pub mode: TableMode,
     /// Number of seats at the table (`4..=6`).
     pub seat_count: u8,
-    /// Disclosed identity per seat (`Human` vs `AiSyndicate`).
+    /// Disclosed live identity per seat (`Human` vs `AiSyndicate`, updated on 3-miss AI conversion).
     pub seat_identities: Vec<SeatIdentity>,
+    /// Immutable initial identity per seat (`Human` vs native `AiSyndicate`) at table bootstrap.
+    #[serde(default)]
+    pub initial_seat_identities: Vec<SeatIdentity>,
     /// Active turn-pace preset (`SeasonMode` 12h or `LiveClub` 10m).
     pub preset: TurnPacePreset,
     /// Logical clock scale multiplier (`1` real time, `> 1` scaled).
@@ -1602,6 +1605,7 @@ mod tests {
             turn: 1,
             phase: TurnPhase::TalkAndMarket,
             seat_identities: vec![SeatIdentity::Human; 4],
+            initial_seat_identities: vec![SeatIdentity::Human; 4],
         };
         assert!(
             !encode_remote_table_info_json(&info)

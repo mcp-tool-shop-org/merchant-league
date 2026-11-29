@@ -1831,23 +1831,45 @@ fn run_step7b_remote_join_live_gate<T: Transport>(
         if use_sr {
             cmd.arg("--screen-reader");
         }
-        let mut ch = cmd.spawn()?;
+        let mut ch_opt = Some(cmd.spawn()?);
         let dl = Instant::now() + Duration::from_secs(15);
-        let mut snap_done = false;
+        let mut snap_out: Option<std::process::Output> = None;
         while Instant::now() < dl {
             srv.poll_once()?;
-            if let Some(status) = ch.try_wait()? {
-                assert!(status.success(), "{tag} snap failed: {status}");
-                snap_done = true;
+            let exited = match ch_opt.as_mut() {
+                Some(c) => c.try_wait()?.is_some(),
+                None => true,
+            };
+            if exited {
+                if let Some(c) = ch_opt.take() {
+                    snap_out = Some(c.wait_with_output()?);
+                }
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        if !snap_done {
-            let _ = ch.kill();
-        }
-        let _ = ch.wait();
-        assert!(snap_done, "{tag} snap timed out");
+        let out = match snap_out {
+            Some(o) => o,
+            None => {
+                if let Some(mut c) = ch_opt.take() {
+                    let _ = c.kill();
+                    let o = c.wait_with_output()?;
+                    panic!(
+                        "{tag} snap timed out: stdout={} stderr={}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    );
+                }
+                panic!("{tag} snap timed out");
+            }
+        };
+        assert!(
+            out.status.success(),
+            "{tag} snap failed ({}): stdout={} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
         let rep = load_tui_script_report(&frames_out)?;
         for fr in &rep.frames {
             assert!(!fr.text.contains('\x1b'), "ANSI leak in {tag}");

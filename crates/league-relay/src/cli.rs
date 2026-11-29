@@ -2571,6 +2571,12 @@ mod silent_flag_tests {
                 league_seat_types::SeatIdentity::AiSyndicate,
                 league_seat_types::SeatIdentity::AiSyndicate,
             ],
+            initial_seat_identities: vec![
+                league_seat_types::SeatIdentity::Human,
+                league_seat_types::SeatIdentity::AiSyndicate,
+                league_seat_types::SeatIdentity::AiSyndicate,
+                league_seat_types::SeatIdentity::AiSyndicate,
+            ],
         };
         let info_bytes = crate::encode_remote_table_info_json(&info).unwrap_or_default();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));

@@ -6523,6 +6523,12 @@ mod tests {
                 SeatIdentity::AiSyndicate,
                 SeatIdentity::AiSyndicate,
             ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
         };
         let info_bytes = league_relay::encode_remote_table_info_json(&info).unwrap_or_default();
         let snap_bytes = league_relay::encode_remote_snapshot_json(&snap).unwrap_or_default();
