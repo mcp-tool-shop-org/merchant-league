@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-This page describes the rules as designed in [`docs/design-v2.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/design-v2.md). The rules engine implements them in pure state; the game client and the on-ledger play come later. Numbers marked provisional wait on playtests.
+This page describes the rules specified in [`docs/design-v2.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/design-v2.md) and [`docs/game-mode-protocol.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/game-mode-protocol.md). `league-core` implements the rules engine, `league-tui` runs offline Club Mode and loopback Game Mode (`--join`), and `league-steward` settles full Game Mode seasons on stand-alone `xrpld 3.4.1`; public-Testnet networking and Playtest 1 (Phase 4) come next. Numbers marked provisional wait on playtests.
 
 ## The table
 
@@ -72,7 +72,7 @@ A season lasts 24 to 32 turns. From turn 24, every turn rolls for the close (35%
 At the close, each seat's score is the sum of three parts:
 
 - **Project equity**, earned by delivering to projects during the season.
-- **Net assets**: `CRED` and receivables, less debts and open credit notes, plus leftover goods. Leftover goods are marked at the standing bids for them, never below half their base value, and anything left over is marked at half its base value. Traded prices do not count, so a last-turn trade cannot inflate a holding.
+- **Net assets**: `CRED` and receivables, less debts and open credit notes, plus leftover goods. Leftover goods are marked against executable non-self standing bids resting from before the closing turn that cover at least one whole unit, never below half their base value, and any remaining inventory is marked at half its base value. Last-turn trades and sub-unit bids cannot inflate a closing mark.
 - **A mandate bonus.** Each seat is dealt a hidden objective card at the start. It is revealed at the close and scores if it was met.
 
 Because every unit of score counts, a seat that is behind still has reasons to trade well until the last turn, and punishing a betrayal is a choice with a price.

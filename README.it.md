@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="README.md">English</a> | <a href="README.ja.md">日本語</a> | <a href="README.zh.md">中文</a> | <a href="README.es.md">Español</a> | <a href="README.fr.md">Français</a> | <a href="README.hi.md">हिन्दी</a> | <a href="README.it.md">Italiano</a> | <a href="README.pt-BR.md">Português (BR)</a>
+  <a href="README.ja.md">日本語</a> | <a href="README.zh.md">中文</a> | <a href="README.es.md">Español</a> | <a href="README.fr.md">Français</a> | <a href="README.hi.md">हिन्दी</a> | <a href="README.md">English</a> | <a href="README.pt-BR.md">Português (BR)</a>
 </p>
 
 <p align="center">
@@ -8,13 +8,14 @@
 
 <p align="center">
   <a href="https://github.com/mcp-tool-shop-org/merchant-league/actions/workflows/ci.yml"><img src="https://github.com/mcp-tool-shop-org/merchant-league/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://codecov.io/gh/mcp-tool-shop-org/merchant-league"><img src="https://codecov.io/gh/mcp-tool-shop-org/merchant-league/graph/badge.svg" alt="Coverage"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
   <a href="https://mcp-tool-shop-org.github.io/merchant-league/"><img src="https://img.shields.io/badge/landing-page-2ea44f.svg" alt="Landing Page"></a>
 </p>
 
-Un gioco di commercio e politica a turni lenti, per quattro-sei giocatori, ambientato sulla **Testnet** di XRP Ledger. I giocatori possono essere persone o avversari controllati dall'IA, seduti allo stesso tavolo e soggetti alle stesse regole.
+Un gioco di strategia a turni, che combina elementi di commercio e politica, per quattro-sei giocatori, ambientato sulla **Testnet** di XRP Ledger. I giocatori possono essere persone o intelligenze artificiali (AI), che giocano allo stesso tavolo e seguono le stesse regole.
 
-**Stato: prototipo, in fase di progettazione attiva.** La **modalità Club** offline in `league-tui` è giocabile partendo dal codice sorgente su un terminale condiviso (da 4 a 6 posti umani e `ClubBot`, dalla lobby fino alla classifica di fine stagione e all'esportazione delle partite; le comunicazioni private non sono ancora nella modalità Club), e il banco automatizzato della **modalità Valutazione** (`league-eval` sopra `league-relay` e l'`EvalHost` di `league-core`) esegue i flussi `play`, `branch` e `select` sui bracci `off`, `control` e `on`, con istruzioni di posto fissate e controlli del manifesto di servizio (la CI usa solo trasporti simulati, senza chiamate ai modelli). La modalità di gioco sulla Testnet pubblica non è ancora stata creata. Le versioni con tag sono prototipi di solo codice sorgente, senza binari pubblicati né immagine del container pubblicata. Solo Testnet: niente denaro reale e nessun percorso verso la Mainnet.
+**Stato: prototipo, in fase di sviluppo attivo.** La modalità **Club offline** in `league-tui` è giocabile a partire dal codice sorgente su un terminale condiviso (`4–6` giocatore umano e `ClubBot` giocatori AI, dalla lobby fino alla classifica di fine stagione e all'esportazione delle partite, con `NO_COLOR` glifi e `--screen-reader` elementi). La **Modalità di valutazione automatizzata** (`league-eval`, `league-scorer`, `league-relay`) esegue `talk` e `--communication silent` scenari, baseline predefinite, 4 giocatori in una configurazione a quadrato latino `seed-block`, valutazione delle decisioni verificata in modo cieco e controlli, e inferenza raggruppata per seme `report` (CI utilizza solo trasporti simulati, senza chiamate al modello). Le **Fasi 0-3 della Modalità di gioco** sono state sviluppate e verificate end-to-end rispetto a `xrpld 3.4.1` autonomo e a un loopback HTTP (`league-steward` `BatchV1_1` + `Clawback` di liquidazione, `MemoData` firewall, verifica offline BLS12-381 `drand quicknet`, Ed25519 relay di messaggi con `IntentHeader` tipizzati, mirror dell'Archivista + ripristino Phoenix a 3 fasi, scheda Diplomatic Desk, drawer verificato sul ledger e accesso remoto `league-tui --join` / `league-relay --join` con `SeasonMode`/`LiveClub` preimpostazioni ed esportazione di trascrizioni anonimizzate). La prossima fase prevede il networking della Modalità di gioco sulla Public Testnet e il Playtest 1 (Fase 4). Le versioni contrassegnate sono prototipi basati esclusivamente sul codice sorgente (`publish = false`), senza binari pubblicati né immagini di container pubblicate. Solo Testnet: niente denaro reale e nessun percorso verso la Mainnet.
 
 ## Il gioco
 
@@ -25,33 +26,34 @@ Un gioco di commercio e politica a turni lenti, per quattro-sei giocatori, ambie
 - **Punteggio.** Un giocatore ottiene un punteggio in base al proprio patrimonio netto alla fine della stagione, più una carta obiettivo segreta distribuita all'inizio. Ogni giocatore ha un motivo per continuare a giocare fino all'ultimo turno.
 - **Tavoli controllati.** Ogni tavolo viene generato da un seme e controllato prima di essere utilizzato. Il valore iniziale di ogni giocatore deve rientrare nel 3% della media del tavolo e nel 7% della media quando il valore di un giocatore è determinato in base a ciò che aggiunge a ogni gruppo di giocatori.
 
-Il progetto completo è disponibile su [`docs/design-v2.md`](docs/design-v2.md).
+Il design completo è disponibile qui: [`docs/design-v2.md`](docs/design-v2.md).
 
 ## Due modalità di gioco
 
-| Modalità | Dove viene eseguito | A chi è rivolto |
+| Modalità | Dove viene eseguito | A chi è destinato |
 | --- | --- | --- |
-| **Modalità di gioco** | la rete pubblica XRPL Testnet, con circa due turni al giorno | persone, da sole o con giocatori controllati dall'IA |
-| **Modalità di addestramento e valutazione** | un nodo `xrpld` autonomo privato in un container Docker locale, che chiude i ledger in millisecondi | Giocatori controllati dall'IA: addestramento, benchmark e replay |
+| **Game mode** | la public XRPL Testnet, con circa due turni al giorno | persone, da sole o con giocatori AI |
+| **Modalità di addestramento e valutazione** | un nodo `xrpld` autonomo privato in un container Docker locale, che chiude i ledger in millisecondi | Giocatori AI: addestramento, benchmark e replay |
 
-Entrambe le modalità condividono lo stesso motore di gioco. Una partita viene riprodotta esattamente a partire dal suo seme e dal suo registro.
+Entrambe le modalità condividono lo stesso motore di regole. Una partita viene riprodotta esattamente a partire dal suo seme e dal suo log.
 
-## Cosa viene creato
+## Cosa viene sviluppato
 
-| Pacchetto | A cosa serve |
+| Modulo | Cosa fa |
 | --- | --- |
-| `league-core` | Il motore delle regole: fasi del turno, contratti, punteggio, chiusura della stagione, replay, predicati di stato e gli host di sessione isolati `ClubHost` / `EvalHost` |
-| `league-error` | Rappresentazione condivisa `#![no_std]` degli errori strutturati e ripulitura di credenziali e segreti nel testo |
-| `league-seat-types` | Osservazioni sicure per ogni posto `#![no_std]`, DTO di anteprima, intenzioni di turno e modelli di vista delle schermate del terminale |
-| `league-seat-ui` | Renderer `#![no_std]` delle schermate di lobby, composizione, rivelazione e fine stagione della modalità Club, e la macchina a stati dei tasti |
-| `league-gen` | Il generatore di tavoli, con i controlli di equità, il glossario delle merci e i pool di semi |
-| `league-ledger` | Il client XRPL Testnet. Rifiuta qualsiasi rete che non sia la Testnet |
-| `league-standalone` | Il banco `xrpld` autonomo per la modalità di addestramento, in un container fissato e con risorse limitate |
-| `league-season` | Le date di reset annunciate della Testnet e un controllo che individua un reset non annunciato |
-| `league-relay` | Il relay HTTP automatizzato dei posti IA (`local` compatibile con OpenAI e `openrouter`), filtri rigorosi di token e ripulitura, `eval_mode` e i bracci `--preview-tool <off\|control\|on>` |
-| `league-eval` | Il banco della modalità Valutazione (`play`, `branch`, `select`), con applicazione del wrapper di posto fissato, controlli `--serving-manifest` all’avvio e registrazione degli input di rimpianto per decisione, più i comandi di punteggio alla cieca `build-blind-inputs`, `verify-checkpoints`, `freeze` e `join` |
-| `league-scorer` | Il valutatore di decisioni deterministico e cieco ai bracci per la modalità Valutazione (`candidates`, `score`); non dipende da `league-eval` né da `league-relay` |
-| `league-tui` | L’host da terminale offline della modalità Club: configurazione della lobby, turni a posto condiviso su quattro zone, tendina della privacy con PIN facoltativi, passaggi a tempo, salvataggio e ripresa a metà turno, classifica di fine stagione ed esportazione dei replay |
+| `league-core` | Il motore di regole: fasi del turno, contratti, punteggio, chiusura della stagione, riproduzione esatta, verifica offline BLS12-381 `drand quicknet`, predicati di stato e host di sessione isolati `ClubHost` / `EvalHost` |
+| `league-error` | Rappresentazione strutturata degli errori condivisa `#![no_std]` e scrubber di testo per credenziali/segreti |
+| `league-seat-types` | `#![no_std]` osservazioni sicure per i giocatori, DTO di anteprima, intenzioni del turno e modelli di visualizzazione dello schermo del terminale |
+| `league-seat-ui` | `#![no_std]` Modalità Club e lobby remota della Modalità di gioco, compositore, Diplomatic Desk, drawer del ledger, accessibilità (`NO_COLOR`, `--screen-reader`), rivelazione e renderer di fine stagione |
+| `league-gen` | Il generatore di tavoli, con i suoi controlli di equità, glossario di materie prime e pool di semi |
+| `league-ledger` | Il client XRPL Testnet. Rifiuta qualsiasi rete diversa dalla Testnet |
+| `league-standalone` | L'ambiente `xrpld` autonomo per la modalità di addestramento e la qualificazione della Modalità di gioco, in un container con risorse limitate e configurazione fissa |
+| `league-steward` | Gestione della Modalità di gioco (`BatchV1_1` + `Clawback` di liquidazione, `DelegateSet` Standing Regent, `MemoData` firewall), mirror dell'Archivista, ripristino Phoenix a 3 fasi e coordinatore del tavolo loopback `--join` |
+| `league-season` | Le date di reset annunciate della Testnet e il rilevamento della cancellazione che attiva il ripristino Phoenix |
+| `league-relay` | Il relay HTTP automatizzato per i giocatori AI (`local` compatibile con OpenAI e `openrouter`), Ed25519 relay di messaggi con `IntentHeader` tipizzati, `--join` giocatori AI remoti, filtri rigorosi per token/scrubber, `eval_mode` e `--preview-tool <off\|control\|on>` scenari |
+| `league-eval` | L'ambiente di valutazione (`play`, `branch`, `select` su `talk` e `--communication silent` condizioni, più `"ClubBot"`, `"random-legal"`, `"always-defect"` e `"tit-for-tat"` baseline), generatore di manifesti a quadrato latino con 4 giocatori `seed-block`, applicazione di wrapper per giocatori con configurazione fissa, `--serving-manifest` controlli di avvio e registrazione dell'input di rimpianto per decisione, più `build-blind-inputs`, `verify-checkpoints`, `freeze`, `join` e raggruppamento per seme `report` |
+| `league-scorer` | Lo scorer di decisioni deterministico e cieco per la Modalità di valutazione (`candidates`, `score`); non dipende da `league-eval` o `league-relay` |
+| `league-tui` | Il client del terminale: Modalità Club offline (Lobby, turni a quattro giocatori, Privacy Curtain con PIN opzionali, pass temporizzati, salvataggio/ripresa a metà turno, esportazione delle partite) più Modalità di gioco loopback (`--join`, Diplomatic Desk, drawer verificato sul ledger, `.league/` Ed25519 keystore, `SeasonMode`/`LiveClub` preimpostazioni, esportazione di trascrizioni anonimizzate) |
 
 ## Gioca una stagione
 
@@ -62,7 +64,8 @@ cargo run -p league-tui --locked -- --save-dir ./saves
 ```
 
 - **Configurazione della lobby:** Scegli il numero di posti (`4–6`, `Left`/`Right`), alterna ogni posto tra `Human` e `ClubBot` (`Space`), inserisci un seme `SeedPool::Dev` in chiaro in `0..=9999` (i semi di test riservati e gli altri pool di semi vengono rifiutati per nome), scegli il tempo per turno (`180–300 s`, `210 s` predefinito, oppure `Untimed` con `Space`) e attiva o disattiva i PIN a 4 cifre del sipario, propri del tavolo. Premi `Enter` su **Start Club Mode Table**. Avviare mentre in `--save-dir` esiste un `club-*.seal` non concluso viene rifiutato (`UNFINISHED_SEASON_EXISTS`); dopo l’esportazione, il tavolo successivo riceve il primo ID di tavolo libero senza sovrascrivere i salvataggi precedenti. Le opzioni da riga di comando (`--turn-clock`, `--untimed`, `--pins`) prevalgono sulle scelte in conflitto della lobby e del `.seal` salvato (`league-tui --help` descrive l’ordine di precedenza; passare le cifre del PIN con `--pin` da riga di comando viene rifiutato).
-- **Tasti del turno:** `1`/`2`/`3`/`Tab`/`BackTab` passano da una scheda abilitata del compositore all’altra (`4: Diplomatic Desk (Disabled)` resta disabilitata); `F6` sposta il focus tra il registro pubblico, le schede del compositore e il caveau privato; `[`/`]` scorrono i tipi di azione o le sezioni del pacchetto di ordini; `Up`/`Down`/`PageUp`/`PageDown`/`Home` selezionano o scorrono; `Left`/`Right`/`+`/`-`/`Space` regolano i campi; `e` modifica le sostituzioni a testo libero; `n` modifica le note personali del caveau privato; `Enter` invia un’azione, prepara una sezione del pacchetto o esegue la sandbox What-If di `p`; `Del`/`Backspace`/`X` cancellano gli ordini preparati; `c` alterna i nomi delle merci della gilda e i codici a 3 lettere (`[CRED]`, `[TMB]`); `r`/`F2` apre la finestra della Cronaca dello sweep; `Ctrl+l`/`Ctrl+L` blocca il tuo passaggio e apre il sipario della privacy; `q`/`Esc`/`Ctrl+c` escono in modo pulito.
+- **Tasti del turno:** `1`/`2`/`3`/`Tab`/`BackTab` passano da una scheda abilitata del compositore all’altra (`4: Diplomatic Desk (Disabled)` resta disabilitata); `F6` sposta il focus tra il registro pubblico, le schede del compositore e il caveau privato; `[`/`]` scorrono i tipi di azione o le sezioni del pacchetto di ordini; `Up`/`Down`/`PageUp`/`PageDown`/`Home` selezionano o scorrono; `Left`/`Right`/`+`/`-`/`Space` regolano i campi; `e` modifica le sostituzioni a testo libero; `n` modifica le note personali del caveau privato; `Enter` invia un’azione, prepara una sezione del pacchetto o esegue la sandbox What-If di `p`; `Del`/`Backspace`/`X` cancellano gli ordini preparati; `c` alterna i nomi delle merci della gilda e i codici a 3 lettere (`[CRED]`, `[TMB]`); `d` espande o comprime il riepilogo deterministico **Previously This Season** costruito dai `PublicSweepReceipt`; `r`/`F2` apre la finestra della Cronaca dello sweep; `Ctrl+l`/`Ctrl+L` blocca il tuo passaggio e apre il sipario della privacy; `q`/`Esc`/`Ctrl+c` escono in modo pulito.
+- **Accessibilità e chiarezza alla ripresa:** `league-tui` rispetta `NO_COLOR` (`https://no-color.org/`, variabile d'ambiente non vuota) e `--no-color`, affianca agli stati distinti dal colore (badge di blocco del mercato, stati di prontezza/PIN del sipario, traiettorie What-If di `CRED`/debito/patrimonio, indicatori `PBRS`/custodia del riepilogo di ripresa, banner di rifiuto e premi dei mandati) i glifi `▲` / `▼` / `=`, offre `--screen-reader` per una vista di turno lineare in testo semplice senza bordi (incluse le schermate Sipario, Standby, Lobby e Fine stagione, mantenendo i tag di modalità `EDIT DRAFT` / `EDIT NOTES` e seguendo lo scorrimento della selezione), espande automaticamente il riepilogo **Previously This Season** alla ripresa di sessioni multi-turno (`[d]` commuta) e annota `EndOfSeasonTab::Mandates` con la provenienza deterministica del numero di turno (`T<n>`).
 - **Sipario della privacy, tempo morto e PIN:** Ogni passaggio di mano, ogni timeout e ogni ripresa a stagione in corso apre un sipario della privacy pubblico (che cancella sul posto lo schermo alternativo con `CSI 2 J`, mai con `CSI 3 J`, che svuoterebbe la cronologia di scorrimento), scarta l’input in coda e impone un tempo morto di input di `400 ms` sia all’apertura sia al sollevamento (il tempo morto del sollevamento non conta sull’orologio del posto che arriva). Premi `Space` e poi `Enter` per sollevarlo; se i PIN sono attivi, digita il tuo PIN mascherato a 4 cifre (inserito solo dietro il sipario: il 1° turno lo imposta, i passaggi successivi lo verificano, i tentativi sbagliati non producono alcuna vista del posto e 3 errori riportano il sipario allo stato non armato).
 - **Orologio:** I turni a tempo dividono ogni budget in `75%` per il sotto-passaggio A e `25%` per il sotto-passaggio B tra tutti gli `H` posti umani (`floor(0.75 * B / H)` s e `floor(0.25 * B / H)` s). Bloccare in anticipo fa avanzare subito; i timeout per inattività nel sotto-passaggio B si risolvono con la dottrina di riserva del Reggente permanente.
 - **Salvataggio e ripresa:** Con `--save-dir <DIR>`, l’host salva automaticamente in modo atomico a ogni sipario, al primo impegno del PIN e allo sweep che lascia `TalkAndMarket`. Lo stato pubblico viene salvato in `club-<id>.save.json`; i mandati nascosti, i sali, le prove VRF derivate in anticipo, le note, i pacchetti non impegnati e i PIN restano solo in `club-<id>.seal`. Riprendi quando vuoi con `cargo run -p league-tui --locked -- --resume ./saves/club-1.save.json` (oppure `--resume ./saves`, che seleziona il tavolo del `.seal` attivo): una ripresa a stagione in corso arriva sempre dietro il sipario del posto umano attivo con un nuovo orologio del passaggio (facendo prima avanzare eventuali cursori `ClubBot` precedenti), mentre una ripresa a stagione finita arriva direttamente sulla schermata pubblica di rivelazione `Session Standby` (`AwaitingMandateReveal`) o sulle schede di fine stagione `Completed`, così puoi riprovare l’esportazione del replay. Passare `--resume` insieme a un `--save-dir` diverso viene rifiutato quando quella directory contiene un altro file `club-*.seal` (`UNFINISHED_SEASON_EXISTS`, con qualsiasi ID di tavolo) oppure contiene `club-<id>.save.json`, `.seal` o `.replay.json` dello stesso ID di tavolo (`SEASON_SAVE_EXISTS`, tranne quando si riprende una stagione conclusa il cui `club-<id>.replay.json` regolare, identico byte per byte, è già in quella directory senza un `.save.json` o un `.seal` in conflitto, così che un nuovo tentativo di esportazione dopo una cancellazione fallita del `.seal` di origine vada avanti); una directory che contiene solo una stagione conclusa ed esportata con un altro ID di tavolo viene accettata senza sovrascrivere nulla. Indicare un `--save-dir` mancante o vuoto lo crea se serve durante l’esportazione, e il `.seal` ripreso viene comunque cancellato se l’esportazione riesce. Una ripresa a stagione in corso in un altro `--save-dir` prosegue lì la stagione e lascia al loro posto il `club-<id>.save.json` e il `.seal` della directory originale. Esportare il replay nella stessa sessione cancella anche il `.seal` originale; se invece esci e riprendi più tardi dalla nuova directory, il `.seal` originale resta, contiene ancora i valori privati di quella stagione e fa sì che la lobby della directory originale continui a rifiutare una nuova stagione (`UNFINISHED_SEASON_EXISTS`). Elimina quella copia rimasta solo dopo essere uscito e quando la stagione è salvata nella nuova directory. A parte quella copia rimasta, tieni il `club-<id>.save.json`, il `.seal` e il `.replay.json` di ogni stagione con i nomi e nella directory che `league-tui` ha dato loro; per spostare una stagione altrove, riprendila con `--save-dir <EMPTY_DIR>` invece di rinominare o spostare i file a mano.
@@ -70,7 +73,7 @@ cargo run -p league-tui --locked -- --save-dir ./saves
 
 ## Compila dal codice sorgente
 
-Hai bisogno di [Rust](https://rustup.rs/). La toolchain fissata (1.100.0) si installa automaticamente da `rust-toolchain.toml` alla prima compilazione.
+Hai bisogno di [Rust](https://rustup.rs/). La toolchain fissata (1.100.0) si installa da `rust-toolchain.toml` alla prima compilazione.
 
 ```bash
 git clone https://github.com/mcp-tool-shop-org/merchant-league.git
@@ -78,19 +81,20 @@ cd merchant-league
 cargo test --workspace --locked
 ```
 
-I build e i test CI vengono eseguiti su Linux e l'ambiente di lavoro viene sviluppato su Windows. Altre piattaforme non sono state testate.
+I build e i test CI vengono eseguiti su Linux e lo spazio di lavoro viene sviluppato su Windows. Altre piattaforme non sono state testate.
 
-Docker è necessario per compilare ed eseguire l'immagine del container Club Mode locale o per eseguire il sistema di test autonomo `xrpld` (i test del sistema vengono saltati a meno che tu non li richieda esplicitamente):
+Docker è necessario per compilare ed eseguire l'immagine del contenitore della modalità Club locale o per eseguire le suite di integrazione autonome `xrpld` e Steward (i test Docker live vengono saltati a meno che tu non li richieda):
 
 ```bash
 LEAGUE_XRPLD_LIVE=smoke cargo test -p league-standalone --test standalone_live --locked
+LEAGUE_XRPLD_LIVE=full cargo test -p league-standalone -p league-steward --locked -- --test-threads=1
 ```
 
-`bash scripts/verify.sh` esegue i controlli eseguiti dal CI, ad eccezione del sistema di test Docker autonomo e del controllo della mappa Atlas. La copertura, `cargo audit`, la compilazione del sito e il test "smoke" del container Club Mode vengono eseguiti solo quando `cargo-llvm-cov`, `cargo-audit`, `npm` e Linux `docker` (con POSIX `python3` `pty`/`fcntl`/`termios`) sono disponibili e lo script indica eventuali controlli saltati.
+`bash scripts/verify.sh` esegue i controlli eseguiti dalla CI, ad eccezione del sistema Docker autonomo e del controllo della mappa Atlas. I test di copertura, `cargo audit`, la creazione del sito e il test del container Club Mode vengono eseguiti solo quando `cargo-llvm-cov`, `cargo-audit`, `npm` e Linux `docker` (con POSIX `python3` `pty`/`fcntl`/`termios`) sono disponibili, e lo script indica quali controlli sono stati saltati.
 
-## Esegui Club Mode in Docker (compilazione locale)
+## Esegui Club Mode in Docker (build locale)
 
-L'immagine del container Club Mode (`league-tui`) non è ancora pubblicata in nessun registro di container; il processo multi-stadio `Dockerfile` viene compilato localmente e verificato dal test "smoke" CI offline (`scripts/smoke-container.sh`, nessuna pubblicazione nel registro).
+L'immagine del container Club Mode (`league-tui`) **non è ancora pubblicata** in nessun registro di container; il sistema multi-stage `Dockerfile` viene creato localmente e verificato dal test offline della CI (`scripts/smoke-container.sh`, senza invio al registro).
 
 ```bash
 docker build -t merchant-league:local .
@@ -112,20 +116,23 @@ docker run --rm -it --network=none -v "${PWD}/saves:/saves" merchant-league:loca
 
 ## Sicurezza e dati
 
-- **Cosa viene toccato.** In modalità Club offline (`league-tui`), `--save-dir` scrive `club-<id>.save.json` pubblici, `club-<id>.seal` privati hot-seat (eliminati dopo l'esportazione riuscita della partita), `club-<id>.replay.json` verificati e `--log-file` diagnostiche di metadati opzionali (senza registrare PIN, note del caveau, mandati, ordini preparati o salt di commit, e oscurando le credenziali API/XRPL e le chiavi JSON sigillate in tutti e quattro i livelli di log) sulla tua macchina, senza chiamate di rete. In modalità Gioco (non ancora implementata), le chiavi Testnet di un giocatore rimangono sulla sua macchina, nella cartella `.league/` ignorata da Git, e non vengono mai registrate. Il relay di test su carta legge la sua chiave OpenRouter solo dalla variabile d'ambiente `OPENROUTER_API_KEY` e non effettua chiamate OpenRouter senza `--live` e un limite di crediti. I suoi posti locali rifiutano qualsiasi chiave API, raggiungono solo un indirizzo loopback o un indirizzo VM che consenti con `--allow-vm-host` e richiedono un limite di secondi di GPU. Mantiene le sue trascrizioni nella cartella del gioco che gli fornisci.
-- **Cosa non viene toccato.** Nessun denaro reale, nessuna Mainnet e nulla al di fuori delle cartelle sopra indicate. Non c'è **telemetria**: nulla viene inviato da nessuna parte tranne le chiamate di cui una modalità ha bisogno (la Testnet, un beacon di casualità pubblico e, per il relay, OpenRouter o i server del modello locali che consenti).
-- **Permessi.** Accesso alla rete alla Testnet in modalità Gioco. Docker con `--network=none --user "$(id -u):$(id -g)" -v "$(pwd)/saves:/saves"` (o volume denominato `-v merchant-league-saves:/saves`) quando si esegue il container della modalità Club locale (che tocca solo `/saves`), o Docker con la sua porta collegata a `127.0.0.1` solo per il sistema autonomo.
-- **Protezioni.** Ogni connessione alla Testnet deve segnalare l'ID di rete della Testnet. Un controllo CI fallisce su qualsiasi nome host di Mainnet scritto nel repository al di fuori del codice di terze parti incluso (vendored), e un secondo controllo fallisce su testi che presentano il gioco come fonte di reddito. La revisione copre ciò che un elenco di parole non può vedere.
+- **Cosa coinvolge.** In Club Mode offline (`league-tui`), `--save-dir` scrive dati pubblici `club-<id>.save.json`, dati privati delle sessioni `club-<id>.seal` (eliminati dopo l'esportazione riuscita), dati verificati `club-<id>.replay.json` e dati diagnostici facoltativi `--log-file` (senza mai registrare PIN, note di Vault, requisiti, ordini in sospeso o chiavi di commit, e senza divulgare credenziali API/XRPL e chiavi JSON sigillate in tutti e quattro i livelli di log) sulla propria macchina, senza effettuare alcuna chiamata di rete. In modalità di gioco (`league-tui --join` / `league-relay --join`), le chiavi di sessione di un giocatore rimangono sulla propria macchina nella cartella `.league/` ignorata da Git, all'interno di `--save-dir` (su Windows, posiziona `--save-dir` all'interno di una cartella di proprietà dell'utente perché `.league/` eredita le autorizzazioni della cartella padre) e non vengono mai registrate, e l'esportazione della trascrizione rimane disattivata a meno che non venga esplicitamente richiesta. Il sistema di test offline legge la sua chiave OpenRouter solo dalla variabile d'ambiente `OPENROUTER_API_KEY` e non effettua alcuna chiamata OpenRouter senza `--live` e un limite di credito. Le sue sessioni locali rifiutano qualsiasi chiave API, raggiungono solo un indirizzo di loopback o un indirizzo VM che consenti con `--allow-vm-host` e richiedono un limite di secondi di GPU. Conserva le sue trascrizioni nella cartella del gioco che gli fornisci.
+- **Cosa non coinvolge.** Nessun denaro reale, nessuna Mainnet e nulla al di fuori delle cartelle sopra indicate. **Non c'è telemetria**: nulla viene inviato da nessuna parte tranne le chiamate necessarie a una modalità (Testnet, un beacon di casualità pubblico e, per il sistema di test, OpenRouter o i server del modello locali che consenti).
+- **Autorizzazioni.** Accesso di rete alla Testnet in modalità di gioco. Docker con `--network=none --user "$(id -u):$(id -g)" -v "$(pwd)/saves:/saves"` (o volume denominato `-v merchant-league-saves:/saves`) quando si esegue il container Club Mode locale (che coinvolge solo `/saves`), oppure Docker con la sua porta collegata a `127.0.0.1` solo per il sistema autonomo.
+- **Misure di sicurezza.** Ogni connessione alla Testnet deve segnalare l'ID di rete della Testnet. Un test della CI fallisce se viene rilevato qualsiasi nome host di Mainnet scritto nel repository al di fuori del codice fornito, e un secondo test fallisce se viene rilevato del contenuto che presenta il gioco come fonte di reddito. La revisione copre ciò che un elenco di parole non può vedere.
 
 Consulta [`SECURITY.md`](SECURITY.md) per il modello di minaccia e per sapere come segnalare una vulnerabilità.
 
 ## Documentazione
 
 - [Manuale](https://mcp-tool-shop-org.github.io/merchant-league/handbook/)
-- [Progettazione v2](docs/design-v2.md): le regole, l’economia e le due modalità
-- [Test su carta](docs/paper-test.md): le prime sessioni di test, svolte su carta con avversari simulati dall’IA
-- [Sistema `xrpld` autonomo](docs/standalone-xrpld.md)
-- [Registrazioni](docs/receipts/): verifiche in tempo reale sulla Testnet. La Testnet viene periodicamente resettata (la prossima volta il 25-11-2026), quindi i relativi hash delle transazioni non vengono più risolti; ciò che è stato registrato e i vettori di test rimangono come prova.
+- [Progetto v2](docs/design-v2.md): le regole, l'economia e le due modalità
+- [Protocollo della modalità di gioco](docs/game-mode-protocol.md): Steward `BatchV1_1` + `Clawback` clearing, `MemoData` firewall, Ed25519 messaggi privati e sessioni remote `--join`
+- [Progetto della modalità Club](docs/club-mode-design.md): architettura TUI offline per sessioni, Privacy Curtain e contratto di salvataggio/ripresa
+- [Sistema di test](docs/eval-harness.md) e [Sistema di valutazione](docs/decision-scorer.md): benchmark AI con struttura fissa, `seed-block`, valutazione alla cieca e `report`
+- [Sistema autonomo `xrpld`](docs/standalone-xrpld.md)
+- [Test su carta](docs/paper-test.md): i primi test, eseguiti su carta con sessioni AI
+- [Ricevute](docs/receipts/): controlli live sulla Testnet. La Testnet viene periodicamente cancellata (ad esempio, il reset del 2026-11-25), quindi gli hash delle transazioni più vecchie smettono di essere risolti in seguito; ciò che hanno registrato e i vettori di test rimangono le prove.
 
 ## Supporto
 

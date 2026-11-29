@@ -10,27 +10,39 @@ sidebar:
 | Document | What it holds |
 | --- | --- |
 | [`docs/design-v2.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/design-v2.md) | The current design: the economy, the turn engine, contracts and reputation, scoring, politics, shocks and the season, the two modes, and the seed pools |
+| [`docs/game-mode-protocol.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/game-mode-protocol.md) | Normative Game Mode protocol: Steward `BatchV1_1` + `Clawback` clearing, `close_time` cutoffs, `MemoData` firewall, Ed25519 whispers + `IntentHeader`, reserve pool sizing, Two-Track policy, and remote `--join` |
 | [`docs/club-mode-design.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/club-mode-design.md) | Offline Club Mode specification: host/seat `no_std` boundary, hot-seat Privacy Curtain, timed passes, What-If Sandbox, save/resume security, and `SHIP_GATE` closure |
+| [`docs/eval-harness.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/eval-harness.md) | Evaluation Mode harness: `talk`/`silent` conditions, scripted baselines, `seed-block`, `report`, and serving-manifest verification |
+| [`docs/decision-scorer.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/decision-scorer.md) | Arm-blind decision scorer (`league-scorer`), closed-grammar `talk_rules_v2`, freeze files, and mechanism reporting |
+| [`docs/checkpoint-trust.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/checkpoint-trust.md) | Checkpoint format v2 causal verification (`verify-checkpoints`) and three-gate scorer trust boundaries |
 | [`docs/design.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/design.md) | The first design, kept for its history. `design-v2.md` supersedes it |
 | [`docs/standalone-xrpld.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/standalone-xrpld.md) | The stand-alone `xrpld` harness: the pinned image, its limits and its isolation checks |
 | [`docs/paper-test.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/paper-test.md) | How the paper playtests were run |
 | [`docs/paper-test/`](https://github.com/mcp-tool-shop-org/merchant-league/tree/main/docs/paper-test) | The playtests' setups, logs, scores and results |
 | [`docs/receipts/`](https://github.com/mcp-tool-shop-org/merchant-league/tree/main/docs/receipts) | Live checks taken on the Testnet |
 
-The Testnet is wiped from time to time (next on 2026-11-25), which deletes every account and transaction on it. After a wipe, the receipts' transaction hashes stop resolving. What they recorded, and the test vectors in `crates/league-ledger/tests/vectors/`, stay the evidence.
+The Testnet is wiped periodically (for example, the `2026-11-25` reset), which deletes every account and transaction on it. After a wipe, older receipts' transaction hashes stop resolving. What they recorded, and the test vectors in `crates/league-ledger/tests/vectors/`, stay the evidence.
 
 ## `league-tui`
 
-The offline hot-seat host binary runs full Club Mode seasons in a terminal without network calls or Testnet credentials (prototype, source only).
+The terminal host runs both offline hot-seat **Club Mode** seasons (zero network calls) and loopback remote **Game Mode** seats (`--join`, prototype, source only).
 
 ```text
 league-tui [options]
+league-tui --join <URL> --seat <0..=5> --save-dir <DIR> [--preset <season|live-club>] [--export-transcript[=<FILE>]] [options]
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `--save-dir <DIR>` | Directory for atomic `club-<id>.save.json`, private `club-<id>.seal`, and exported `club-<id>.replay.json` |
+| `--save-dir <DIR>` | Directory for Club Mode saves (`club-<id>.save.json`, `.seal`, `.replay.json`) or remote `--join` `.league/` Ed25519 keystore and resume state (on Windows, place inside a user-owned folder) |
 | `--resume <PATH>` | Resume from a `club-<id>.save.json` file or directory containing one (in-season resumes always open behind a Curtain; post-season resumes open on the public Session Standby reveal view or Completed End-of-Season tabs) |
+| `--join <URL>` | Join a loopback Game Mode Steward table (`127.0.0.1`, `[::1]`, `localhost`) as a human seat (`SEAT_HUMAN`) with Diplomatic Desk and `[Verified on XRPL Ledger #...]` drawer |
+| `--seat <0..=5>` | Seat index to claim when using `--join` or whisper relay integration |
+| `--preset <season\|live-club>` | Turn-pace preset for remote `--join` (`season` = 12h turns, `live-club` = 10m turns) |
+| `--export-transcript[=<FILE>]` | Opt-in PII-scrubbed transcript export at season close (off by default) |
+| `--whisper-relay <URL>` | Loopback off-ledger whisper relay URL (optional standalone wiring) |
+| `--table-id <N>` | Explicit table ID for local whisper/proof wiring |
+| `--ledger-proof <FILE>` | Local verified ledger proof metadata file for drawer display |
 | `--turn-clock <180..=300>` | Override whole-turn clock budget in seconds (`75%` Sub-Pass A / `25%` Sub-Pass B across `H` humans; `210` default) |
 | `--untimed` | Disable timed turn auto-locks (overrides Lobby and `.seal` clock settings; conflicts with `--turn-clock`) |
 | `--pins` | Enable 4-digit table-local Curtain PINs entered interactively behind the Curtain (passing `--pin` on CLI fails with `PIN_CLI_FORBIDDEN`) |
@@ -69,10 +81,12 @@ The relay ran the paper playtests: it sends one AI seat its turn, records the re
 ```text
 league-relay turn --game-dir <dir> --day <DD> --round <talk|act> --seats <file> [options]
 league-relay prebook-check --seats <file> --wrapper <path> [--response-schema <path>] [options]
+league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--export-transcript[=<file>]] [options]
 ```
 
 - **`turn`** runs one round of one day for every seat in the seats file.
 - **`prebook-check`** runs a whole turn offline, against canned responses in a fresh temporary folder, so a setup can be checked before any paid call.
+- **`--join`** joins a loopback Game Mode Steward table as a disclosed `SEAT_AI_SYNDICATE` seat using `.league/` Ed25519 keys under `--save-dir`, with opt-in scrubbed transcript export (`--export-transcript`, off by default).
 
 | Option | Meaning |
 | --- | --- |
@@ -106,6 +120,13 @@ league-relay prebook-check --seats <file> --wrapper <path> [--response-schema <p
 An uncaught panic on the main thread exits with Rust's standard code `101` (with secrets redacted on `stderr`, and a stack backtrace emitted only under `--debug`).
 
 **Breaking change (`B7`):** Exit `4` is retired, `TurnLocked` and `UnrecordedCharge` now return `2`, `RelayError::Io` / `CorruptLog` return `2`, `3` now means partial success, and default `--error-format text` `stderr` output changed from `error: <msg>` to `error: [CODE] <msg>; hint: <hint>`. Scripts that matched exit `3` to catch unrecorded spend or scraped `error: <msg>` text must check exit `2` and pass `--error-format json` (`code == "UNRECORDED_CHARGE"`).
+
+## `league-eval` and `league-scorer`
+
+Evaluation Mode runs fixed-scaffold benchmarks and blind decision scoring (see [`docs/eval-harness.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/eval-harness.md) and [`docs/decision-scorer.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/decision-scorer.md)):
+
+- **`league-eval`**: `play`, `branch`, `select` (with `--communication <talk|silent>` and scripted baselines `"ClubBot"`, `"random-legal"`, `"always-defect"`, `"tit-for-tat"`), `seed-block` (4-seat Latin-square rotational manifests), `build-blind-inputs`, `verify-checkpoints` (format v2 causal replay), `freeze`, `join` (with descriptive mechanism reporting), and `report` (paired seed-level sign-flip p-values and studentized cluster bootstrap CIs).
+- **`league-scorer`**: `candidates` and `score` (arm-blind deterministic rollout scorer; `--freeze` and `--verified-checkpoints` enforced).
 
 ## Project files
 
