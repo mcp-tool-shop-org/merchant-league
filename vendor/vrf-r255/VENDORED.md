@@ -17,7 +17,7 @@ On 2026-11-29, `RUSTSEC-2026-0620` (*Scalar Multiplication Arithmetic Bug in AVX
 
 1. **`Cargo.toml` and `Cargo.toml.orig`:**
    - Bump `curve25519-dalek` from `"4"` (with `features = ["rand_core"]`) to `"5.1.0"` (default features only) and raise `rust-version` to `"1.85"` to match `curve25519-dalek 5.1.0`.
-   - Remove the unused `criterion` benchmark target (`[[bench]]` and `[dev-dependencies.criterion]`) because `benches/` is omitted.
+   - Remove the unused `criterion` benchmark target (`[[bench]]` and `[dev-dependencies.criterion]`) because `benches/` is omitted, and strip the raw personal email suffix from `authors` (`["Jack Grigg"]`, retaining full author credit alongside verbatim `LICENSE-MIT` and `LICENSE-APACHE`) so repository-wide archive scans stay clean.
 2. **`src/lib.rs` (`SecretKey::generate`):**
    - Replace `Scalar::random(&mut rng)` (which moved to `rand_core 0.10` in `curve25519-dalek 5.x`) with its exact 3-line implementation from `curve25519-dalek 4.1.3` (`src/scalar.rs:597-600`): draw 64 bytes via `rng.fill_bytes(&mut scalar_bytes)` and reduce via `Scalar::from_bytes_mod_order_wide(&scalar_bytes)`.
    - This keeps `SecretKey::generate<R: RngCore + CryptoRng>` on `rand_core 0.6` and produces bit-for-bit identical secret keys, public keys, proofs, and VRF hashes for every `ChaCha20Rng` seed in `league-core`, while passing the upstream `c2sp.org/vrf-r255` test vector (`cargo test --manifest-path vendor/vrf-r255/Cargo.toml`).

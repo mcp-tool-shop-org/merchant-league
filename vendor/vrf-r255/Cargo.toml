@@ -14,7 +14,7 @@ edition = "2021"
 rust-version = "1.85"
 name = "vrf-r255"
 version = "0.1.0"
-authors = ["Jack Grigg <thestr4d@gmail.com>"]
+authors = ["Jack Grigg"]
 description = "A Verifiable Random Function built on the ristretto255 group"
 keywords = [
     "curve25519",
