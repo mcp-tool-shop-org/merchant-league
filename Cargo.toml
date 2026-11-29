@@ -40,7 +40,9 @@ unwrap_used = "warn"
 expect_used = "warn"
 
 # xrpl-rust 1.3.0 as published, plus upstream's own fix for RUSTSEC-2026-0387
-# (XRPLF/xrpl-rust 2a5191b, 2026-10-26), which no release carries yet. See
-# vendor/xrpl-rust/VENDORED.md.
+# (XRPLF/xrpl-rust 2a5191b, 2026-10-26) and security upgrades documented in
+# vendor/xrpl-rust/VENDORED.md. vrf-r255 0.1.0 is patched onto
+# curve25519-dalek 5.1.0 for RUSTSEC-2026-0620 (see vendor/vrf-r255/VENDORED.md).
 [patch.crates-io]
+vrf-r255 = { path = "vendor/vrf-r255" }
 xrpl-rust = { path = "vendor/xrpl-rust" }
