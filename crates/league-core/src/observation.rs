@@ -536,6 +536,54 @@ pub fn preview_what_if(
     }
 }
 
+/// Assembles a [`SeatObservation`] for a remote `--join` client from a [`PublicPreviewState`],
+/// public forecasts/receipts, `OracleAuditor` hints, and an already-verified own mandate.
+#[must_use]
+pub(crate) fn assemble_verified_remote_observation(
+    env: &league_seat_types::RemoteSeatObservationEnvelope,
+    verified_mandate: Option<PrivateMandate>,
+) -> SeatObservation {
+    let p = &env.preview;
+    SeatObservation::from_host_parts(
+        SeatObservationPublicParts {
+            seat: p.seat,
+            table_id: p.table_id,
+            turn: p.turn,
+            phase: p.phase,
+            cancel_locked: p.cancel_locked,
+            trade_minister: p.trade_minister,
+            cartel_chair: p.cartel_chair,
+            spec: p.spec.clone(),
+            parities: p.parities.clone(),
+            seats: p.seats.clone(),
+            offers: p.offers.clone(),
+            checks: p.checks.clone(),
+            escrows: p.escrows.clone(),
+            dual_escrows: p.dual_escrows.clone(),
+            pledges: p.pledges.clone(),
+            audited_pledges: p.audited_pledges.clone(),
+            domains: p.domains.clone(),
+            council_platforms: p.council_platforms.clone(),
+            charters: p.charters.clone(),
+            active_shocks: p.active_shocks.clone(),
+            public_forecasts: env.public_forecasts.clone(),
+            auditor_hints: env.auditor_hints.clone(),
+            next_offer_id: p.next_offer_id,
+            next_check_id: p.next_check_id,
+            next_escrow_id: p.next_escrow_id,
+            delivery_ledger: p.delivery_ledger.clone(),
+            last_potentials: p.last_potentials.clone(),
+            pending_town_import_cred_spent: p.pending_town_import_cred_spent,
+            fill_log: p.fill_log.clone(),
+            pending_wash_freezes: p.pending_wash_freezes.clone(),
+            eval_vrf_pubkey: p.spec.eval_vrf_pubkey,
+            baseline_predicates: p.baseline_predicates.clone(),
+            public_receipts: env.public_receipts.clone(),
+        },
+        verified_mandate,
+    )
+}
+
 /// Runs an AI-seat simulation over [`PublicPreviewState`] in `SweepMode::PreviewSteps0To7`
 /// (asking seat's own `market_actions` and `bundle` only, empty peers, neutral beacon, zero
 /// assumptions).

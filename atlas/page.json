@@ -107,7 +107,7 @@
       "added": 0,
       "changed": 4,
       "moved": 0,
-      "parts": 3,
+      "parts": 2,
       "removed": 0
     },
     "items": [
@@ -118,8 +118,8 @@
       }
     ],
     "since": {
-      "commit": "047ac9a738ccd52136324b12386077bc3c150904",
-      "generatedAt": "2026-11-29T00:50:27.975Z"
+      "commit": "ac7e9b48edab4fb0b877578677c2af192c86b2c6",
+      "generatedAt": "2026-11-29T08:36:01.157Z"
     },
     "unchanged": true
   },
@@ -155,49 +155,49 @@
       "shared": 7
     },
     {
-      "a": "crates/league-scorer/src/cli.rs",
-      "b": "crates/league-scorer/src/error.rs",
-      "either": 5,
+      "a": "crates/league-seat-types/src/view.rs",
+      "b": "crates/league-seat-ui/src/composer.rs",
+      "either": 6,
       "partLabels": [
-        "league-scorer",
-        "league-scorer"
+        "league-seat-types",
+        "league-seat-ui"
       ],
       "parts": [
-        "league-scorer",
-        "league-scorer"
+        "league-seat-types",
+        "league-seat-ui"
       ],
-      "relation": "inside",
-      "shared": 5
+      "relation": "b-imports-a",
+      "shared": 6
     },
     {
-      "a": "crates/league-scorer/src/cli.rs",
-      "b": "crates/league-scorer/src/lib.rs",
-      "either": 5,
+      "a": "crates/league-seat-types/src/view.rs",
+      "b": "crates/league-seat-ui/src/lib.rs",
+      "either": 6,
       "partLabels": [
-        "league-scorer",
-        "league-scorer"
+        "league-seat-types",
+        "league-seat-ui"
       ],
       "parts": [
-        "league-scorer",
-        "league-scorer"
+        "league-seat-types",
+        "league-seat-ui"
       ],
-      "relation": "inside",
-      "shared": 5
+      "relation": "b-imports-a",
+      "shared": 6
     },
     {
-      "a": "crates/league-scorer/src/cli.rs",
-      "b": "crates/league-scorer/src/rollout.rs",
-      "either": 5,
+      "a": "crates/league-seat-types/src/view.rs",
+      "b": "crates/league-seat-ui/src/render.rs",
+      "either": 6,
       "partLabels": [
-        "league-scorer",
-        "league-scorer"
+        "league-seat-types",
+        "league-seat-ui"
       ],
       "parts": [
-        "league-scorer",
-        "league-scorer"
+        "league-seat-types",
+        "league-seat-ui"
       ],
-      "relation": "inside",
-      "shared": 5
+      "relation": "b-imports-a",
+      "shared": 6
     }
   ],
   "changesTogetherNote": [
@@ -205,9 +205,9 @@
     "Window: 180 days; a pair counts from 3 shared commits, since 12 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "09894639aebd9f5414c740613f2a537b7e75e41b",
+  "commit": "c6e1165e4b9a74c46b276edc980f3c299c7372eb",
   "defaultBranch": "main",
-  "derived": "16 parts, mostly Rust (436 files), JavaScript (5), shell (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 10 doors; the busiest is CI, which reaches 13 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
+  "derived": "16 parts, mostly Rust (438 files), JavaScript (5), shell (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 10 doors; the busiest is CI, which reaches 13 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
     {
       "checks": [
@@ -256,7 +256,7 @@
         {
           "boundary": "league-relay",
           "depth": 0,
-          "files": 15
+          "files": 16
         },
         {
           "boundary": "league-scorer",
@@ -338,6 +338,7 @@
         "crates/league-relay/src/cli.rs",
         "crates/league-relay/src/keystore.rs",
         "crates/league-relay/src/relay.rs",
+        "crates/league-relay/src/remote_table.rs",
         "crates/league-relay/src/secret.rs",
         "crates/league-relay/src/transport.rs",
         "crates/league-relay/src/whisper_relay.rs",
@@ -357,13 +358,14 @@
         "crates/league-steward/src/phoenix.rs",
         "crates/league-steward/src/reserve.rs",
         "crates/league-steward/src/steward.rs",
+        "crates/league-steward/src/table_server.rs",
         "crates/league-steward/tests/",
         "crates/league-tui/",
         "site/astro.config.mjs",
         "site/src/"
       ],
-      "runsCount": 66,
-      "runsMore": 98,
+      "runsCount": 68,
+      "runsMore": 100,
       "sends": [
         "uploads coverage to Codecov"
       ],
@@ -429,7 +431,7 @@
         {
           "boundary": "league-relay",
           "depth": 1,
-          "files": 10
+          "files": 11
         },
         {
           "boundary": "league-seat-types",
@@ -475,7 +477,7 @@
         {
           "boundary": "league-relay",
           "depth": 1,
-          "files": 10
+          "files": 11
         },
         {
           "boundary": "league-core",
@@ -521,22 +523,22 @@
         {
           "boundary": "league-relay",
           "depth": 0,
-          "files": 11
+          "files": 12
         },
         {
           "boundary": "league-core",
-          "depth": 3,
+          "depth": 2,
           "files": 16
+        },
+        {
+          "boundary": "league-seat-types",
+          "depth": 2,
+          "files": 12
         },
         {
           "boundary": "league-error",
           "depth": 3,
           "files": 1
-        },
-        {
-          "boundary": "league-seat-types",
-          "depth": 3,
-          "files": 12
         }
       ],
       "runs": [
@@ -778,16 +780,16 @@
   ],
   "engine": "1.26.0",
   "generated": [],
-  "generatedAt": "2026-11-29T02:38:27.737Z",
+  "generatedAt": "2026-11-29T09:36:34.596Z",
   "limits": [
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
-    "66 writes and 73 reads use paths built at run time and are not named here.",
+    "68 writes and 74 reads use paths built at run time and are not named here.",
     "1 write goes to places this repository does not track, so it is not listed as generated.",
-    "28 writes and 98 reads go to a path their caller passes, not to this repository.",
+    "29 writes and 100 reads go to a path their caller passes, not to this repository.",
     "2 writes and 1 read go to a temporary directory, not to this repository.",
     "4 commands are built at run time and not followed.",
     "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
-    "389 files belong to no part: crates/league-steward/Cargo.toml, crates/league-steward/src/amount.rs, crates/league-steward/src/archivist.rs and 386 more.",
+    "390 files belong to no part: crates/league-steward/Cargo.toml, crates/league-steward/src/amount.rs, crates/league-steward/src/archivist.rs and 387 more.",
     "Statistics confidence is low: fewer than 25 source files reach 10 revisions in the window."
   ],
   "mainDoor": ".github/workflows/ci.yml",
@@ -815,27 +817,29 @@
   "sequences": [],
   "startDoor": "crates/league-tui/Cargo.toml#league-tui",
   "startHere": [
-    "crates/league-tui/src/main.rs",
-    "crates/league-core/src/lib.rs",
-    "crates/league-core/src/bot.rs",
-    "crates/league-core/src/commit.rs",
-    "crates/league-seat-types/src/lib.rs",
-    "crates/league-error/src/lib.rs"
+    "crates/league-tui/src/main.rs"
   ],
   "startReason": "This path follows league-tui (a command people run) from its entry, since CI runs only tests, scripts that import no code here and checks.",
+  "startStop": {
+    "files": [
+      "crates/league-core/src/club/host.rs",
+      "crates/league-core/src/lib.rs"
+    ],
+    "from": "crates/league-tui/src/main.rs"
+  },
   "summary": "Merchant League: a slow-turn trading game for 2 to 6 players, played only on the XRPL Testnet.",
   "summaryFrom": "person",
-  "testFiles": 146,
+  "testFiles": 147,
   "testedBy": {
-    "league-core": 37,
+    "league-core": 39,
     "league-error": 14,
     "league-eval": 17,
     "league-gen": 11,
     "league-ledger": 9,
-    "league-relay": 19,
+    "league-relay": 20,
     "league-scorer": 8,
     "league-season": 2,
-    "league-seat-types": 11,
+    "league-seat-types": 14,
     "league-seat-ui": 2,
     "league-standalone": 6,
     "league-tui": 3,
@@ -846,7 +850,7 @@
     "league-seat-ui",
     "league-tui"
   ],
-  "unnamedWrites": 66,
+  "unnamedWrites": 68,
   "unread": [],
   "unreadFiles": 1,
   "unreadNote": [],

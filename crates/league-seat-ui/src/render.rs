@@ -579,6 +579,12 @@ fn format_clock_badge(clock: TurnClockDisplay) -> String {
     if !clock.timed {
         return "Clock: Untimed".to_owned();
     }
+    if clock.remaining_secs >= 3_600 || clock.pass_budget_secs >= 3_600 {
+        let hrs = clock.remaining_secs / 3_600;
+        let mins = (clock.remaining_secs % 3_600) / 60;
+        let secs = clock.remaining_secs % 60;
+        return format!("Clock: {hrs:02}:{mins:02}:{secs:02}");
+    }
     let mins = clock.remaining_secs / 60;
     let secs = clock.remaining_secs % 60;
     format!("Clock: {mins:02}:{secs:02}")
@@ -3040,6 +3046,8 @@ pub(crate) fn build_end_of_season_screen(
             }
         }
         EndOfSeasonTab::ReplayExport => {
+            use league_seat_types::TranscriptExportState;
+
             rows.push(ViewRow::from_plain(
                 "SeasonReplayLog Export & Private .seal Cleanup:".to_owned(),
             ));
@@ -3055,6 +3063,22 @@ pub(crate) fn build_end_of_season_screen(
                 }
             };
             rows.push(ViewRow::from_plain(msg.to_owned()));
+            rows.push(ViewRow::from_plain(
+                "Separate Opt-In Diplomatic Transcript Export (Personal Details Scrubbed):"
+                    .to_owned(),
+            ));
+            let tx_msg = match data.transcript_export_state {
+                TranscriptExportState::OffByDefault => {
+                    "Transcript: Off by default (not written) — press `t` to opt in and export a scrubbed transcript."
+                }
+                TranscriptExportState::Exported => {
+                    "Transcript: Opt-in Exported — personal details scrubbed before writing."
+                }
+                TranscriptExportState::Failed => {
+                    "Transcript: Opt-in Export Failed — see status banner below."
+                }
+            };
+            rows.push(ViewRow::from_plain(tx_msg.to_owned()));
         }
     }
 
@@ -3102,7 +3126,7 @@ pub(crate) fn build_end_of_season_screen(
         status_line: Some(ViewStatusLine {
             alert: None,
             left: vec![ViewSpan::plain(
-                "1-4/Tab: Tab | Up/Down/PgDn: Scroll | c: Codes | e/Enter(Tab 4): Export Replay | q/Esc: Quit"
+                "1-4/Tab: Tab | Up/Down/PgDn: Scroll | c: Codes | e/Enter(Tab 4): Export Replay | t(Tab 4): Opt-In Transcript | q/Esc: Quit"
                     .to_owned(),
             )],
             right: vec![ViewSpan::plain(state.active_tab.label().to_owned())],

@@ -145,6 +145,69 @@ impl LocalKeyStore {
         };
         sign_whisper_envelope(unsigned, &key.secret)
     }
+
+    /// Ensures `(table_id, seat)`'s local `.league/` Ed25519 keypair is loaded and signs
+    /// `domain_tag || payload`, returning the 128-hex Ed25519 signature without exposing secret bytes.
+    pub fn sign_domain_bytes(
+        &mut self,
+        table_id: TableId,
+        seat: u8,
+        domain_tag: &[u8],
+        payload: &[u8],
+    ) -> Result<String, RelayError> {
+        let _ = self.ensure_seat_key(table_id, seat)?;
+        let Some(key) = self.keys.get(&(table_id.0, seat)) else {
+            return Err(RelayError::SeatConfig(
+                "local Ed25519 seat key missing after ensure_seat_key".to_owned(),
+            ));
+        };
+        use ed25519_dalek::{Signer, SigningKey};
+        let mut preimage = Vec::with_capacity(domain_tag.len() + payload.len());
+        preimage.extend_from_slice(domain_tag);
+        preimage.extend_from_slice(payload);
+        let signing_key = SigningKey::from_bytes(&key.secret);
+        let sig = signing_key.sign(&preimage);
+        Ok(hex::encode(sig.to_bytes()))
+    }
+}
+
+/// Strictly verifies a 128-hex Ed25519 signature produced by [`LocalKeyStore::sign_domain_bytes`]
+/// against `pubkey_hex` (64 ASCII hex chars) over `domain_tag || payload`.
+pub fn verify_ed25519_domain_signature(
+    pubkey_hex: &str,
+    domain_tag: &[u8],
+    payload: &[u8],
+    signature_hex: &str,
+) -> Result<(), RelayError> {
+    if pubkey_hex.len() != 64 || !pubkey_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(RelayError::SeatConfig(
+            "Ed25519 verifying key must be 64 ASCII hex characters".to_owned(),
+        ));
+    }
+    if signature_hex.len() != 128 || !signature_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(RelayError::SeatConfig(
+            "Ed25519 signature must be 128 ASCII hex characters".to_owned(),
+        ));
+    }
+    let pub_vec = hex::decode(pubkey_hex)
+        .map_err(|_| RelayError::SeatConfig("invalid Ed25519 verifying key hex".to_owned()))?;
+    let pub_bytes: [u8; 32] = pub_vec
+        .try_into()
+        .map_err(|_| RelayError::SeatConfig("Ed25519 verifying key must be 32 bytes".to_owned()))?;
+    let sig_vec = hex::decode(signature_hex)
+        .map_err(|_| RelayError::SeatConfig("invalid Ed25519 signature hex".to_owned()))?;
+    let sig_bytes: [u8; 64] = sig_vec
+        .try_into()
+        .map_err(|_| RelayError::SeatConfig("Ed25519 signature must be 64 bytes".to_owned()))?;
+    let mut preimage = Vec::with_capacity(domain_tag.len() + payload.len());
+    preimage.extend_from_slice(domain_tag);
+    preimage.extend_from_slice(payload);
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let vk = VerifyingKey::from_bytes(&pub_bytes)
+        .map_err(|_| RelayError::SeatConfig("invalid Ed25519 verifying key point".to_owned()))?;
+    let sig = Signature::from_bytes(&sig_bytes);
+    vk.verify_strict(&preimage, &sig)
+        .map_err(|_| RelayError::SeatConfig("Ed25519 signature verification failed".to_owned()))
 }
 
 fn generate_nonzero_secret() -> Result<[u8; 32], RelayError> {
@@ -486,5 +549,27 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("write pub_mismatch: {e}"));
         assert!(store_reloaded.ensure_seat_key(TableId(91), 7).is_err());
+
+        // Domain-separated signing & strict verification round-trip.
+        let domain = b"merchant-league/v2/test-domain\0";
+        let payload = b"seat=0;action=join";
+        let sig = store_reloaded
+            .sign_domain_bytes(TableId(91), 0, domain, payload)
+            .unwrap_or_else(|e| panic!("sign_domain_bytes: {e}"));
+        assert!(verify_ed25519_domain_signature(&pub0_again, domain, payload, &sig).is_ok());
+        assert!(verify_ed25519_domain_signature(&pub0_again, domain, b"tampered", &sig).is_err());
+        assert!(
+            verify_ed25519_domain_signature(
+                &store_reloaded
+                    .ensure_seat_key(TableId(91), 1)
+                    .unwrap_or_else(|e| panic!("ensure seat 1: {e}")),
+                domain,
+                payload,
+                &sig,
+            )
+            .is_err()
+        );
+        assert!(verify_ed25519_domain_signature("short", domain, payload, &sig).is_err());
+        assert!(verify_ed25519_domain_signature(&pub0_again, domain, payload, "short").is_err());
     }
 }

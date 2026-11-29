@@ -2147,6 +2147,7 @@ mod tests {
                 stranded_value_at_close: 500,
             }],
             export_state: ReplayExportState::Ready,
+            transcript_export_state: league_seat_types::TranscriptExportState::OffByDefault,
             public_receipts: Vec::new(),
             predicate_turns: Vec::new(),
         };
@@ -2920,6 +2921,7 @@ mod tests {
                 stranded_value_at_close: 500,
             }],
             export_state: ReplayExportState::Ready,
+            transcript_export_state: league_seat_types::TranscriptExportState::OffByDefault,
             public_receipts: vec![r3, r8],
             predicate_turns: vec![tp_t4, tp_t9],
         };

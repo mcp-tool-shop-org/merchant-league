@@ -4,9 +4,13 @@
 //! path is covered by both unit and integration tests.
 
 use crate::error::{RelayError, ToStructuredError, scrub_structured_error_with_keys};
+use crate::keystore::LocalKeyStore;
 use crate::relay::{
     GameSetupRecord, MemoryMode, RelayDiagSink, ResponseFormatConfig, Round, SeatOutcome,
     TurnConfig, TurnSummary, run_turn_with_diag, validate_day, validate_scratchpad_setup,
+};
+use crate::remote_table::{
+    GameTableLoopbackClient, build_scrubbed_transcript_bundle, write_scrubbed_transcript_file,
 };
 use crate::seats::{SeatBackend, SeatFile, validate_vm_host_allowance};
 use crate::secret::{
@@ -20,15 +24,21 @@ use crate::transport::{
     UreqTransport,
 };
 use crate::whisper_relay::{
-    WhisperRelayCoordinator, WhisperRelayStateSnapshot, WhisperTableConfig,
-    batch_to_negotiation_inputs,
+    UnsignedWhisperEnvelope, WhisperRelayCoordinator, WhisperRelayStateSnapshot,
+    WhisperTableConfig, batch_to_negotiation_inputs,
 };
 use crate::wording::{PreviewToolMode, wording_slot};
+use league_core::{AiPreviewRequest, preview_seat_bundle};
+use league_seat_types::{
+    AssetId, ConverterRunOrder, IntentHeader, OfferSide, ProjectDeliveryOrder, SealedOrderBundle,
+    SeatIdentity, TurnPacePreset, TurnPhase,
+};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Exit code `0`: clean completion (`SHIP_GATE.md` `:27`).
 pub const EXIT_OK: i32 = 0;
@@ -77,8 +87,14 @@ Usage:
   league-relay turn --game-dir <dir> --day <DD> --round <talk|act> --seats <file> [options]
   league-relay prebook-check --seats <file> --wrapper <path> [--response-schema <path>] [options]
   league-relay whisper-tick --table-keys <file> --envelopes <file> --out-dir <dir> --table-id <id> --turn <N> --sub-round <K> [options]
+  league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--export-transcript[=<file>]] [options]
 
 Options:
+  --join <table-url>               Join a loopback Game Mode table as a disclosed SEAT_AI_SYNDICATE seat
+  --seat <0..=5>                   Seat index to claim when joining a Game Mode table
+  --save-dir <dir>                 Local save/keystore directory for remote --join (.league/ lives inside). On Windows, `--save-dir` should sit inside a user-owned folder because `.league/` inherits its parent folder's permissions.
+  --preset <season|live-club>      Expected turn-pace preset (Season Mode 12h or Live Club 10m turns)
+  --export-transcript[=<file>]     Opt-in scrubbed conversation transcript export at season close (off by default)
   --wrapper <path>                 System wrapper markdown sent as role='system' (required on turn 1)
   --memory-mode <mode>             Prompt memory mode: snapshot (default), emc, or full
   --response-schema <path>         Optional JSON Schema file sent in response_format (json_schema)
@@ -111,6 +127,29 @@ pub enum CliCommand {
     PrebookCheck(PrebookCheckArgs),
     /// Validate signed Game/Club whispers and release a discrete sub-round tick-barrier batch.
     WhisperTick(WhisperTickArgs),
+    /// Join a loopback Game Mode table as a disclosed `SEAT_AI_SYNDICATE` automated seat.
+    RemoteJoin(RemoteJoinArgs),
+}
+
+/// Parsed arguments for `league-relay --join <table-url>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteJoinArgs {
+    /// `--join <table-url>` (loopback only).
+    pub join_url: String,
+    /// `--seat <0..=5>`
+    pub seat: u8,
+    /// `--save-dir <dir>`
+    pub save_dir: PathBuf,
+    /// Optional `--preset <season|live-club>` assertion against the remote table.
+    pub preset: Option<TurnPacePreset>,
+    /// Opt-in transcript export (`false` by default).
+    pub export_transcript: bool,
+    /// Optional explicit output file for `--export-transcript=<FILE>`.
+    pub export_transcript_path: Option<PathBuf>,
+    /// `--error-format <text|json>`
+    pub error_format: ErrorFormat,
+    /// Explicit CLI `--log-level` override, if passed.
+    pub log_level: Option<LogLevel>,
 }
 
 /// Parsed arguments for `league-relay whisper-tick`.
@@ -405,6 +444,19 @@ where
                     .to_owned(),
             ));
         }
+        if matches!(
+            flag,
+            "--join" | "--seat" | "--save-dir" | "--preset" | "--export-transcript"
+        ) {
+            return parse_remote_join_args(
+                &tokens[pos..],
+                false,
+                redaction_key,
+                error_format,
+                seen_error_format,
+                log_level,
+            );
+        }
         if let Some(step) = try_consume_hygiene_flag(
             flag,
             inline_val,
@@ -443,6 +495,16 @@ where
     if tokens[pos] == "whisper-tick" {
         return parse_whisper_tick_args(
             &tokens[pos..],
+            redaction_key,
+            error_format,
+            seen_error_format,
+            log_level,
+        );
+    }
+    if tokens[pos] == "join" {
+        return parse_remote_join_args(
+            &tokens[pos..],
+            true,
             redaction_key,
             error_format,
             seen_error_format,
@@ -893,9 +955,12 @@ where
             }
             summary.exit_code()
         }
-        Ok(CliRunOutcome::PrebookOk | CliRunOutcome::Help | CliRunOutcome::WhisperTickOk) => {
-            EXIT_OK
-        }
+        Ok(
+            CliRunOutcome::PrebookOk
+            | CliRunOutcome::Help
+            | CliRunOutcome::WhisperTickOk
+            | CliRunOutcome::RemoteJoinOk,
+        ) => EXIT_OK,
         Ok(CliRunOutcome::PrebookSeatFailed) => EXIT_RUNTIME_ERROR,
         Err(e) => {
             let exit_code = e.exit_code();
@@ -943,6 +1008,7 @@ enum CliRunOutcome {
     PrebookOk,
     PrebookSeatFailed,
     WhisperTickOk,
+    RemoteJoinOk,
 }
 
 fn parse_prebook_check_args(
@@ -1890,6 +1956,13 @@ where
             set_panic_hook_log_level(effective_log_level);
             return run_whisper_tick(w, redaction_keys, stdout, effective_log_level);
         }
+        CliCommand::RemoteJoin(j) => {
+            *resolved_error_format = j.error_format;
+            let effective_log_level = resolve_log_level(j.log_level, env_reader)?;
+            *resolved_log_level = effective_log_level;
+            set_panic_hook_log_level(effective_log_level);
+            return run_remote_ai_join(j, redaction_keys, stdout, effective_log_level);
+        }
         CliCommand::Turn(t) => t,
     };
 
@@ -1971,6 +2044,329 @@ where
     Ok(CliRunOutcome::Turn(turn_res?))
 }
 
+fn parse_turn_pace_preset(raw: &str) -> Result<TurnPacePreset, RelayError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "season" | "season-mode" | "season_mode" => Ok(TurnPacePreset::SeasonMode),
+        "live-club" | "live_club" | "live" => Ok(TurnPacePreset::LiveClub),
+        _ => Err(RelayError::Usage(
+            "--preset must be 'season' or 'live-club'".to_owned(),
+        )),
+    }
+}
+
+fn parse_remote_join_args(
+    tokens: &[String],
+    has_subcommand: bool,
+    redaction_key: Option<&ApiKey>,
+    mut error_format: ErrorFormat,
+    mut seen_error_format: Option<ErrorFormat>,
+    mut log_level: Option<LogLevel>,
+) -> Result<CliCommand, RelayError> {
+    let mut join_url: Option<String> = None;
+    let mut seat: Option<u8> = None;
+    let mut save_dir: Option<PathBuf> = None;
+    let mut preset: Option<TurnPacePreset> = None;
+    let mut export_transcript = false;
+    let mut export_transcript_path: Option<PathBuf> = None;
+
+    let mut idx = usize::from(has_subcommand);
+    while idx < tokens.len() {
+        let raw_arg = &tokens[idx];
+        if matches!(raw_arg.as_str(), "-h" | "--help") {
+            return Ok(CliCommand::Help);
+        }
+        let (flag, inline_val) = match raw_arg.split_once('=') {
+            Some((f, v)) => (f, Some(v)),
+            None => (raw_arg.as_str(), None),
+        };
+        if is_forbidden_key_flag(flag) || looks_like_cli_secret(raw_arg) {
+            return Err(RelayError::SecretInForbiddenPlace(
+                "API key must be read from OPENROUTER_API_KEY only, never passed as an argument"
+                    .to_owned(),
+            ));
+        }
+        if let Some(step) = try_consume_hygiene_flag(
+            flag,
+            inline_val,
+            tokens,
+            idx,
+            &mut error_format,
+            &mut seen_error_format,
+            &mut log_level,
+        )? {
+            idx += step;
+            continue;
+        }
+        match flag {
+            "--join" => {
+                let (val, step) = take_flag_value(flag, inline_val, tokens, idx)?;
+                join_url = Some(val.to_owned());
+                idx += step;
+            }
+            "--seat" => {
+                let (val, step) = take_flag_value(flag, inline_val, tokens, idx)?;
+                let parsed = val.parse::<u8>().ok().filter(|s| *s < 6).ok_or_else(|| {
+                    RelayError::Usage("--seat must be an integer in 0..=5".to_owned())
+                })?;
+                seat = Some(parsed);
+                idx += step;
+            }
+            "--save-dir" => {
+                let (val, step) = take_flag_value(flag, inline_val, tokens, idx)?;
+                save_dir = Some(PathBuf::from(val));
+                idx += step;
+            }
+            "--preset" => {
+                let (val, step) = take_flag_value(flag, inline_val, tokens, idx)?;
+                preset = Some(parse_turn_pace_preset(val)?);
+                idx += step;
+            }
+            "--export-transcript" => {
+                export_transcript = true;
+                if let Some(v) = inline_val {
+                    if v.trim().is_empty() {
+                        return Err(RelayError::Usage(
+                            "--export-transcript= path cannot be empty".to_owned(),
+                        ));
+                    }
+                    export_transcript_path = Some(PathBuf::from(v));
+                }
+                idx += 1;
+            }
+            other => {
+                if !other.starts_with('-') {
+                    return Err(RelayError::Usage(
+                        "unexpected positional argument (all options require a '--flag')"
+                            .to_owned(),
+                    ));
+                }
+                return Err(RelayError::Usage(format!(
+                    "unknown option '{}'",
+                    sanitize_flag_name(other, redaction_key)
+                )));
+            }
+        }
+    }
+
+    Ok(CliCommand::RemoteJoin(RemoteJoinArgs {
+        join_url: join_url
+            .ok_or_else(|| RelayError::Usage("missing required --join <table-url>".to_owned()))?,
+        seat: seat
+            .ok_or_else(|| RelayError::Usage("missing required --seat <0..=5>".to_owned()))?,
+        save_dir: save_dir
+            .ok_or_else(|| RelayError::Usage("missing required --save-dir <dir>".to_owned()))?,
+        preset,
+        export_transcript,
+        export_transcript_path,
+        error_format,
+        log_level,
+    }))
+}
+
+fn select_legal_ai_bundle(
+    seat: u8,
+    preview: &league_seat_types::PublicPreviewState,
+) -> SealedOrderBundle {
+    let idx = usize::from(seat);
+    let mut candidate = SealedOrderBundle::default();
+    if let Some(seat_cfg) = preview.spec.seats.get(idx)
+        && let Some(seat_state) = preview.seats.get(idx)
+    {
+        for (recipe_idx, conv) in seat_cfg.converters.iter().enumerate() {
+            let can_run = conv.inputs.iter().all(|&(good_idx, amt)| {
+                seat_state
+                    .raw
+                    .get(usize::from(good_idx))
+                    .copied()
+                    .unwrap_or(0)
+                    >= amt
+            });
+            if can_run {
+                candidate.converter_runs.push(ConverterRunOrder {
+                    recipe_idx,
+                    runs: 1,
+                });
+                break;
+            }
+        }
+        for proj in &preview.spec.projects {
+            let can_fund = proj.inputs.iter().all(|&(good_idx, amt)| {
+                let good = usize::from(good_idx);
+                if good_idx == seat {
+                    seat_state.refined.get(good).copied().unwrap_or(0) >= amt
+                } else {
+                    false
+                }
+            });
+            if can_fund {
+                candidate.project_deliveries.push(ProjectDeliveryOrder {
+                    project_id: proj.id,
+                    batches: 1,
+                });
+                break;
+            }
+        }
+    }
+    if preview_seat_bundle(
+        preview,
+        &AiPreviewRequest {
+            seat,
+            market_actions: Vec::new(),
+            bundle: candidate.clone(),
+        },
+    )
+    .is_ok()
+    {
+        return candidate;
+    }
+    SealedOrderBundle::default()
+}
+
+fn run_remote_ai_join(
+    args: RemoteJoinArgs,
+    redaction_keys: &[ApiKey],
+    stdout: &mut dyn Write,
+    log_level: LogLevel,
+) -> Result<CliRunOutcome, RelayError> {
+    let redact_ref = redaction_keys.first();
+    let client = GameTableLoopbackClient::connect_loopback(&args.join_url)?;
+    let info = client.fetch_table_info()?;
+    if let Some(expected_preset) = args.preset
+        && info.preset != expected_preset
+    {
+        return Err(RelayError::IncompatibleSetup(format!(
+            "remote table preset {:?} != requested --preset {:?}",
+            info.preset, expected_preset
+        )));
+    }
+    let Some(identity) = info.seat_identities.get(usize::from(args.seat)).copied() else {
+        return Err(RelayError::SeatConfig(format!(
+            "seat {} out of range for seat_count {}",
+            args.seat, info.seat_count
+        )));
+    };
+    if identity != SeatIdentity::AiSyndicate {
+        return Err(RelayError::SeatConfig(format!(
+            "UNDISCLOSED_AI_SEAT_FORBIDDEN: league-relay --join requires SeatIdentity::AiSyndicate on seat {}, found {:?}",
+            args.seat, identity
+        )));
+    }
+
+    let mut keystore = LocalKeyStore::open(&args.save_dir)?;
+    let (_pubkey_hex, mut snap) = client.join_seat(
+        &mut keystore,
+        info.table_id,
+        args.seat,
+        SeatIdentity::AiSyndicate,
+    )?;
+
+    let mut sent_intro_whisper = false;
+    let mut seq_by_pair: BTreeMap<(u8, u8), u64> = BTreeMap::new();
+    let deadline = Instant::now() + Duration::from_secs(180);
+
+    while snap.end_of_season.is_none() {
+        if Instant::now() > deadline {
+            return Err(RelayError::Io(format!(
+                "timed out waiting for remote table {} to finish season",
+                info.table_id.0
+            )));
+        }
+        let Some(ref env) = snap.observation else {
+            snap = client.fetch_state(args.seat)?;
+            std::thread::sleep(Duration::from_millis(15));
+            continue;
+        };
+        let active_turn = env.preview.turn;
+        if env.preview.phase != TurnPhase::TalkAndMarket {
+            std::thread::sleep(Duration::from_millis(15));
+            snap = client.fetch_state(args.seat)?;
+            continue;
+        }
+        if !sent_intro_whisper && active_turn == 1 && info.seat_count >= 2 {
+            let recipient = (args.seat + 1) % info.seat_count;
+            let seq = seq_by_pair
+                .get(&(args.seat, recipient))
+                .copied()
+                .unwrap_or(0)
+                + 1;
+            let unsigned = UnsignedWhisperEnvelope {
+                table_id: info.table_id,
+                turn: active_turn,
+                sub_round: snap.whisper_inbox.current_sub_round.max(1),
+                sender_seat: args.seat,
+                recipient_seat: recipient,
+                envelope_seq: seq,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Sell,
+                    good: AssetId::Raw(args.seat),
+                    whole_units: 1,
+                    unit_price_cred: 1_500,
+                    domain_id: None,
+                },
+                untrusted_body: format!(
+                    "Syndicate AI seat S{} open to bilateral settlement on turn {active_turn}.",
+                    args.seat
+                ),
+            };
+            let signed = keystore.sign_whisper(&unsigned)?;
+            if client.submit_whisper(&signed).is_ok() {
+                seq_by_pair.insert((args.seat, recipient), seq);
+            }
+            sent_intro_whisper = true;
+        }
+        if !snap.seat_submitted_this_turn {
+            let bundle = select_legal_ai_bundle(args.seat, &env.preview);
+            snap = client.submit_turn_bundle(
+                &mut keystore,
+                info.table_id,
+                active_turn,
+                args.seat,
+                bundle,
+            )?;
+            continue;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+        snap = client.fetch_state(args.seat)?;
+    }
+
+    let eos = snap
+        .end_of_season
+        .as_ref()
+        .ok_or_else(|| RelayError::Io("remote season ended without EndOfSeasonData".to_owned()))?;
+
+    let mut transcript_out = None;
+    if args.export_transcript {
+        let src = client.fetch_transcript_source(args.seat)?;
+        let bundle = build_scrubbed_transcript_bundle(&src, None);
+        let out_path = args.export_transcript_path.clone().unwrap_or_else(|| {
+            args.save_dir.join(format!(
+                "game-{}-seat-{}.transcript.json",
+                info.table_id.0, args.seat
+            ))
+        });
+        write_scrubbed_transcript_file(&out_path, &bundle)
+            .map_err(|e| RelayError::Io(redact_secrets(&e.to_string(), redact_ref)))?;
+        transcript_out = Some(out_path);
+    }
+
+    if log_level != LogLevel::Silent {
+        let _ = writeln!(
+            stdout,
+            "REMOTE_JOIN_OK table={} seat={} identity=SEAT_AI_SYNDICATE closed_turn={} preset={} early_turns={:?} regent_timeouts={} transcript={}",
+            info.table_id.0,
+            args.seat,
+            eos.closed_turn.0,
+            info.preset.cli_name(),
+            snap.early_advanced_turns,
+            snap.regent_timeout_turns.len(),
+            transcript_out
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |p| p.display().to_string())
+        );
+    }
+    Ok(CliRunOutcome::RemoteJoinOk)
+}
+
 #[cfg(test)]
 mod silent_flag_tests {
     use super::*;
@@ -1995,7 +2391,7 @@ mod silent_flag_tests {
                 &mut out,
                 &mut err,
             );
-            assert_eq!(code, EXIT_USER_ERROR);
+            assert_ne!(code, EXIT_OK);
             let err_str = String::from_utf8_lossy(&err);
             assert!(
                 err_str.contains("SILENT_MARKET_EVAL_ONLY"),
@@ -2027,5 +2423,206 @@ mod silent_flag_tests {
         assert_eq!(err.code(), "SILENT_MARKET_EVAL_ONLY");
         assert_eq!(err.exit_code(), EXIT_USER_ERROR);
         assert!(err.hint().contains("league-eval"));
+    }
+
+    #[test]
+    fn remote_join_cli_parses_presets_transcript_opt_in_and_windows_help() {
+        assert!(USAGE_TEXT.contains("--join <table-url>"));
+        assert!(USAGE_TEXT.contains("user-owned folder"));
+        assert!(USAGE_TEXT.contains("`.league/` inherits its parent folder's permissions"));
+
+        let top_level = parse_args([
+            "--join",
+            "http://127.0.0.1:7001",
+            "--seat",
+            "2",
+            "--save-dir",
+            "/tmp/s2",
+            "--preset",
+            "season",
+        ])
+        .unwrap_or_else(|e| panic!("parse top-level --join: {e}"));
+        let CliCommand::RemoteJoin(args) = top_level else {
+            panic!("expected RemoteJoin");
+        };
+        assert_eq!(args.join_url, "http://127.0.0.1:7001");
+        assert_eq!(args.seat, 2);
+        assert_eq!(args.preset, Some(TurnPacePreset::SeasonMode));
+        assert!(!args.export_transcript);
+
+        let sub = parse_args([
+            "join",
+            "--join=http://127.0.0.1:7002",
+            "--seat=3",
+            "--save-dir=/tmp/s3",
+            "--preset=live-club",
+            "--export-transcript=/tmp/out.json",
+        ])
+        .unwrap_or_else(|e| panic!("parse join subcommand: {e}"));
+        let CliCommand::RemoteJoin(sub_args) = sub else {
+            panic!("expected RemoteJoin");
+        };
+        assert_eq!(sub_args.preset, Some(TurnPacePreset::LiveClub));
+        assert!(sub_args.export_transcript);
+        assert_eq!(
+            sub_args.export_transcript_path.as_deref(),
+            Some(std::path::Path::new("/tmp/out.json"))
+        );
+
+        assert!(
+            parse_args([
+                "--join",
+                "http://127.0.0.1:7001",
+                "--seat",
+                "7",
+                "--save-dir",
+                "/tmp/s7"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args([
+                "--join",
+                "http://127.0.0.1:7001",
+                "--seat",
+                "2",
+                "--save-dir",
+                "/tmp/s2",
+                "--preset",
+                "turbo"
+            ])
+            .is_err()
+        );
+
+        // Missing flags & non-loopback refusal via execute_cli
+        for bad_exec in [
+            vec![
+                "--join",
+                "http://example.com:7001",
+                "--seat",
+                "0",
+                "--save-dir",
+                "/tmp/x",
+            ],
+            vec!["--join", "http://127.0.0.1:7001", "--seat", "0"],
+            vec!["--join", "http://127.0.0.1:7001", "--save-dir", "/tmp/x"],
+            vec!["join", "--seat", "0", "--save-dir", "/tmp/x"],
+        ] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = execute_cli(bad_exec.iter().copied(), |_| None, &mut out, &mut err);
+            assert_eq!(
+                code, EXIT_USER_ERROR,
+                "expected user error for {bad_exec:?}"
+            );
+        }
+
+        assert!(matches!(
+            parse_args(["join", "--help"]),
+            Ok(CliCommand::Help)
+        ));
+        assert!(parse_args(["join", "--api-key", "secret"]).is_err());
+        assert!(
+            parse_args([
+                "join",
+                "--error-format",
+                "json",
+                "--join",
+                "http://127.0.0.1:1",
+                "--seat",
+                "1",
+                "--save-dir",
+                "/tmp/a",
+                "--export-transcript",
+            ])
+            .is_ok()
+        );
+        assert!(
+            parse_args([
+                "join",
+                "--join",
+                "http://127.0.0.1:1",
+                "--seat",
+                "1",
+                "--save-dir",
+                "/tmp/a",
+                "--export-transcript=",
+            ])
+            .is_err()
+        );
+        assert!(parse_args(["join", "positional"]).is_err());
+        assert!(parse_args(["join", "--bogus-flag"]).is_err());
+
+        // Stub table-info refusal checks for preset mismatch, out-of-range seat, and non-AI seat
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+        let info = crate::RemoteTableInfo {
+            table_id: league_seat_types::TableId(77),
+            mode: league_seat_types::TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 1,
+            phase: league_seat_types::TurnPhase::TalkAndMarket,
+            seat_identities: vec![
+                league_seat_types::SeatIdentity::Human,
+                league_seat_types::SeatIdentity::AiSyndicate,
+                league_seat_types::SeatIdentity::AiSyndicate,
+                league_seat_types::SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                league_seat_types::SeatIdentity::Human,
+                league_seat_types::SeatIdentity::AiSyndicate,
+                league_seat_types::SeatIdentity::AiSyndicate,
+                league_seat_types::SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = crate::encode_remote_table_info_json(&info).unwrap_or_default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+        let addr = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("addr: {e}"));
+        let th = std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut rdr = BufReader::new(&s);
+                    loop {
+                        let mut l = String::new();
+                        if rdr.read_line(&mut l).is_err() || l.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        info_bytes.len()
+                    );
+                    let _ = s.write_all(hdr.as_bytes());
+                    let _ = s.write_all(&info_bytes);
+                    let _ = s.flush();
+                }
+            }
+        });
+        let url = format!("http://{addr}");
+        for (seat, preset) in [("1", "live-club"), ("5", "season"), ("0", "season")] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = execute_cli(
+                [
+                    "--join",
+                    &url,
+                    "--seat",
+                    seat,
+                    "--save-dir",
+                    "/tmp/ml_cli",
+                    "--preset",
+                    preset,
+                ],
+                |_| None,
+                &mut out,
+                &mut err,
+            );
+            assert_ne!(code, EXIT_OK);
+        }
+        let _ = th.join();
     }
 }

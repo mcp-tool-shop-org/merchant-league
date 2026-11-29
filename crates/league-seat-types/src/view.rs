@@ -4,11 +4,13 @@ use alloc::vec::Vec;
 
 use serde::{Deserialize, Serialize};
 
-use crate::commit::PrivateMandate;
-use crate::observation::PublicSweepReceipt;
+use crate::commit::{CommitmentHash, PrivateMandate};
+use crate::display::CommodityDisplayMap;
+use crate::engine_types::ShockForecastEvent;
+use crate::observation::{AuditorShockHint, PublicPreviewState, PublicSweepReceipt};
 use crate::predicates_types::{SeatSeasonMetrics, SeatStatePredicates, TurnPredicateRecord};
 use crate::scoring_types::FinalScoreboard;
-use crate::types::{TableId, Turn};
+use crate::types::{SeatIdentity, TableId, Turn};
 
 /// Plain terminal palette color carried in a seat UI view model without depending on `ratatui`.
 #[derive(
@@ -1092,6 +1094,68 @@ pub enum ReplayExportState {
     Failed,
 }
 
+/// Separate opt-in status for PII-scrubbed diplomatic transcript export (`OffByDefault`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
+)]
+pub enum TranscriptExportState {
+    /// Transcript export stays disabled and uncreated unless the player explicitly opts in.
+    #[default]
+    OffByDefault,
+    /// Player opted in and the scrubbed transcript was written atomically to disk.
+    Exported,
+    /// Player opted in, but transcript export failed.
+    Failed,
+}
+
+/// Season Mode default turn budget in seconds (`12 hours = 43,200 s`).
+pub const SEASON_MODE_TURN_SECS: u16 = 43_200;
+
+/// Live Club default turn budget in seconds (`10 minutes = 600 s`).
+pub const LIVE_CLUB_TURN_SECS: u16 = 600;
+
+/// Game Mode turn-pacing preset (`SeasonMode` 12h vs `LiveClub` 10m), each advancing early once
+/// all seats submit.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
+)]
+pub enum TurnPacePreset {
+    /// Asynchronous Season Mode (`12` hours per turn, early advance when all seats submit).
+    #[default]
+    SeasonMode,
+    /// Synchronous Live Club (`10` minutes per turn, early advance when all seats submit).
+    LiveClub,
+}
+
+impl TurnPacePreset {
+    /// Nominal per-turn duration in seconds (`43_200` for `SeasonMode`, `600` for `LiveClub`).
+    #[must_use]
+    pub const fn turn_secs(self) -> u16 {
+        match self {
+            Self::SeasonMode => SEASON_MODE_TURN_SECS,
+            Self::LiveClub => LIVE_CLUB_TURN_SECS,
+        }
+    }
+
+    /// Stable CLI/JSON wire identifier (`"season"` or `"live-club"`).
+    #[must_use]
+    pub const fn cli_name(self) -> &'static str {
+        match self {
+            Self::SeasonMode => "season",
+            Self::LiveClub => "live-club",
+        }
+    }
+
+    /// Human-readable display label rendered in the remote table banner.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SeasonMode => "Season Mode (12h turns)",
+            Self::LiveClub => "Live Club (10m turns)",
+        }
+    }
+}
+
 /// Plain post-finalize season summary rendered by `league-seat-ui` only in `TurnPhase::Completed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndOfSeasonData {
@@ -1110,6 +1174,9 @@ pub struct EndOfSeasonData {
     pub season_metrics: Vec<SeatSeasonMetrics>,
     /// Replay export status for Tab 4 (`Ready`, `Exported`, `Failed`).
     pub export_state: ReplayExportState,
+    /// Separate opt-in scrubbed transcript export status (`OffByDefault` unless requested).
+    #[serde(default)]
+    pub transcript_export_state: TranscriptExportState,
     /// Ordered public sweep receipts (`T1..=closed_turn`) for mandate delivery/bounce turn provenance.
     #[serde(default)]
     pub public_receipts: Vec<PublicSweepReceipt>,
@@ -1182,6 +1249,77 @@ pub struct LedgerProofView {
     pub verified_inner_legs: u32,
     /// Latest turn settled against the ledger proof.
     pub last_settled_turn: u8,
+}
+
+/// Record of one turn where a seat timed out and `RegentDoctrine` acted on its behalf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RegentTimeoutRecord {
+    /// Turn number on which the timeout occurred.
+    pub turn: u8,
+    /// Seat index for which `RegentDoctrine` acted.
+    pub seat: u8,
+}
+
+/// Per-seat authenticated observation envelope delivered by the Game Mode table coordinator
+/// to a remote `--join` client. Carries only that seat's own verified mandate + salt.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSeatObservationEnvelope {
+    /// Public Steps 0-7 preview snapshot for this seat.
+    pub preview: PublicPreviewState,
+    /// Publicly announced Horizon Shock forecasts (`forecast_turn <= last_swept_turn`).
+    pub public_forecasts: Vec<ShockForecastEvent>,
+    /// Private `OracleAuditor` hints belonging strictly to this seat.
+    pub auditor_hints: Vec<AuditorShockHint>,
+    /// Seat-safe 30-field historical Sweep receipts through `last_swept_turn`.
+    pub public_receipts: Vec<PublicSweepReceipt>,
+    /// Dealt Turn-1 mandate commitment for this seat.
+    pub mandate_commitment: CommitmentHash,
+    /// This seat's own dealt Turn-1 [`PrivateMandate`] (never rival mandates).
+    #[serde(default)]
+    pub own_mandate: Option<PrivateMandate>,
+    /// 64-hex [`RevealSalt`] proving `own_mandate` matches `mandate_commitment`.
+    #[serde(default)]
+    pub own_mandate_salt_hex: Option<String>,
+}
+
+/// Complete per-seat snapshot returned by `/v1/join` and `/v1/state/<seat>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteTableSnapshot {
+    /// Concrete table identifier.
+    pub table_id: TableId,
+    /// Seated player index (`0..seat_count`).
+    pub seat: u8,
+    /// Disclosed identity (`Human` or `AiSyndicate`) registered for `seat`.
+    pub seat_identity: SeatIdentity,
+    /// Active turn-pace preset (`SeasonMode` 12h or `LiveClub` 10m).
+    pub preset: TurnPacePreset,
+    /// Logical clock scale multiplier (`1` in real time, `> 1` for scaled tests).
+    pub clock_scale: u32,
+    /// Current turn clock display projected to the remote terminal.
+    pub clock: TurnClockDisplay,
+    /// `true` once `seat` has submitted its Phase-2 bundle for the current turn.
+    pub seat_submitted_this_turn: bool,
+    /// Number of seats that have submitted for the current turn (`0..=seat_count`).
+    pub submitted_seat_count: u8,
+    /// Turn numbers that advanced early because every seat submitted before deadline.
+    #[serde(default)]
+    pub early_advanced_turns: Vec<u8>,
+    /// Turns where a seat timed out and `RegentDoctrine` acted.
+    #[serde(default)]
+    pub regent_timeout_turns: Vec<RegentTimeoutRecord>,
+    /// Public ledger proof shown strictly on request in the `[Verified on XRPL Ledger #...]` drawer.
+    pub ledger_proof: LedgerProofView,
+    /// Authenticated off-ledger whisper inbox snapshot for `seat`.
+    pub whisper_inbox: WhisperInboxSnapshot,
+    /// Optional generated commodity display map for human-friendly asset labels.
+    #[serde(default)]
+    pub commodities: Option<CommodityDisplayMap>,
+    /// Active seat observation envelope (`None` once `TurnPhase::Completed`).
+    #[serde(default)]
+    pub observation: Option<RemoteSeatObservationEnvelope>,
+    /// Terminal scoreboard, mandates, and export status once `TurnPhase::Completed`.
+    #[serde(default)]
+    pub end_of_season: Option<EndOfSeasonData>,
 }
 
 #[cfg(test)]

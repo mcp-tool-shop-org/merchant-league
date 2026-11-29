@@ -571,6 +571,8 @@ pub enum SeatIntentKind {
     SubmitMandateReveal,
     /// Exports the verified [`crate::SeasonReplayLog`] (or replay file) at `Completed` season close.
     ExportReplay,
+    /// Exports a separate opt-in PII-scrubbed diplomatic transcript at `Completed` season close.
+    ExportTranscript,
     /// Exits the interactive terminal session cleanly.
     Quit,
 }
@@ -732,6 +734,18 @@ impl SeatIntent {
     pub const fn export_replay() -> Self {
         Self {
             kind: SeatIntentKind::ExportReplay,
+            market_action: None,
+            bundle_action: None,
+            what_if: None,
+            whisper: None,
+        }
+    }
+
+    /// Constructs an opt-in intent to export a PII-scrubbed diplomatic transcript at `Completed`.
+    #[must_use]
+    pub const fn export_transcript() -> Self {
+        Self {
+            kind: SeatIntentKind::ExportTranscript,
             market_action: None,
             bundle_action: None,
             what_if: None,

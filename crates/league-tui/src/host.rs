@@ -18,7 +18,7 @@ use league_core::{
     AiPreviewRequest, ClubBot, ClubHost, EngineError, MarketAction, OrderReveal, PrivateMandate,
     PublicSweepReceipt, SealedOrderBundle, SeasonReplayLog, Seat, SeatIdentity, SeatObservation,
     StructuredError, TableId, ToStructuredError, Turn, TurnPhase, preview_seat_bundle,
-    preview_what_if, scrub_secret_text,
+    preview_what_if, replay_season, scrub_secret_text,
 };
 #[cfg(test)]
 use league_core::{RevealSalt, SealedEvalSeed, SealedMandateDeal, TableSpec};
@@ -27,18 +27,22 @@ use league_gen::{
     generate_ring_table_for_setup, is_reserved_test_seed, ring_table_to_table_spec, seed_pool,
 };
 use league_relay::{
-    LocalKeyStore, SeatSessionPubkey, TuiScriptOp, TuiScriptReport, UnsignedWhisperEnvelope,
-    WhisperLoopbackClient, WhisperRelayCoordinator, WhisperTableConfig, check_whisper_word_limit,
-    delivered_to_received_view, load_ledger_proof_file, load_tui_script_file,
+    GameTableLoopbackClient, LocalKeyStore, RemoteTranscriptSource, SeatSessionPubkey,
+    TranscriptRawEntry, TuiScriptOp, TuiScriptReport, UnsignedWhisperEnvelope,
+    WhisperLoopbackClient, WhisperRelayCoordinator, WhisperTableConfig,
+    build_scrubbed_transcript_bundle, check_whisper_word_limit, delivered_to_received_view,
+    load_ledger_proof_file, load_remote_resume_state, load_tui_script_file,
+    save_remote_resume_state, write_atomic_bytes, write_scrubbed_transcript_file,
     write_tui_script_report,
 };
 use league_seat_types::{
-    AwaitingRevealProgress, CommodityDisplayMap, CurtainPinMode, CurtainPinPrompt, EndOfSeasonData,
-    LedgerProofView, LobbyCliOverrides, ReplayExportState, SeatIntent, SeatIntentKind, SeatKeyCode,
-    SeatKeyEvent, SeatKeyModifiers, SeatScreenView, TableMode, TurnClockDisplay, ViewAlign,
-    ViewAxis, ViewColor, ViewLayoutMode, ViewPanel, ViewRow, ViewSizeHint, ViewSpan, ViewStyle,
-    ViewTabBar, ViewTable, ViewZoneId, ViewportSize, WhatIfPreview, WhisperDeskStatus,
-    WhisperInboxSnapshot,
+    AwaitingRevealProgress, CommodityDisplayMap, ConverterRunOrder, CurtainPinMode,
+    CurtainPinPrompt, EndOfSeasonData, LedgerProofView, LobbyCliOverrides, ProjectDeliveryOrder,
+    RemoteTableSnapshot, ReplayExportState, SeatIntent, SeatIntentKind, SeatKeyCode, SeatKeyEvent,
+    SeatKeyModifiers, SeatScreenView, TableMode, TranscriptExportState, TurnClockDisplay,
+    TurnPacePreset, ViewAlign, ViewAxis, ViewColor, ViewLayoutMode, ViewPanel, ViewRow,
+    ViewSizeHint, ViewSpan, ViewStyle, ViewTabBar, ViewTable, ViewZoneId, ViewportSize,
+    WhatIfPreview, WhisperDeskStatus, WhisperInboxSnapshot,
 };
 use league_seat_ui::{
     EndOfSeasonTab, EndOfSeasonUiState, LobbyAction, LobbyState, PassKind, SeatUiState,
@@ -1219,6 +1223,7 @@ fn build_end_of_season_data_with_provenance(
         close_predicates,
         season_metrics,
         export_state: ReplayExportState::Ready,
+        transcript_export_state: league_seat_types::TranscriptExportState::OffByDefault,
         public_receipts,
         predicate_turns,
     }
@@ -2766,6 +2771,7 @@ impl TuiHostSession {
             | SeatIntentKind::CloseLedgerDrawer
             | SeatIntentKind::SubmitMandateReveal
             | SeatIntentKind::ExportReplay
+            | SeatIntentKind::ExportTranscript
             | SeatIntentKind::Quit => {
                 intent.market_action.is_some()
                     || intent.bundle_action.is_some()
@@ -3064,7 +3070,9 @@ impl TuiHostSession {
                 self.quit_requested = true;
                 Ok(())
             }
-            SeatIntentKind::SubmitMandateReveal | SeatIntentKind::ExportReplay => Err(host_error(
+            SeatIntentKind::SubmitMandateReveal
+            | SeatIntentKind::ExportReplay
+            | SeatIntentKind::ExportTranscript => Err(host_error(
                 "INVALID_PHASE",
                 &format!(
                     "refused {:?}: only valid after season closes in AwaitingMandateReveal or Completed",
@@ -3274,6 +3282,71 @@ impl TuiHostSession {
                 if let Some(eos) = &mut self.end_of_season {
                     eos.data.export_state = ReplayExportState::Exported;
                     eos.export_error = None;
+                }
+                Ok(())
+            }
+            SeatIntentKind::ExportTranscript => {
+                if self.host.phase() != TurnPhase::Completed {
+                    return Err(host_error(
+                        "INVALID_PHASE",
+                        "refused ExportTranscript outside Completed phase",
+                        Some(
+                            "Reveal all mandates to finalize the season before exporting transcript.",
+                        ),
+                    ));
+                }
+                let (replay_path, _) = self.resolve_replay_and_seal_paths();
+                let parent = replay_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                let tx_path =
+                    parent.join(format!("club-{}.transcript.json", self.host.table_id().0));
+                let mut entries = Vec::new();
+                for (seat_u8, msgs) in &self.local_delivered_whispers {
+                    for msg in msgs {
+                        entries.push(TranscriptRawEntry {
+                            turn: msg.turn,
+                            sub_round: msg.sub_round,
+                            sender_seat: msg.sender_seat,
+                            recipient_seat: Some(*seat_u8),
+                            channel: "whisper".to_owned(),
+                            header_summary: Some(format!("{:?}", msg.header)),
+                            text: msg.capped_body.clone(),
+                        });
+                    }
+                }
+                for (seat_idx, note) in self.seat_notes.iter().enumerate() {
+                    if !note.trim().is_empty() {
+                        entries.push(TranscriptRawEntry {
+                            turn: self.host.turn(),
+                            sub_round: 0,
+                            sender_seat: seat_idx as u8,
+                            recipient_seat: None,
+                            channel: "seat_note".to_owned(),
+                            header_summary: None,
+                            text: note.clone(),
+                        });
+                    }
+                }
+                let src = RemoteTranscriptSource {
+                    table_id: self.host.table_id(),
+                    perspective_seat: 0,
+                    entries,
+                };
+                let bundle = build_scrubbed_transcript_bundle(&src, None);
+                if let Err(io_err) = write_scrubbed_transcript_file(&tx_path, &bundle) {
+                    if let Some(eos) = &mut self.end_of_season {
+                        eos.data.transcript_export_state = TranscriptExportState::Failed;
+                    }
+                    return Err(host_error(
+                        "TUI_TRANSCRIPT_EXPORT_FAILED",
+                        &scrub_tui_diagnostic_text(&io_err.to_string()),
+                        Some("Verify `--save-dir` permissions and retry `t`."),
+                    ));
+                }
+                if let Some(eos) = &mut self.end_of_season {
+                    eos.data.transcript_export_state = TranscriptExportState::Exported;
                 }
                 Ok(())
             }
@@ -4162,6 +4235,13 @@ pub(crate) fn run_scripted_session(
                     text: test_backend_buffer_text(&terminal),
                 });
             }
+            TuiScriptOp::SubmitTurn
+            | TuiScriptOp::WaitTurnAdvance { .. }
+            | TuiScriptOp::AutoPlayRemoteSeason { .. } => {
+                return Err(TuiError::InvalidUsage(
+                    "remote turn script steps (submit_turn / wait_turn_advance / auto_play_remote_season) require --join <URL>".to_owned(),
+                ));
+            }
         }
     }
 
@@ -4190,6 +4270,969 @@ pub(crate) fn run_scripted_session(
     diag_sink.emit(
         LogLevel::Normal,
         &format!("scripted session finished table={} seat={seat}", table_id),
+    );
+    Ok(())
+}
+
+/// Remote Game Mode `--join` terminal host wrapping [`GameTableLoopbackClient`], `.league/`
+/// signing keys via [`LocalKeyStore`], and host-verified [`ClubHost::observe_remote_seat`].
+pub(crate) struct RemoteTuiSession {
+    client: GameTableLoopbackClient,
+    keystore: LocalKeyStore,
+    save_dir: PathBuf,
+    seat: u8,
+    pubkey_hex: String,
+    snapshot: RemoteTableSnapshot,
+    seat_state: SeatUiState,
+    eos_ui_state: EndOfSeasonUiState,
+    staged_bundle: SealedOrderBundle,
+    market_seq: u64,
+    whisper_next_seq: BTreeMap<(u8, u8), u64>,
+    whisper_statuses: Option<WhisperDeskStatus>,
+    whisper_events: Vec<String>,
+    last_error: Option<StructuredError>,
+    last_poll_at: std::time::Instant,
+    replay_exported: bool,
+    transcript_exported: bool,
+    export_transcript_path: Option<PathBuf>,
+    no_color: bool,
+    screen_reader: bool,
+    quit_requested: bool,
+}
+
+impl RemoteTuiSession {
+    /// Connects to `join_url` on loopback, authenticates seat `seat` (`SeatIdentity::Human`) with
+    /// `(table_id, seat)`'s `.league/` Ed25519 key, and restores any `.resume.json` sidecar.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn connect(
+        join_url: &str,
+        seat: u8,
+        save_dir: &Path,
+        expected_preset: Option<TurnPacePreset>,
+        _export_transcript_flag: bool,
+        export_transcript_path: Option<PathBuf>,
+        no_color: bool,
+        screen_reader: bool,
+    ) -> Result<Self, TuiError> {
+        let client = GameTableLoopbackClient::connect_loopback(join_url)
+            .map_err(|e| TuiError::InvalidUsage(scrub_tui_diagnostic_text(&e.to_string())))?;
+        let info = client
+            .fetch_table_info()
+            .map_err(|e| TuiError::SessionHalted(e.to_structured_error()))?;
+        if let Some(expected) = expected_preset
+            && info.preset != expected
+        {
+            return Err(TuiError::InvalidUsage(format!(
+                "remote table preset `{}` does not match requested `--preset {}`",
+                info.preset.cli_name(),
+                expected.cli_name()
+            )));
+        }
+        let Some(live_identity) = info.seat_identities.get(usize::from(seat)).copied() else {
+            return Err(TuiError::InvalidUsage(format!(
+                "--seat {seat} out of range for remote table seat_count {}",
+                info.seat_count
+            )));
+        };
+        let initial_identity = info
+            .initial_seat_identities
+            .get(usize::from(seat))
+            .copied()
+            .unwrap_or(live_identity);
+        let bound_key_exists = save_dir
+            .join(league_relay::LEAGUE_KEYSTORE_DIR_NAME)
+            .join(format!(
+                "table-{}-seat-{seat}.ed25519.json",
+                info.table_id.0
+            ))
+            .is_file();
+        let can_claim_human = live_identity == SeatIdentity::Human
+            || (initial_identity == SeatIdentity::Human
+                && (bound_key_exists || info.phase == TurnPhase::Completed));
+        if !can_claim_human {
+            return Err(TuiError::InvalidUsage(format!(
+                "remote seat {seat} is {:?} (initial {:?}); league-tui --join claims SeatIdentity::Human seats (use league-relay --join for disclosed AI seats)",
+                live_identity, initial_identity
+            )));
+        }
+        let mut keystore = LocalKeyStore::open(save_dir)
+            .map_err(|e| TuiError::SessionHalted(e.to_structured_error()))?;
+        let (pubkey_hex, snapshot) = client
+            .join_seat(&mut keystore, info.table_id, seat, SeatIdentity::Human)
+            .map_err(|e| TuiError::SessionHalted(e.to_structured_error()))?;
+
+        let resume = load_remote_resume_state(save_dir, info.table_id, seat)
+            .map_err(|e| TuiError::SaveLoadFailed(e.to_structured_error()))?;
+
+        let mut seat_state = SeatUiState::default();
+        seat_state.set_clock_display(snapshot.clock);
+        seat_state.set_whisper_inbox(snapshot.whisper_inbox.clone());
+        seat_state.set_ledger_proof(Some(snapshot.ledger_proof.clone()));
+        if let Some(ref res) = resume {
+            for ch in res.vault_notes.chars() {
+                seat_state.apply_note_key(SeatKeyEvent::new(
+                    SeatKeyCode::Char(ch),
+                    SeatKeyModifiers::NONE,
+                ));
+            }
+            if let Some(ref env) = snapshot.observation
+                && env.public_receipts.len() > usize::from(res.last_seen_swept_turns)
+            {
+                seat_state.set_resume_digest_open(true);
+            }
+        }
+
+        let mut eos_ui_state = EndOfSeasonUiState::new();
+        eos_ui_state.set_no_color(no_color);
+        eos_ui_state.set_screen_reader(screen_reader);
+
+        let initial_events = resume
+            .as_ref()
+            .map(|r| {
+                vec![format!(
+                    "resumed seat={seat} last_seen_swept_turns={}",
+                    r.last_seen_swept_turns
+                )]
+            })
+            .unwrap_or_default();
+
+        Ok(Self {
+            client,
+            keystore,
+            save_dir: save_dir.to_path_buf(),
+            seat,
+            pubkey_hex,
+            snapshot,
+            seat_state,
+            eos_ui_state,
+            staged_bundle: SealedOrderBundle::default(),
+            market_seq: 0,
+            whisper_next_seq: BTreeMap::new(),
+            whisper_statuses: None,
+            whisper_events: initial_events,
+            last_error: None,
+            last_poll_at: std::time::Instant::now(),
+            replay_exported: false,
+            transcript_exported: false,
+            export_transcript_path,
+            no_color,
+            screen_reader,
+            quit_requested: false,
+        })
+    }
+
+    #[must_use]
+    pub(crate) const fn quit_requested(&self) -> bool {
+        self.quit_requested
+    }
+
+    #[must_use]
+    pub(crate) fn metadata_summary(&self) -> String {
+        format!(
+            "table={} seat={} preset={} turn={} completed={}",
+            self.snapshot.table_id.0,
+            self.seat,
+            self.snapshot.preset.cli_name(),
+            self.current_turn(),
+            self.is_completed()
+        )
+    }
+
+    #[must_use]
+    fn current_turn(&self) -> u8 {
+        if let Some(ref env) = self.snapshot.observation {
+            env.preview.turn
+        } else if let Some(ref eos) = self.snapshot.end_of_season {
+            eos.closed_turn.0
+        } else {
+            0
+        }
+    }
+
+    #[must_use]
+    fn is_completed(&self) -> bool {
+        self.snapshot.end_of_season.is_some()
+    }
+
+    #[must_use]
+    fn active_talk_turn(&self) -> Option<u8> {
+        self.snapshot
+            .observation
+            .as_ref()
+            .filter(|env| env.preview.phase == TurnPhase::TalkAndMarket)
+            .map(|env| env.preview.turn)
+    }
+
+    #[must_use]
+    const fn seat_submitted_this_turn(&self) -> bool {
+        self.snapshot.seat_submitted_this_turn
+    }
+
+    fn sync_from_snapshot(&mut self, next: RemoteTableSnapshot) {
+        let prev_turn = self.snapshot.observation.as_ref().map(|e| e.preview.turn);
+        let next_turn = next.observation.as_ref().map(|e| e.preview.turn);
+        if prev_turn != next_turn {
+            self.staged_bundle = SealedOrderBundle::default();
+            self.seat_state
+                .set_staged_bundle(SealedOrderBundle::default());
+        }
+        self.seat_state.set_clock_display(next.clock);
+        let mut inbox = next.whisper_inbox.clone();
+        if inbox.last_status.is_none() {
+            inbox.last_status = self.whisper_statuses.clone();
+        }
+        self.seat_state.set_whisper_inbox(inbox);
+        self.seat_state
+            .set_ledger_proof(Some(next.ledger_proof.clone()));
+        self.snapshot = next;
+        self.last_poll_at = std::time::Instant::now();
+    }
+
+    pub(crate) fn refresh_state(&mut self) -> Result<(), TuiError> {
+        let snap = self
+            .client
+            .fetch_state(self.seat)
+            .map_err(|e| TuiError::SessionHalted(e.to_structured_error()))?;
+        self.sync_from_snapshot(snap);
+        Ok(())
+    }
+
+    pub(crate) fn refresh_state_if_due(&mut self) {
+        if self.last_poll_at.elapsed() >= Duration::from_millis(100) {
+            let _ = self.refresh_state();
+        }
+    }
+
+    fn effective_end_of_season(&self, eos: &EndOfSeasonData) -> EndOfSeasonData {
+        let mut out = eos.clone();
+        if self.replay_exported {
+            out.export_state = ReplayExportState::Exported;
+        }
+        if self.transcript_exported {
+            out.transcript_export_state = TranscriptExportState::Exported;
+        }
+        out
+    }
+
+    pub(crate) fn build_current_view(
+        &self,
+        viewport: ViewportSize,
+    ) -> Result<SeatScreenView, EngineError> {
+        if let Some(ref eos) = self.snapshot.end_of_season {
+            let eos_eff = self.effective_end_of_season(eos);
+            let mut view = league_seat_ui::render_end_of_season_screen(
+                &eos_eff,
+                &self.eos_ui_state,
+                self.snapshot.commodities.as_ref(),
+                viewport,
+            );
+            if self.eos_ui_state.active_tab() == EndOfSeasonTab::ReplayExport
+                && let Some(panel) = view.zones.first_mut().map(|z| &mut z.panel)
+            {
+                let replay_path = self.default_replay_path();
+                push_wrapped_plain_rows(
+                    &mut panel.rows,
+                    "Replay path",
+                    &scrub_secret_text(&replay_path.display().to_string()),
+                    74,
+                );
+                if self.transcript_exported {
+                    let tx_path = self.default_transcript_path();
+                    push_wrapped_plain_rows(
+                        &mut panel.rows,
+                        "Transcript path",
+                        &scrub_secret_text(&tx_path.display().to_string()),
+                        74,
+                    );
+                }
+            }
+            if let Some(ref err) = self.last_error
+                && let Some(status) = &mut view.status_line
+            {
+                let banner = scrub_player_alert_jargon(&format!(
+                    "▼ REFUSED [{}]: {}",
+                    err.code, err.message
+                ));
+                status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                    banner,
+                    ViewStyle::plain().with_fg(ViewColor::Red).bold(),
+                )]));
+            }
+            return Ok(league_seat_ui::apply_accessibility(
+                view,
+                self.no_color || self.screen_reader,
+                false,
+            ));
+        }
+
+        if let Some(ref env) = self.snapshot.observation {
+            let obs = ClubHost::observe_remote_seat(env)?;
+            let mut view = league_seat_ui::render_turn_screen(
+                &obs,
+                &self.seat_state,
+                PassKind::SubPassB,
+                self.snapshot.commodities.as_ref(),
+                viewport,
+            );
+            if let Some(ref err) = self.last_error
+                && let Some(status) = &mut view.status_line
+            {
+                let banner = scrub_player_alert_jargon(&format!(
+                    "▼ REFUSED [{}]: {}",
+                    err.code, err.message
+                ));
+                status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                    banner,
+                    ViewStyle::plain().with_fg(ViewColor::Red).bold(),
+                )]));
+            }
+            return Ok(league_seat_ui::apply_accessibility(
+                view,
+                self.no_color || self.screen_reader,
+                false,
+            ));
+        }
+
+        let view = league_seat_ui::neutral_session_view(
+            self.snapshot.table_id,
+            Turn(self.current_turn()),
+            TurnPhase::AwaitingMandateReveal,
+            PassKind::SubPassB,
+            self.quit_requested,
+            false,
+            viewport,
+        );
+        Ok(league_seat_ui::apply_accessibility(
+            view,
+            self.no_color,
+            self.screen_reader,
+        ))
+    }
+
+    pub(crate) fn render_current_frame(&self, frame: &mut Frame<'_>) -> Result<(), EngineError> {
+        let vp = ViewportSize::new(frame.area().width, frame.area().height);
+        let view = self.build_current_view(vp)?;
+        draw_screen_view(frame, &view);
+        Ok(())
+    }
+
+    fn default_replay_path(&self) -> PathBuf {
+        self.save_dir
+            .join(format!("game-{}.replay.json", self.snapshot.table_id.0))
+    }
+
+    fn default_transcript_path(&self) -> PathBuf {
+        self.export_transcript_path.clone().unwrap_or_else(|| {
+            self.save_dir.join(format!(
+                "game-{}-seat-{}.transcript.json",
+                self.snapshot.table_id.0, self.seat
+            ))
+        })
+    }
+
+    fn submit_turn(&mut self) -> Result<(), StructuredError> {
+        let Some(ref env) = self.snapshot.observation else {
+            return Err(host_error(
+                "INVALID_PHASE",
+                "cannot submit turn outside TalkAndMarket phase",
+                None,
+            ));
+        };
+        let turn = env.preview.turn;
+        let seen_swept = u8::try_from(env.public_receipts.len()).unwrap_or(u8::MAX);
+        save_remote_resume_state(
+            &self.save_dir,
+            self.snapshot.table_id,
+            self.seat,
+            seen_swept,
+            self.seat_state.notes_draft(),
+        )
+        .map_err(|e| e.to_structured_error())?;
+
+        let snap = self
+            .client
+            .submit_turn_bundle(
+                &mut self.keystore,
+                self.snapshot.table_id,
+                turn,
+                self.seat,
+                self.staged_bundle.clone(),
+            )
+            .map_err(|e| e.to_structured_error())?;
+        self.sync_from_snapshot(snap);
+        Ok(())
+    }
+
+    fn export_replay(&mut self) -> Result<PathBuf, StructuredError> {
+        let Some(ref eos) = self.snapshot.end_of_season else {
+            return Err(host_error(
+                "INVALID_PHASE",
+                "refused ExportReplay outside Completed phase",
+                None,
+            ));
+        };
+        let bytes = self
+            .client
+            .fetch_replay_bytes()
+            .map_err(|e| e.to_structured_error())?;
+        let parsed =
+            SeasonReplayLog::from_json_slice(&bytes).map_err(|err| scrub_engine_error(&err))?;
+        let outcome = replay_season(&parsed).map_err(|err| scrub_engine_error(&err))?;
+        if outcome.scoreboard != eos.scoreboard {
+            return Err(host_error(
+                "REPLAY_SCOREBOARD_DIVERGENCE",
+                "offline replay verification scoreboard differed from server scoreboard",
+                None,
+            ));
+        }
+        let replay_path = self.default_replay_path();
+        write_atomic_bytes(&replay_path, &bytes).map_err(|e| e.to_structured_error())?;
+        self.replay_exported = true;
+        Ok(replay_path)
+    }
+
+    fn export_transcript(
+        &mut self,
+        override_path: Option<&Path>,
+    ) -> Result<PathBuf, StructuredError> {
+        if self.snapshot.end_of_season.is_none() {
+            return Err(host_error(
+                "INVALID_PHASE",
+                "refused ExportTranscript outside Completed phase",
+                None,
+            ));
+        }
+        let src = self
+            .client
+            .fetch_transcript_source(self.seat)
+            .map_err(|e| e.to_structured_error())?;
+        let turn = self.current_turn().max(1);
+        let bundle =
+            build_scrubbed_transcript_bundle(&src, Some((turn, self.seat_state.notes_draft())));
+        let path = override_path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.default_transcript_path());
+        write_scrubbed_transcript_file(&path, &bundle).map_err(|e| e.to_structured_error())?;
+        self.transcript_exported = true;
+        Ok(path)
+    }
+
+    pub(crate) fn handle_key_event(
+        &mut self,
+        key: SeatKeyEvent,
+        viewport: ViewportSize,
+    ) -> Result<(), StructuredError> {
+        self.last_error = None;
+        if let Some(eos) = self.snapshot.end_of_season.clone() {
+            let eos_eff = self.effective_end_of_season(&eos);
+            let step = league_seat_ui::handle_end_of_season_key(
+                &eos_eff,
+                self.eos_ui_state.clone(),
+                self.snapshot.commodities.as_ref(),
+                viewport,
+                key,
+            );
+            self.eos_ui_state = step.state;
+            if let Some(intent) = step.intent {
+                match intent.kind {
+                    SeatIntentKind::ExportReplay => {
+                        if let Err(err) = self.export_replay() {
+                            self.last_error = Some(err.clone());
+                            return Err(err);
+                        }
+                    }
+                    SeatIntentKind::ExportTranscript => {
+                        if let Err(err) = self.export_transcript(None) {
+                            self.last_error = Some(err.clone());
+                            return Err(err);
+                        }
+                    }
+                    SeatIntentKind::Quit => {
+                        self.quit_requested = true;
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(());
+        }
+
+        let Some(ref env) = self.snapshot.observation else {
+            if !key.is_repeat && matches!(key.code, SeatKeyCode::Char('q') | SeatKeyCode::Esc) {
+                self.quit_requested = true;
+            }
+            return Ok(());
+        };
+        let obs = ClubHost::observe_remote_seat(env).map_err(|err| scrub_engine_error(&err))?;
+        let step = league_seat_ui::handle_seat_key(
+            &obs,
+            self.seat_state.clone(),
+            PassKind::SubPassB,
+            self.snapshot.commodities.as_ref(),
+            viewport,
+            key,
+        );
+        self.seat_state = step.state;
+        if let Some(intent) = step.intent
+            && let Err(err) = self.apply_remote_intent(&obs, intent)
+        {
+            self.last_error = Some(err.clone());
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn apply_remote_intent(
+        &mut self,
+        obs: &SeatObservation,
+        intent: SeatIntent,
+    ) -> Result<(), StructuredError> {
+        match intent.kind {
+            SeatIntentKind::SubmitMarketAction => {
+                let action = intent.market_action.ok_or_else(|| {
+                    host_error("MISSING_MARKET_ACTION", "missing market_action", None)
+                })?;
+                if action.actor_seat() != self.seat {
+                    return Err(host_error(
+                        "SEAT_MISMATCH",
+                        "refused MarketAction for another seat",
+                        None,
+                    ));
+                }
+                self.market_seq = self.market_seq.saturating_add(1);
+                let snap = self
+                    .client
+                    .submit_market_action(
+                        &mut self.keystore,
+                        self.snapshot.table_id,
+                        obs.turn,
+                        self.seat,
+                        self.market_seq,
+                        action,
+                    )
+                    .map_err(|e| e.to_structured_error())?;
+                self.sync_from_snapshot(snap);
+                Ok(())
+            }
+            SeatIntentKind::UpdateBundle => {
+                let op = intent.bundle_action.ok_or_else(|| {
+                    host_error("MISSING_BUNDLE_ACTION", "missing bundle_action", None)
+                })?;
+                let mut candidate = self.staged_bundle.clone();
+                op.apply_to(&mut candidate);
+                let _ = preview_seat_bundle(
+                    &obs.to_public_preview_state(),
+                    &AiPreviewRequest {
+                        seat: self.seat,
+                        market_actions: Vec::new(),
+                        bundle: candidate.clone(),
+                    },
+                )
+                .map_err(|err| scrub_engine_error(&err))?;
+                self.staged_bundle = candidate.clone();
+                self.seat_state.set_staged_bundle(candidate);
+                Ok(())
+            }
+            SeatIntentKind::RequestWhatIf => {
+                let req = intent.what_if.ok_or_else(|| {
+                    host_error("MISSING_WHAT_IF_REQUEST", "missing what_if", None)
+                })?;
+                let mut preview = preview_what_if(&obs.to_public_preview_state(), &req)
+                    .map_err(|err| scrub_engine_error(&err))?;
+                for refused in &mut preview.refused_market_actions {
+                    refused.message = scrub_secret_text(&refused.message);
+                }
+                self.seat_state.set_what_if_preview(Some(preview));
+                Ok(())
+            }
+            SeatIntentKind::OpenChronicleModal => {
+                self.seat_state.set_chronicle_open(true);
+                Ok(())
+            }
+            SeatIntentKind::CloseChronicleModal => {
+                self.seat_state.set_chronicle_open(false);
+                Ok(())
+            }
+            SeatIntentKind::OpenLedgerDrawer => {
+                self.seat_state.set_ledger_drawer_open(true);
+                Ok(())
+            }
+            SeatIntentKind::CloseLedgerDrawer => {
+                self.seat_state.set_ledger_drawer_open(false);
+                Ok(())
+            }
+            SeatIntentKind::SendWhisper => {
+                let payload = intent.whisper.ok_or_else(|| {
+                    host_error("MISSING_WHISPER_PAYLOAD", "missing whisper payload", None)
+                })?;
+                if let Err(err) = payload.header.validate(obs.spec.seat_count) {
+                    let msg = scrub_player_alert_jargon(&format!("Invalid whisper header: {err}"));
+                    self.whisper_statuses = Some(WhisperDeskStatus {
+                        is_error: true,
+                        message: msg,
+                    });
+                    let _ = self.refresh_state();
+                    return Ok(());
+                }
+                let word_count = match check_whisper_word_limit(&payload.header, &payload.body) {
+                    Ok(w) => w,
+                    Err(refusal) => {
+                        self.whisper_events
+                            .push(format!("refused_pre_send: {refusal}"));
+                        self.whisper_statuses = Some(WhisperDeskStatus {
+                            is_error: true,
+                            message: scrub_player_alert_jargon(&refusal),
+                        });
+                        let _ = self.refresh_state();
+                        return Ok(());
+                    }
+                };
+                let _ = self.refresh_state();
+                let active_turn = self.active_talk_turn().unwrap_or_else(|| obs.turn.max(1));
+                let pair = (self.seat, payload.recipient_seat);
+                let seq = self
+                    .whisper_next_seq
+                    .get(&pair)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                let unsigned = UnsignedWhisperEnvelope {
+                    table_id: self.snapshot.table_id,
+                    turn: active_turn,
+                    sub_round: self.snapshot.whisper_inbox.current_sub_round.max(1),
+                    sender_seat: self.seat,
+                    recipient_seat: payload.recipient_seat,
+                    envelope_seq: seq,
+                    header: payload.header,
+                    untrusted_body: payload.body,
+                };
+                let signed = self
+                    .keystore
+                    .sign_whisper(&unsigned)
+                    .map_err(|e| e.to_structured_error())?;
+                match self.client.submit_whisper(&signed) {
+                    Ok(()) => {
+                        self.whisper_next_seq.insert(pair, seq);
+                        self.seat_state.clear_whisper_draft();
+                        let notice = format!(
+                            "Sent signed whisper #{seq} ({word_count} words) to S{}.",
+                            payload.recipient_seat
+                        );
+                        self.whisper_events.push(notice.clone());
+                        self.whisper_statuses = Some(WhisperDeskStatus {
+                            is_error: false,
+                            message: notice,
+                        });
+                    }
+                    Err(e) => {
+                        let msg = scrub_player_alert_jargon(&e.to_string());
+                        self.whisper_events.push(format!("relay_rejected: {msg}"));
+                        self.whisper_statuses = Some(WhisperDeskStatus {
+                            is_error: true,
+                            message: msg,
+                        });
+                    }
+                }
+                let _ = self.refresh_state();
+                Ok(())
+            }
+            SeatIntentKind::ReleaseWhisperTick => {
+                match self.client.release_whisper_tick() {
+                    Ok(rel) => {
+                        let notice = format!(
+                            "Released whisper sub-round S{}: {} delivered, {} dropped.",
+                            rel.sub_round, rel.accepted_count, rel.dropped_count
+                        );
+                        self.whisper_events.push(notice.clone());
+                        self.whisper_statuses = Some(WhisperDeskStatus {
+                            is_error: false,
+                            message: notice,
+                        });
+                    }
+                    Err(e) => {
+                        self.whisper_statuses = Some(WhisperDeskStatus {
+                            is_error: true,
+                            message: scrub_player_alert_jargon(&e.to_string()),
+                        });
+                    }
+                }
+                let _ = self.refresh_state();
+                Ok(())
+            }
+            SeatIntentKind::LockAndHandOff => self.submit_turn(),
+            SeatIntentKind::Quit => {
+                self.quit_requested = true;
+                Ok(())
+            }
+            SeatIntentKind::SubmitMandateReveal
+            | SeatIntentKind::ExportReplay
+            | SeatIntentKind::ExportTranscript => Err(host_error(
+                "INVALID_PHASE",
+                "only valid after season close",
+                None,
+            )),
+        }
+    }
+}
+
+fn select_legal_remote_human_bundle(obs: &SeatObservation) -> SealedOrderBundle {
+    let idx = usize::from(obs.seat);
+    let mut candidate = SealedOrderBundle::default();
+    if let Some(seat_cfg) = obs.spec.seats.get(idx)
+        && let Some(seat_state) = obs.seats.get(idx)
+    {
+        for (recipe_idx, conv) in seat_cfg.converters.iter().enumerate() {
+            let can_run = conv.inputs.iter().all(|&(good_idx, amt)| {
+                seat_state
+                    .raw
+                    .get(usize::from(good_idx))
+                    .copied()
+                    .unwrap_or(0)
+                    >= amt
+            });
+            if can_run {
+                candidate.converter_runs.push(ConverterRunOrder {
+                    recipe_idx,
+                    runs: 1,
+                });
+                break;
+            }
+        }
+        for proj in &obs.spec.projects {
+            let can_fund = proj.inputs.iter().all(|&(good_idx, amt)| {
+                good_idx == obs.seat
+                    && seat_state
+                        .refined
+                        .get(usize::from(good_idx))
+                        .copied()
+                        .unwrap_or(0)
+                        >= amt
+            });
+            if can_fund {
+                candidate.project_deliveries.push(ProjectDeliveryOrder {
+                    project_id: proj.id,
+                    batches: 1,
+                });
+                break;
+            }
+        }
+    }
+    if preview_seat_bundle(
+        &obs.to_public_preview_state(),
+        &AiPreviewRequest {
+            seat: obs.seat,
+            market_actions: Vec::new(),
+            bundle: candidate.clone(),
+        },
+    )
+    .is_ok()
+    {
+        return candidate;
+    }
+    SealedOrderBundle::default()
+}
+
+/// Runs a deterministic scripted `--join` session against a live loopback [`StewardLoopbackServer`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_remote_scripted_session(
+    join_url: &str,
+    seat: u8,
+    save_dir: &Path,
+    preset: Option<TurnPacePreset>,
+    export_transcript: bool,
+    export_transcript_path: Option<&Path>,
+    script_path: &Path,
+    frames_out_path: Option<&Path>,
+    no_color: bool,
+    screen_reader: bool,
+    diag_sink: &mut TuiDiagnosticSink,
+) -> Result<(), TuiError> {
+    let mut session = RemoteTuiSession::connect(
+        join_url,
+        seat,
+        save_dir,
+        preset,
+        export_transcript,
+        export_transcript_path.map(Path::to_path_buf),
+        no_color,
+        screen_reader,
+    )?;
+    let spec = load_tui_script_file(script_path)
+        .map_err(|e| TuiError::InvalidUsage(scrub_tui_diagnostic_text(&e.to_string())))?;
+
+    let mut terminal = create_terminal(TestBackend::new(120, 40))?;
+    let vp = ViewportSize::new(120, 40);
+    let mut frames = Vec::new();
+    let table_id = session.snapshot.table_id.0;
+
+    diag_sink.emit(
+        LogLevel::Normal,
+        &format!(
+            "remote scripted session started ({})",
+            session.metadata_summary()
+        ),
+    );
+
+    for step in &spec.steps {
+        match step {
+            TuiScriptOp::Key { key } => {
+                let ev = parse_script_key_event(key)?;
+                session
+                    .handle_key_event(ev, vp)
+                    .map_err(TuiError::SessionHalted)?;
+            }
+            TuiScriptOp::TypeText { text } => {
+                for ch in text.chars() {
+                    session
+                        .handle_key_event(
+                            SeatKeyEvent {
+                                code: SeatKeyCode::Char(ch),
+                                modifiers: SeatKeyModifiers::NONE,
+                                is_repeat: false,
+                            },
+                            vp,
+                        )
+                        .map_err(TuiError::SessionHalted)?;
+                }
+            }
+            TuiScriptOp::PollInbox => {
+                session.refresh_state()?;
+            }
+            TuiScriptOp::Capture { tag } => {
+                session.refresh_state()?;
+                let mut draw_err: Option<String> = None;
+                let draw_res = terminal.draw(|f| {
+                    if let Err(err) = session.render_current_frame(f) {
+                        draw_err = Some(scrub_tui_diagnostic_text(&err.to_string()));
+                    }
+                });
+                if draw_res.is_err() {
+                    return Err(TuiError::TerminalIo(
+                        "headless TestBackend draw error".to_owned(),
+                    ));
+                }
+                if let Some(msg) = draw_err {
+                    return Err(TuiError::TerminalIo(msg));
+                }
+                frames.push(league_relay::CapturedFrameRecord {
+                    tag: tag.clone(),
+                    no_color,
+                    screen_reader,
+                    text: test_backend_buffer_text(&terminal),
+                });
+            }
+            TuiScriptOp::SubmitTurn => {
+                session.submit_turn().map_err(TuiError::SessionHalted)?;
+            }
+            TuiScriptOp::WaitTurnAdvance { timeout_ms } => {
+                let start_turn = session.current_turn();
+                let deadline =
+                    std::time::Instant::now() + Duration::from_millis((*timeout_ms).max(50));
+                loop {
+                    session.refresh_state()?;
+                    if session.is_completed() || session.current_turn() != start_turn {
+                        break;
+                    }
+                    if std::time::Instant::now() > deadline {
+                        return Err(TuiError::SessionHalted(host_error(
+                            "TURN_ADVANCE_TIMEOUT",
+                            &format!("timed out waiting for turn {start_turn} to advance"),
+                            None,
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+            }
+            TuiScriptOp::AutoPlayRemoteSeason {
+                skip_turns,
+                disconnect_after_submit_turn,
+                timeout_ms,
+            } => {
+                let deadline =
+                    std::time::Instant::now() + Duration::from_millis((*timeout_ms).max(1_000));
+                let mut skipped_seen: Option<u8> = None;
+                while std::time::Instant::now() <= deadline {
+                    session.refresh_state()?;
+                    if session.is_completed() {
+                        break;
+                    }
+                    if let Some(turn) = session.active_talk_turn() {
+                        if let Some(skip_t) = skipped_seen
+                            && turn == skip_t
+                        {
+                            std::thread::sleep(Duration::from_millis(15));
+                            continue;
+                        }
+                        if skip_turns.contains(&turn) {
+                            skipped_seen = Some(turn);
+                            let _ = save_remote_resume_state(
+                                &session.save_dir,
+                                session.snapshot.table_id,
+                                session.seat,
+                                u8::try_from(
+                                    session
+                                        .snapshot
+                                        .observation
+                                        .as_ref()
+                                        .map_or(0, |o| o.public_receipts.len()),
+                                )
+                                .unwrap_or(u8::MAX),
+                                session.seat_state.notes_draft(),
+                            );
+                            std::thread::sleep(Duration::from_millis(15));
+                            continue;
+                        }
+                        skipped_seen = None;
+                        if !session.seat_submitted_this_turn() {
+                            if let Some(ref env) = session.snapshot.observation {
+                                let obs = ClubHost::observe_remote_seat(env)
+                                    .map_err(|e| TuiError::SessionHalted(scrub_engine_error(&e)))?;
+                                session.staged_bundle = select_legal_remote_human_bundle(&obs);
+                            }
+                            session.submit_turn().map_err(TuiError::SessionHalted)?;
+                            if *disconnect_after_submit_turn == Some(turn) {
+                                session.quit_requested = true;
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                if !session.is_completed() && !session.quit_requested {
+                    return Err(TuiError::SessionHalted(host_error(
+                        "AUTO_PLAY_TIMEOUT",
+                        "timed out waiting for remote season close",
+                        None,
+                    )));
+                }
+            }
+        }
+    }
+
+    if export_transcript && session.is_completed() && !session.transcript_exported {
+        session
+            .export_transcript(export_transcript_path)
+            .map_err(TuiError::SessionHalted)?;
+    }
+
+    let report = TuiScriptReport {
+        seat,
+        table_id,
+        pubkey_hex: session.pubkey_hex.clone(),
+        keystore_dir: session.keystore.dir().display().to_string(),
+        frames,
+        whisper_events: session.whisper_events.clone(),
+    };
+    if let Some(out_path) = frames_out_path {
+        write_tui_script_report(out_path, &report)
+            .map_err(|e| TuiError::TerminalIo(scrub_tui_diagnostic_text(&e.to_string())))?;
+    }
+    diag_sink.emit(
+        LogLevel::Normal,
+        &format!(
+            "remote scripted session finished ({})",
+            session.metadata_summary()
+        ),
     );
     Ok(())
 }
@@ -9294,12 +10337,44 @@ mod tests {
             "verify exported replay json",
         );
         assert!(parsed.turns.len() >= 24);
+        // Step 7b opt-in scrubbed transcript export from Tab 4 (`t`) after completion.
+        let tx_ok = dir_ok.join("club-81631.transcript.json");
+        assert!(!tx_ok.exists(), "transcript must stay absent before opt-in");
+        sess_ok.seat_notes[0] = "Contact trader.synthetic@example.test".to_owned();
+        must_ok(sess_ok.handle_key_event(key('4'), vp), "tab 4 tx");
+        must_ok(
+            sess_ok.handle_key_event(key('t'), vp),
+            "export transcript ok",
+        );
+        assert!(tx_ok.exists(), "t on completed screen writes transcript");
+        let loaded_tx = must_ok(
+            league_relay::load_scrubbed_transcript_file(&tx_ok),
+            "parse exported club transcript",
+        );
+        assert!(loaded_tx.opt_in_confirmed);
+        assert!(
+            loaded_tx
+                .entries
+                .iter()
+                .all(|e| !e.body_scrubbed.contains("trader.synthetic@example.test"))
+        );
         must_ok(
             terminal.draw(|f| must_ok(sess_ok.render_current_frame(f), "draw tab 4 ok")),
             "draw tab 4 ok",
         );
         let ok_screen = screen_text(&terminal);
         assert!(ok_screen.contains("Exported & Verified"));
+
+        // ExportTranscript refused before Completed phase & handles IO failure cleanly.
+        let mut early_sess = must_ok(
+            TuiHostSession::from_standard_setup(TableId(81_633), 4, 1, 7),
+            "early sess",
+        );
+        assert!(
+            early_sess
+                .apply_seat_intent(Seat(0), SeatIntent::export_transcript())
+                .is_err()
+        );
 
         // Case B: failed real export (target replay path is an existing non-empty directory) preserves
         // `.seal` on disk, flags partial failure (exit 3), and displays why on screen.
@@ -9310,6 +10385,15 @@ mod tests {
         must_ok(
             std::fs::create_dir_all(replay_fail.join("blocking_subdir")),
             "make replay target an unreplaceable directory",
+        );
+        must_ok(
+            std::fs::create_dir_all(dir_fail.join("club-81632.transcript.json/block_tx")),
+            "make transcript target an unreplaceable directory",
+        );
+        assert!(
+            sess_fail
+                .apply_seat_intent(Seat(0), SeatIntent::export_transcript())
+                .is_err()
         );
         assert!(seal_fail.exists());
         must_ok(sess_fail.handle_key_event(key('4'), vp), "tab 4 fail");
@@ -10167,6 +11251,601 @@ mod tests {
         net_sess.poll_whisper_inbox();
         srv.shutdown();
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_tui_session_covers_connect_views_intents_and_errors() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let dir =
+            std::env::temp_dir().join(format!("ml_remote_tui_intents_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        must_ok(std::fs::create_dir_all(&dir), "mkdir dir");
+        let vp = ViewportSize::new(100, 30);
+        let mut terminal = must_ok(Terminal::new(TestBackend::new(100, 30)), "create terminal");
+
+        let mut base_sess = must_ok(
+            TuiHostSession::from_standard_setup(TableId(98_101), 4, 1, 7),
+            "base sess",
+        );
+        must_ok(base_sess.advance_bots_without_curtain(), "advance bots");
+        let obs0 = must_ok(base_sess.host.observe_seat(Seat(0)), "observe s0");
+        let env0 = league_seat_types::RemoteSeatObservationEnvelope {
+            preview: obs0.to_public_preview_state(),
+            public_forecasts: obs0.public_forecasts.clone(),
+            auditor_hints: obs0.auditor_hints().to_vec(),
+            public_receipts: obs0.public_receipts.clone(),
+            mandate_commitment: league_seat_types::DEALT_MANDATE_COMMIT_SENTINEL,
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+        };
+        let mut rich_env = env0.clone();
+        rich_env.preview.seats[0].raw = vec![20 * league_core::UNIT_SCALE; 4];
+        rich_env.preview.seats[0].refined = vec![20 * league_core::UNIT_SCALE; 4];
+        let obs_rich = must_ok(ClubHost::observe_remote_seat(&rich_env), "rich");
+        assert!(
+            !select_legal_remote_human_bundle(&obs_rich)
+                .converter_runs
+                .is_empty()
+        );
+        let base_snap = league_seat_types::RemoteTableSnapshot {
+            table_id: TableId(98_101),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: league_seat_types::TurnClockDisplay::timed(43_200, 43_200),
+            seat_submitted_this_turn: false,
+            submitted_seat_count: 0,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: league_seat_types::LedgerProofView::default(),
+            whisper_inbox: league_seat_types::WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: Some(env0),
+            end_of_season: None,
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(98_101),
+            mode: TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 1,
+            phase: TurnPhase::TalkAndMarket,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = must_ok(
+            league_relay::encode_remote_table_info_json(&info),
+            "encode info",
+        );
+        let mut eos_driver = must_ok(
+            TuiHostSession::from_standard_setup(TableId(98_101), 4, 1, 7),
+            "eos driver",
+        );
+        while eos_driver.phase() == TurnPhase::TalkAndMarket {
+            if eos_driver.is_curtain_open() {
+                eos_driver.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+                must_ok(eos_driver.handle_key_event(key(' '), vp), "space");
+                must_ok(
+                    eos_driver.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+                    "enter",
+                );
+                eos_driver.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+            }
+            must_ok(eos_driver.handle_key_event(ctrl_key('l'), vp), "advance");
+        }
+        for _ in 0..eos_driver.seat_count() {
+            must_ok(
+                eos_driver.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+                "reveal",
+            );
+        }
+        let eos_data = must_ok(
+            eos_driver
+                .end_of_season
+                .as_ref()
+                .map(|e| e.data.clone())
+                .ok_or("eos"),
+            "eos",
+        );
+        let eos_snap = league_seat_types::RemoteTableSnapshot {
+            observation: None,
+            end_of_season: Some(eos_data.clone()),
+            ..base_snap.clone()
+        };
+        let snap_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&base_snap),
+            "encode snap",
+        );
+        let eos_snap_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&eos_snap),
+            "encode eos snap",
+        );
+
+        let listener = must_ok(TcpListener::bind("127.0.0.1:0"), "bind");
+        let addr = must_ok(listener.local_addr(), "addr");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let whisper_ok_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let tick_ok_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let submitted_turn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_bg = std::sync::Arc::clone(&stop);
+        let whisper_bg = std::sync::Arc::clone(&whisper_ok_once);
+        let tick_bg = std::sync::Arc::clone(&tick_ok_once);
+        let sub_bg = std::sync::Arc::clone(&submitted_turn);
+        must_ok(listener.set_nonblocking(true), "nonblocking");
+        let server_handle = std::thread::spawn(move || {
+            while !stop_bg.load(std::sync::atomic::Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req_line = String::new();
+                        if reader.read_line(&mut req_line).is_err() {
+                            continue;
+                        }
+                        let path = req_line.split_whitespace().nth(1).unwrap_or("");
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = reader.read_exact(&mut buf);
+                        }
+                        let (status, reason, body): (u16, &str, &[u8]) = match path {
+                            "/v1/table-info" => (200, "OK", &info_bytes),
+                            "/v1/join" | "/v1/market-action" => (200, "OK", &snap_bytes),
+                            "/v1/state/0" => {
+                                if sub_bg.load(std::sync::atomic::Ordering::SeqCst) {
+                                    (200, "OK", &eos_snap_bytes)
+                                } else {
+                                    (200, "OK", &snap_bytes)
+                                }
+                            }
+                            "/v1/submit-turn" => {
+                                sub_bg.store(true, std::sync::atomic::Ordering::SeqCst);
+                                (200, "OK", &snap_bytes)
+                            }
+                            "/v1/transcript-source/0" => (
+                                200,
+                                "OK",
+                                br#"{"table_id":98101,"perspective_seat":0,"entries":[]}"#,
+                            ),
+                            "/v1/whisper/submit" => {
+                                if whisper_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                                    (200, "OK", br#"{"accepted":true}"#)
+                                } else {
+                                    (422, "Unprocessable Entity", br#"{"error":"relay drop"}"#)
+                                }
+                            }
+                            "/v1/whisper/tick" => {
+                                if tick_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                                    (
+                                        200,
+                                        "OK",
+                                        br#"{"turn":1,"sub_round":1,"batches":[],"accepted_count":1,"dropped_count":0}"#,
+                                    )
+                                } else {
+                                    (409, "Conflict", br#"{"error":"tick busy"}"#)
+                                }
+                            }
+                            "/v1/replay-bytes" => (409, "Conflict", br#"{"error":"not ready"}"#),
+                            _ => (404, "Not Found", b"{}"),
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let save0 = dir.join("s0");
+        must_ok(std::fs::create_dir_all(&save0), "mkdir s0");
+        // Seed resume sidecar so connect() loads notes + resume digest path
+        must_ok(
+            league_relay::save_remote_resume_state(&save0, TableId(98_101), 0, 0, "prior memo"),
+            "save resume",
+        );
+
+        assert!(
+            RemoteTuiSession::connect(
+                &url,
+                0,
+                &save0,
+                Some(TurnPacePreset::LiveClub),
+                false,
+                None,
+                false,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            RemoteTuiSession::connect(&url, 9, &save0, None, false, None, false, false).is_err()
+        );
+        assert!(
+            RemoteTuiSession::connect(&url, 1, &save0, None, false, None, false, false).is_err()
+        );
+
+        let mut remote = must_ok(
+            RemoteTuiSession::connect(
+                &url,
+                0,
+                &save0,
+                Some(TurnPacePreset::SeasonMode),
+                false,
+                None,
+                true,
+                false,
+            ),
+            "connect s0",
+        );
+        assert_eq!(remote.active_talk_turn(), Some(1));
+        assert!(!remote.seat_submitted_this_turn());
+        assert!(remote.metadata_summary().contains("table=98101"));
+
+        // Draw active turn frame + with alert error banner
+        must_ok(
+            terminal.draw(|f| must_ok(remote.render_current_frame(f), "draw active")),
+            "draw active",
+        );
+        remote.last_error = Some(host_error("TEST_ERR", "test refusal", None));
+        must_ok(
+            terminal.draw(|f| must_ok(remote.render_current_frame(f), "draw alert")),
+            "draw alert",
+        );
+
+        let Some(ref env_ref) = remote.snapshot.observation else {
+            panic!("missing observation");
+        };
+        let obs = must_ok(ClubHost::observe_remote_seat(env_ref), "obs");
+
+        // MarketAction missing/wrong seat/valid
+        assert!(
+            remote
+                .apply_remote_intent(
+                    &obs,
+                    SeatIntent {
+                        kind: SeatIntentKind::SubmitMarketAction,
+                        market_action: None,
+                        bundle_action: None,
+                        what_if: None,
+                        whisper: None,
+                    }
+                )
+                .is_err()
+        );
+        let wrong_act = MarketAction::CancelOffer {
+            seat: 1,
+            offer_id: 1,
+        };
+        assert!(
+            remote
+                .apply_remote_intent(&obs, SeatIntent::submit_market_action(wrong_act))
+                .is_err()
+        );
+        let valid_act = MarketAction::PostOffer {
+            seat: 0,
+            order: OfferProposal {
+                side: OfferSide::Buy,
+                good: league_seat_types::AssetId::Raw(1),
+                amount: league_core::UNIT_SCALE,
+                price_per_unit_cred: league_core::UNIT_SCALE,
+                domain_id: None,
+                is_hybrid: false,
+            },
+        };
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::submit_market_action(valid_act)),
+            "valid market action",
+        );
+
+        // UpdateBundle missing + ClearAll
+        assert!(
+            remote
+                .apply_remote_intent(
+                    &obs,
+                    SeatIntent {
+                        kind: SeatIntentKind::UpdateBundle,
+                        market_action: None,
+                        bundle_action: None,
+                        what_if: None,
+                        whisper: None,
+                    }
+                )
+                .is_err()
+        );
+        must_ok(
+            remote.apply_remote_intent(
+                &obs,
+                SeatIntent::update_bundle(league_seat_types::BundleDraftAction::ClearAll),
+            ),
+            "clear bundle",
+        );
+
+        // RequestWhatIf missing + valid
+        assert!(
+            remote
+                .apply_remote_intent(
+                    &obs,
+                    SeatIntent {
+                        kind: SeatIntentKind::RequestWhatIf,
+                        market_action: None,
+                        bundle_action: None,
+                        what_if: None,
+                        whisper: None,
+                    }
+                )
+                .is_err()
+        );
+        must_ok(
+            remote.apply_remote_intent(
+                &obs,
+                SeatIntent::request_what_if(HumanWhatIfRequest {
+                    seat: 0,
+                    market_actions: Vec::new(),
+                    cancel_lock_at: None,
+                    bundle: SealedOrderBundle::default(),
+                    tie_mode: PreviewTieMode::NeutralSeed,
+                    assumptions: league_core::CounterpartyAssumptions::default(),
+                }),
+            ),
+            "what if",
+        );
+
+        // Modals
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::open_chronicle_modal()),
+            "open chronicle",
+        );
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::close_chronicle_modal()),
+            "close chronicle",
+        );
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::open_ledger_drawer()),
+            "open drawer",
+        );
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::close_ledger_drawer()),
+            "close drawer",
+        );
+
+        // Whisper missing/bad header/over-word-limit/relay 422 + tick 409
+        assert!(
+            remote
+                .apply_remote_intent(
+                    &obs,
+                    SeatIntent {
+                        kind: SeatIntentKind::SendWhisper,
+                        market_action: None,
+                        bundle_action: None,
+                        what_if: None,
+                        whisper: None,
+                    }
+                )
+                .is_err()
+        );
+        must_ok(
+            remote.apply_remote_intent(
+                &obs,
+                SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+                    recipient_seat: 1,
+                    header: league_seat_types::IntentHeader::SpotOffer {
+                        side: OfferSide::Buy,
+                        good: league_seat_types::AssetId::Raw(9),
+                        whole_units: 1,
+                        unit_price_cred: 1_000,
+                        domain_id: None,
+                    },
+                    body: "bad good index".to_owned(),
+                }),
+            ),
+            "bad header handled as desk status",
+        );
+        let too_many_words = "word ".repeat(45);
+        must_ok(
+            remote.apply_remote_intent(
+                &obs,
+                SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+                    recipient_seat: 1,
+                    header: league_seat_types::IntentHeader::SpotOffer {
+                        side: OfferSide::Buy,
+                        good: league_seat_types::AssetId::Raw(1),
+                        whole_units: 1,
+                        unit_price_cred: 1_000,
+                        domain_id: None,
+                    },
+                    body: too_many_words,
+                }),
+            ),
+            "over limit handled",
+        );
+        for w_body in ["valid whisper 200 ok", "valid whisper hits 422"] {
+            must_ok(
+                remote.apply_remote_intent(
+                    &obs,
+                    SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+                        recipient_seat: 1,
+                        header: league_seat_types::IntentHeader::SpotOffer {
+                            side: OfferSide::Buy,
+                            good: league_seat_types::AssetId::Raw(1),
+                            whole_units: 1,
+                            unit_price_cred: 1_000,
+                            domain_id: None,
+                        },
+                        body: w_body.to_owned(),
+                    }),
+                ),
+                "whisper send 200 then 422",
+            );
+        }
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::release_whisper_tick()),
+            "tick 200 handled",
+        );
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::release_whisper_tick()),
+            "tick 409 handled",
+        );
+
+        // Phase-restricted intents during TalkAndMarket + pre-condition errors + Quit
+        assert!(
+            remote
+                .apply_remote_intent(&obs, SeatIntent::export_transcript())
+                .is_err()
+        );
+        assert!(remote.export_replay().is_err());
+        assert!(remote.export_transcript(None).is_err());
+        must_ok(
+            remote.apply_remote_intent(
+                &obs,
+                SeatIntent {
+                    kind: SeatIntentKind::Quit,
+                    market_action: None,
+                    bundle_action: None,
+                    what_if: None,
+                    whisper: None,
+                },
+            ),
+            "quit intent",
+        );
+        assert!(remote.quit_requested());
+
+        // Standby view & EndOfSeason view with alert banner and Transcript path
+        remote.quit_requested = false;
+        remote.snapshot.observation = None;
+        assert!(remote.submit_turn().is_err());
+        must_ok(
+            terminal.draw(|f| must_ok(remote.render_current_frame(f), "draw standby")),
+            "draw standby",
+        );
+        must_ok(remote.handle_key_event(key('q'), vp), "quit from standby");
+        assert!(remote.quit_requested());
+
+        remote.snapshot.end_of_season = Some(eos_data);
+        remote.transcript_exported = true;
+        remote.replay_exported = true;
+        must_ok(remote.handle_key_event(key('4'), vp), "eos tab 4");
+        // Pressing 'e' fails cleanly against loopback stub 409 and sets last_error
+        assert!(remote.handle_key_event(key('e'), vp).is_err());
+        must_ok(
+            terminal.draw(|f| must_ok(remote.render_current_frame(f), "draw eos error")),
+            "draw eos error",
+        );
+
+        // Cover run_remote_scripted_session PollInbox + SubmitTurn + WaitTurnAdvance + auto --export-transcript
+        let script_p = dir.join("remote_steps.json");
+        let frames_p = dir.join("remote_frames.json");
+        let tx_out_p = dir.join("optin_tx.json");
+        must_ok(
+            league_relay::write_tui_script_file(
+                &script_p,
+                &league_relay::TuiScriptSpec {
+                    steps: vec![
+                        league_relay::TuiScriptOp::PollInbox,
+                        league_relay::TuiScriptOp::SubmitTurn,
+                        league_relay::TuiScriptOp::WaitTurnAdvance { timeout_ms: 2_000 },
+                        league_relay::TuiScriptOp::Capture {
+                            tag: "eos_after_submit".to_owned(),
+                        },
+                    ],
+                },
+            ),
+            "write remote script",
+        );
+        let mut sink = TuiDiagnosticSink::new(LogLevel::Normal, None);
+        must_ok(
+            run_remote_scripted_session(
+                &url,
+                0,
+                &save0,
+                Some(TurnPacePreset::SeasonMode),
+                true,
+                Some(&tx_out_p),
+                &script_p,
+                Some(&frames_p),
+                false,
+                false,
+                &mut sink,
+            ),
+            "run remote scripted steps",
+        );
+        assert!(tx_out_p.exists());
+
+        // Reset stub back to Turn 1 to exercise WaitTurnAdvance timeout and skip_turns / AutoPlay timeout
+        submitted_turn.store(false, std::sync::atomic::Ordering::SeqCst);
+        let timeout_p = dir.join("timeout_wait.json");
+        must_ok(
+            league_relay::write_tui_script_file(
+                &timeout_p,
+                &league_relay::TuiScriptSpec {
+                    steps: vec![league_relay::TuiScriptOp::WaitTurnAdvance { timeout_ms: 60 }],
+                },
+            ),
+            "write timeout script",
+        );
+        assert!(
+            run_remote_scripted_session(
+                &url, 0, &save0, None, false, None, &timeout_p, None, false, false, &mut sink,
+            )
+            .is_err()
+        );
+        let skip_p = dir.join("skip_autoplay.json");
+        must_ok(
+            league_relay::write_tui_script_file(
+                &skip_p,
+                &league_relay::TuiScriptSpec {
+                    steps: vec![league_relay::TuiScriptOp::AutoPlayRemoteSeason {
+                        skip_turns: vec![1],
+                        disconnect_after_submit_turn: None,
+                        timeout_ms: 1_000,
+                    }],
+                },
+            ),
+            "write skip script",
+        );
+        assert!(
+            run_remote_scripted_session(
+                &url, 0, &save0, None, false, None, &skip_p, None, false, false, &mut sink,
+            )
+            .is_err()
+        );
+
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = server_handle.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
