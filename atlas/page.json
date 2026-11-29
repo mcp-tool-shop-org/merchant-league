@@ -104,24 +104,66 @@
   ],
   "changes": {
     "fileCounts": {
-      "added": 0,
-      "changed": 4,
+      "added": 7,
+      "changed": 29,
       "moved": 0,
       "parts": 2,
       "removed": 0
     },
     "items": [
       {
+        "kind": "landing",
+        "sentence": "vendor/vrf-r255/ is now read by Cargo.toml.",
+        "subjects": [
+          "vendor/vrf-r255/",
+          "Cargo.toml"
+        ]
+      },
+      {
+        "kind": "landing",
+        "sentence": "vendor/vrf-r255/Cargo.toml is now read by vendor/vrf-r255/VENDORED.md.",
+        "subjects": [
+          "vendor/vrf-r255/Cargo.toml",
+          "vendor/vrf-r255/VENDORED.md"
+        ]
+      },
+      {
+        "kind": "unassigned",
+        "sentence": "vendor/vrf-r255/Cargo.toml is new and belongs to no part, so atlas check fails on it against the previous map.",
+        "subjects": [
+          "vendor/vrf-r255/Cargo.toml"
+        ]
+      },
+      {
+        "kind": "unassigned",
+        "sentence": "vendor/vrf-r255/Cargo.toml.orig is new and belongs to no part, so atlas check fails on it against the previous map.",
+        "subjects": [
+          "vendor/vrf-r255/Cargo.toml.orig"
+        ]
+      },
+      {
+        "kind": "unassigned",
+        "sentence": "vendor/vrf-r255/LICENSE-APACHE is new and belongs to no part, so atlas check fails on it against the previous map.",
+        "subjects": [
+          "vendor/vrf-r255/LICENSE-APACHE"
+        ]
+      },
+      {
+        "kind": "unassigned",
+        "sentence": "And 4 more new files that belong to no part.",
+        "subjects": []
+      },
+      {
         "kind": "counts",
-        "sentence": "Nothing structural changed since 2026-11-29; 4 files changed content.",
+        "sentence": "7 files added and 29 changed content, across 2 parts.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "ac7e9b48edab4fb0b877578677c2af192c86b2c6",
-      "generatedAt": "2026-11-29T08:36:01.157Z"
+      "commit": "c6e1165e4b9a74c46b276edc980f3c299c7372eb",
+      "generatedAt": "2026-11-29T09:36:34.596Z"
     },
-    "unchanged": true
+    "unchanged": false
   },
   "changesTogether": [
     {
@@ -205,9 +247,9 @@
     "Window: 180 days; a pair counts from 3 shared commits, since 12 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "c6e1165e4b9a74c46b276edc980f3c299c7372eb",
+  "commit": "4780880e8204462e65f4441787a603bcb4111929",
   "defaultBranch": "main",
-  "derived": "16 parts, mostly Rust (438 files), JavaScript (5), shell (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 10 doors; the busiest is CI, which reaches 13 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
+  "derived": "16 parts, mostly Rust (439 files), JavaScript (5), shell (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 10 doors; the busiest is CI, which reaches 13 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
     {
       "checks": [
@@ -780,7 +822,7 @@
   ],
   "engine": "1.26.0",
   "generated": [],
-  "generatedAt": "2026-11-29T09:36:34.596Z",
+  "generatedAt": "2026-11-29T21:47:47.064Z",
   "limits": [
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
     "68 writes and 74 reads use paths built at run time and are not named here.",
@@ -789,7 +831,7 @@
     "2 writes and 1 read go to a temporary directory, not to this repository.",
     "4 commands are built at run time and not followed.",
     "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
-    "390 files belong to no part: crates/league-steward/Cargo.toml, crates/league-steward/src/amount.rs, crates/league-steward/src/archivist.rs and 387 more.",
+    "397 files belong to no part: crates/league-steward/Cargo.toml, crates/league-steward/src/amount.rs, crates/league-steward/src/archivist.rs and 394 more.",
     "Statistics confidence is low: fewer than 25 source files reach 10 revisions in the window."
   ],
   "mainDoor": ".github/workflows/ci.yml",

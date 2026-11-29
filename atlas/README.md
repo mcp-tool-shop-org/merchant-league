@@ -1,16 +1,22 @@
 # merchant-league: how it works
 
-Mapped at 2026-11-29 from commit c6e1165 by Atlas 1.26.0.
+Mapped at 2026-11-29 from commit 4780880 by Atlas 1.26.0.
 
 ## What this is
 
 Merchant League: a slow-turn trading game for 2 to 6 players, played only on the XRPL Testnet. (written by a person)
 
-16 parts, mostly Rust (438 files), JavaScript (5), shell (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 10 doors; the busiest is CI, which reaches 13 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
+16 parts, mostly Rust (439 files), JavaScript (5), shell (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 10 doors; the busiest is CI, which reaches 13 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-11-29 (ac7e9b4)
+## What changed since 2026-11-29 (c6e1165)
 
-Nothing structural changed since 2026-11-29; 4 files changed content.
+- vendor/vrf-r255/ is now read by Cargo.toml.
+- vendor/vrf-r255/Cargo.toml is now read by vendor/vrf-r255/VENDORED.md.
+- vendor/vrf-r255/Cargo.toml is new and belongs to no part, so atlas check fails on it against the previous map.
+- vendor/vrf-r255/Cargo.toml.orig is new and belongs to no part, so atlas check fails on it against the previous map.
+- vendor/vrf-r255/LICENSE-APACHE is new and belongs to no part, so atlas check fails on it against the previous map.
+- And 4 more new files that belong to no part.
+- 7 files added and 29 changed content, across 2 parts.
 
 ## What comes in
 
@@ -115,7 +121,7 @@ Start at crates/league-tui/src/main.rs, which leads on to crates/league-core/src
 - 2 writes and 1 read go to a temporary directory, not to this repository.
 - 4 commands are built at run time and not followed.
 - There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.
-- 390 files belong to no part: crates/league-steward/Cargo.toml, crates/league-steward/src/amount.rs, crates/league-steward/src/archivist.rs and 387 more.
+- 397 files belong to no part: crates/league-steward/Cargo.toml, crates/league-steward/src/amount.rs, crates/league-steward/src/archivist.rs and 394 more.
 - Statistics confidence is low: fewer than 25 source files reach 10 revisions in the window.
 
 Regenerate with `npx --yes @dogfood-lab/atlas map`.

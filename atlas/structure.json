@@ -7760,7 +7760,7 @@
       "externals": 0,
       "files": [
         {
-          "hash": "32feb2facd9de03369082a53f9ae76e4b499bb1369403cd2e402afb108239d0d",
+          "hash": "3e736073bc4aaf5387801b97c99304a914b46d7b8f0ca09965d927b0ae076047",
           "path": "crates/league-relay/Cargo.toml"
         },
         {
@@ -11834,7 +11834,7 @@
               "line": 1244
             }
           ],
-          "hash": "1e08b1b06c2f7b89e788a68c4f68380e3007bc54e9907321a6eb4b1acd789e5b",
+          "hash": "068d63394431f69a3abbadd7bb805f4203ddf6eddcaec3ff21e718025a27f41c",
           "importOrder": [
             "crates/league-error/src/lib.rs",
             "crates/league-seat-types/src/lib.rs",
@@ -20517,11 +20517,11 @@
           "path": ".gitignore"
         },
         {
-          "hash": "ac2a74c8721aeb155099daacb26be79b3eb597b49c72440f507ef579236c76ea",
+          "hash": "b2949e0518895323ce95aea511e1bff88855f6ce108ba5db87a4121f4d8c6fe1",
           "path": ".polyglot-pins.json"
         },
         {
-          "hash": "4925ea1be0ea12fad17d07e81e223aad8d5270a0d19c08f3053579bed7654ebf",
+          "hash": "d9c76509156a349d2dba32d9476923b65b2d303d6d13f57988d0f1e0793864fb",
           "path": "CHANGELOG.md"
         },
         {
@@ -20529,15 +20529,15 @@
           "path": "CLAUDE.md"
         },
         {
-          "hash": "997e5c541aa03d89bf47a8ad08ddb5057c7b58df9f1b701af7d9fef53ca855bd",
+          "hash": "6bd60e24fb6041662938ee0de41872c6eef5ab2b2ec3abe69bf3d7b06a272df4",
           "path": "Cargo.lock"
         },
         {
-          "hash": "3101ee87ee5058dffae10f88c85891aebfa25c7c32f39a8e4adbabdfb6110ec9",
+          "hash": "fb6f606397ad8ca039120f99f200c379e91e89216b655c6439d0f1180b524c6d",
           "path": "Cargo.toml"
         },
         {
-          "hash": "82e1a9bd24ee029a159eb676f5667f3b38c26490210825497bcd168c6b55d935",
+          "hash": "4e97a40e49a2aabf300758e68637e2aad5be43bbf15631efdee1d3489bdb757e",
           "path": "Dockerfile"
         },
         {
@@ -20545,35 +20545,35 @@
           "path": "LICENSE"
         },
         {
-          "hash": "f623e3918cd81d3b4805eceef0f61e624f8f9f8f03b768d87af771a8d5fb63fb",
+          "hash": "cc2e1753f14fd4cd7e820ebde3f33eadd478fae5a94c2b180fc1189d5a84c5bb",
           "path": "README.es.md"
         },
         {
-          "hash": "1a6eee06dad9b77d0ef8829af5a482c5c05c20c2626798b6a833a121c9649ad3",
+          "hash": "7ca378a11b7c4be75b46221665b14ebda36f7d527e2ebafd285e1eadf6872316",
           "path": "README.fr.md"
         },
         {
-          "hash": "14db89e7dc7c419b541de44e6d93e06162fb0b08e2144623adda5ddb3215971b",
+          "hash": "d5b6aba0a3ca2182eaab8cf560863e1298437c36ebe569db4d28e26362fd1c5f",
           "path": "README.hi.md"
         },
         {
-          "hash": "782464b69d7aa3e8ed1872d07ccaf1f2d4b143b22ae4dd7423a9d1ea80a0dc88",
+          "hash": "f148f67ef97defec55835a3337e76c3ac79bb6de3649de2f1d157a193eec79a1",
           "path": "README.it.md"
         },
         {
-          "hash": "35a4d1233c1c048c730973e7a99ec6d9b5d8e51cc18139a2b4755150904a4247",
+          "hash": "76eec3c6362ecdcdab8727e4314dfeabd8661107853cbfc06d9828935dd633d7",
           "path": "README.ja.md"
         },
         {
-          "hash": "8848800c94566dc351232adf61d4cdebaac01eb8a2216a08eda6d2d03bd4f401",
+          "hash": "9aeb28f70db3682523db639c37d0897d3b989c26cad09984e1c5ab826024d543",
           "path": "README.md"
         },
         {
-          "hash": "123f1c8f20607d297ded892d2f6c53680241eaa4f4ec4cf08e232d3df4978d7d",
+          "hash": "1abf787c7250e833a6d166e65d1f532530d9b60f47246b2d001fda124d454829",
           "path": "README.pt-BR.md"
         },
         {
-          "hash": "b2cb37bf545744df73018950adeff30124c32f4a47b4d14b8d961639c49d7684",
+          "hash": "3944af9c8a62ea44b294a432501f2c096102813591fcc4aa777937ed089937f2",
           "path": "README.zh.md"
         },
         {
@@ -20581,7 +20581,7 @@
           "path": "SECURITY.md"
         },
         {
-          "hash": "45822188a7ce67702b4877b87d3e04c6f59c71f258ce19308c984d8ac3ed14f7",
+          "hash": "b0568122216556a4fef59bd6cd1363748368231c0e49d17715e98b8248f19964",
           "path": "SHIP_GATE.md"
         },
         {
@@ -22582,8 +22582,8 @@
   ],
   "engine": "1.26.0",
   "generatedFrom": {
-    "commit": "c6e1165e4b9a74c46b276edc980f3c299c7372eb",
-    "tracked": 708
+    "commit": "4780880e8204462e65f4441787a603bcb4111929",
+    "tracked": 715
   },
   "landings": [
     {
@@ -23537,6 +23537,28 @@
         }
       ],
       "target": "site/src/content/docs/handbook",
+      "writers": []
+    },
+    {
+      "readers": [
+        {
+          "by": "Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
+        }
+      ],
+      "target": "vendor/vrf-r255",
+      "writers": []
+    },
+    {
+      "readers": [
+        {
+          "by": "vendor/vrf-r255/VENDORED.md",
+          "call": "--manifest-path",
+          "confidence": "text"
+        }
+      ],
+      "target": "vendor/vrf-r255/Cargo.toml",
       "writers": []
     },
     {
@@ -25087,35 +25109,35 @@
       "path": "site/src/content.config.ts"
     },
     {
-      "hash": "cfae2a34c81622784c84078e4e63a68dfdf3a7dda00a55a74dd7e3d4f6e3fe24",
+      "hash": "8064be14d9f1c377f6d3fb10a4143d9ed8393249875de14d97f66ea39b4ac4cd",
       "path": "site/src/content/docs/handbook/architecture.md"
     },
     {
-      "hash": "939dcc25506d8bd2a798bf881fdb6743d14726a529ecb48ae69f2f26ad5059c9",
+      "hash": "387fc59b903c6297588cbf9593901d163b887119770ed803c6f3a5b91b7fd895",
       "path": "site/src/content/docs/handbook/fairness.md"
     },
     {
-      "hash": "41712c01f85413b05ae45add7500d7d26c863acbab903ccb018d9c8db168d1dd",
+      "hash": "6b9e15c500c63dcc07b7e06b921ed235add424226532235f238dffacd0a2ee70",
       "path": "site/src/content/docs/handbook/getting-started.md"
     },
     {
-      "hash": "e244fa4abe365f822aead5bcb6e7626d2eb0515c0c8225cec604f4dfa098970e",
+      "hash": "77f8c532166cec2828e4c47575c6d226c8f3018af1458e7c4887dbb772b46024",
       "path": "site/src/content/docs/handbook/index.md"
     },
     {
-      "hash": "42278ffc8718ec4c98a321ab3bbf4c3356abf6914697e08dd1c23c4798dd4b99",
+      "hash": "e122a47fcffc6869fb37959c4c9c49314b87ac1fbb2eda90f92a5d75971257f5",
       "path": "site/src/content/docs/handbook/playing-a-turn.md"
     },
     {
-      "hash": "b9c03ae69dd98d5243b7366c4f350310dc0e730b036c3b96145d7b1a11eb2fb2",
+      "hash": "8ea839093eb654d9c1102973d076abe110229be64e3d17a5135701ff0f70cf02",
       "path": "site/src/content/docs/handbook/reference.md"
     },
     {
-      "hash": "e947618b8ab50894043c16a7bcf341d0486afc5dbf8a77dbbba44590fe11cfac",
+      "hash": "c2bc0543badfd3deac541599fca41659ac51071e23b5632c1281f72a3ab8aadb",
       "path": "site/src/content/docs/handbook/security.md"
     },
     {
-      "hash": "4d137e3244cb2c00d9a0a7f01048d4de73ff5ddc0139335bef357b074900bb1b",
+      "hash": "f5c3a538263d3ef0946273a3c018a233df6aabe67788664c87f54acf092166bb",
       "path": "site/src/content/docs/handbook/the-game.md"
     },
     {
@@ -25132,7 +25154,7 @@
     },
     {
       "constantOnly": true,
-      "hash": "75e6026d3d39279d39268b7fc572d912852727a42c739aee49b20ef4e1338d25",
+      "hash": "199c7b81eca1f60379a7470512fca06fa6e779fbb7999d6803f8543dd58890e3",
       "path": "site/src/site-config.ts"
     },
     {
@@ -25148,11 +25170,40 @@
       "path": "site/tsconfig.json"
     },
     {
-      "hash": "ce94f5c1916dd6ae9b668416d45d269961bedd6a7bc59bc4243d35baf7427095",
+      "hash": "fcaa9ba65e90c34f8d202198788d6d4cfc8f971fe72863636ce5860650bb4c9b",
+      "path": "vendor/vrf-r255/Cargo.toml"
+    },
+    {
+      "hash": "c8ac6a08844d0e7d94532edf48d6ee10aa9914fcc20060f0ee20f3bff29419cc",
+      "path": "vendor/vrf-r255/Cargo.toml.orig"
+    },
+    {
+      "hash": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
+      "path": "vendor/vrf-r255/LICENSE-APACHE"
+    },
+    {
+      "hash": "86e9b034274c31f78ff6f28f3586b1e2d347dd8005d7fe051fb7ad25ffcd2262",
+      "path": "vendor/vrf-r255/LICENSE-MIT"
+    },
+    {
+      "hash": "6f94a055515d93a44ecf52394f191be2c1cabc41dfd0d3f43e09c919a83b52b3",
+      "path": "vendor/vrf-r255/README.md"
+    },
+    {
+      "hash": "ad5affa3b6a3b749ed24efc765a25b3e1992a13ecc18a09cfb1cbcaa7f84552b",
+      "path": "vendor/vrf-r255/VENDORED.md"
+    },
+    {
+      "hash": "abe9d5941b6d61aab363ec60f20c18745f5da592c865052d1ac4b08ba427c13f",
+      "path": "vendor/vrf-r255/src/lib.rs",
+      "testsInside": true
+    },
+    {
+      "hash": "d32cf7f9494fb91d61fa01a62b5e2604afc86f509a66eef814f480829ce1f564",
       "path": "vendor/xrpl-rust/Cargo.toml"
     },
     {
-      "hash": "deb3670943c83535e7fffee1dbc9b38ceb854aed23e5d0ef680cb11c96ec56dc",
+      "hash": "dff57547ef55f0052ac525c938ae7e47fa79c487f59569b6976f6477880365b6",
       "path": "vendor/xrpl-rust/Cargo.toml.orig"
     },
     {
@@ -25168,7 +25219,7 @@
       "path": "vendor/xrpl-rust/README.md"
     },
     {
-      "hash": "7f8b212583e18fc313640b409f4e26e4587f662e5b876363c2b674860cfbc17d",
+      "hash": "c5e3fdef8d8d62b5bd625ca82d5597f5eafc88ef46cffce9ffeb8ef9c5fd7272",
       "path": "vendor/xrpl-rust/VENDORED.md"
     },
     {
@@ -27840,7 +27891,7 @@
           "line": 370
         }
       ],
-      "hash": "26b74aad0d0df7f80aa708010d15fe3a4f27fc978d693f718da691dbb2367471",
+      "hash": "8342188fa319efeb8b27888143b829938188e2a7a86c8abe387e609c4c7cfcfe",
       "importOrder": [
         "vendor/xrpl-rust/src/constants.rs",
         "vendor/xrpl-rust/src/core/exceptions.rs",
