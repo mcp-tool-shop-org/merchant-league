@@ -4,12 +4,13 @@ use alloc::vec::Vec;
 use league_seat_types::{
     AssetId, BundleDraftAction, ContractDeliveryOrder, CounterpartyAssumptions, HumanWhatIfRequest,
     PreviewTieMode, SeatIntent, SeatKeyCode, SeatKeyEvent, SeatObservation, Units, ViewportSize,
+    WhisperDraftPayload,
 };
 
 use crate::render::{center_tab_total_rows, private_drawer_total_rows, public_ledger_total_rows};
 use crate::state::{
-    ALL_MARKET_KINDS, BundleComposerFields, BundleSection, CenterTab, FocusZone, MarketActionKind,
-    MarketComposerFields, SeatUiState, visible_bundle_sections,
+    ALL_DIPLOMATIC_INTENTS, ALL_MARKET_KINDS, BundleComposerFields, BundleSection, CenterTab,
+    FocusZone, MarketActionKind, MarketComposerFields, SeatUiState, visible_bundle_sections,
 };
 
 fn is_wide_viewport(vp: ViewportSize) -> bool {
@@ -40,7 +41,7 @@ fn center_body_height(vp: ViewportSize) -> usize {
             usize::from(vp.height.saturating_sub(19)).max(1),
         )
     };
-    let chip_widths = [23_usize, 31, 20, 31];
+    let chip_widths = [23_usize, 31, 20, 20];
     let mut lines = 1_usize;
     let mut line_w = 0_usize;
     for cw in chip_widths {
@@ -107,6 +108,12 @@ pub(crate) fn apply_seat_key(
     if state.chronicle_open {
         return handle_chronicle_key(obs, state, key);
     }
+    if state.ledger_drawer_open {
+        return handle_ledger_drawer_key(state, key);
+    }
+    if state.whisper_edit_active {
+        return handle_whisper_text_key(state, key);
+    }
     if state.composer_edit_active {
         return handle_composer_text_key(obs, state, key);
     }
@@ -133,7 +140,7 @@ pub(crate) fn apply_seat_key(
                 | SeatKeyCode::Tab
                 | SeatKeyCode::BackTab
                 | SeatKeyCode::F(6)
-                | SeatKeyCode::Char('[' | ']' | '1' | '2' | '3')
+                | SeatKeyCode::Char('[' | ']' | '1' | '2' | '3' | '4')
         );
     let prev_sr_target = if sr_nav_key {
         Some(crate::render::screen_reader_target_and_total(obs, state).0)
@@ -154,7 +161,7 @@ pub(crate) fn apply_seat_key(
                 SeatKeyCode::Tab
                     | SeatKeyCode::BackTab
                     | SeatKeyCode::F(6)
-                    | SeatKeyCode::Char('[' | ']' | '1' | '2' | '3')
+                    | SeatKeyCode::Char('[' | ']' | '1' | '2' | '3' | '4')
             )
         {
             ensure_row_visible(
@@ -200,6 +207,11 @@ fn apply_seat_key_body(
                 state.selection.focus_zone = FocusZone::CenterTabs;
                 None
             }
+            SeatKeyCode::Char('4') => {
+                state.active_tab = CenterTab::DiplomaticDesk;
+                state.selection.focus_zone = FocusZone::CenterTabs;
+                None
+            }
             SeatKeyCode::Tab => {
                 state.active_tab = state.active_tab.cycle(true);
                 state.selection.focus_zone = FocusZone::CenterTabs;
@@ -223,8 +235,11 @@ fn apply_seat_key_body(
             | SeatKeyCode::Char('l')
             | SeatKeyCode::Char('L')
             | SeatKeyCode::Char('r')
+            | SeatKeyCode::Char('v')
             | SeatKeyCode::F(2)
-            | SeatKeyCode::Char('4')
+            | SeatKeyCode::F(3)
+            | SeatKeyCode::Char('t')
+            | SeatKeyCode::Char('w')
             | SeatKeyCode::Char('e')
             | SeatKeyCode::Char('n')
             | SeatKeyCode::Char('p') => None,
@@ -242,6 +257,10 @@ fn apply_seat_key_body(
             state.set_chronicle_open(true);
             clamp_chronicle_idx(obs, state);
             Some(SeatIntent::open_chronicle_modal())
+        }
+        SeatKeyCode::Char('v') | SeatKeyCode::F(3) => {
+            state.set_ledger_drawer_open(true);
+            Some(SeatIntent::open_ledger_drawer())
         }
         SeatKeyCode::Char('c') => {
             state.plain_codes = !state.plain_codes;
@@ -271,7 +290,11 @@ fn apply_seat_key_body(
             state.selection.focus_zone = FocusZone::CenterTabs;
             None
         }
-        SeatKeyCode::Char('4') => None,
+        SeatKeyCode::Char('4') => {
+            state.active_tab = CenterTab::DiplomaticDesk;
+            state.selection.focus_zone = FocusZone::CenterTabs;
+            None
+        }
         SeatKeyCode::Tab => {
             state.active_tab = state.active_tab.cycle(true);
             state.selection.focus_zone = FocusZone::CenterTabs;
@@ -289,7 +312,11 @@ fn apply_seat_key_body(
             None
         }
         SeatKeyCode::Char('e') => {
-            state.composer_edit_active = true;
+            if state.active_tab == CenterTab::DiplomaticDesk {
+                state.whisper_edit_active = true;
+            } else {
+                state.composer_edit_active = true;
+            }
             state.selection.focus_zone = FocusZone::CenterTabs;
             None
         }
@@ -388,6 +415,88 @@ fn handle_chronicle_key(
         }
         SeatKeyCode::Char('c') => {
             state.plain_codes = !state.plain_codes;
+            None
+        }
+        _ => None,
+    }
+}
+
+fn handle_ledger_drawer_key(state: &mut SeatUiState, key: SeatKeyEvent) -> Option<SeatIntent> {
+    if key.is_repeat {
+        match key.code {
+            SeatKeyCode::Up => {
+                state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_sub(1);
+            }
+            SeatKeyCode::Down => {
+                state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_add(1);
+            }
+            SeatKeyCode::PageUp => {
+                state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_sub(6);
+            }
+            SeatKeyCode::PageDown => {
+                state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_add(6);
+            }
+            SeatKeyCode::Home => {
+                state.ledger_drawer_scroll = 0;
+            }
+            _ => {}
+        }
+        return None;
+    }
+
+    match key.code {
+        SeatKeyCode::Char('c') if key.modifiers.ctrl => Some(SeatIntent::quit()),
+        SeatKeyCode::Char('l') | SeatKeyCode::Char('L') if key.modifiers.ctrl => {
+            state.set_ledger_drawer_open(false);
+            Some(SeatIntent::lock_and_hand_off())
+        }
+        SeatKeyCode::Esc | SeatKeyCode::Char('q') | SeatKeyCode::Char('v') | SeatKeyCode::F(3) => {
+            state.set_ledger_drawer_open(false);
+            Some(SeatIntent::close_ledger_drawer())
+        }
+        SeatKeyCode::Up => {
+            state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_sub(1);
+            None
+        }
+        SeatKeyCode::Down => {
+            state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_add(1);
+            None
+        }
+        SeatKeyCode::PageUp => {
+            state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_sub(6);
+            None
+        }
+        SeatKeyCode::PageDown => {
+            state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_add(6);
+            None
+        }
+        SeatKeyCode::Home => {
+            state.ledger_drawer_scroll = 0;
+            None
+        }
+        _ => None,
+    }
+}
+
+fn handle_whisper_text_key(state: &mut SeatUiState, key: SeatKeyEvent) -> Option<SeatIntent> {
+    match key.code {
+        SeatKeyCode::Char('c') if key.modifiers.ctrl && !key.is_repeat => Some(SeatIntent::quit()),
+        SeatKeyCode::Char('u') | SeatKeyCode::Char('U') if key.modifiers.ctrl => {
+            state.whisper_draft.clear();
+            None
+        }
+        SeatKeyCode::Esc | SeatKeyCode::Enter if !key.is_repeat => {
+            state.whisper_edit_active = false;
+            None
+        }
+        SeatKeyCode::Backspace => {
+            state.whisper_draft.pop();
+            None
+        }
+        SeatKeyCode::Char(ch) if !key.modifiers.ctrl && !key.modifiers.alt => {
+            if state.whisper_draft.chars().count() < 4_096 {
+                state.whisper_draft.push(ch);
+            }
             None
         }
         _ => None,
@@ -581,6 +690,7 @@ fn dispatch_focused_zone_key(
             CenterTab::MarketAndContracts => handle_market_tab_key(obs, state, viewport, key),
             CenterTab::WorkshopDealsPolitics => handle_bundle_tab_key(obs, state, viewport, key),
             CenterTab::WhatIfSandbox => handle_what_if_tab_key(obs, state, viewport, key),
+            CenterTab::DiplomaticDesk => handle_diplomatic_tab_key(obs, state, viewport, key),
         },
     }
 }
@@ -895,6 +1005,178 @@ fn handle_what_if_tab_key(
             build_what_if_request(obs, state),
         )),
         _ => None,
+    }
+}
+
+fn handle_diplomatic_tab_key(
+    obs: &SeatObservation,
+    state: &mut SeatUiState,
+    viewport: ViewportSize,
+    key: SeatKeyEvent,
+) -> Option<SeatIntent> {
+    let total = center_tab_total_rows(obs, state);
+    let bh = center_body_height(viewport);
+    let kind_len = ALL_DIPLOMATIC_INTENTS.len();
+    let field_count = 5_usize;
+    let n = obs.spec.seat_count.max(2);
+
+    match key.code {
+        SeatKeyCode::Char('u') | SeatKeyCode::Char('U') if key.modifiers.ctrl => {
+            state.whisper_draft.clear();
+            None
+        }
+        SeatKeyCode::Char('[') => {
+            state.whisper_fields.intent_idx =
+                (state.whisper_fields.intent_idx + kind_len - 1) % kind_len;
+            state.center_scroll = 0;
+            None
+        }
+        SeatKeyCode::Char(']') => {
+            state.whisper_fields.intent_idx = (state.whisper_fields.intent_idx + 1) % kind_len;
+            state.center_scroll = 0;
+            None
+        }
+        SeatKeyCode::Char('w') if !key.is_repeat && !key.modifiers.ctrl => {
+            state.whisper_edit_active = true;
+            None
+        }
+        SeatKeyCode::Char('t') if !key.is_repeat && !key.modifiers.ctrl => {
+            Some(SeatIntent::release_whisper_tick())
+        }
+        SeatKeyCode::Up => {
+            if state.whisper_fields.field_idx == 0 {
+                state.center_scroll = state.center_scroll.saturating_sub(1);
+            } else {
+                state.whisper_fields.field_idx -= 1;
+                ensure_row_visible(
+                    1 + state.whisper_fields.field_idx,
+                    &mut state.center_scroll,
+                    bh,
+                    total,
+                );
+            }
+            None
+        }
+        SeatKeyCode::Down => {
+            if state.whisper_fields.field_idx + 1 < field_count {
+                state.whisper_fields.field_idx += 1;
+                ensure_row_visible(
+                    1 + state.whisper_fields.field_idx,
+                    &mut state.center_scroll,
+                    bh,
+                    total,
+                );
+            } else {
+                state.center_scroll = state
+                    .center_scroll
+                    .saturating_add(1)
+                    .min(total.saturating_sub(1));
+            }
+            None
+        }
+        SeatKeyCode::PageUp => {
+            state.center_scroll = state.center_scroll.saturating_sub(bh.max(1));
+            None
+        }
+        SeatKeyCode::PageDown => {
+            state.center_scroll = state
+                .center_scroll
+                .saturating_add(bh.max(1))
+                .min(total.saturating_sub(1));
+            None
+        }
+        SeatKeyCode::Home => {
+            state.whisper_fields.field_idx = 0;
+            state.center_scroll = 0;
+            None
+        }
+        SeatKeyCode::Left | SeatKeyCode::Char('-') => {
+            adjust_diplomatic_field(&mut state.whisper_fields, obs.seat, n, -1);
+            None
+        }
+        SeatKeyCode::Right
+        | SeatKeyCode::Char('+')
+        | SeatKeyCode::Char('=')
+        | SeatKeyCode::Char(' ') => {
+            adjust_diplomatic_field(&mut state.whisper_fields, obs.seat, n, 1);
+            None
+        }
+        SeatKeyCode::Enter if !key.is_repeat => {
+            let recipient_seat = state.whisper_fields.resolved_recipient(obs);
+            let header = state.whisper_fields.build_header(obs);
+            Some(SeatIntent::send_whisper(WhisperDraftPayload {
+                recipient_seat,
+                header,
+                body: state.whisper_draft.clone(),
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn adjust_diplomatic_field(
+    f: &mut crate::state::WhisperComposerFields,
+    self_seat: u8,
+    seat_count: u8,
+    delta: i8,
+) {
+    let step = delta >= 0;
+    let n = seat_count.max(2);
+    match f.field_idx {
+        0 => {
+            let mut next = if step {
+                (f.recipient_seat + 1) % n
+            } else {
+                (f.recipient_seat + n - 1) % n
+            };
+            if next == self_seat {
+                next = if step {
+                    (next + 1) % n
+                } else {
+                    (next + n - 1) % n
+                };
+            }
+            f.recipient_seat = next;
+        }
+        1 => {
+            f.side_buy = !f.side_buy;
+            f.good_idx = if step {
+                (f.good_idx + 1) % n
+            } else {
+                (f.good_idx + n - 1) % n
+            };
+        }
+        2 => {
+            f.whole_units = if step {
+                f.whole_units.saturating_add(1).min(50)
+            } else {
+                f.whole_units.saturating_sub(1).max(1)
+            };
+            f.swap_units = if step {
+                f.swap_units.saturating_add(500).min(20_000)
+            } else {
+                f.swap_units.saturating_sub(500).max(500)
+            };
+        }
+        3 => {
+            f.price_cred = if step {
+                f.price_cred.saturating_add(200).min(20_000)
+            } else {
+                f.price_cred.saturating_sub(200).max(200)
+            };
+            f.amount_cred = if step {
+                f.amount_cred.saturating_add(500).min(50_000)
+            } else {
+                f.amount_cred.saturating_sub(500).max(500)
+            };
+        }
+        _ => {
+            f.honor_weight = if step {
+                f.honor_weight.saturating_add(50).min(5_000)
+            } else {
+                f.honor_weight.saturating_sub(50)
+            };
+        }
     }
 }
 

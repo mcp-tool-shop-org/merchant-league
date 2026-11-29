@@ -26,17 +26,26 @@ use league_gen::{
     GenError, GeneratorConfig, RingTable, SeatCount, SeedPool, TablePurpose, TableSetupOptions,
     generate_ring_table_for_setup, is_reserved_test_seed, ring_table_to_table_spec, seed_pool,
 };
+use league_relay::{
+    LocalKeyStore, SeatSessionPubkey, TuiScriptOp, TuiScriptReport, UnsignedWhisperEnvelope,
+    WhisperLoopbackClient, WhisperRelayCoordinator, WhisperTableConfig, check_whisper_word_limit,
+    delivered_to_received_view, load_ledger_proof_file, load_tui_script_file,
+    write_tui_script_report,
+};
 use league_seat_types::{
     AwaitingRevealProgress, CommodityDisplayMap, CurtainPinMode, CurtainPinPrompt, EndOfSeasonData,
-    LobbyCliOverrides, ReplayExportState, SeatIntent, SeatIntentKind, SeatKeyCode, SeatKeyEvent,
-    SeatKeyModifiers, SeatScreenView, TurnClockDisplay, ViewAlign, ViewAxis, ViewColor,
-    ViewLayoutMode, ViewPanel, ViewRow, ViewSizeHint, ViewSpan, ViewStyle, ViewTabBar, ViewTable,
-    ViewZoneId, ViewportSize, WhatIfPreview,
+    LedgerProofView, LobbyCliOverrides, ReplayExportState, SeatIntent, SeatIntentKind, SeatKeyCode,
+    SeatKeyEvent, SeatKeyModifiers, SeatScreenView, TableMode, TurnClockDisplay, ViewAlign,
+    ViewAxis, ViewColor, ViewLayoutMode, ViewPanel, ViewRow, ViewSizeHint, ViewSpan, ViewStyle,
+    ViewTabBar, ViewTable, ViewZoneId, ViewportSize, WhatIfPreview, WhisperDeskStatus,
+    WhisperInboxSnapshot,
 };
 use league_seat_ui::{
     EndOfSeasonTab, EndOfSeasonUiState, LobbyAction, LobbyState, PassKind, SeatUiState,
 };
 use ratatui::Frame;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
@@ -183,7 +192,7 @@ pub(crate) fn panic_hook_log_level() -> LogLevel {
     LogLevel::from_u8(PANIC_HOOK_LOG_LEVEL.load(Ordering::Acquire))
 }
 
-const SEALED_TUI_KEY_MARKERS: [&str; 10] = [
+const SEALED_TUI_KEY_MARKERS: [&str; 11] = [
     "seat_pins",
     "session_seat_pins",
     "seat_notes",
@@ -194,6 +203,7 @@ const SEALED_TUI_KEY_MARKERS: [&str; 10] = [
     "private_mandate",
     "mandate_reveal",
     "sealed_mandate_deal",
+    "ed25519_secret_hex",
 ];
 
 fn scrub_sealed_key_values(input: &str) -> String {
@@ -284,6 +294,48 @@ pub(crate) fn scrub_tui_diagnostic_text(raw: &str) -> String {
     let mut scrubbed = scrub_secret_text(raw);
     scrubbed = scrub_sealed_key_values(&scrubbed);
     strip_terminal_controls(&scrubbed)
+}
+
+fn scrub_player_alert_jargon(raw: &str) -> String {
+    let scrubbed = scrub_tui_diagnostic_text(raw);
+    let mut out = String::with_capacity(scrubbed.len());
+    let mut cursor = 0usize;
+    let bytes = scrubbed.as_bytes();
+    while cursor < bytes.len() {
+        let b = bytes[cursor];
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            let start = cursor;
+            while cursor < bytes.len()
+                && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_')
+            {
+                cursor += 1;
+            }
+            let tok = &scrubbed[start..cursor];
+            let lower = tok.to_ascii_lowercase();
+            let is_ledger_code = (tok.starts_with("tec")
+                || tok.starts_with("tem")
+                || tok.starts_with("ter")
+                || tok.starts_with("tef")
+                || tok.starts_with("tel"))
+                && tok.len() >= 4
+                && tok.as_bytes()[3..]
+                    .iter()
+                    .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || *ch == b'_');
+            if is_ledger_code {
+                out.push_str("[ledger-code]");
+            } else if matches!(lower.as_str(), "xrpl" | "xrp" | "drops" | "faucet") {
+                out.push_str("[ledger]");
+            } else {
+                out.push_str(tok);
+            }
+        } else if let Some(ch) = scrubbed[cursor..].chars().next() {
+            out.push(ch);
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 /// Canonical structured error type for `league-tui` (`SHIP_GATE.md` `:26`).
@@ -1214,6 +1266,14 @@ pub struct TuiHostSession {
     curtain_dead_until: Option<Duration>,
     pending_screen_clear: bool,
     pending_input_drain: bool,
+    whisper_keystore: Option<LocalKeyStore>,
+    whisper_client: Option<WhisperLoopbackClient>,
+    local_whisper_relay: Option<WhisperRelayCoordinator>,
+    local_delivered_whispers: BTreeMap<u8, Vec<league_relay::DeliveredWhisper>>,
+    whisper_next_seq: BTreeMap<(u8, u8), u64>,
+    whisper_statuses: Vec<Option<WhisperDeskStatus>>,
+    whisper_events: Vec<String>,
+    registered_pubkeys: BTreeMap<u8, String>,
     #[cfg(test)]
     injected_raw_what_if: Option<WhatIfPreview>,
     #[cfg(test)]
@@ -1324,6 +1384,14 @@ impl TuiHostSession {
             curtain_dead_until: None,
             pending_screen_clear: false,
             pending_input_drain: false,
+            whisper_keystore: None,
+            whisper_client: None,
+            local_whisper_relay: None,
+            local_delivered_whispers: BTreeMap::new(),
+            whisper_next_seq: BTreeMap::new(),
+            whisper_statuses: vec![None; n],
+            whisper_events: Vec::new(),
+            registered_pubkeys: BTreeMap::new(),
             #[cfg(test)]
             injected_raw_what_if: None,
             #[cfg(test)]
@@ -1924,6 +1992,186 @@ impl TuiHostSession {
         }
     }
 
+    pub(crate) fn configure_diplomacy(
+        &mut self,
+        keystore_root: Option<&Path>,
+        relay_url: Option<&str>,
+        ledger_proof: Option<LedgerProofView>,
+    ) -> Result<(), StructuredError> {
+        let root_path = keystore_root
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                self.autosave_paths
+                    .as_ref()
+                    .and_then(|(s, _)| s.parent().map(Path::to_path_buf))
+            })
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let mut store = LocalKeyStore::open(&root_path).map_err(|e| {
+            host_error(
+                "KEYSTORE_ERROR",
+                &scrub_tui_diagnostic_text(&e.to_string()),
+                None,
+            )
+        })?;
+
+        let table_id = self.host.table_id();
+        let n = self.host.seat_count();
+        let mut all_pubkeys = BTreeMap::new();
+        for s in 0..n {
+            let is_human = self.human_seats.get(usize::from(s)).copied() == Some(true);
+            if is_human || relay_url.is_none() {
+                let pk = store.ensure_seat_key(table_id, s).map_err(|e| {
+                    host_error(
+                        "KEYSTORE_ERROR",
+                        &scrub_tui_diagnostic_text(&e.to_string()),
+                        None,
+                    )
+                })?;
+                all_pubkeys.insert(s, pk);
+            }
+        }
+
+        if let Some(url) = relay_url {
+            let client = WhisperLoopbackClient::connect_loopback(url).map_err(|e| {
+                host_error(
+                    "WHISPER_RELAY_URL",
+                    &scrub_tui_diagnostic_text(&e.to_string()),
+                    None,
+                )
+            })?;
+            for (s, pk) in &all_pubkeys {
+                client.register_seat_pubkey(*s, None, pk).map_err(|e| {
+                    host_error(
+                        "WHISPER_REGISTER_FAILED",
+                        &scrub_tui_diagnostic_text(&e.to_string()),
+                        None,
+                    )
+                })?;
+            }
+            self.whisper_client = Some(client);
+            self.local_whisper_relay = None;
+        } else {
+            let mut seats = Vec::with_capacity(usize::from(n));
+            for s in 0..n {
+                let pk = all_pubkeys.get(&s).cloned().unwrap_or_default();
+                seats.push(SeatSessionPubkey {
+                    seat: s,
+                    guild: format!("GuildSeat{s}"),
+                    ed25519_pubkey_hex: pk,
+                });
+            }
+            let cfg = WhisperTableConfig {
+                table_id,
+                mode: TableMode::Club,
+                seat_count: n,
+                seats,
+            };
+            let turn = self.host.turn().max(1);
+            let coord = WhisperRelayCoordinator::new(cfg, turn, 1).map_err(|e| {
+                host_error(
+                    "WHISPER_INIT_FAILED",
+                    &scrub_tui_diagnostic_text(&e.to_string()),
+                    None,
+                )
+            })?;
+            self.local_whisper_relay = Some(coord);
+            self.whisper_client = None;
+        }
+
+        self.registered_pubkeys = all_pubkeys;
+        self.whisper_keystore = Some(store);
+        for st in &mut self.seat_states {
+            st.set_ledger_proof(ledger_proof.clone());
+        }
+        self.poll_whisper_inbox();
+        Ok(())
+    }
+
+    pub(crate) fn poll_whisper_inbox(&mut self) {
+        let n = usize::from(self.host.seat_count());
+        for s in 0..self.host.seat_count() {
+            let idx = usize::from(s);
+            if idx >= n {
+                continue;
+            }
+            if self.human_seats.get(idx).copied() != Some(true) {
+                continue;
+            }
+            if let Some(client) = &self.whisper_client {
+                if let Ok(resp) = client.fetch_inbox(s) {
+                    let messages = resp
+                        .messages
+                        .iter()
+                        .map(delivered_to_received_view)
+                        .collect();
+                    self.seat_states[idx].set_whisper_inbox(WhisperInboxSnapshot {
+                        current_sub_round: resp.sub_round,
+                        pending_in_window: u16::try_from(resp.pending_in_window)
+                            .unwrap_or(u16::MAX),
+                        messages,
+                        last_status: self.whisper_statuses[idx].clone(),
+                    });
+                }
+            } else if let Some(coord) = &self.local_whisper_relay {
+                let (_, sub_round) = coord.active_window();
+                let messages = self
+                    .local_delivered_whispers
+                    .get(&s)
+                    .map(|msgs| msgs.iter().map(delivered_to_received_view).collect())
+                    .unwrap_or_default();
+                self.seat_states[idx].set_whisper_inbox(WhisperInboxSnapshot {
+                    current_sub_round: sub_round,
+                    pending_in_window: u16::try_from(coord.pending_count()).unwrap_or(u16::MAX),
+                    messages,
+                    last_status: self.whisper_statuses[idx].clone(),
+                });
+            }
+        }
+    }
+
+    fn sync_whisper_status_only(&mut self, seat: Seat, is_error: bool, message: String) {
+        let idx = usize::from(seat.0);
+        let status = WhisperDeskStatus {
+            is_error,
+            message: scrub_player_alert_jargon(&message),
+        };
+        if idx < self.whisper_statuses.len() {
+            self.whisper_statuses[idx] = Some(status.clone());
+        }
+        if let Some(client) = &self.whisper_client
+            && let Ok(resp) = client.fetch_inbox(seat.0)
+        {
+            let messages = resp
+                .messages
+                .iter()
+                .map(delivered_to_received_view)
+                .collect();
+            self.seat_states[idx].set_whisper_inbox(WhisperInboxSnapshot {
+                current_sub_round: resp.sub_round,
+                pending_in_window: u16::try_from(resp.pending_in_window).unwrap_or(u16::MAX),
+                messages,
+                last_status: Some(status),
+            });
+            return;
+        }
+        let messages = self
+            .local_delivered_whispers
+            .get(&seat.0)
+            .map(|msgs| msgs.iter().map(delivered_to_received_view).collect())
+            .unwrap_or_default();
+        let (sub_round, pending) = self
+            .local_whisper_relay
+            .as_ref()
+            .map_or((1, 0), |c| (c.active_window().1, c.pending_count()));
+        self.seat_states[idx].set_whisper_inbox(WhisperInboxSnapshot {
+            current_sub_round: sub_round,
+            pending_in_window: u16::try_from(pending).unwrap_or(u16::MAX),
+            messages,
+            last_status: Some(status),
+        });
+    }
+
     /// Expands the `"Previously This Season"` resume digest for human seats when resuming a
     /// season that already has swept [`PublicSweepReceipt`] turns.
     pub(crate) fn activate_resume_digest_if_swept(&mut self) {
@@ -2144,7 +2392,7 @@ impl TuiHostSession {
                     if let Some(err) = &eos.export_error
                         && let Some(status) = &mut view.status_line
                     {
-                        let banner = scrub_secret_text(&format!(
+                        let banner = scrub_player_alert_jargon(&format!(
                             "▼ REFUSED [{}]: {}",
                             err.code, err.message
                         ));
@@ -2197,8 +2445,10 @@ impl TuiHostSession {
             if let Some(err) = &self.advance_halted_error
                 && let Some(status) = &mut view.status_line
             {
-                let banner =
-                    scrub_secret_text(&format!("▼ REFUSED [{}]: {}", err.code, err.message));
+                let banner = scrub_player_alert_jargon(&format!(
+                    "▼ REFUSED [{}]: {}",
+                    err.code, err.message
+                ));
                 status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
                     banner,
                     ViewStyle::plain().with_fg(ViewColor::Red).bold(),
@@ -2222,7 +2472,8 @@ impl TuiHostSession {
         if let Some(err) = &self.last_errors[idx]
             && let Some(status) = &mut view.status_line
         {
-            let banner = scrub_secret_text(&format!("▼ REFUSED [{}]: {}", err.code, err.message));
+            let banner =
+                scrub_player_alert_jargon(&format!("▼ REFUSED [{}]: {}", err.code, err.message));
             status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
                 banner,
                 ViewStyle::plain().with_fg(ViewColor::Red).bold(),
@@ -2488,23 +2739,38 @@ impl TuiHostSession {
 
         let unexpected_payload = match intent.kind {
             SeatIntentKind::SubmitMarketAction => {
-                intent.bundle_action.is_some() || intent.what_if.is_some()
+                intent.bundle_action.is_some()
+                    || intent.what_if.is_some()
+                    || intent.whisper.is_some()
             }
             SeatIntentKind::UpdateBundle => {
-                intent.market_action.is_some() || intent.what_if.is_some()
+                intent.market_action.is_some()
+                    || intent.what_if.is_some()
+                    || intent.whisper.is_some()
             }
             SeatIntentKind::RequestWhatIf => {
-                intent.market_action.is_some() || intent.bundle_action.is_some()
+                intent.market_action.is_some()
+                    || intent.bundle_action.is_some()
+                    || intent.whisper.is_some()
+            }
+            SeatIntentKind::SendWhisper => {
+                intent.market_action.is_some()
+                    || intent.bundle_action.is_some()
+                    || intent.what_if.is_some()
             }
             SeatIntentKind::LockAndHandOff
             | SeatIntentKind::OpenChronicleModal
             | SeatIntentKind::CloseChronicleModal
+            | SeatIntentKind::ReleaseWhisperTick
+            | SeatIntentKind::OpenLedgerDrawer
+            | SeatIntentKind::CloseLedgerDrawer
             | SeatIntentKind::SubmitMandateReveal
             | SeatIntentKind::ExportReplay
             | SeatIntentKind::Quit => {
                 intent.market_action.is_some()
                     || intent.bundle_action.is_some()
                     || intent.what_if.is_some()
+                    || intent.whisper.is_some()
             }
         };
         if unexpected_payload {
@@ -2632,6 +2898,168 @@ impl TuiHostSession {
                 self.seat_states[idx].set_chronicle_open(false);
                 Ok(())
             }
+            SeatIntentKind::OpenLedgerDrawer => {
+                self.seat_states[idx].set_ledger_drawer_open(true);
+                Ok(())
+            }
+            SeatIntentKind::CloseLedgerDrawer => {
+                self.seat_states[idx].set_ledger_drawer_open(false);
+                Ok(())
+            }
+            SeatIntentKind::SendWhisper => {
+                let Some(payload) = intent.whisper else {
+                    return Err(host_error(
+                        "MISSING_WHISPER_PAYLOAD",
+                        "missing whisper payload",
+                        None,
+                    ));
+                };
+                if let Err(err) = payload.header.validate(self.host.seat_count()) {
+                    let msg = scrub_player_alert_jargon(&format!("Invalid whisper header: {err}"));
+                    self.sync_whisper_status_only(submitting_seat, true, msg);
+                    return Ok(());
+                }
+                // Pre-send validation uses Step 6a's single word/char cap BEFORE signing or sending.
+                let word_count = match check_whisper_word_limit(&payload.header, &payload.body) {
+                    Ok(w) => w,
+                    Err(refusal) => {
+                        self.whisper_events
+                            .push(format!("refused_pre_send: {refusal}"));
+                        self.sync_whisper_status_only(submitting_seat, true, refusal);
+                        return Ok(());
+                    }
+                };
+
+                if self.whisper_keystore.is_none()
+                    || (self.whisper_client.is_none() && self.local_whisper_relay.is_none())
+                {
+                    self.configure_diplomacy(None, None, None)?;
+                }
+
+                let (turn, sub_round) = if let Some(client) = &self.whisper_client {
+                    let inbox = client.fetch_inbox(submitting_seat.0).map_err(|e| {
+                        host_error(
+                            "WHISPER_RELAY_IO",
+                            &scrub_player_alert_jargon(&e.to_string()),
+                            None,
+                        )
+                    })?;
+                    (inbox.turn, inbox.sub_round)
+                } else if let Some(coord) = &self.local_whisper_relay {
+                    coord.active_window()
+                } else {
+                    (self.host.turn().max(1), 1)
+                };
+
+                let pair = (submitting_seat.0, payload.recipient_seat);
+                let seq = self
+                    .whisper_next_seq
+                    .get(&pair)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                let unsigned = UnsignedWhisperEnvelope {
+                    table_id: self.host.table_id(),
+                    turn,
+                    sub_round,
+                    sender_seat: submitting_seat.0,
+                    recipient_seat: payload.recipient_seat,
+                    envelope_seq: seq,
+                    header: payload.header,
+                    untrusted_body: payload.body,
+                };
+                let Some(keystore) = self.whisper_keystore.as_mut() else {
+                    return Err(host_error(
+                        "KEYSTORE_UNAVAILABLE",
+                        "local keystore unavailable",
+                        None,
+                    ));
+                };
+                let signed = keystore.sign_whisper(&unsigned).map_err(|e| {
+                    host_error(
+                        "WHISPER_SIGN_FAILED",
+                        &scrub_tui_diagnostic_text(&e.to_string()),
+                        None,
+                    )
+                })?;
+
+                let dispatch_res = if let Some(client) = &self.whisper_client {
+                    client.submit_envelope(&signed).map_err(|e| e.to_string())
+                } else if let Some(coord) = &mut self.local_whisper_relay {
+                    coord.ingest_signed_envelope(&signed).map_err(|d| {
+                        format!("whisper dropped by local coordinator: {:?}", d.reason)
+                    })
+                } else {
+                    Err("no whisper relay configured".to_owned())
+                };
+
+                match dispatch_res {
+                    Ok(()) => {
+                        self.whisper_next_seq.insert(pair, seq);
+                        self.seat_states[idx].clear_whisper_draft();
+                        let notice = format!(
+                            "Sent signed whisper #{seq} ({word_count} words) to S{} in sub-round S{sub_round}.",
+                            payload.recipient_seat
+                        );
+                        self.whisper_events.push(notice.clone());
+                        self.sync_whisper_status_only(submitting_seat, false, notice);
+                        Ok(())
+                    }
+                    Err(err_msg) => {
+                        self.whisper_events.push(format!(
+                            "relay_rejected: {}",
+                            scrub_player_alert_jargon(&err_msg)
+                        ));
+                        self.sync_whisper_status_only(submitting_seat, true, err_msg);
+                        Ok(())
+                    }
+                }
+            }
+            SeatIntentKind::ReleaseWhisperTick => {
+                if self.whisper_client.is_none() && self.local_whisper_relay.is_none() {
+                    self.configure_diplomacy(None, None, None)?;
+                }
+                if let Some(client) = &self.whisper_client {
+                    match client.release_tick() {
+                        Ok(rel) => {
+                            let notice = format!(
+                                "Released whisper sub-round S{}: {} delivered, {} dropped.",
+                                rel.sub_round, rel.accepted_count, rel.dropped_count
+                            );
+                            self.whisper_events.push(notice.clone());
+                            self.sync_whisper_status_only(submitting_seat, false, notice);
+                        }
+                        Err(e) => {
+                            self.sync_whisper_status_only(submitting_seat, true, e.to_string());
+                        }
+                    }
+                } else if let Some(coord) = &mut self.local_whisper_relay {
+                    match coord.release_sub_round() {
+                        Ok(rel) => {
+                            for batch in &rel.batches {
+                                if !batch.messages.is_empty() {
+                                    self.local_delivered_whispers
+                                        .entry(batch.recipient_seat)
+                                        .or_default()
+                                        .extend(batch.messages.iter().cloned());
+                                }
+                            }
+                            let next_sub = rel.sub_round.saturating_add(1);
+                            let _ = coord.advance_window(rel.turn, next_sub);
+                            let notice = format!(
+                                "Released whisper sub-round S{}: {} delivered, {} dropped.",
+                                rel.sub_round, rel.accepted_count, rel.dropped_count
+                            );
+                            self.whisper_events.push(notice.clone());
+                            self.sync_whisper_status_only(submitting_seat, false, notice);
+                        }
+                        Err(e) => {
+                            self.sync_whisper_status_only(submitting_seat, true, e.to_string());
+                        }
+                    }
+                }
+                Ok(())
+            }
             SeatIntentKind::Quit => {
                 self.quit_requested = true;
                 Ok(())
@@ -2668,7 +3096,8 @@ impl TuiHostSession {
     pub fn apply_post_season_intent(&mut self, intent: SeatIntent) -> Result<(), StructuredError> {
         let unexpected_payload = intent.market_action.is_some()
             || intent.bundle_action.is_some()
-            || intent.what_if.is_some();
+            || intent.what_if.is_some()
+            || intent.whisper.is_some();
         if unexpected_payload {
             return Err(host_error(
                 "UNEXPECTED_INTENT_PAYLOAD",
@@ -3530,6 +3959,239 @@ impl LobbyHostSession {
         }
         Ok(session)
     }
+}
+
+fn parse_script_key_event(raw: &str) -> Result<SeatKeyEvent, TuiError> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("Ctrl+")
+        .or_else(|| trimmed.strip_prefix("ctrl+"))
+    {
+        let mut chars = rest.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next()) {
+            return Ok(SeatKeyEvent {
+                code: SeatKeyCode::Char(ch),
+                modifiers: SeatKeyModifiers::CTRL,
+                is_repeat: false,
+            });
+        }
+    }
+    let code = match trimmed {
+        "Enter" => SeatKeyCode::Enter,
+        "Esc" => SeatKeyCode::Esc,
+        "Tab" => SeatKeyCode::Tab,
+        "BackTab" => SeatKeyCode::BackTab,
+        "Backspace" => SeatKeyCode::Backspace,
+        "Up" => SeatKeyCode::Up,
+        "Down" => SeatKeyCode::Down,
+        "Left" => SeatKeyCode::Left,
+        "Right" => SeatKeyCode::Right,
+        "PageUp" => SeatKeyCode::PageUp,
+        "PageDown" => SeatKeyCode::PageDown,
+        "Home" => SeatKeyCode::Home,
+        "F2" => SeatKeyCode::F(2),
+        "F3" => SeatKeyCode::F(3),
+        "F6" => SeatKeyCode::F(6),
+        "Space" => SeatKeyCode::Char(' '),
+        other => {
+            let mut chars = other.chars();
+            match (chars.next(), chars.next()) {
+                (Some(ch), None) => SeatKeyCode::Char(ch),
+                _ => {
+                    return Err(TuiError::InvalidUsage(format!(
+                        "unsupported scripted key `{trimmed}`"
+                    )));
+                }
+            }
+        }
+    };
+    Ok(SeatKeyEvent {
+        code,
+        modifiers: SeatKeyModifiers::NONE,
+        is_repeat: false,
+    })
+}
+
+fn test_backend_buffer_text(terminal: &Terminal<TestBackend>) -> String {
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().to_owned())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn create_terminal<B: ratatui::backend::Backend>(backend: B) -> Result<Terminal<B>, TuiError>
+where
+    B::Error: fmt::Display,
+{
+    Terminal::new(backend)
+        .map_err(|e| TuiError::TerminalIo(scrub_tui_diagnostic_text(&e.to_string())))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_scripted_session(
+    save_dir: Option<&Path>,
+    table_id: u64,
+    seat: u8,
+    whisper_relay_url: Option<&str>,
+    ledger_proof_path: Option<&Path>,
+    script_path: &Path,
+    frames_out_path: Option<&Path>,
+    no_color: bool,
+    screen_reader: bool,
+    diag_sink: &mut TuiDiagnosticSink,
+) -> Result<(), TuiError> {
+    if seat >= 6 {
+        return Err(TuiError::InvalidUsage(format!(
+            "--seat {seat} out of range (expected 0..=5)"
+        )));
+    }
+    let seat_count = if seat >= 4 {
+        SeatCount::Six
+    } else {
+        SeatCount::Four
+    };
+    let cfg = GeneratorConfig {
+        seat_count: Some(seat_count),
+        ..GeneratorConfig::default()
+    };
+    let setup_opts = TableSetupOptions {
+        purpose: TablePurpose::Dev,
+        training_logged: false,
+    };
+    let mut ring_opt = None;
+    for candidate_seed in 1_u64..1_000 {
+        if is_reserved_test_seed(candidate_seed) || seed_pool(candidate_seed) != SeedPool::Dev {
+            continue;
+        }
+        if let Ok((checked, _, _)) = generate_ring_table_for_setup(candidate_seed, setup_opts, &cfg)
+            && let Some(t) = checked.into_clear_table()
+        {
+            ring_opt = Some(t);
+            break;
+        }
+    }
+    let Some(ring) = ring_opt else {
+        return Err(TuiError::TerminalIo(
+            "failed to generate deterministic dev table for scripted session".to_owned(),
+        ));
+    };
+
+    let mut session = TuiHostSession::from_ring_table(&ring, TableId(table_id), &[seat], 1)
+        .map_err(|e| TuiError::SessionHalted(e.to_structured_error()))?;
+    session
+        .advance_bots_without_curtain()
+        .map_err(TuiError::SessionHalted)?;
+    session.configure_accessibility(no_color, screen_reader);
+
+    let ledger_proof = match ledger_proof_path {
+        Some(path) => Some(
+            load_ledger_proof_file(path)
+                .map_err(|e| TuiError::InvalidUsage(scrub_tui_diagnostic_text(&e.to_string())))?,
+        ),
+        None => None,
+    };
+    let save_root = save_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    session
+        .configure_diplomacy(Some(&save_root), whisper_relay_url, ledger_proof)
+        .map_err(TuiError::SessionHalted)?;
+
+    let spec = load_tui_script_file(script_path)
+        .map_err(|e| TuiError::InvalidUsage(scrub_tui_diagnostic_text(&e.to_string())))?;
+
+    let mut terminal = create_terminal(TestBackend::new(120, 40))?;
+    let vp = ViewportSize::new(120, 40);
+    let mut frames = Vec::new();
+
+    diag_sink.emit(
+        LogLevel::Normal,
+        &format!("scripted session started table={} seat={seat}", table_id),
+    );
+
+    for step in &spec.steps {
+        match step {
+            TuiScriptOp::Key { key } => {
+                let ev = parse_script_key_event(key)?;
+                session
+                    .handle_key_event(ev, vp)
+                    .map_err(TuiError::SessionHalted)?;
+            }
+            TuiScriptOp::TypeText { text } => {
+                for ch in text.chars() {
+                    session
+                        .handle_key_event(
+                            SeatKeyEvent {
+                                code: SeatKeyCode::Char(ch),
+                                modifiers: SeatKeyModifiers::NONE,
+                                is_repeat: false,
+                            },
+                            vp,
+                        )
+                        .map_err(TuiError::SessionHalted)?;
+                }
+            }
+            TuiScriptOp::PollInbox => {
+                session.poll_whisper_inbox();
+            }
+            TuiScriptOp::Capture { tag } => {
+                session.poll_whisper_inbox();
+                let mut draw_err: Option<String> = None;
+                let draw_res = terminal.draw(|f| {
+                    if let Err(err) = session.render_current_frame(f) {
+                        draw_err = Some(scrub_tui_diagnostic_text(&err.to_string()));
+                    }
+                });
+                if draw_res.is_err() {
+                    return Err(TuiError::TerminalIo(
+                        "headless TestBackend draw error".to_owned(),
+                    ));
+                }
+                if let Some(msg) = draw_err {
+                    return Err(TuiError::TerminalIo(msg));
+                }
+                frames.push(league_relay::CapturedFrameRecord {
+                    tag: tag.clone(),
+                    no_color,
+                    screen_reader,
+                    text: test_backend_buffer_text(&terminal),
+                });
+            }
+        }
+    }
+
+    let pubkey_hex = session
+        .registered_pubkeys
+        .get(&seat)
+        .cloned()
+        .unwrap_or_default();
+    let keystore_dir = session
+        .whisper_keystore
+        .as_ref()
+        .map(|ks| ks.dir().display().to_string())
+        .unwrap_or_default();
+    let report = TuiScriptReport {
+        seat,
+        table_id,
+        pubkey_hex,
+        keystore_dir,
+        frames,
+        whisper_events: session.whisper_events.clone(),
+    };
+    if let Some(out_path) = frames_out_path {
+        write_tui_script_report(out_path, &report)
+            .map_err(|e| TuiError::TerminalIo(scrub_tui_diagnostic_text(&e.to_string())))?;
+    }
+    diag_sink.emit(
+        LogLevel::Normal,
+        &format!("scripted session finished table={} seat={seat}", table_id),
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4490,7 +5152,7 @@ mod tests {
         assert!(header_xy.1 < ledger_xy.1);
         assert!(ledger_xy.0 < center_xy.0 && center_xy.0 < drawer_xy.0);
         let wide_txt = screen_text(&term_wide);
-        assert!(wide_txt.contains("1-3:Tabs"));
+        assert!(wide_txt.contains("1-4:Tabs"));
 
         let mut term_stacked = must_ok(Terminal::new(TestBackend::new(80, 24)), "80x24");
         must_ok(
@@ -4544,7 +5206,7 @@ mod tests {
             "draw t1 a",
         );
         let pass_a_txt = screen_text(&terminal);
-        assert!(pass_a_txt.contains("Diplomatic Desk (Disabled)"));
+        assert!(pass_a_txt.contains("4: Diplomatic Desk"));
         assert!(pass_a_txt.contains("Clearinghouse Marks [CRED]"));
         assert!(pass_a_txt.contains("[OPEN BOOK]"));
 
@@ -6298,12 +6960,12 @@ mod tests {
                     "drawer home",
                 );
 
-                // Focus CenterTabs and verify Tabs 1, 2, 3 rows are all reachable by scroll.
+                // Focus CenterTabs and verify Tabs 1, 2, 3, 4 rows are all reachable by scroll.
                 must_ok(
                     session.handle_key_event(key_code(SeatKeyCode::F(6)), vp),
                     "f6->center",
                 );
-                for tab_char in ['1', '2', '3'] {
+                for tab_char in ['1', '2', '3', '4'] {
                     must_ok(session.handle_key_event(key(tab_char), vp), "switch tab");
                     must_ok(
                         session.handle_key_event(key_code(SeatKeyCode::Home), vp),
@@ -6420,48 +7082,56 @@ mod tests {
                 market_action: Some(dummy_action.clone()),
                 bundle_action: Some(dummy_bundle.clone()),
                 what_if: None,
+                whisper: None,
             },
             SeatIntent {
                 kind: SeatIntentKind::SubmitMarketAction,
                 market_action: Some(dummy_action.clone()),
                 bundle_action: None,
                 what_if: Some(dummy_what_if.clone()),
+                whisper: None,
             },
             SeatIntent {
                 kind: SeatIntentKind::UpdateBundle,
                 market_action: Some(dummy_action.clone()),
                 bundle_action: Some(dummy_bundle.clone()),
                 what_if: None,
+                whisper: None,
             },
             SeatIntent {
                 kind: SeatIntentKind::RequestWhatIf,
                 market_action: None,
                 bundle_action: Some(dummy_bundle.clone()),
                 what_if: Some(dummy_what_if.clone()),
+                whisper: None,
             },
             SeatIntent {
                 kind: SeatIntentKind::LockAndHandOff,
                 market_action: Some(dummy_action.clone()),
                 bundle_action: None,
                 what_if: None,
+                whisper: None,
             },
             SeatIntent {
                 kind: SeatIntentKind::OpenChronicleModal,
                 market_action: None,
                 bundle_action: Some(dummy_bundle),
                 what_if: None,
+                whisper: None,
             },
             SeatIntent {
                 kind: SeatIntentKind::CloseChronicleModal,
                 market_action: None,
                 bundle_action: None,
                 what_if: Some(dummy_what_if),
+                whisper: None,
             },
             SeatIntent {
                 kind: SeatIntentKind::Quit,
                 market_action: Some(dummy_action),
                 bundle_action: None,
                 what_if: None,
+                whisper: None,
             },
         ];
 

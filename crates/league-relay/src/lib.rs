@@ -9,6 +9,7 @@
 
 pub mod cli;
 pub mod error;
+pub mod keystore;
 pub mod relay;
 pub mod seats;
 pub mod secret;
@@ -18,6 +19,7 @@ pub mod wording;
 
 pub use cli::{EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR, EXIT_USER_ERROR, ErrorFormat};
 pub use error::{PreviewStateErrorKind, RelayError, StructuredError, ToStructuredError};
+pub use keystore::{KEYSTORE_SCHEMA_VERSION, LEAGUE_KEYSTORE_DIR_NAME, LocalKeyStore};
 pub use relay::{
     CallLogEntry, GameSetupRecord, LocalReasoningBudgetKey, MemoryMode, NonPinnedModelFacingString,
     ResponseFormatConfig, Round, SavedDiscardedReplyRecord, SavedHttpReplyRecord,
@@ -53,12 +55,18 @@ pub use transport::{
     Transport, TransportError, UreqTransport, map_local_ureq_error, map_ureq_error,
 };
 pub use whisper_relay::{
-    DeliveredWhisper, RecipientTickBatch, SeatSessionPubkey, SeqWatermarkEntry,
-    SignedWhisperEnvelope, SubRoundTickRelease, UnsignedWhisperEnvelope,
-    WHISPER_ENVELOPE_DOMAIN_TAG, WhisperDropReason, WhisperDropRecord, WhisperRelayCoordinator,
-    WhisperRelayStateSnapshot, WhisperTableConfig, WhisperWindowKey, batch_to_negotiation_inputs,
-    ed25519_pubkey_hex_from_secret, escape_untrusted_message_json_str,
-    render_untrusted_message_frame, sign_whisper_envelope, whisper_envelope_signing_bytes,
+    CapturedFrameRecord, DeliveredWhisper, RecipientTickBatch, SeatSessionPubkey,
+    SeqWatermarkEntry, SignedWhisperEnvelope, SubRoundTickRelease, TuiScriptOp, TuiScriptReport,
+    TuiScriptSpec, UnsignedWhisperEnvelope, WHISPER_ENVELOPE_DOMAIN_TAG, WhisperDropReason,
+    WhisperDropRecord, WhisperInboxResponse, WhisperLoopbackClient, WhisperLoopbackServer,
+    WhisperRegisterRequest, WhisperRelayCoordinator, WhisperRelayStateSnapshot,
+    WhisperStatsResponse, WhisperTableConfig, WhisperWindowKey, batch_to_negotiation_inputs,
+    check_whisper_word_limit, delivered_to_received_view, ed25519_pubkey_hex_from_secret,
+    escape_untrusted_display_text, escape_untrusted_message_json_str, format_intent_header_summary,
+    load_ledger_proof_file, load_tui_script_file, load_tui_script_report,
+    measure_whisper_draft_budget, render_untrusted_message_frame, sign_whisper_envelope,
+    whisper_envelope_signing_bytes, write_ledger_proof_file, write_tui_script_file,
+    write_tui_script_report,
 };
 pub use wording::{
     ACTIVE_WORDING_ARM, AiPreviewWireOutput, CONTROL_ARM_WORDING, CONTROL_ARM_WORDING_R1,

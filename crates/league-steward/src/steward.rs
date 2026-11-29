@@ -660,6 +660,21 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
         &self.live_state_digests
     }
 
+    /// Public seat-safe ledger verification summary shown on request in `league-tui`'s
+    /// `[Verified on XRPL Ledger #...]` drawer.
+    #[must_use]
+    pub fn ledger_proof_view(&self, network_id: u32) -> league_seat_types::LedgerProofView {
+        build_ledger_proof_view(
+            self.last_observed_ledger,
+            network_id,
+            self.steward_account.address(),
+            &self.table_domain_id,
+            self.total_batches_verified,
+            self.total_inner_legs_verified,
+            self.logged_turns.last().map_or(0, |t| t.turn),
+        )
+    }
+
     /// Clone the Steward, seat, and Standing Regent signing keyring.
     pub fn keyring_clone(&self) -> Result<StewardKeyRing, StewardError> {
         let mut seat_accounts = Vec::with_capacity(self.seat_accounts.len());
@@ -5215,5 +5230,56 @@ mod tests {
             .is_err()
         );
         Ok(())
+    }
+}
+
+fn build_ledger_proof_view(
+    validated_ledger_index: u64,
+    network_id: u32,
+    authority_address: &str,
+    table_domain_id: &str,
+    verified_batches: usize,
+    verified_inner_legs: usize,
+    last_settled_turn: u8,
+) -> league_seat_types::LedgerProofView {
+    league_seat_types::LedgerProofView {
+        validated_ledger_index: u32::try_from(validated_ledger_index).unwrap_or(u32::MAX),
+        network_id,
+        authority_address: authority_address.to_owned(),
+        table_domain_id: table_domain_id.to_owned(),
+        verified_batches: u32::try_from(verified_batches).unwrap_or(u32::MAX),
+        verified_inner_legs: u32::try_from(verified_inner_legs).unwrap_or(u32::MAX),
+        last_settled_turn,
+    }
+}
+
+#[cfg(test)]
+mod steward_proof_tests {
+    use super::build_ledger_proof_view;
+
+    #[test]
+    fn ledger_proof_view_maps_counters_and_saturates_u32_cleanly() {
+        let proof = build_ledger_proof_view(
+            312,
+            21337,
+            "rStewardAuthorityPublic11111111111",
+            "deadbeef",
+            6,
+            24,
+            4,
+        );
+        assert_eq!(proof.validated_ledger_index, 312);
+        assert_eq!(proof.network_id, 21337);
+        assert_eq!(
+            proof.authority_address,
+            "rStewardAuthorityPublic11111111111"
+        );
+        assert_eq!(proof.table_domain_id, "deadbeef");
+        assert_eq!(proof.verified_batches, 6);
+        assert_eq!(proof.verified_inner_legs, 24);
+        assert_eq!(proof.last_settled_turn, 4);
+
+        let sat = build_ledger_proof_view(u64::MAX, 1, "rA", "d", 0, 0, 0);
+        assert_eq!(sat.validated_ledger_index, u32::MAX);
     }
 }

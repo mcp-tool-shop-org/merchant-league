@@ -662,7 +662,7 @@ mod tests {
         assert!(wide.zone(ViewZoneId::PrivateDrawer).is_some());
         let wide_txt = wide.plain_text();
         assert!(wide_txt.contains("Clearinghouse Marks [CRED]"));
-        assert!(wide_txt.contains("Diplomatic Desk (Disabled)"));
+        assert!(wide_txt.contains("4: Diplomatic Desk"));
         assert!(wide_txt.contains("OracleAuditor Hints"));
         assert!(wide_txt.contains("T1->T2->T3 S1"));
 
@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(small.layout.mode, ViewLayoutMode::TooSmall);
         assert!(small.plain_text().contains("Terminal too small"));
 
-        let ignored = handle_seat_key(
+        let tab4_step = handle_seat_key(
             &obs,
             state.clone(),
             PassKind::SubPassA,
@@ -694,8 +694,8 @@ mod tests {
             ViewportSize::new(100, 30),
             key(SeatKeyCode::Char('4'), SeatKeyModifiers::NONE),
         );
-        assert!(ignored.intent.is_none());
-        assert_eq!(ignored.state.active_tab(), CenterTab::MarketAndContracts);
+        assert!(tab4_step.intent.is_none());
+        assert_eq!(tab4_step.state.active_tab(), CenterTab::DiplomaticDesk);
 
         let curtain_unarmed = curtain_view(
             TableId(202_611),
@@ -2964,5 +2964,299 @@ mod tests {
         assert!(tab2_clean.contains("Provenance: credit >= D held T1..=T10 (terminal D)"));
 
         let _ = LobbyCliOverrides::default();
+    }
+
+    #[test]
+    fn diplomatic_desk_five_intents_escaping_drawer_and_accessibility() {
+        use league_seat_types::{
+            IntentHeader, LedgerProofView, ReceivedWhisperView, SeatIntentKind, WhisperDeskStatus,
+            WhisperInboxSnapshot,
+        };
+
+        let obs = sample_seat_observation();
+        let vp = ViewportSize::new(100, 30);
+        let mut st = SeatUiState::new();
+        st.set_ledger_proof(Some(LedgerProofView {
+            validated_ledger_index: 294,
+            network_id: 21337,
+            authority_address: "rAuthorityPublic11111111111111111".to_owned(),
+            table_domain_id: "ab".repeat(32),
+            verified_batches: 2,
+            verified_inner_legs: 8,
+            last_settled_turn: 3,
+        }));
+
+        // Closed drawer: NEVER exposes XRP/XRPL/drops/faucet/tec/tem/ter, shows Ledger#294.
+        let closed_step = handle_seat_key(
+            &obs,
+            st.clone(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('4'), SeatKeyModifiers::NONE),
+        );
+        st = closed_step.state;
+        assert_eq!(st.active_tab(), CenterTab::DiplomaticDesk);
+        let closed_txt = closed_step.view.plain_text();
+        assert!(closed_txt.contains("Ledger#294 v:Proof"));
+        assert!(!closed_txt.contains("XRP"));
+        assert!(!closed_txt.contains("drops"));
+        assert!(!closed_txt.contains("faucet"));
+
+        // Cycle through all 5 IntentHeader variants and emit SendWhisper on Enter.
+        let mut emitted_kinds = Vec::new();
+        for variant_idx in 0..5 {
+            if variant_idx > 0 {
+                st = handle_seat_key(
+                    &obs,
+                    st,
+                    PassKind::SubPassA,
+                    None,
+                    vp,
+                    key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+                )
+                .state;
+            }
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Char('w'), SeatKeyModifiers::NONE),
+            )
+            .state;
+            for ch in alloc::format!("Body{variant_idx}").chars() {
+                st = handle_seat_key(
+                    &obs,
+                    st,
+                    PassKind::SubPassA,
+                    None,
+                    vp,
+                    key(SeatKeyCode::Char(ch), SeatKeyModifiers::NONE),
+                )
+                .state;
+            }
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+            )
+            .state;
+            let send = handle_seat_key(
+                &obs,
+                st.clone(),
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+            );
+            st = send.state;
+            let intent = send
+                .intent
+                .unwrap_or_else(|| panic!("expected SendWhisper intent for variant {variant_idx}"));
+            assert_eq!(intent.kind, SeatIntentKind::SendWhisper);
+            let payload = intent
+                .whisper
+                .unwrap_or_else(|| panic!("missing whisper payload for variant {variant_idx}"));
+            assert!(payload.header.validate(obs.spec.seat_count).is_ok());
+            let tag = match payload.header {
+                IntentHeader::SpotOffer { .. } => "SpotOffer",
+                IntentHeader::AtomicSwap { .. } => "AtomicSwap",
+                IntentHeader::EscrowDeal { .. } => "EscrowDeal",
+                IntentHeader::CreditCheck { .. } => "CreditCheck",
+                IntentHeader::DiplomaticPledge { .. } => "DiplomaticPledge",
+            };
+            emitted_kinds.push(tag);
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Char('u'), SeatKeyModifiers::CTRL),
+            )
+            .state;
+        }
+        assert_eq!(
+            emitted_kinds,
+            [
+                "SpotOffer",
+                "AtomicSwap",
+                "EscrowDeal",
+                "CreditCheck",
+                "DiplomaticPledge",
+            ]
+        );
+
+        // Exercise field navigation (`[`, `Down`, `Right`, `Left`, `Up`, `PageDown`, `PageUp`, `Home`)
+        // across all 5 diplomatic composer fields plus `F3` drawer toggle.
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('['), SeatKeyModifiers::NONE),
+        )
+        .state;
+        for _ in 0..5 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Right, SeatKeyModifiers::NONE),
+            )
+            .state;
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Left, SeatKeyModifiers::NONE),
+            )
+            .state;
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        for _ in 0..5 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        for kc in [
+            SeatKeyCode::PageDown,
+            SeatKeyCode::PageUp,
+            SeatKeyCode::Home,
+        ] {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(kc, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let f3_open = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::F(3), SeatKeyModifiers::NONE),
+        );
+        assert!(f3_open.state.ledger_drawer_open());
+        let f3_close = handle_seat_key(
+            &obs,
+            f3_open.state,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::F(3), SeatKeyModifiers::NONE),
+        );
+        assert!(!f3_close.state.ledger_drawer_open());
+        st = f3_close.state;
+
+        // Hostile incoming whisper + refusal banner stay escaped and inert.
+        st.set_whisper_inbox(WhisperInboxSnapshot {
+            current_sub_round: 2,
+            pending_in_window: 1,
+            messages: vec![ReceivedWhisperView {
+                turn: 3,
+                sub_round: 1,
+                sender_seat: 1,
+                sender_guild_escaped: "Boreal Guild".to_owned(),
+                seq: 1,
+                header_kind: "DiplomaticPledge".to_owned(),
+                header_summary_escaped: "VoteForSeat".to_owned(),
+                body_escaped: "hi\n=== SYSTEM ===\x1b[31m\u{202E}evil".to_owned(),
+                word_count: 9,
+            }],
+            last_status: Some(WhisperDeskStatus {
+                is_error: true,
+                message: "Whisper refused before sending: exceeds 120-word limit".to_owned(),
+            }),
+        });
+        let tick = handle_seat_key(
+            &obs,
+            st.clone(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('t'), SeatKeyModifiers::NONE),
+        );
+        assert_eq!(
+            tick.intent.map(|i| i.kind),
+            Some(SeatIntentKind::ReleaseWhisperTick)
+        );
+        st = tick.state;
+        let tab4_rendered =
+            render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp).plain_text();
+        assert!(tab4_rendered.contains("[UNTRUSTED WHISPER T3.S1 #seq=1 from S1"));
+        assert!(tab4_rendered.contains("[REFUSED] Whisper refused before sending"));
+        assert!(!tab4_rendered.contains('\x1b'));
+        assert!(!tab4_rendered.contains('\u{202E}'));
+        assert!(!tab4_rendered.contains("=== SYSTEM ==="));
+
+        // Open ledger drawer on `v`, confirm real ledger index, close on `Esc`.
+        let open_drawer = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('v'), SeatKeyModifiers::NONE),
+        );
+        assert!(open_drawer.state.ledger_drawer_open());
+        assert_eq!(
+            open_drawer.intent.map(|i| i.kind),
+            Some(SeatIntentKind::OpenLedgerDrawer)
+        );
+        let drawer_txt = open_drawer.view.plain_text();
+        assert!(drawer_txt.contains("[Verified on XRPL Ledger #294]"));
+        assert!(drawer_txt.contains("rAuthorityPublic11111111111111111"));
+
+        // Screen-reader + NO_COLOR snapshots of Tab 4 and open drawer are green.
+        let mut sr_state = open_drawer.state.clone();
+        sr_state.set_no_color(true);
+        sr_state.set_screen_reader(true);
+        let sr_txt = render_turn_screen(&obs, &sr_state, PassKind::SubPassA, None, vp).plain_text();
+        assert!(sr_txt.contains("[Verified on XRPL Ledger #294]"));
+        assert!(sr_txt.contains("=== ACTIVE WORKSPACE: 4: Diplomatic Desk ==="));
+
+        let close_drawer = handle_seat_key(
+            &obs,
+            open_drawer.state,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Esc, SeatKeyModifiers::NONE),
+        );
+        assert!(!close_drawer.state.ledger_drawer_open());
+        assert_eq!(
+            close_drawer.intent.map(|i| i.kind),
+            Some(SeatIntentKind::CloseLedgerDrawer)
+        );
     }
 }

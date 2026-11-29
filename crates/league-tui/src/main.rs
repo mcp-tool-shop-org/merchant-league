@@ -90,6 +90,12 @@ struct CliOptions {
     pins_enabled: bool,
     no_color: bool,
     screen_reader: bool,
+    whisper_relay_url: Option<String>,
+    seat: Option<u8>,
+    table_id: Option<u64>,
+    ledger_proof_path: Option<PathBuf>,
+    script_path: Option<PathBuf>,
+    frames_out_path: Option<PathBuf>,
     error_format: host::ErrorFormat,
     log_level: Option<host::LogLevel>,
     log_file: Option<PathBuf>,
@@ -403,6 +409,70 @@ where
             "--log-file" => match take_flag_value(flag, inline_val, &tokens, idx) {
                 Ok((val, step)) => {
                     opts.log_file = Some(PathBuf::from(val));
+                    idx += step;
+                }
+                Err(err) => return CliAction::Error(err),
+            },
+            "--whisper-relay" => match take_flag_value(flag, inline_val, &tokens, idx) {
+                Ok((val, step)) => {
+                    opts.whisper_relay_url = Some(val.to_owned());
+                    idx += step;
+                }
+                Err(err) => return CliAction::Error(err),
+            },
+            "--seat" => {
+                let (val, step) = match take_flag_value(flag, inline_val, &tokens, idx) {
+                    Ok(pair) => pair,
+                    Err(err) => return CliAction::Error(err),
+                };
+                let Ok(seat) = val.parse::<u8>() else {
+                    return CliAction::Error(host::TuiError::InvalidUsage(format!(
+                        "invalid --seat value `{val}` (expected 0..=5)"
+                    )));
+                };
+                if seat >= 6 {
+                    return CliAction::Error(host::TuiError::InvalidUsage(format!(
+                        "--seat {seat} out of range (expected 0..=5)"
+                    )));
+                }
+                opts.seat = Some(seat);
+                idx += step;
+            }
+            "--table-id" => {
+                let (val, step) = match take_flag_value(flag, inline_val, &tokens, idx) {
+                    Ok(pair) => pair,
+                    Err(err) => return CliAction::Error(err),
+                };
+                let Ok(tid) = val.parse::<u64>() else {
+                    return CliAction::Error(host::TuiError::InvalidUsage(format!(
+                        "invalid --table-id value `{val}`"
+                    )));
+                };
+                if tid == 0 {
+                    return CliAction::Error(host::TuiError::InvalidUsage(
+                        "--table-id must be >= 1".to_owned(),
+                    ));
+                }
+                opts.table_id = Some(tid);
+                idx += step;
+            }
+            "--ledger-proof" => match take_flag_value(flag, inline_val, &tokens, idx) {
+                Ok((val, step)) => {
+                    opts.ledger_proof_path = Some(PathBuf::from(val));
+                    idx += step;
+                }
+                Err(err) => return CliAction::Error(err),
+            },
+            "--script" => match take_flag_value(flag, inline_val, &tokens, idx) {
+                Ok((val, step)) => {
+                    opts.script_path = Some(PathBuf::from(val));
+                    idx += step;
+                }
+                Err(err) => return CliAction::Error(err),
+            },
+            "--frames-out" => match take_flag_value(flag, inline_val, &tokens, idx) {
+                Ok((val, step)) => {
+                    opts.frames_out_path = Some(PathBuf::from(val));
                     idx += step;
                 }
                 Err(err) => return CliAction::Error(err),
@@ -929,11 +999,43 @@ fn run_interactive(
     is_tty: bool,
     diag_sink: &mut host::TuiDiagnosticSink,
 ) -> Result<(), host::TuiError> {
+    if let Some(script_path) = &opts.script_path {
+        let save_dir = opts.save_dir.as_deref();
+        let table_id = opts.table_id.unwrap_or(1);
+        let seat = opts.seat.unwrap_or(0);
+        return host::run_scripted_session(
+            save_dir,
+            table_id,
+            seat,
+            opts.whisper_relay_url.as_deref(),
+            opts.ledger_proof_path.as_deref(),
+            script_path,
+            opts.frames_out_path.as_deref(),
+            opts.no_color,
+            opts.screen_reader,
+            diag_sink,
+        );
+    }
     if !is_tty {
         return Err(host::TuiError::TtyRequired);
     }
     let mut preloaded_session = if opts.resume_path.is_some() {
-        let session = build_session_for_cli(opts)?;
+        let mut session = build_session_for_cli(opts)?;
+        if opts.whisper_relay_url.is_some() || opts.ledger_proof_path.is_some() {
+            let proof = match &opts.ledger_proof_path {
+                Some(path) => Some(league_relay::load_ledger_proof_file(path).map_err(|e| {
+                    host::TuiError::InvalidUsage(host::scrub_tui_diagnostic_text(&e.to_string()))
+                })?),
+                None => None,
+            };
+            session
+                .configure_diplomacy(
+                    opts.save_dir.as_deref(),
+                    opts.whisper_relay_url.as_deref(),
+                    proof,
+                )
+                .map_err(host::TuiError::SessionHalted)?;
+        }
         diag_sink.emit(
             host::LogLevel::Verbose,
             &format!("resumed session ({})", session.session_metadata_summary()),
@@ -975,6 +1077,25 @@ fn run_interactive(
             diag_sink,
         )? {
             Some(mut session) => {
+                if opts.whisper_relay_url.is_some() || opts.ledger_proof_path.is_some() {
+                    let proof = match &opts.ledger_proof_path {
+                        Some(path) => {
+                            Some(league_relay::load_ledger_proof_file(path).map_err(|e| {
+                                host::TuiError::InvalidUsage(host::scrub_tui_diagnostic_text(
+                                    &e.to_string(),
+                                ))
+                            })?)
+                        }
+                        None => None,
+                    };
+                    session
+                        .configure_diplomacy(
+                            Some(&save_dir),
+                            opts.whisper_relay_url.as_deref(),
+                            proof,
+                        )
+                        .map_err(host::TuiError::SessionHalted)?;
+                }
                 let r = run_session_loop_with_sink(
                     &mut terminal,
                     &mut session,
@@ -1025,7 +1146,7 @@ where
             );
             let _ = writeln!(
                 out,
-                "Usage: league-tui [-h|--help] [-V|--version] [--save-dir <DIR>] [--resume <PATH>] [--turn-clock <180..=300> | --untimed] [--pins] [--no-color] [--screen-reader] [--error-format <text|json>] [--log-level <silent|normal|verbose|debug> | -q|--silent | -v|--verbose | --debug] [--log-file <PATH>]"
+                "Usage: league-tui [-h|--help] [-V|--version] [--save-dir <DIR>] [--resume <PATH>] [--turn-clock <180..=300> | --untimed] [--pins] [--no-color] [--screen-reader] [--whisper-relay <URL>] [--seat <0..=5>] [--table-id <N>] [--ledger-proof <FILE>] [--script <FILE>] [--frames-out <FILE>] [--error-format <text|json>] [--log-level <silent|normal|verbose|debug> | -q|--silent | -v|--verbose | --debug] [--log-file <PATH>]"
             );
             let _ = writeln!(
                 out,
@@ -1294,6 +1415,7 @@ mod tests {
                 error_format: host::ErrorFormat::Json,
                 log_level: Some(host::LogLevel::Verbose),
                 log_file: None,
+                ..CliOptions::default()
             })
         );
         assert_eq!(
@@ -1309,6 +1431,7 @@ mod tests {
                 error_format: host::ErrorFormat::Text,
                 log_level: Some(host::LogLevel::Silent),
                 log_file: None,
+                ..CliOptions::default()
             })
         );
         assert!(matches!(

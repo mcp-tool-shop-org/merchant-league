@@ -526,6 +526,24 @@ impl fmt::Debug for BundleDraftAction {
     }
 }
 
+/// Outbound typed whisper draft payload emitted by Tab 4 (`Diplomatic Desk`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhisperDraftPayload {
+    /// Target recipient seat index (`0..seat_count`).
+    pub recipient_seat: u8,
+    /// Closed 5-variant typed negotiation header.
+    pub header: IntentHeader,
+    /// Untrusted body text typed by the player (validated against Step 6a word limit by host/relay).
+    pub body: alloc::string::String,
+}
+
+impl fmt::Debug for WhisperDraftPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WhisperDraftPayload(<redacted>)")
+    }
+}
+
 /// Discriminant for [`SeatIntent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SeatIntentKind {
@@ -541,6 +559,14 @@ pub enum SeatIntentKind {
     OpenChronicleModal,
     /// Closes the Sweep Chronicle modal.
     CloseChronicleModal,
+    /// Composes and signs/sends a typed whisper on Tab 4 (`Diplomatic Desk`).
+    SendWhisper,
+    /// Releases the current sub-round whisper window tick (`t` on Tab 4) so queued whispers deliver.
+    ReleaseWhisperTick,
+    /// Opens the tucked `[Verified on XRPL Ledger #...]` drawer modal.
+    OpenLedgerDrawer,
+    /// Closes the `[Verified on XRPL Ledger #...]` drawer modal.
+    CloseLedgerDrawer,
     /// Submits Turn-1 Private Charter Mandate reveals once the season enters `AwaitingMandateReveal`.
     SubmitMandateReveal,
     /// Exports the verified [`crate::SeasonReplayLog`] (or replay file) at `Completed` season close.
@@ -563,6 +589,9 @@ pub struct SeatIntent {
     pub bundle_action: Option<BundleDraftAction>,
     /// What-If Sandbox query when `kind` is [`SeatIntentKind::RequestWhatIf`].
     pub what_if: Option<HumanWhatIfRequest>,
+    /// Outbound diplomatic whisper draft when `kind` is [`SeatIntentKind::SendWhisper`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper: Option<WhisperDraftPayload>,
 }
 
 impl SeatIntent {
@@ -574,6 +603,7 @@ impl SeatIntent {
             market_action: Some(action),
             bundle_action: None,
             what_if: None,
+            whisper: None,
         }
     }
 
@@ -585,6 +615,7 @@ impl SeatIntent {
             market_action: None,
             bundle_action: Some(action),
             what_if: None,
+            whisper: None,
         }
     }
 
@@ -596,6 +627,7 @@ impl SeatIntent {
             market_action: None,
             bundle_action: None,
             what_if: Some(request),
+            whisper: None,
         }
     }
 
@@ -607,6 +639,7 @@ impl SeatIntent {
             market_action: None,
             bundle_action: None,
             what_if: None,
+            whisper: None,
         }
     }
 
@@ -618,6 +651,7 @@ impl SeatIntent {
             market_action: None,
             bundle_action: None,
             what_if: None,
+            whisper: None,
         }
     }
 
@@ -629,6 +663,55 @@ impl SeatIntent {
             market_action: None,
             bundle_action: None,
             what_if: None,
+            whisper: None,
+        }
+    }
+
+    /// Constructs a Tab-4 diplomatic whisper send intent.
+    #[must_use]
+    pub const fn send_whisper(payload: WhisperDraftPayload) -> Self {
+        Self {
+            kind: SeatIntentKind::SendWhisper,
+            market_action: None,
+            bundle_action: None,
+            what_if: None,
+            whisper: Some(payload),
+        }
+    }
+
+    /// Constructs a Tab-4 whisper sub-round tick release intent.
+    #[must_use]
+    pub const fn release_whisper_tick() -> Self {
+        Self {
+            kind: SeatIntentKind::ReleaseWhisperTick,
+            market_action: None,
+            bundle_action: None,
+            what_if: None,
+            whisper: None,
+        }
+    }
+
+    /// Constructs an intent to open the `[Verified on XRPL Ledger #...]` drawer modal.
+    #[must_use]
+    pub const fn open_ledger_drawer() -> Self {
+        Self {
+            kind: SeatIntentKind::OpenLedgerDrawer,
+            market_action: None,
+            bundle_action: None,
+            what_if: None,
+            whisper: None,
+        }
+    }
+
+    /// Constructs an intent to close the `[Verified on XRPL Ledger #...]` drawer modal.
+    #[must_use]
+    pub const fn close_ledger_drawer() -> Self {
+        Self {
+            kind: SeatIntentKind::CloseLedgerDrawer,
+            market_action: None,
+            bundle_action: None,
+            what_if: None,
+            whisper: None,
         }
     }
 
@@ -640,6 +723,7 @@ impl SeatIntent {
             market_action: None,
             bundle_action: None,
             what_if: None,
+            whisper: None,
         }
     }
 
@@ -651,6 +735,7 @@ impl SeatIntent {
             market_action: None,
             bundle_action: None,
             what_if: None,
+            whisper: None,
         }
     }
 
@@ -662,6 +747,7 @@ impl SeatIntent {
             market_action: None,
             bundle_action: None,
             what_if: None,
+            whisper: None,
         }
     }
 }
@@ -679,6 +765,7 @@ impl fmt::Debug for SeatIntent {
                 &self.bundle_action.as_ref().map(|_| "<redacted>"),
             )
             .field("what_if", &self.what_if.as_ref().map(|_| "<redacted>"))
+            .field("whisper", &self.whisper.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }

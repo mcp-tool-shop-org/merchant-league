@@ -7,21 +7,21 @@ use alloc::vec::Vec;
 use league_seat_types::{
     ActiveCharter, AssetId, CLOSING_ROLL_START_TURN, COMMODITY_DISPLAY_CATALOG,
     CommodityDisplayMap, CredOffer, CreditCheck, CreditTier, CurtainPinMode, CurtainPinPrompt,
-    DualEscrowVault, FillKind, FillRecord, HYPOTHETICAL_CLOSE_MARK_CAVEAT, IntentPledge,
-    IntentTarget, MandateKind, MarketAction, PublicSweepReceipt, ScreenLayout, Seat, SeatIdentity,
-    SeatObservation, SeatScreenView, SeatState, TokenEscrowVault, Turn, TurnClockDisplay,
-    TurnPhase, ViewAlign, ViewColor, ViewLabel, ViewLayoutMode, ViewModal, ViewPanel, ViewRow,
-    ViewScroll, ViewSizeHint, ViewSpan, ViewStatusLine, ViewStyle, ViewTabBar, ViewTabItem,
-    ViewTable, ViewTableCell, ViewTableColumn, ViewTableRow, ViewZoneId, ViewZonePanel,
-    ViewportSize, format_numeraire_display, scrub_secret_text,
+    DualEscrowVault, FillKind, FillRecord, HYPOTHETICAL_CLOSE_MARK_CAVEAT, IntentHeader,
+    IntentPledge, IntentTarget, MandateKind, MarketAction, PublicSweepReceipt, ScreenLayout, Seat,
+    SeatIdentity, SeatObservation, SeatScreenView, SeatState, TokenEscrowVault, Turn,
+    TurnClockDisplay, TurnPhase, ViewAlign, ViewColor, ViewLabel, ViewLayoutMode, ViewModal,
+    ViewPanel, ViewRow, ViewScroll, ViewSizeHint, ViewSpan, ViewStatusLine, ViewStyle, ViewTabBar,
+    ViewTabItem, ViewTable, ViewTableCell, ViewTableColumn, ViewTableRow, ViewZoneId,
+    ViewZonePanel, ViewportSize, format_numeraire_display, scrub_secret_text,
 };
 
 use crate::composer::{
     build_what_if_request, bundle_field_count, market_field_count, preview_selected_asset,
 };
 use crate::state::{
-    ALL_MARKET_KINDS, BundleSection, CenterTab, FocusZone, MarketActionKind, PassKind, SeatUiState,
-    visible_bundle_sections,
+    ALL_DIPLOMATIC_INTENTS, ALL_MARKET_KINDS, BundleSection, CenterTab, FocusZone,
+    MarketActionKind, PassKind, SeatUiState, visible_bundle_sections,
 };
 
 fn format_signed_delta(delta: i64) -> String {
@@ -415,7 +415,9 @@ pub(crate) fn build_neutral_session_view(
 }
 
 fn turn_mode_tag(state: &SeatUiState) -> &'static str {
-    if state.composer_edit_active {
+    if state.whisper_edit_active {
+        "EDIT WHISPER (Enter/Esc done | Ctrl+U clear)"
+    } else if state.composer_edit_active {
         "EDIT DRAFT (Enter apply | Esc cancel)"
     } else if state.notes_edit_active {
         "EDIT NOTES (Enter/Esc done)"
@@ -425,6 +427,15 @@ fn turn_mode_tag(state: &SeatUiState) -> &'static str {
             FocusZone::CenterTabs => "Focus: Center",
             FocusZone::PrivateDrawer => "Focus: Private",
         }
+    }
+}
+
+fn closed_ledger_proof_hint(state: &SeatUiState) -> String {
+    match state.ledger_proof.as_ref() {
+        Some(p) if p.validated_ledger_index > 0 => {
+            format!("Ledger#{} v:Proof", p.validated_ledger_index)
+        }
+        _ => "v:Proof".to_owned(),
     }
 }
 
@@ -476,6 +487,8 @@ pub(crate) fn build_turn_screen(
 
     let modal = if state.chronicle_open {
         Some(build_chronicle_modal(obs, state, commodities))
+    } else if state.ledger_drawer_open {
+        Some(build_ledger_drawer_modal(obs, state))
     } else {
         None
     };
@@ -486,6 +499,7 @@ pub(crate) fn build_turn_screen(
     } else {
         "d:Digest"
     };
+    let proof_hint = closed_ledger_proof_hint(state);
 
     let mut view = SeatScreenView {
         layout,
@@ -493,10 +507,10 @@ pub(crate) fn build_turn_screen(
         status_line: Some(ViewStatusLine {
             alert: None,
             left: vec![ViewSpan::plain(
-                "1-3:Tabs F6:Zone [/]:Item Arrows/+/-:Adj e:Draft n:Notes Enter:Apply".to_owned(),
+                "1-4:Tabs F6:Zone [/]:Item Arrows/+/-:Adj e/w:Draft n:Notes Enter:Apply".to_owned(),
             )],
             right: vec![ViewSpan::plain(format!(
-                "[{mode_tag}] c:Codes {digest_key} r:Chron p:WhatIf Ctrl+L:Lock q:Quit"
+                "[{mode_tag}] c:Codes {digest_key} r:Chron {proof_hint} p:WhatIf Ctrl+L:Lock q:Quit"
             ))],
             style: ViewStyle::plain(),
         }),
@@ -1322,7 +1336,7 @@ fn build_center_tabs_panel(
             styled_tab_item("1: Market & Contracts", true, active_idx == 0),
             styled_tab_item("2: Workshop, Deals & Politics", true, active_idx == 1),
             styled_tab_item("3: What-If Sandbox", true, active_idx == 2),
-            styled_tab_item("4: Diplomatic Desk (Disabled)", false, active_idx == 3),
+            styled_tab_item("4: Diplomatic Desk", true, active_idx == 3),
         ],
         active_index: active_idx,
     };
@@ -1372,6 +1386,7 @@ pub(crate) fn center_tab_rows(
         CenterTab::MarketAndContracts => build_market_tab_rows(obs, state, commodities),
         CenterTab::WorkshopDealsPolitics => build_bundle_tab_rows(obs, state, commodities),
         CenterTab::WhatIfSandbox => build_what_if_tab_rows(obs, state, commodities),
+        CenterTab::DiplomaticDesk => build_diplomatic_tab_rows(obs, state, commodities),
     }
 }
 
@@ -1808,6 +1823,319 @@ fn build_what_if_tab_rows(
     )));
     append_what_if_preview_result(state, commodities, &mut rows);
     rows
+}
+
+fn sanitize_ui_untrusted_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut eq_run = 0usize;
+    for ch in raw.chars() {
+        if ch == '=' {
+            eq_run += 1;
+            if eq_run >= 3 {
+                out.push_str("\\=");
+                continue;
+            }
+            out.push('=');
+            continue;
+        }
+        eq_run = 0;
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '[' => out.push_str("\\["),
+            ']' => out.push_str("\\]"),
+            '<' => out.push_str("\\<"),
+            '>' => out.push_str("\\>"),
+            '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FF1C}'
+            | '\u{FF1E}' => {
+                out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+            }
+            c if c.is_control() => out.push_str(&format!("\\u{{{:04X}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn format_intent_header_line(
+    header: &IntentHeader,
+    commodities: Option<&CommodityDisplayMap>,
+    plain_codes: bool,
+) -> String {
+    match header {
+        IntentHeader::SpotOffer {
+            side,
+            good,
+            whole_units,
+            unit_price_cred,
+            ..
+        } => format!(
+            "{side:?} {whole_units} {} @ {unit_price_cred} mCRED",
+            format_asset_label(*good, commodities, plain_codes)
+        ),
+        IntentHeader::AtomicSwap {
+            give_legs,
+            receive_legs,
+            ..
+        } => {
+            let g0 = give_legs.first().map_or_else(
+                || "none".to_owned(),
+                |l| {
+                    format!(
+                        "{} {}",
+                        l.units,
+                        format_asset_label(l.asset, commodities, plain_codes)
+                    )
+                },
+            );
+            let r0 = receive_legs.first().map_or_else(
+                || "none".to_owned(),
+                |l| {
+                    format!(
+                        "{} {}",
+                        l.units,
+                        format_asset_label(l.asset, commodities, plain_codes)
+                    )
+                },
+            );
+            format!("Give {g0} <-> Receive {r0}")
+        }
+        IntentHeader::EscrowDeal {
+            amount_cred,
+            finish_after_turn,
+            cancel_after_turn,
+            ..
+        } => format!(
+            "{amount_cred} mCRED | after T{} | cancel T{cancel_after_turn}",
+            finish_after_turn.unwrap_or(1)
+        ),
+        IntentHeader::CreditCheck {
+            send_max_cred,
+            deliver_min_cred,
+            due_turn,
+            expiration_turn,
+        } => format!(
+            "max {send_max_cred} min {} mCRED | due T{} exp T{expiration_turn}",
+            deliver_min_cred.unwrap_or(1),
+            due_turn.unwrap_or(1)
+        ),
+        IntentHeader::DiplomaticPledge {
+            target,
+            honor_weight,
+        } => format!("{target:?} | honor={}", honor_weight.unwrap_or(0)),
+    }
+}
+
+fn build_diplomatic_tab_rows(
+    obs: &SeatObservation,
+    state: &SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
+) -> Vec<ViewRow> {
+    let mut rows = Vec::new();
+    let kind_idx = state.whisper_fields.intent_idx % ALL_DIPLOMATIC_INTENTS.len();
+    let kinds_bar: Vec<String> = ALL_DIPLOMATIC_INTENTS
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            if i == kind_idx {
+                format!("[{}]", k.label())
+            } else {
+                k.label().to_owned()
+            }
+        })
+        .collect();
+    rows.push(ViewRow::from_plain(format!(
+        "Intent Variant ([/]): {}",
+        kinds_bar.join(" | ")
+    )));
+
+    let rec = state.whisper_fields.resolved_recipient(obs);
+    let rec_guild = guild_name_for_seat(rec);
+    let header = state.whisper_fields.build_header(obs);
+    let sel = state.whisper_fields.field_idx;
+    let mark = |idx: usize| -> &'static str { if idx == sel { ">" } else { " " } };
+
+    rows.push(ViewRow::from_plain(format!(
+        "{} Recipient Seat: S{} ({rec_guild})",
+        mark(0),
+        rec
+    )));
+    rows.push(ViewRow::from_plain(format!(
+        "{} Side / Good: {:?} / {}",
+        mark(1),
+        if state.whisper_fields.side_buy {
+            league_seat_types::OfferSide::Buy
+        } else {
+            league_seat_types::OfferSide::Sell
+        },
+        format_asset_label(
+            AssetId::Raw(state.whisper_fields.good_idx % obs.spec.seat_count.max(1)),
+            commodities,
+            state.plain_codes
+        )
+    )));
+    rows.push(ViewRow::from_plain(format!(
+        "{} Quantity: {} whole units | {} swap m-units",
+        mark(2),
+        state.whisper_fields.whole_units,
+        state.whisper_fields.swap_units
+    )));
+    rows.push(ViewRow::from_plain(format!(
+        "{} Limit Price / Amount: {} mCRED | {} mCRED",
+        mark(3),
+        state.whisper_fields.price_cred,
+        state.whisper_fields.amount_cred
+    )));
+    rows.push(ViewRow::from_plain(format!(
+        "{} Honor Weight / Summary: {} | {}",
+        mark(4),
+        state.whisper_fields.honor_weight,
+        format_intent_header_line(&header, commodities, state.plain_codes)
+    )));
+
+    let draft_words = state.whisper_draft.split_whitespace().count();
+    let draft_escaped = sanitize_ui_untrusted_line(&state.whisper_draft);
+    let edit_tag = if state.whisper_edit_active {
+        "[EDITING]"
+    } else {
+        "[w/e:Edit]"
+    };
+    rows.push(ViewRow::from_plain(format!(
+        "Whisper Draft {edit_tag} (Ctrl+U:Clear, Enter:Send, t:SubRoundTick): \"{draft_escaped}\""
+    )));
+    rows.push(ViewRow::from_plain(format!(
+        "Draft body words: {draft_words} (Step 6a relay cap: <= 120 combined words / 1800 chars)"
+    )));
+
+    if let Some(status) = &state.whisper_inbox.last_status {
+        let escaped_msg = sanitize_ui_untrusted_line(&status.message);
+        if status.is_error {
+            rows.push(ViewRow::from_spans(vec![ViewSpan::styled(
+                format!("▼ [REFUSED] {escaped_msg}"),
+                ViewStyle::plain().with_fg(ViewColor::Red).bold(),
+            )]));
+        } else {
+            rows.push(ViewRow::from_spans(vec![ViewSpan::styled(
+                format!("▲ [DESK] {escaped_msg}"),
+                ViewStyle::plain().with_fg(ViewColor::Green),
+            )]));
+        }
+    }
+
+    rows.push(ViewRow::from_plain(format!(
+        "--- Untrusted Whisper Inbox (Sub-Round S{}, Pending behind barrier: {}) ---",
+        state.whisper_inbox.current_sub_round.max(1),
+        state.whisper_inbox.pending_in_window
+    )));
+
+    if state.whisper_inbox.messages.is_empty() {
+        rows.push(ViewRow::from_plain(
+            "No delivered whispers yet. Press Enter to send; press t to release sub-round barrier."
+                .to_owned(),
+        ));
+    } else {
+        for msg in &state.whisper_inbox.messages {
+            let safe_guild = sanitize_ui_untrusted_line(&msg.sender_guild_escaped);
+            let safe_kind = sanitize_ui_untrusted_line(&msg.header_kind);
+            let safe_summary = sanitize_ui_untrusted_line(&msg.header_summary_escaped);
+            let safe_body = sanitize_ui_untrusted_line(&msg.body_escaped);
+            rows.push(ViewRow::from_plain(format!(
+                "[UNTRUSTED WHISPER T{}.S{} #seq={} from S{} ({safe_guild}) | words={}]",
+                msg.turn, msg.sub_round, msg.seq, msg.sender_seat, msg.word_count
+            )));
+            rows.push(ViewRow::from_plain(format!(
+                "  Intent [{safe_kind}]: {safe_summary}"
+            )));
+            rows.push(ViewRow::from_plain(format!(
+                "  Untrusted Body: \"{safe_body}\""
+            )));
+        }
+    }
+
+    rows
+}
+
+fn ledger_drawer_rows(state: &SeatUiState) -> Vec<ViewRow> {
+    let Some(p) = state.ledger_proof.as_ref() else {
+        return vec![
+            ViewRow::from_plain(
+                "[Verified on XRPL Ledger #offline] — local offline session".to_owned(),
+            ),
+            ViewRow::from_plain(
+                "No live validator ledger snapshot attached (--ledger-proof not provided)."
+                    .to_owned(),
+            ),
+            ViewRow::from_plain(
+                "Settlement & faucet mechanics stay hidden from gameplay; press v/F3/Esc to close."
+                    .to_owned(),
+            ),
+        ];
+    };
+    let domain_short = if p.table_domain_id.is_empty() {
+        "none".to_owned()
+    } else {
+        sanitize_ui_untrusted_line(&p.table_domain_id)
+    };
+    let auth_safe = if p.authority_address.is_empty() {
+        "unattached".to_owned()
+    } else {
+        sanitize_ui_untrusted_line(&p.authority_address)
+    };
+    vec![
+        ViewRow::from_plain(format!(
+            "[Verified on XRPL Ledger #{}]",
+            p.validated_ledger_index
+        )),
+        ViewRow::from_plain(format!("Network ID: {}", p.network_id)),
+        ViewRow::from_plain(format!("Steward Authority Address: {auth_safe}")),
+        ViewRow::from_plain(format!("Permissioned Table Domain: {domain_short}")),
+        ViewRow::from_plain(format!(
+            "Verified Batches: {} | Verified Inner Legs: {}",
+            p.verified_batches, p.verified_inner_legs
+        )),
+        ViewRow::from_plain(format!("Last Settled Turn: T{}", p.last_settled_turn)),
+        ViewRow::from_plain("Press v, F3, Esc, or q to close this verification drawer.".to_owned()),
+    ]
+}
+
+fn build_ledger_drawer_modal(_obs: &SeatObservation, state: &SeatUiState) -> ViewModal {
+    let rows = ledger_drawer_rows(state);
+    let total = rows.len();
+    let offset = state.ledger_drawer_scroll.min(total.saturating_sub(1));
+    let title = match state.ledger_proof.as_ref() {
+        Some(p) if p.validated_ledger_index > 0 => {
+            format!("[Verified on XRPL Ledger #{}]", p.validated_ledger_index)
+        }
+        _ => "[Verified on XRPL Ledger #offline]".to_owned(),
+    };
+    ViewModal {
+        width_pct: 78,
+        height_pct: 58,
+        panel: ViewPanel {
+            title: Some(ViewLabel::styled(
+                title,
+                ViewStyle {
+                    fg: ViewColor::Cyan,
+                    bg: ViewColor::Reset,
+                    bold: true,
+                    ..ViewStyle::plain()
+                },
+            )),
+            alignment: ViewAlign::Left,
+            bordered: true,
+            tabs: None,
+            table: None,
+            rows,
+            selected_row: None,
+            scroll: Some(ViewScroll { offset, total }),
+        },
+    }
 }
 
 fn append_what_if_preview_result(
@@ -3037,6 +3365,18 @@ fn build_screen_reader_turn_rows(
             ));
         }
         rows.push(ViewRow::from_plain(String::new()));
+    } else if state.ledger_drawer_open {
+        let title = match state.ledger_proof.as_ref() {
+            Some(p) if p.validated_ledger_index > 0 => {
+                format!("[Verified on XRPL Ledger #{}]", p.validated_ledger_index)
+            }
+            _ => "[Verified on XRPL Ledger #offline]".to_owned(),
+        };
+        rows.push(ViewRow::from_plain(format!(
+            "=== ACTIVE MODAL: {title} ==="
+        )));
+        rows.extend(ledger_drawer_rows(state));
+        rows.push(ViewRow::from_plain(String::new()));
     }
 
     rows.push(ViewRow::from_plain(
@@ -3058,6 +3398,7 @@ fn build_screen_reader_turn_rows(
         CenterTab::MarketAndContracts => "1: Market & Contracts",
         CenterTab::WorkshopDealsPolitics => "2: Workshop, Deals & Politics",
         CenterTab::WhatIfSandbox => "3: What-If Sandbox",
+        CenterTab::DiplomaticDesk => "4: Diplomatic Desk",
     };
     rows.push(ViewRow::from_plain(format!(
         "Focus Zone: {focus_label} | Mode: {mode_tag} | Active Tab: {tab_label}"
@@ -3178,6 +3519,7 @@ fn build_screen_reader_turn_screen(
     } else {
         "d:Digest"
     };
+    let proof_hint = closed_ledger_proof_hint(state);
     let mode_tag = turn_mode_tag(state);
 
     let mut view = SeatScreenView {
@@ -3202,10 +3544,10 @@ fn build_screen_reader_turn_screen(
         status_line: Some(ViewStatusLine {
             alert: None,
             left: vec![ViewSpan::plain(
-                "Linear Mode | 1-3:Tabs F6:Zone [/]:Item Arrows:Act PgUp/PgDn:Scroll".to_owned(),
+                "Linear Mode | 1-4:Tabs F6:Zone [/]:Item Arrows:Act PgUp/PgDn:Scroll".to_owned(),
             )],
             right: vec![ViewSpan::plain(format!(
-                "[{mode_tag}] c:Codes {digest_key} r:Chron p:WhatIf Ctrl+L:Lock q:Quit"
+                "[{mode_tag}] c:Codes {digest_key} r:Chron {proof_hint} p:WhatIf Ctrl+L:Lock q:Quit"
             ))],
             style: ViewStyle::plain(),
         }),
