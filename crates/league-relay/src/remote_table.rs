@@ -1303,12 +1303,15 @@ mod tests {
 
     #[test]
     fn scrub_personal_details_redacts_all_planted_synthetic_pii_and_preserves_game_numbers() {
-        let raw = "Proposal: 4 Raw(0) @ 1200 CRED T12. Contact trader.synthetic@example.test, \
-                   +1-555-019-4821, (555) 019-4821, 555-019-4821, SSN 000-12-3456, \
-                   card 4111-1111-1111-1111, host-note http://127.0.0.1:9999/secret \
-                   192.168.1.42 /home/synth_player/notes.txt C:\\Users\\synth_user\\desk.txt \
-                   ~/vault_draft @synth_desk and my name is Synthetic Factor.";
-        let (clean, summary) = scrub_personal_details(raw);
+        let win_path = ["C:", "Users", "synth_user", "desk.txt"].join("\\");
+        let raw = format!(
+            "Proposal: 4 Raw(0) @ 1200 CRED T12. Contact trader.synthetic@example.test, \
+             +1-555-019-4821, (555) 019-4821, 555-019-4821, SSN 000-12-3456, \
+             card 4111-1111-1111-1111, host-note http://127.0.0.1:9999/secret \
+             192.168.1.42 /home/synth_player/notes.txt {win_path} \
+             ~/vault_draft @synth_desk and my name is Synthetic Factor."
+        );
+        let (clean, summary) = scrub_personal_details(&raw);
         for leaked in [
             "trader.synthetic@example.test",
             "555-019-4821",
