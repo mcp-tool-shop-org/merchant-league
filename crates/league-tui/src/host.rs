@@ -9916,4 +9916,257 @@ mod tests {
         assert_buffer_no_color(&terminal, "ScreenReader EOS Mandates");
         assert_no_box_chars(&screen_text(&terminal), "ScreenReader EOS Mandates");
     }
+
+    #[test]
+    fn diplomatic_host_in_process_relay_error_paths_and_script_session_cover_all_branches() {
+        let dir = std::env::temp_dir().join(format!("ml_tui_host_diplo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+
+        // 1. Alert jargon scrubber removes XRPL/XRP/drops/faucet and raw tec/tem/ter/tef/tel codes.
+        let scrubbed = scrub_player_alert_jargon(
+            "XRP xrpl drops faucet tecPATH_DRY temBAD_AMOUNT terRETRY tefALREADY telCAN_NOT_QUEUE ok",
+        );
+        assert!(!scrubbed.contains("XRP"));
+        assert!(!scrubbed.contains("xrpl"));
+        assert!(!scrubbed.contains("drops"));
+        assert!(!scrubbed.contains("faucet"));
+        assert!(!scrubbed.contains("tecPATH_DRY"));
+        assert!(!scrubbed.contains("temBAD_AMOUNT"));
+        assert!(!scrubbed.contains("terRETRY"));
+        assert!(!scrubbed.contains("tefALREADY"));
+        assert!(!scrubbed.contains("telCAN_NOT_QUEUE"));
+        assert!(scrubbed.contains("[ledger]"));
+        assert!(scrubbed.contains("[ledger-code]"));
+        assert!(scrubbed.ends_with("ok"));
+
+        // 2. parse_script_key_event covers every supported key + invalid key error.
+        for ks in [
+            "Enter",
+            "Esc",
+            "Tab",
+            "BackTab",
+            "Backspace",
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "PageUp",
+            "PageDown",
+            "Home",
+            "F2",
+            "F3",
+            "F6",
+            "Space",
+            "Ctrl+u",
+            "ctrl+c",
+            "4",
+        ] {
+            assert!(parse_script_key_event(ks).is_ok(), "expected Ok for `{ks}`");
+        }
+        assert!(parse_script_key_event("UnknownKey").is_err());
+
+        // 3. TuiHostSession in-process coordinator: auto-configure, error branches, local release + poll.
+        let mut session = must_ok(
+            TuiHostSession::from_standard_setup(TableId(88_701), 4, 2, 7),
+            "setup 2 human",
+        );
+        must_ok(
+            session.advance_bots_without_curtain(),
+            "advance without curtain",
+        );
+        must_ok(
+            session.apply_seat_intent(Seat(0), SeatIntent::open_ledger_drawer()),
+            "open drawer",
+        );
+        must_ok(
+            session.apply_seat_intent(Seat(0), SeatIntent::close_ledger_drawer()),
+            "close drawer",
+        );
+        let bad_missing = SeatIntent {
+            kind: SeatIntentKind::SendWhisper,
+            market_action: None,
+            bundle_action: None,
+            what_if: None,
+            whisper: None,
+        };
+        assert!(session.apply_seat_intent(Seat(0), bad_missing).is_err());
+
+        let invalid_hdr = SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+            recipient_seat: 1,
+            header: league_seat_types::IntentHeader::SpotOffer {
+                side: OfferSide::Buy,
+                good: league_seat_types::AssetId::Raw(0),
+                whole_units: 0,
+                unit_price_cred: 1_000,
+                domain_id: None,
+            },
+            body: "bad zero units".to_owned(),
+        });
+        must_ok(
+            session.apply_seat_intent(Seat(0), invalid_hdr),
+            "invalid header sets desk status",
+        );
+
+        let valid_send = SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+            recipient_seat: 1,
+            header: league_seat_types::IntentHeader::SpotOffer {
+                side: OfferSide::Buy,
+                good: league_seat_types::AssetId::Raw(0),
+                whole_units: 2,
+                unit_price_cred: 1_200,
+                domain_id: None,
+            },
+            body: "Two raw units at 1200.".to_owned(),
+        });
+        must_ok(
+            session.apply_seat_intent(Seat(0), valid_send.clone()),
+            "first local send succeeds",
+        );
+        must_ok(
+            session.apply_seat_intent(Seat(0), valid_send),
+            "duplicate local send sets rejected status cleanly",
+        );
+        must_ok(
+            session.apply_seat_intent(Seat(0), SeatIntent::release_whisper_tick()),
+            "local release tick",
+        );
+        session.poll_whisper_inbox();
+        assert_eq!(
+            session.local_delivered_whispers.get(&1).map_or(0, Vec::len),
+            1
+        );
+        assert!(
+            session
+                .configure_diplomacy(Some(&dir), Some("https://127.0.0.1:9"), None)
+                .is_err()
+        );
+
+        // 4. run_scripted_session direct unit calls: invalid seat, missing script, and 6-seat Ok run.
+        let mut sink = TuiDiagnosticSink::new(LogLevel::Normal, None);
+        assert!(
+            run_scripted_session(
+                Some(&dir),
+                1,
+                6,
+                None,
+                None,
+                &dir.join("missing.json"),
+                None,
+                true,
+                true,
+                &mut sink,
+            )
+            .is_err()
+        );
+        let script_path = dir.join("six_seat_script.json");
+        let frames_out = dir.join("six_seat_frames.json");
+        must_ok(
+            league_relay::write_tui_script_file(
+                &script_path,
+                &league_relay::TuiScriptSpec {
+                    steps: vec![
+                        league_relay::TuiScriptOp::Key {
+                            key: "4".to_owned(),
+                        },
+                        league_relay::TuiScriptOp::TypeText {
+                            text: "Hi".to_owned(),
+                        },
+                        league_relay::TuiScriptOp::PollInbox,
+                        league_relay::TuiScriptOp::Key {
+                            key: "v".to_owned(),
+                        },
+                        league_relay::TuiScriptOp::Capture {
+                            tag: "s4_desk".to_owned(),
+                        },
+                    ],
+                },
+            ),
+            "write 6-seat script",
+        );
+        must_ok(
+            run_scripted_session(
+                Some(&dir),
+                88_702,
+                4,
+                None,
+                None,
+                &script_path,
+                Some(&frames_out),
+                true,
+                true,
+                &mut sink,
+            ),
+            "run 6-seat scripted session",
+        );
+        let rep = must_ok(
+            league_relay::load_tui_script_report(&frames_out),
+            "load 6-seat report",
+        );
+        assert_eq!(rep.seat, 4);
+        assert_eq!(rep.frames.len(), 1);
+        assert!(rep.frames[0].text.contains("Diplomatic Desk"));
+
+        // 5. ErrorFormat / LogLevel parse & Display + in-process HTTP client send/tick error paths.
+        assert!(ErrorFormat::parse("invalid").is_err());
+        assert_eq!(ErrorFormat::Text.as_str(), "text");
+        assert_eq!(ErrorFormat::Json.as_str(), "json");
+        assert!(LogLevel::parse("invalid").is_err());
+        assert_eq!(LogLevel::Silent.to_string(), "silent");
+        assert_eq!(LogLevel::Normal.to_string(), "normal");
+        assert_eq!(LogLevel::Verbose.to_string(), "verbose");
+        assert_eq!(LogLevel::Debug.to_string(), "debug");
+        assert_eq!(LogLevel::from_u8(9), LogLevel::Normal);
+
+        let srv = must_ok(
+            league_relay::WhisperLoopbackServer::bind_loopback_unregistered(
+                TableId(88_703),
+                TableMode::Club,
+                vec![
+                    (0, "Alpha".to_owned()),
+                    (1, "Beta".to_owned()),
+                    (2, "Gamma".to_owned()),
+                    (3, "Delta".to_owned()),
+                ],
+                0,
+            ),
+            "start loopback server",
+        );
+        let mut net_sess = must_ok(
+            TuiHostSession::from_standard_setup(TableId(88_703), 4, 2, 7),
+            "net_sess",
+        );
+        must_ok(net_sess.advance_bots_without_curtain(), "advance net_sess");
+        must_ok(
+            net_sess.configure_diplomacy(Some(&dir), Some(srv.base_url()), None),
+            "configure net_sess",
+        );
+        let http_send = SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+            recipient_seat: 1,
+            header: league_seat_types::IntentHeader::SpotOffer {
+                side: OfferSide::Sell,
+                good: league_seat_types::AssetId::Raw(1),
+                whole_units: 1,
+                unit_price_cred: 900,
+                domain_id: None,
+            },
+            body: "Loopback unit offer.".to_owned(),
+        });
+        must_ok(
+            net_sess.apply_seat_intent(Seat(0), http_send.clone()),
+            "http send 1",
+        );
+        must_ok(
+            net_sess.apply_seat_intent(Seat(0), http_send),
+            "http dup send rejected status",
+        );
+        must_ok(
+            net_sess.apply_seat_intent(Seat(0), SeatIntent::release_whisper_tick()),
+            "http release tick",
+        );
+        net_sess.poll_whisper_inbox();
+        srv.shutdown();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

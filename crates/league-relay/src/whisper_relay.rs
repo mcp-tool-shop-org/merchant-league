@@ -2637,6 +2637,77 @@ mod tests {
         );
         pre_reg.shutdown();
 
+        // Exercise HTTP error branches + invalid proof/script/report JSON file paths.
+        assert!(client.register_seat_pubkey(99, None, &p0).is_err());
+        assert!(
+            client
+                .register_seat_pubkey(1, Some("WrongGuild".to_owned()), &p1)
+                .is_err()
+        );
+        let bad_agent = ureq::Agent::new_with_config(
+            ureq::config::Config::builder()
+                .http_status_as_error(false)
+                .build(),
+        );
+        assert_eq!(
+            bad_agent
+                .post(&format!("{}/v1/register", server.base_url()))
+                .send("not json")
+                .unwrap_or_else(|e| panic!("post bad register: {e}"))
+                .status()
+                .as_u16(),
+            400
+        );
+        assert_eq!(
+            bad_agent
+                .post(&format!("{}/v1/submit", server.base_url()))
+                .send("not json")
+                .unwrap_or_else(|e| panic!("post bad submit: {e}"))
+                .status()
+                .as_u16(),
+            400
+        );
+        assert_eq!(
+            bad_agent
+                .get(&format!("{}/v1/inbox/notnum", server.base_url()))
+                .call()
+                .unwrap_or_else(|e| panic!("get bad inbox: {e}"))
+                .status()
+                .as_u16(),
+            400
+        );
+        assert_eq!(
+            bad_agent
+                .get(&format!("{}/v1/unknown", server.base_url()))
+                .call()
+                .unwrap_or_else(|e| panic!("get 404: {e}"))
+                .status()
+                .as_u16(),
+            404
+        );
+        assert!(load_ledger_proof_file(&tmp.path().join("missing_proof.json")).is_err());
+        assert!(load_tui_script_file(&tmp.path().join("missing_script.json")).is_err());
+        assert!(load_tui_script_report(&tmp.path().join("missing_report.json")).is_err());
+        let invalid_json_path = tmp.path().join("bad.json");
+        fs::write(&invalid_json_path, "{").unwrap_or_else(|e| panic!("write bad json: {e}"));
+        assert!(load_ledger_proof_file(&invalid_json_path).is_err());
+        assert!(load_tui_script_file(&invalid_json_path).is_err());
+        assert!(load_tui_script_report(&invalid_json_path).is_err());
+
+        // Exercise escape_untrusted_display_text special chars + AssetId::Cred formatting.
+        let esc_extra = escape_untrusted_display_text("\r\t<>a\u{2066}b\u{2028}");
+        assert_eq!(esc_extra, "\\r\\t\\<\\>a\\u2066b\\u{2028}");
+        let (cred_kind, cred_summary) = format_intent_header_summary(&IntentHeader::SpotOffer {
+            side: OfferSide::Buy,
+            good: AssetId::Cred,
+            whole_units: 1,
+            unit_price_cred: 1_000,
+            domain_id: Some(0),
+        });
+        assert_eq!(cred_kind, "SpotOffer");
+        assert!(cred_summary.contains("CRED"));
+        assert!(cred_summary.contains("dom=0"));
+
         server.shutdown();
     }
 }

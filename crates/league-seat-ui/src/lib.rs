@@ -1720,6 +1720,37 @@ mod tests {
         ] {
             ms = press(&obs, ms, kc, SeatKeyModifiers::NONE).state;
         }
+        for kc in [
+            SeatKeyCode::Left,
+            SeatKeyCode::Right,
+            SeatKeyCode::Up,
+            SeatKeyCode::Down,
+            SeatKeyCode::PageUp,
+            SeatKeyCode::PageDown,
+            SeatKeyCode::Home,
+        ] {
+            ms = handle_seat_key(
+                &obs,
+                ms,
+                PassKind::SubPassA,
+                None,
+                vp,
+                SeatKeyEvent::repeated(kc, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let m_handoff = handle_seat_key(
+            &obs,
+            ms.clone(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('l'), SeatKeyModifiers::CTRL),
+        );
+        assert_eq!(
+            m_handoff.intent.map(|i| i.kind),
+            Some(SeatIntentKind::LockAndHandOff)
+        );
         let closed = press(&obs, ms, SeatKeyCode::Esc, SeatKeyModifiers::NONE);
         assert_eq!(
             closed.intent.map(|i| i.kind),
@@ -3241,9 +3272,104 @@ mod tests {
         let mut sr_state = open_drawer.state.clone();
         sr_state.set_no_color(true);
         sr_state.set_screen_reader(true);
-        let sr_txt = render_turn_screen(&obs, &sr_state, PassKind::SubPassA, None, vp).plain_text();
+        let sr_step_down = handle_seat_key(
+            &obs,
+            sr_state.clone(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+        );
+        let sr_step_up = handle_seat_key(
+            &obs,
+            sr_step_down.state,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        let sr_txt =
+            render_turn_screen(&obs, &sr_step_up.state, PassKind::SubPassA, None, vp).plain_text();
         assert!(sr_txt.contains("[Verified on XRPL Ledger #294]"));
         assert!(sr_txt.contains("=== ACTIVE WORKSPACE: 4: Diplomatic Desk ==="));
+
+        // Repeat navigation keys across Tabs 1..=4, Tab, BackTab, F6, plus EndOfSeasonUiState accessors.
+        let mut rep_st = sr_step_up.state;
+        rep_st.set_ledger_drawer_open(false);
+        for rk in [
+            SeatKeyCode::Char('1'),
+            SeatKeyCode::Char('2'),
+            SeatKeyCode::Char('3'),
+            SeatKeyCode::Char('4'),
+            SeatKeyCode::Tab,
+            SeatKeyCode::BackTab,
+            SeatKeyCode::F(6),
+        ] {
+            rep_st = handle_seat_key(
+                &obs,
+                rep_st,
+                PassKind::SubPassA,
+                None,
+                vp,
+                SeatKeyEvent::repeated(rk, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let eos_u = EndOfSeasonUiState::new();
+        assert_eq!(eos_u.scroll(), 0);
+        assert!(!eos_u.plain_codes());
+        assert!(!eos_u.no_color());
+        assert_eq!(
+            CenterTab::MarketAndContracts.cycle(false),
+            CenterTab::DiplomaticDesk
+        );
+        assert_eq!(
+            EndOfSeasonTab::Scoreboard.next().prev(),
+            EndOfSeasonTab::Scoreboard
+        );
+
+        // Scroll drawer (normal + repeat keys), hand off via Ctrl+L, quit via Ctrl+C, and
+        // cover whisper text editor keys (`Backspace`, `Ctrl+u`, `Esc`, `Ctrl+c`).
+        let mut d_st = open_drawer.state.clone();
+        for ev in [
+            key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+            key(SeatKeyCode::PageUp, SeatKeyModifiers::NONE),
+            key(SeatKeyCode::Home, SeatKeyModifiers::NONE),
+            SeatKeyEvent::repeated(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            SeatKeyEvent::repeated(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            SeatKeyEvent::repeated(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+            SeatKeyEvent::repeated(SeatKeyCode::PageUp, SeatKeyModifiers::NONE),
+            SeatKeyEvent::repeated(SeatKeyCode::Home, SeatKeyModifiers::NONE),
+        ] {
+            d_st = handle_seat_key(&obs, d_st, PassKind::SubPassA, None, vp, ev).state;
+        }
+        let drawer_quit = handle_seat_key(
+            &obs,
+            d_st.clone(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('c'), SeatKeyModifiers::CTRL),
+        );
+        assert_eq!(
+            drawer_quit.intent.map(|i| i.kind),
+            Some(SeatIntentKind::Quit)
+        );
+        let drawer_handoff = handle_seat_key(
+            &obs,
+            d_st,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('l'), SeatKeyModifiers::CTRL),
+        );
+        assert!(!drawer_handoff.state.ledger_drawer_open());
+        assert_eq!(
+            drawer_handoff.intent.map(|i| i.kind),
+            Some(SeatIntentKind::LockAndHandOff)
+        );
 
         let close_drawer = handle_seat_key(
             &obs,
@@ -3258,5 +3384,41 @@ mod tests {
             close_drawer.intent.map(|i| i.kind),
             Some(SeatIntentKind::CloseLedgerDrawer)
         );
+
+        let mut w_st = handle_seat_key(
+            &obs,
+            close_drawer.state,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('w'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        for ev in [
+            key(SeatKeyCode::Char('x'), SeatKeyModifiers::NONE),
+            key(SeatKeyCode::Backspace, SeatKeyModifiers::NONE),
+            key(SeatKeyCode::Char('u'), SeatKeyModifiers::CTRL),
+        ] {
+            w_st = handle_seat_key(&obs, w_st, PassKind::SubPassA, None, vp, ev).state;
+        }
+        let w_quit = handle_seat_key(
+            &obs,
+            w_st.clone(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('c'), SeatKeyModifiers::CTRL),
+        );
+        assert_eq!(w_quit.intent.map(|i| i.kind), Some(SeatIntentKind::Quit));
+        let w_esc = handle_seat_key(
+            &obs,
+            w_st,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Esc, SeatKeyModifiers::NONE),
+        );
+        assert!(w_esc.intent.is_none());
+        assert!(!w_esc.view.plain_text().is_empty());
     }
 }

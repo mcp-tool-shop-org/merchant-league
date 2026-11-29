@@ -994,6 +994,25 @@ where
     }
 }
 
+fn maybe_configure_cli_diplomacy(
+    session: &mut host::TuiHostSession,
+    save_dir: Option<&Path>,
+    opts: &CliOptions,
+) -> Result<(), host::TuiError> {
+    if opts.whisper_relay_url.is_none() && opts.ledger_proof_path.is_none() {
+        return Ok(());
+    }
+    let proof = match &opts.ledger_proof_path {
+        Some(path) => Some(league_relay::load_ledger_proof_file(path).map_err(|e| {
+            host::TuiError::InvalidUsage(host::scrub_tui_diagnostic_text(&e.to_string()))
+        })?),
+        None => None,
+    };
+    session
+        .configure_diplomacy(save_dir, opts.whisper_relay_url.as_deref(), proof)
+        .map_err(host::TuiError::SessionHalted)
+}
+
 fn run_interactive(
     opts: &CliOptions,
     is_tty: bool,
@@ -1021,21 +1040,7 @@ fn run_interactive(
     }
     let mut preloaded_session = if opts.resume_path.is_some() {
         let mut session = build_session_for_cli(opts)?;
-        if opts.whisper_relay_url.is_some() || opts.ledger_proof_path.is_some() {
-            let proof = match &opts.ledger_proof_path {
-                Some(path) => Some(league_relay::load_ledger_proof_file(path).map_err(|e| {
-                    host::TuiError::InvalidUsage(host::scrub_tui_diagnostic_text(&e.to_string()))
-                })?),
-                None => None,
-            };
-            session
-                .configure_diplomacy(
-                    opts.save_dir.as_deref(),
-                    opts.whisper_relay_url.as_deref(),
-                    proof,
-                )
-                .map_err(host::TuiError::SessionHalted)?;
-        }
+        maybe_configure_cli_diplomacy(&mut session, opts.save_dir.as_deref(), opts)?;
         diag_sink.emit(
             host::LogLevel::Verbose,
             &format!("resumed session ({})", session.session_metadata_summary()),
@@ -1077,25 +1082,7 @@ fn run_interactive(
             diag_sink,
         )? {
             Some(mut session) => {
-                if opts.whisper_relay_url.is_some() || opts.ledger_proof_path.is_some() {
-                    let proof = match &opts.ledger_proof_path {
-                        Some(path) => {
-                            Some(league_relay::load_ledger_proof_file(path).map_err(|e| {
-                                host::TuiError::InvalidUsage(host::scrub_tui_diagnostic_text(
-                                    &e.to_string(),
-                                ))
-                            })?)
-                        }
-                        None => None,
-                    };
-                    session
-                        .configure_diplomacy(
-                            Some(&save_dir),
-                            opts.whisper_relay_url.as_deref(),
-                            proof,
-                        )
-                        .map_err(host::TuiError::SessionHalted)?;
-                }
+                maybe_configure_cli_diplomacy(&mut session, Some(&save_dir), opts)?;
                 let r = run_session_loop_with_sink(
                     &mut terminal,
                     &mut session,
@@ -6073,6 +6060,123 @@ mod tests {
                 .plain_text()
                 .contains("Previously This Season (Turns T1..=T1, 1 swept) [d: toggle]")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diplomatic_cli_flags_and_configuration_helper_cover_valid_and_invalid_inputs() {
+        let parsed = parse_args([
+            "league-tui",
+            "--whisper-relay",
+            "http://127.0.0.1:18080",
+            "--seat",
+            "2",
+            "--table-id",
+            "505",
+            "--ledger-proof",
+            "proof.json",
+            "--script",
+            "script.json",
+            "--frames-out",
+            "frames.json",
+        ]);
+        let CliAction::RunClub(opts) = parsed else {
+            panic!("expected RunClub for valid diplomatic CLI flags");
+        };
+        assert_eq!(
+            opts.whisper_relay_url.as_deref(),
+            Some("http://127.0.0.1:18080")
+        );
+        assert_eq!(opts.seat, Some(2));
+        assert_eq!(opts.table_id, Some(505));
+        assert_eq!(opts.ledger_proof_path, Some(PathBuf::from("proof.json")));
+        assert_eq!(opts.script_path, Some(PathBuf::from("script.json")));
+        assert_eq!(opts.frames_out_path, Some(PathBuf::from("frames.json")));
+
+        for bad_args in [
+            vec!["league-tui", "--whisper-relay"],
+            vec!["league-tui", "--seat"],
+            vec!["league-tui", "--seat", "not_num"],
+            vec!["league-tui", "--seat", "6"],
+            vec!["league-tui", "--table-id"],
+            vec!["league-tui", "--table-id", "bad"],
+            vec!["league-tui", "--table-id", "0"],
+            vec!["league-tui", "--ledger-proof"],
+            vec!["league-tui", "--script"],
+            vec!["league-tui", "--frames-out"],
+            vec!["league-tui", "--untimed=1"],
+            vec!["league-tui", "--pins=1"],
+            vec!["league-tui", "--no-color=1"],
+            vec!["league-tui", "--screen-reader=1"],
+            vec!["league-tui", "--debug=1"],
+            vec!["league-tui", "--turn-clock"],
+            vec!["league-tui", "--turn-clock", "not_u16"],
+            vec!["league-tui", "--turn-clock", "10"],
+            vec!["league-tui", "--untimed", "--turn-clock", "200"],
+            vec!["league-tui", "--turn-clock", "200", "--untimed"],
+            vec!["league-tui", "--error-format=xml"],
+            vec!["league-tui", "--error-format=json", "--error-format=text"],
+            vec!["league-tui", "-q=1"],
+            vec!["league-tui", "-v=1"],
+            vec!["league-tui", "-q", "-v"],
+            vec!["league-tui", "--debug", "--silent"],
+            vec!["league-tui", "--unknown-flag-xyz"],
+        ] {
+            assert!(
+                matches!(
+                    parse_args(bad_args.iter().copied()),
+                    CliAction::Error(host::TuiError::InvalidUsage(_))
+                ),
+                "expected InvalidUsage for {bad_args:?}"
+            );
+        }
+
+        let dir = std::env::temp_dir().join(format!("ml_tui_main_diplo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let mut session =
+            host::TuiHostSession::from_standard_setup(league_core::TableId(921), 4, 1, 7)
+                .unwrap_or_else(|e| panic!("setup: {e}"));
+        assert!(
+            maybe_configure_cli_diplomacy(&mut session, Some(&dir), &CliOptions::default()).is_ok()
+        );
+
+        let missing_proof_opts = CliOptions {
+            ledger_proof_path: Some(dir.join("missing.json")),
+            ..CliOptions::default()
+        };
+        assert!(
+            maybe_configure_cli_diplomacy(&mut session, Some(&dir), &missing_proof_opts).is_err()
+        );
+
+        let proof_path = dir.join("proof.json");
+        league_relay::write_ledger_proof_file(
+            &proof_path,
+            &league_seat_types::LedgerProofView {
+                validated_ledger_index: 77,
+                network_id: 21337,
+                authority_address: "rAuthorityPublicTestMain".to_owned(),
+                table_domain_id: "cc".repeat(32),
+                verified_batches: 2,
+                verified_inner_legs: 8,
+                last_settled_turn: 2,
+            },
+        )
+        .unwrap_or_else(|e| panic!("write proof: {e}"));
+        let proof_only_opts = CliOptions {
+            ledger_proof_path: Some(proof_path),
+            ..CliOptions::default()
+        };
+        assert!(maybe_configure_cli_diplomacy(&mut session, Some(&dir), &proof_only_opts).is_ok());
+
+        let mut sink = host::TuiDiagnosticSink::new(host::LogLevel::Normal, None);
+        let missing_script = CliOptions {
+            script_path: Some(dir.join("missing_script.json")),
+            save_dir: Some(dir.clone()),
+            ..CliOptions::default()
+        };
+        assert!(run_interactive(&missing_script, false, &mut sink).is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
