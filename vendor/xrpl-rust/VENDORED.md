@@ -1,6 +1,6 @@
 # Vendored: xrpl-rust 1.3.0, patched
 
-This folder is **xrpl-rust 1.3.0 as published on crates.io**, with five changes on top. The workspace uses it through `[patch.crates-io]` in the root `Cargo.toml`.
+This folder is **xrpl-rust 1.3.0 as published on crates.io**, with six changes on top. The workspace uses it through `[patch.crates-io]` in the root `Cargo.toml`.
 
 ## Where it comes from
 
@@ -50,6 +50,9 @@ xrpl-rust 1.3.0 depends directly on crypto-bigint 0.5, which has an advisory wit
    - `embassy-sync` goes from `0.6.0` to `0.8.0` in `Cargo.toml` and `Cargo.toml.orig`. 0.8.0 requires `heapless` `^0.9`; 0.6.2 and 0.7.2 require `^0.8`, so a `[patch]` could not move them.
    - The `"embedded-websocket-embedded-io/std"` line and the `embedded-websocket-embedded-io` dependency itself are removed from both manifests (removing the line alone would have been enough to clear the audit; the dependency goes too, so that nothing can bring `heapless` 0.8.0 back), and `"websocket"` is removed from the `default` feature list in both. The `websocket` feature name stays defined, without that dependency, so the `cfg(feature = "websocket")` lines in `src/` are still known to the compiler. **The vendored crate's `websocket` feature no longer builds.** Nothing in the league uses it.
    - `src/` is untouched. Outside the `websocket` module, this crate uses `embassy-sync` only for `Mutex` and the raw mutex types (`src/asynch/clients/` and `src/clients/`); `Channel` is used only in `src/asynch/clients/websocket/`.
+6. **Upgrade `ed25519-dalek` `2.1.1` -> `3.0.0` (`RUSTSEC-2026-0620`, `curve25519-dalek` AVX-512 scalar multiplication bug, patched in `curve25519-dalek >= 5.1.0`):**
+   - `ed25519-dalek` is bumped from `"2.1.1"` to `"3.0.0"` (`default-features = false`, `features = ["alloc", "zeroize"]`) in both `Cargo.toml` and `Cargo.toml.orig` so `Cargo.lock` resolves solely to `curve25519-dalek 5.1.0` with zero remaining `curve25519-dalek 4.x` entries.
+   - `src/core/keypairs/algorithms.rs`: switch `use ed25519_dalek::ed25519::signature::SignerMut;` to `use ed25519_dalek::Signer;` (matching `signature 3.0.0`) and drop unnecessary `mut` on `signing_key` in `Ed25519::sign`.
 
 Upstream main (`b345290`, 2026-11-14) has neither the TokenEscrow nor the DomainID change. Offering them upstream is approved, after a Carbon review, and the Director is told before the PR opens.
 

@@ -8,7 +8,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY vendor ./vendor
 
-# Only `xrpl-rust` is vendored under `vendor/`; fetch locked crates.io dependencies first,
+# Vendored patched crates (`xrpl-rust`, `vrf-r255`) live under `vendor/`; fetch locked crates.io dependencies first,
 # then build `league-tui` strictly offline (`CARGO_NET_OFFLINE=true --offline`) and stage
 # an empty `/saves` directory owned by distroless `nonroot` (`65532:65532`).
 RUN rustc --version && cargo --version && cargo fetch --locked

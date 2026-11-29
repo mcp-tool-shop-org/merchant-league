@@ -7884,7 +7884,7 @@
       "externals": 0,
       "files": [
         {
-          "hash": "32feb2facd9de03369082a53f9ae76e4b499bb1369403cd2e402afb108239d0d",
+          "hash": "3e736073bc4aaf5387801b97c99304a914b46d7b8f0ca09965d927b0ae076047",
           "path": "crates/league-relay/Cargo.toml"
         },
         {
@@ -20653,15 +20653,15 @@
           "path": "CLAUDE.md"
         },
         {
-          "hash": "a09e6151fa483ee9ef28c2ae6752189b25f5858ee537c45616e3b56d12eb911a",
+          "hash": "6bd60e24fb6041662938ee0de41872c6eef5ab2b2ec3abe69bf3d7b06a272df4",
           "path": "Cargo.lock"
         },
         {
-          "hash": "2309590de13875f5c079404a566144b5842de8c4fa17ddb1cb6e188efaf1491b",
+          "hash": "fb6f606397ad8ca039120f99f200c379e91e89216b655c6439d0f1180b524c6d",
           "path": "Cargo.toml"
         },
         {
-          "hash": "82e1a9bd24ee029a159eb676f5667f3b38c26490210825497bcd168c6b55d935",
+          "hash": "4e97a40e49a2aabf300758e68637e2aad5be43bbf15631efdee1d3489bdb757e",
           "path": "Dockerfile"
         },
         {
@@ -22720,8 +22720,8 @@
   ],
   "engine": "1.26.0",
   "generatedFrom": {
-    "commit": "41b9ea69bed8357344cff428f5a096d731e1e5a9",
-    "tracked": 710
+    "commit": "b9653eba367982f6865ac00b15330f41002ca06f",
+    "tracked": 717
   },
   "landings": [
     {
@@ -23675,6 +23675,28 @@
         }
       ],
       "target": "site/src/content/docs/handbook",
+      "writers": []
+    },
+    {
+      "readers": [
+        {
+          "by": "Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
+        }
+      ],
+      "target": "vendor/vrf-r255",
+      "writers": []
+    },
+    {
+      "readers": [
+        {
+          "by": "vendor/vrf-r255/VENDORED.md",
+          "call": "--manifest-path",
+          "confidence": "text"
+        }
+      ],
+      "target": "vendor/vrf-r255/Cargo.toml",
       "writers": []
     },
     {
@@ -25568,11 +25590,40 @@
       "path": "site/tsconfig.json"
     },
     {
-      "hash": "ce94f5c1916dd6ae9b668416d45d269961bedd6a7bc59bc4243d35baf7427095",
+      "hash": "55bc9babdf3b757db38f7407edeed16b49d01fb55326a59d8ff1de057c03c23c",
+      "path": "vendor/vrf-r255/Cargo.toml"
+    },
+    {
+      "hash": "8f0bf8ce0ad33a66dbed872dc95ecbfd417cf0c99a4ddae6eec3d54728a69283",
+      "path": "vendor/vrf-r255/Cargo.toml.orig"
+    },
+    {
+      "hash": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026",
+      "path": "vendor/vrf-r255/LICENSE-APACHE"
+    },
+    {
+      "hash": "86e9b034274c31f78ff6f28f3586b1e2d347dd8005d7fe051fb7ad25ffcd2262",
+      "path": "vendor/vrf-r255/LICENSE-MIT"
+    },
+    {
+      "hash": "6f94a055515d93a44ecf52394f191be2c1cabc41dfd0d3f43e09c919a83b52b3",
+      "path": "vendor/vrf-r255/README.md"
+    },
+    {
+      "hash": "c221c0ad1219e2646745683c39716c44e474631f5407b2b835f0e4bdeb5c408a",
+      "path": "vendor/vrf-r255/VENDORED.md"
+    },
+    {
+      "hash": "abe9d5941b6d61aab363ec60f20c18745f5da592c865052d1ac4b08ba427c13f",
+      "path": "vendor/vrf-r255/src/lib.rs",
+      "testsInside": true
+    },
+    {
+      "hash": "d32cf7f9494fb91d61fa01a62b5e2604afc86f509a66eef814f480829ce1f564",
       "path": "vendor/xrpl-rust/Cargo.toml"
     },
     {
-      "hash": "deb3670943c83535e7fffee1dbc9b38ceb854aed23e5d0ef680cb11c96ec56dc",
+      "hash": "dff57547ef55f0052ac525c938ae7e47fa79c487f59569b6976f6477880365b6",
       "path": "vendor/xrpl-rust/Cargo.toml.orig"
     },
     {
@@ -25588,7 +25639,7 @@
       "path": "vendor/xrpl-rust/README.md"
     },
     {
-      "hash": "7f8b212583e18fc313640b409f4e26e4587f662e5b876363c2b674860cfbc17d",
+      "hash": "c5e3fdef8d8d62b5bd625ca82d5597f5eafc88ef46cffce9ffeb8ef9c5fd7272",
       "path": "vendor/xrpl-rust/VENDORED.md"
     },
     {
@@ -28260,7 +28311,7 @@
           "line": 370
         }
       ],
-      "hash": "26b74aad0d0df7f80aa708010d15fe3a4f27fc978d693f718da691dbb2367471",
+      "hash": "8342188fa319efeb8b27888143b829938188e2a7a86c8abe387e609c4c7cfcfe",
       "importOrder": [
         "vendor/xrpl-rust/src/constants.rs",
         "vendor/xrpl-rust/src/core/exceptions.rs",

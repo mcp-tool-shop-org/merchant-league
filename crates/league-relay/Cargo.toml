@@ -17,7 +17,7 @@ path = "src/main.rs"
 test-hooks = []
 
 [dependencies]
-ed25519-dalek = { version = "2.2.0", default-features = false, features = ["alloc", "zeroize"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc", "zeroize"] }
 getrandom = "0.3.4"
 league-core = { path = "../league-core" }
 league-error = { path = "../league-error" }
