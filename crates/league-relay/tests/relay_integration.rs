@@ -10045,7 +10045,10 @@ fn part1_b4_1_c5_system_wrapper_snapshot_scratchpad_emc_and_setup_record() -> Te
     ])?;
     match parsed_cmd {
         CliCommand::Turn(args) => assert_eq!(args.memory_mode, MemoryMode::Snapshot),
-        CliCommand::PrebookCheck(_) | CliCommand::WhisperTick(_) | CliCommand::Help => {
+        CliCommand::PrebookCheck(_)
+        | CliCommand::WhisperTick(_)
+        | CliCommand::RemoteJoin(_)
+        | CliCommand::Help => {
             return Err("expected Turn".into());
         }
     }
@@ -11012,7 +11015,10 @@ fn part1_cli_schema_local_validation_and_cost_over_estimate_branches() -> TestRe
                     Some(Path::new("schema.json"))
                 );
             }
-            CliCommand::PrebookCheck(_) | CliCommand::WhisperTick(_) | CliCommand::Help => {
+            CliCommand::PrebookCheck(_)
+            | CliCommand::WhisperTick(_)
+            | CliCommand::RemoteJoin(_)
+            | CliCommand::Help => {
                 return Err("expected Turn".into());
             }
         }

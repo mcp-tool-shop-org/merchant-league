@@ -132,3 +132,26 @@ Evaluations stay strictly separated across two non-pooled tracks:
 | **Track 2: Open Syndicate League** | `TableMode::Game` | Live XRPL Testnet clearing (Sections 1–4), verified `BatchV1_1` + `Clawback` settlement, authenticated whispers (`IntentHeader`), custom agent scaffolds/solvers permitted per entrant. Measures end-to-end autonomous agent competitiveness under identical on-ledger enforcement. |
 
 Results, Elo/AIVAT skill estimates, and win rates from Track 1 and Track 2 MUST NOT be pooled on shared leaderboards.
+
+---
+
+## 6. Remote `--join` Client Session, Turn Presets, and Opt-In Scrubbed Transcript Export
+
+### 6.1 Remote `--join` Loopback Table Protocol (`league-tui` & `league-relay`)
+
+- **Authenticated Seat Handshake:** Remote players join a Steward-hosted table with `league-tui --join <table-url> --seat <0..=5> --save-dir <dir>` (`SEAT_HUMAN`), and disclosed AI seats join with `league-relay --join <table-url> --seat <0..=5> --save-dir <dir>` (`SEAT_AI_SYNDICATE`). Both clients validate loopback-only URLs (`127.0.0.1`, `[::1]`, `localhost` in Phase 3), open `.league/` under `--save-dir`, load or create a per-`(table_id, seat)` Ed25519 session key, and authenticate `POST /v1/join`, `POST /v1/market-action`, `POST /v1/submit-turn`, and off-ledger whispers (`Section 4`).
+- **Host-Verified Client Observation & Disconnect/Resume:** Each state poll returns a seat-scoped `RemoteSeatObservationEnvelope` containing strictly public preview state, public forecasts, that seat's own `OracleAuditor` hints, public sweep receipts, mandate commitment, and that seat's own mandate reveal. `league-tui` reconstructs `SeatObservation` exclusively via `ClubHost::observe_remote_seat` (verifying `verify_mandate_reveal` client-side). Disconnecting and rejoining with the same `--save-dir` resumes seamlessly via `.league/table-<id>-seat-<seat>.ed25519.json` + `.league/table-<id>-seat-<seat>.resume.json`, automatically expanding `"Previously This Season"` if additional turns swept while absent.
+- **Windows `--save-dir` Permissions:** On Windows, `--save-dir` (for local saves and `--join`) should sit inside a user-owned folder, because `.league/` inherits its parent folder's NTFS permissions.
+
+### 6.2 Turn-Pace Presets, Early Advance, and `RegentDoctrine` Timeout
+
+`StewardTableCoordinator` runs turns under one of two configured `TurnPacePreset` clocks (optionally accelerated in integration runs via `clock_scale`):
+
+| Preset | CLI `--preset` | Whole-Turn Budget | Early Advance | Timeout Behavior |
+| --- | --- | --- | --- | --- |
+| **Season Mode** | `season` | `43,200 s` (12 hours) | Fires immediately once every seat submits `SealedOrderBundle` | Timed-out `Human` seats invoke `RegentDoctrine` + `DelegateSet` |
+| **Live Club** | `live-club` | `600 s` (10 minutes) | Fires immediately once every seat submits `SealedOrderBundle` | Timed-out `Human` seats invoke `RegentDoctrine` + `DelegateSet` |
+
+### 6.3 Opt-In Personal-Detail Scrubbed Transcript Export (`ml.transcript.scrubbed.v1`)
+
+Off-ledger conversation transcripts are **off by default** and never written unless the player explicitly requests export via `--export-transcript[=<file>]` or presses `t` on End-of-Season Tab 4 (`SeatIntentKind::ExportTranscript`). Exported bundles include only messages visible to the requesting seat plus optional local `Vault` notes, and pass every field through `scrub_personal_details` (redacting email addresses, phone numbers, ID/SSN/card digit sequences, home/user paths, URLs/IPv4s, `@handle` mentions, and self-identified names) before writing `game-<id>-seat-<seat>.transcript.json`.

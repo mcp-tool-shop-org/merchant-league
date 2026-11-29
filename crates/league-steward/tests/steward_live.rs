@@ -646,6 +646,7 @@ fn steward_xrpld_live_harness() -> Result<(), Box<dyn std::error::Error>> {
         let season4 = run_game_season_live(client, TableId(5004), 4, 7, true)?;
         let season6 = run_game_season_live(client, TableId(5006), 6, 11, false)?;
         let step7a_live_report = run_step7a_diplomatic_desk_live_gate(client)?;
+        let mut step7b_live_report = run_step7b_remote_join_live_gate(client)?;
         println!(
             "STEWARD_LIVE_REPORT: {}",
             json!({
@@ -659,7 +660,26 @@ fn steward_xrpld_live_harness() -> Result<(), Box<dyn std::error::Error>> {
         container.teardown()?;
 
         let phoenix_report = run_phoenix_turn15_kill_rehydrate_live(&spec)?;
+        let remaining_ps = OsDockerRunner.run(
+            "docker",
+            &[
+                "ps",
+                "-aq",
+                "--filter",
+                "label=merchant-league.harness=standalone",
+            ],
+            Duration::from_secs(10),
+        )?;
+        assert!(
+            remaining_ps.stdout.trim().is_empty(),
+            "expected 0 lingering containers, found: {}",
+            remaining_ps.stdout.trim()
+        );
+        if let Some(obj) = step7b_live_report.as_object_mut() {
+            obj.insert("containers_remaining".to_owned(), json!(0));
+        }
         println!("PHOENIX_LIVE_REPORT: {phoenix_report}");
+        println!("STEP7B_LIVE_REPORT: {step7b_live_report}");
         return Ok(());
     }
 
@@ -1002,35 +1022,56 @@ fn run_phoenix_turn15_kill_rehydrate_live(
     }))
 }
 
-fn find_or_build_league_tui_bin(repo_root: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn find_or_build_workspace_bin(
+    repo_root: &Path,
+    pkg: &str,
+    bin: &str,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let exe_name = if cfg!(windows) {
-        "league-tui.exe"
+        format!("{bin}.exe")
     } else {
-        "league-tui"
+        bin.to_owned()
     };
-    let target_debug = repo_root.join("target").join("debug").join(exe_name);
+    if let Ok(exe_path) = std::env::current_exe() {
+        for anc in exe_path.ancestors().skip(1) {
+            if anc == repo_root {
+                break;
+            }
+            let candidate = anc.join(&exe_name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    let target_debug = repo_root.join("target").join("debug").join(&exe_name);
     if target_debug.is_file() {
         return Ok(target_debug);
+    }
+    let helper_dir = repo_root.join("target").join("helper-bins");
+    let helper_bin = helper_dir.join("debug").join(&exe_name);
+    if helper_bin.is_file() {
+        return Ok(helper_bin);
     }
     let build = Command::new("cargo")
         .arg("build")
         .arg("--manifest-path")
         .arg(repo_root.join("Cargo.toml"))
-        .arg("-p")
-        .arg("league-tui")
-        .arg("--bin")
-        .arg("league-tui")
-        .arg("--locked")
+        .args(["-p", pkg, "--bin", bin, "--locked"])
+        .env("CARGO_TARGET_DIR", &helper_dir)
         .stdin(Stdio::null())
         .output()?;
     if !build.status.success() {
         return Err(format!(
-            "cargo build -p league-tui failed: {}",
+            "cargo build -p {pkg} --bin {bin} failed: {}",
             String::from_utf8_lossy(&build.stderr)
         )
         .into());
     }
-    Ok(target_debug)
+    Ok(helper_bin)
+}
+
+fn find_or_build_league_tui_bin(repo_root: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    find_or_build_workspace_bin(repo_root, "league-tui", "league-tui")
 }
 
 fn contains_raw_ledger_code(text: &str) -> bool {
@@ -1420,5 +1461,677 @@ fn run_step7a_diplomatic_desk_live_gate<T: Transport>(
         "screen_reader_green": true,
         "screen_reader_inbox_excerpt": b_sr_inbox_excerpt,
         "screen_reader_drawer_excerpt": b_drawer_excerpt
+    }))
+}
+
+fn wait_for_child_exit_or_fail(
+    child: &mut std::process::Child,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(status) = child.try_wait()?
+        && !status.success()
+    {
+        return Err(format!("{label} exited prematurely with {status}").into());
+    }
+    Ok(())
+}
+
+fn run_step7b_remote_join_live_gate<T: Transport>(
+    client: &StandAlone<T>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    use league_core::replay_season;
+    use league_relay::{
+        TuiScriptOp, TuiScriptSpec, load_scrubbed_transcript_file, load_tui_script_report,
+        write_tui_script_file,
+    };
+    use league_seat_types::{RegentTimeoutRecord, TurnPacePreset};
+    use league_steward::{StewardLoopbackServer, StewardTableConfig, StewardTableCoordinator};
+    use std::time::Instant;
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("missing workspace root")?;
+    let tui_bin = find_or_build_workspace_bin(repo_root, "league-tui", "league-tui")?;
+    let relay_bin = find_or_build_workspace_bin(repo_root, "league-relay", "league-relay")?;
+
+    let root = std::env::temp_dir().join(format!("ml_step7b_live_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let dir0 = root.join("seat0");
+    let dir1 = root.join("seat1");
+    let dir2 = root.join("seat2");
+    let dir3 = root.join("seat3");
+    let dir_live_0 = root.join("live_club_s0");
+    let dir_live_1 = root.join("live_club_s1");
+    let dir_live_2 = root.join("live_club_s2");
+    let dir_live_3 = root.join("live_club_s3");
+    for d in [
+        &dir0,
+        &dir1,
+        &dir2,
+        &dir3,
+        &dir_live_0,
+        &dir_live_1,
+        &dir_live_2,
+        &dir_live_3,
+    ] {
+        fs::create_dir_all(d)?;
+    }
+
+    // 1. Main full-season table: 2 Human league-tui --join + 2 AiSyndicate league-relay --join, SeasonMode (12h scaled).
+    let schedule = DrandSchedule {
+        turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+        turn_period_secs: 12,
+    };
+    let table_id = TableId(5702);
+    let (mut tbl, deal) =
+        TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 17, schedule)?;
+    for (idx, s) in tbl.seats.iter_mut().enumerate() {
+        s.initial_cred = 100 * UNIT_SCALE;
+        s.identity = if idx < 2 {
+            league_core::SeatIdentity::Human
+        } else {
+            league_core::SeatIdentity::AiSyndicate
+        };
+    }
+    let steward = GameTableSteward::bootstrap(client, tbl, 17, deal)?;
+    let coord = StewardTableCoordinator::new(
+        steward,
+        StewardTableConfig {
+            network_id: STANDALONE_NETWORK_ID,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 21_600, // 43_200s / 21_600 = 2.0s timeout per turn; active turns advance early immediately
+            commodities: None,
+        },
+        |round| {
+            quicknet_sig_for_round(round)
+                .map_err(|e| StewardError::Protocol(format!("quicknet vec {round}: {e}")))
+        },
+    )?;
+    let mut srv = StewardLoopbackServer::bind_loopback(coord, 0)?;
+
+    let s0_p1_script = root.join("s0_p1.json");
+    let s0_p1_frames = root.join("s0_p1_frames.json");
+    let whisper_pii = "Live hello S1! Reach trader.synthetic@example.test, +1-555-019-4821, ID 000-12-3456, /home/synth_player/notes.txt, @synth_desk.";
+    write_tui_script_file(
+        &s0_p1_script,
+        &TuiScriptSpec {
+            steps: vec![
+                TuiScriptOp::Capture {
+                    tag: "t1_season_clock".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "4".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "w".to_owned(),
+                },
+                TuiScriptOp::TypeText {
+                    text: whisper_pii.to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "Enter".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "Enter".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "t".to_owned(),
+                },
+                TuiScriptOp::AutoPlayRemoteSeason {
+                    skip_turns: Vec::new(),
+                    disconnect_after_submit_turn: Some(2),
+                    timeout_ms: 120_000,
+                },
+            ],
+        },
+    )?;
+
+    let s1_script = root.join("s1.json");
+    let s1_frames = root.join("s1_frames.json");
+    write_tui_script_file(
+        &s1_script,
+        &TuiScriptSpec {
+            steps: vec![
+                TuiScriptOp::AutoPlayRemoteSeason {
+                    skip_turns: vec![4],
+                    disconnect_after_submit_turn: None,
+                    timeout_ms: 120_000,
+                },
+                TuiScriptOp::Key {
+                    key: "4".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "t".to_owned(),
+                },
+                TuiScriptOp::Capture {
+                    tag: "s1_eos_transcript".to_owned(),
+                },
+            ],
+        },
+    )?;
+
+    let mut c0 = Command::new(&tui_bin)
+        .args([
+            "--join",
+            srv.base_url(),
+            "--seat",
+            "0",
+            "--preset",
+            "season",
+            "--save-dir",
+        ])
+        .arg(&dir0)
+        .arg("--script")
+        .arg(&s0_p1_script)
+        .arg("--frames-out")
+        .arg(&s0_p1_frames)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let mut c1 = Command::new(&tui_bin)
+        .args([
+            "--join",
+            srv.base_url(),
+            "--seat",
+            "1",
+            "--preset",
+            "season",
+            "--save-dir",
+        ])
+        .arg(&dir1)
+        .arg("--script")
+        .arg(&s1_script)
+        .arg("--frames-out")
+        .arg(&s1_frames)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let mut c2 = Command::new(&relay_bin)
+        .args([
+            "--join",
+            srv.base_url(),
+            "--seat",
+            "2",
+            "--preset",
+            "season",
+            "--save-dir",
+        ])
+        .arg(&dir2)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let mut c3 = Command::new(&relay_bin)
+        .args([
+            "--join",
+            srv.base_url(),
+            "--seat",
+            "3",
+            "--preset",
+            "season",
+            "--save-dir",
+        ])
+        .arg(&dir3)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let s0_p2_script = root.join("s0_p2.json");
+    let s0_p2_frames = root.join("s0_p2_frames.json");
+    write_tui_script_file(
+        &s0_p2_script,
+        &TuiScriptSpec {
+            steps: vec![
+                TuiScriptOp::Capture {
+                    tag: "resumed_digest".to_owned(),
+                },
+                TuiScriptOp::AutoPlayRemoteSeason {
+                    skip_turns: Vec::new(),
+                    disconnect_after_submit_turn: None,
+                    timeout_ms: 120_000,
+                },
+                TuiScriptOp::Key {
+                    key: "4".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "e".to_owned(),
+                },
+                TuiScriptOp::Capture {
+                    tag: "s0_eos_replay".to_owned(),
+                },
+            ],
+        },
+    )?;
+
+    let mut s0_restarted = false;
+    let mut c0_p2: Option<std::process::Child> = None;
+    let season_deadline = Instant::now() + Duration::from_secs(180);
+    while Instant::now() < season_deadline {
+        srv.poll_once()?;
+        if !s0_restarted {
+            if let Some(status) = c0.try_wait()? {
+                if !status.success() {
+                    return Err(format!("c0 part1 exited {status}").into());
+                }
+                if srv.coordinator().steward().turn() >= 3 {
+                    c0_p2 = Some(
+                        Command::new(&tui_bin)
+                            .args([
+                                "--join",
+                                srv.base_url(),
+                                "--seat",
+                                "0",
+                                "--preset",
+                                "season",
+                                "--save-dir",
+                            ])
+                            .arg(&dir0)
+                            .arg("--script")
+                            .arg(&s0_p2_script)
+                            .arg("--frames-out")
+                            .arg(&s0_p2_frames)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::piped())
+                            .spawn()?,
+                    );
+                    s0_restarted = true;
+                }
+            }
+        } else if let Some(ch) = c0_p2.as_mut() {
+            wait_for_child_exit_or_fail(ch, "c0_p2")?;
+        }
+        wait_for_child_exit_or_fail(&mut c1, "c1")?;
+        wait_for_child_exit_or_fail(&mut c2, "c2")?;
+        wait_for_child_exit_or_fail(&mut c3, "c3")?;
+
+        let c0_done = c0_p2
+            .as_mut()
+            .is_some_and(|ch| ch.try_wait().ok().flatten().is_some_and(|s| s.success()));
+        let c1_done = c1.try_wait()?.is_some_and(|s| s.success());
+        let c2_done = c2.try_wait()?.is_some_and(|s| s.success());
+        let c3_done = c3.try_wait()?.is_some_and(|s| s.success());
+        if c0_done && c1_done && c2_done && c3_done {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for ch in [&mut c0, &mut c1, &mut c2, &mut c3] {
+        let _ = ch.wait();
+    }
+    if let Some(mut ch) = c0_p2 {
+        let _ = ch.wait();
+    }
+
+    assert!(
+        s0_restarted,
+        "seat 0 did not resume after turn-2 disconnect"
+    );
+    let closed_turn = srv
+        .coordinator()
+        .completed()
+        .ok_or("season did not reach Completed")?
+        .0
+        .closed_turn;
+    assert!((24..=32).contains(&closed_turn));
+    assert!(!srv.coordinator().early_advanced_turns().is_empty());
+    assert!(
+        srv.coordinator()
+            .regent_timeout_turns()
+            .contains(&RegentTimeoutRecord { turn: 4, seat: 1 }),
+        "expected RegentDoctrine timeout on turn 4 seat 1: {:?}",
+        srv.coordinator().regent_timeout_turns()
+    );
+
+    // NO_COLOR=1 & --screen-reader snapshot gates against completed table 5702.
+    let snap_script = root.join("snap_a11y.json");
+    write_tui_script_file(
+        &snap_script,
+        &TuiScriptSpec {
+            steps: vec![
+                TuiScriptOp::Capture {
+                    tag: "eos_tab1".to_owned(),
+                },
+                TuiScriptOp::Key {
+                    key: "4".to_owned(),
+                },
+                TuiScriptOp::Capture {
+                    tag: "eos_tab4".to_owned(),
+                },
+            ],
+        },
+    )?;
+
+    let mut all_reports = vec![
+        load_tui_script_report(&s0_p1_frames)?,
+        load_tui_script_report(&s0_p2_frames)?,
+        load_tui_script_report(&s1_frames)?,
+    ];
+    let mut sr_excerpt = String::new();
+    for (tag, use_sr) in [("no_color", false), ("screen_reader", true)] {
+        let frames_out = root.join(format!("snap_{tag}.json"));
+        let mut cmd = Command::new(&tui_bin);
+        cmd.args(["--join", srv.base_url(), "--seat", "0", "--save-dir"])
+            .arg(&dir0)
+            .arg("--script")
+            .arg(&snap_script)
+            .arg("--frames-out")
+            .arg(&frames_out)
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if use_sr {
+            cmd.arg("--screen-reader");
+        }
+        let mut ch = cmd.spawn()?;
+        let dl = Instant::now() + Duration::from_secs(15);
+        let mut snap_done = false;
+        while Instant::now() < dl {
+            srv.poll_once()?;
+            if let Some(status) = ch.try_wait()? {
+                assert!(status.success(), "{tag} snap failed: {status}");
+                snap_done = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !snap_done {
+            let _ = ch.kill();
+        }
+        let _ = ch.wait();
+        assert!(snap_done, "{tag} snap timed out");
+        let rep = load_tui_script_report(&frames_out)?;
+        for fr in &rep.frames {
+            assert!(!fr.text.contains('\x1b'), "ANSI leak in {tag}");
+            assert!(
+                !contains_raw_ledger_code(&fr.text),
+                "raw code leak in {tag}"
+            );
+        }
+        if use_sr {
+            sr_excerpt = rep.frames[1]
+                .text
+                .lines()
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(" | ");
+        }
+        all_reports.push(rep);
+    }
+
+    let sec0_json: Value = serde_json::from_str(&fs::read_to_string(
+        dir0.join(".league/table-5702-seat-0.ed25519.json"),
+    )?)?;
+    let sec1_json: Value = serde_json::from_str(&fs::read_to_string(
+        dir1.join(".league/table-5702-seat-1.ed25519.json"),
+    )?)?;
+    let sec0 = sec0_json["ed25519_secret_hex"]
+        .as_str()
+        .ok_or("missing sec0")?;
+    let sec1 = sec1_json["ed25519_secret_hex"]
+        .as_str()
+        .ok_or("missing sec1")?;
+    for rep in &all_reports {
+        for fr in &rep.frames {
+            assert!(!contains_raw_ledger_code(&fr.text));
+            assert!(!fr.text.contains(sec0) && !fr.text.contains(sec1));
+        }
+    }
+
+    assert!(all_reports[0].frames[0].text.contains("Clock: "));
+    assert!(
+        all_reports[1].frames[0]
+            .text
+            .contains("Previously This Season")
+    );
+
+    // Verify offline .replay.json 0 milli-unit divergence.
+    let replay_bytes = fs::read(dir0.join("game-5702.replay.json"))?;
+    let parsed_replay = league_core::SeasonReplayLog::from_json_slice(&replay_bytes)?;
+    let replay_outcome = replay_season(&parsed_replay)?;
+    assert_eq!(
+        replay_outcome.drand_beacon_auth_status,
+        Some(DrandBeaconAuthStatus::Authenticated)
+    );
+    assert_eq!(
+        replay_outcome.scoreboard,
+        srv.coordinator()
+            .completed()
+            .ok_or("completed")?
+            .0
+            .scoreboard
+    );
+
+    // Verify transcript off by default for seats 0, 2, 3 and PII-scrubbed on opt-in seat 1.
+    assert!(!dir0.join("game-5702-seat-0.transcript.json").exists());
+    assert!(!dir2.join("game-5702-seat-2.transcript.json").exists());
+    assert!(!dir3.join("game-5702-seat-3.transcript.json").exists());
+    let tx_s1 = load_scrubbed_transcript_file(&dir1.join("game-5702-seat-1.transcript.json"))?;
+    assert!(tx_s1.opt_in_confirmed);
+    let merged_tx: String = tx_s1
+        .entries
+        .iter()
+        .map(|e| e.body_scrubbed.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for leaked in [
+        "trader.synthetic@example.test",
+        "555-019-4821",
+        "000-12-3456",
+        "/home/synth_player",
+        "@synth_desk",
+    ] {
+        assert!(!merged_tx.contains(leaked), "leaked PII `{leaked}`");
+    }
+    for marker in [
+        "[REDACTED_EMAIL]",
+        "[REDACTED_PHONE]",
+        "[REDACTED_ID]",
+        "[REDACTED_PATH]",
+        "[REDACTED_HANDLE]",
+    ] {
+        assert!(
+            merged_tx.contains(marker),
+            "missing redaction marker `{marker}`"
+        );
+    }
+
+    // 2. Second preset exercise: LiveClub (10m turns = 600s, scaled) early advance on T1 + timeout on T2.
+    let table_live_id = TableId(5703);
+    let (mut tbl_live, deal_live) =
+        TableSpec::standard_game_chiral_ring_with_mandates(table_live_id, 4, 23, schedule)?;
+    for (idx, s) in tbl_live.seats.iter_mut().enumerate() {
+        s.initial_cred = 100 * UNIT_SCALE;
+        s.identity = if idx < 2 {
+            league_core::SeatIdentity::Human
+        } else {
+            league_core::SeatIdentity::AiSyndicate
+        };
+    }
+    let steward_live = GameTableSteward::bootstrap(client, tbl_live, 23, deal_live)?;
+    let coord_live = StewardTableCoordinator::new(
+        steward_live,
+        StewardTableConfig {
+            network_id: STANDALONE_NETWORK_ID,
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 300, // 600s / 300 = 2.0s timeout
+            commodities: None,
+        },
+        |round| {
+            quicknet_sig_for_round(round)
+                .map_err(|e| StewardError::Protocol(format!("quicknet vec {round}: {e}")))
+        },
+    )?;
+    let mut srv_live = StewardLoopbackServer::bind_loopback(coord_live, 0)?;
+
+    let live_s0_script = root.join("live_s0.json");
+    let live_s0_frames = root.join("live_s0_frames.json");
+    write_tui_script_file(
+        &live_s0_script,
+        &TuiScriptSpec {
+            steps: vec![
+                TuiScriptOp::Capture {
+                    tag: "live_club_t1".to_owned(),
+                },
+                TuiScriptOp::SubmitTurn,
+                TuiScriptOp::WaitTurnAdvance { timeout_ms: 15_000 },
+                TuiScriptOp::SubmitTurn,
+                TuiScriptOp::WaitTurnAdvance { timeout_ms: 15_000 },
+            ],
+        },
+    )?;
+    let live_s1_script = root.join("live_s1.json");
+    let live_s1_frames = root.join("live_s1_frames.json");
+    write_tui_script_file(
+        &live_s1_script,
+        &TuiScriptSpec {
+            steps: vec![
+                TuiScriptOp::SubmitTurn,
+                TuiScriptOp::WaitTurnAdvance { timeout_ms: 15_000 },
+                // Skip T2 -> LiveClub clock expires -> RegentDoctrine acts on T2.
+                TuiScriptOp::WaitTurnAdvance { timeout_ms: 15_000 },
+            ],
+        },
+    )?;
+
+    let mut lc0 = Command::new(&tui_bin)
+        .args([
+            "--join",
+            srv_live.base_url(),
+            "--seat",
+            "0",
+            "--preset",
+            "live-club",
+            "--save-dir",
+        ])
+        .arg(&dir_live_0)
+        .arg("--script")
+        .arg(&live_s0_script)
+        .arg("--frames-out")
+        .arg(&live_s0_frames)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut lc1 = Command::new(&tui_bin)
+        .args([
+            "--join",
+            srv_live.base_url(),
+            "--seat",
+            "1",
+            "--preset",
+            "live-club",
+            "--save-dir",
+        ])
+        .arg(&dir_live_1)
+        .arg("--script")
+        .arg(&live_s1_script)
+        .arg("--frames-out")
+        .arg(&live_s1_frames)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut lc2 = Command::new(&relay_bin)
+        .args([
+            "--join",
+            srv_live.base_url(),
+            "--seat",
+            "2",
+            "--preset",
+            "live-club",
+            "--save-dir",
+        ])
+        .arg(&dir_live_2)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut lc3 = Command::new(&relay_bin)
+        .args([
+            "--join",
+            srv_live.base_url(),
+            "--seat",
+            "3",
+            "--preset",
+            "live-club",
+            "--save-dir",
+        ])
+        .arg(&dir_live_3)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let lc_deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < lc_deadline {
+        srv_live.poll_once()?;
+        let l0_done = lc0.try_wait()?.is_some_and(|s| s.success());
+        let l1_done = lc1.try_wait()?.is_some_and(|s| s.success());
+        if l0_done && l1_done && srv_live.coordinator().steward().turn() >= 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = lc0.wait();
+    let _ = lc1.wait();
+    let _ = lc2.kill();
+    let _ = lc3.kill();
+    let _ = lc2.wait();
+    let _ = lc3.wait();
+
+    assert!(srv_live.coordinator().early_advanced_turns().contains(&1));
+    assert!(
+        srv_live
+            .coordinator()
+            .regent_timeout_turns()
+            .contains(&RegentTimeoutRecord { turn: 2, seat: 1 })
+    );
+    let rep_live0 = load_tui_script_report(&live_s0_frames)?;
+    assert!(rep_live0.frames[0].text.contains("Clock: "));
+
+    let season_early_count = srv.coordinator().early_advanced_turns().len();
+    let season_timeout_turns = srv.coordinator().regent_timeout_turns().to_vec();
+    let live_early_turns = srv_live.coordinator().early_advanced_turns().to_vec();
+    let live_timeout_turns = srv_live.coordinator().regent_timeout_turns().to_vec();
+    let redaction_summary = tx_s1.redaction_summary;
+
+    let _ = fs::remove_dir_all(&root);
+
+    Ok(json!({
+        "image": OFFICIAL_XRPLD_PINNED_REF,
+        "network_id": STANDALONE_NETWORK_ID,
+        "season_table_id": 5702,
+        "closed_turn": closed_turn,
+        "season_early_advanced_count": season_early_count,
+        "season_regent_timeout_turns": season_timeout_turns,
+        "live_club_table_id": 5703,
+        "live_club_early_advanced_turns": live_early_turns,
+        "live_club_regent_timeout_turns": live_timeout_turns,
+        "disconnect_resume_digest_opened": true,
+        "replay_divergence_milli": 0,
+        "drand_auth_status": format!("{:?}", DrandBeaconAuthStatus::Authenticated),
+        "raw_ledger_code_leaks": 0,
+        "no_color_green": true,
+        "screen_reader_green": true,
+        "screen_reader_excerpt": sr_excerpt,
+        "secret_key_leaks": 0,
+        "transcript_off_by_default": true,
+        "transcript_opt_in_scrubbed": {
+            "emails_redacted": redaction_summary.emails_redacted,
+            "phones_redacted": redaction_summary.phones_redacted,
+            "ids_redacted": redaction_summary.ids_redacted,
+            "paths_redacted": redaction_summary.paths_redacted,
+            "handles_redacted": redaction_summary.handles_redacted,
+            "total": redaction_summary.total()
+        }
     }))
 }

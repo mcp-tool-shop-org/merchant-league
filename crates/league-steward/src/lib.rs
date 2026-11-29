@@ -11,6 +11,7 @@ pub mod firewall;
 pub mod phoenix;
 pub mod reserve;
 pub mod steward;
+pub mod table_server;
 
 pub use amount::{asset_currency_code, format_milli_units, parse_iou_milli_exact};
 pub use archivist::{
@@ -42,3 +43,4 @@ pub use steward::{
     DisconnectedSteward, GameTableSteward, PhoenixRehydrationReport, SeasonSettlementReport,
     StewardKeyRing, StewardTurnWindow, TurnSettlementSummary,
 };
+pub use table_server::{StewardLoopbackServer, StewardTableConfig, StewardTableCoordinator};

@@ -1852,6 +1852,24 @@ pub enum TuiScriptOp {
         /// Logical frame label included in the output report.
         tag: String,
     },
+    /// Locks/submits the current turn's staged bundle on a remote `--join` session.
+    SubmitTurn,
+    /// Polls the remote `--join` table state until the active turn advances or the season closes.
+    WaitTurnAdvance {
+        /// Maximum time in milliseconds to wait before failing timed out.
+        timeout_ms: u64,
+    },
+    /// Drives a remote `--join` human seat across active turns up to optional disconnect or season close.
+    AutoPlayRemoteSeason {
+        /// Specific turns (`1..=32`) where this seat skips submitting so `RegentDoctrine` acts on timeout.
+        #[serde(default)]
+        skip_turns: Vec<u8>,
+        /// Optional turn number after which this client submits its bundle and exits (to test disconnect/resume).
+        #[serde(default)]
+        disconnect_after_submit_turn: Option<u8>,
+        /// Per-turn poll timeout in milliseconds.
+        timeout_ms: u64,
+    },
 }
 
 /// Script sequence file read by `league-tui --script <FILE>`.

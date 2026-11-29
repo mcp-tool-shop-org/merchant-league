@@ -77,14 +77,30 @@ pub use types::{
     TableMode, Turn, UNIT_SCALE, UNSOLD_EXCESS_PARITY_BPS, Units,
 };
 pub use view::{
-    AwaitingRevealProgress, CurtainPinMode, CurtainPinPrompt, EndOfSeasonData, LedgerProofView,
-    LobbyCliOverrides, ReceivedWhisperView, ReplayExportState, ScreenLayout, SeatKeyCode,
-    SeatKeyEvent, SeatKeyModifiers, SeatScreenView, TurnClockDisplay, ViewAlign, ViewAxis,
-    ViewColor, ViewLabel, ViewLayoutMode, ViewModal, ViewPanel, ViewRow, ViewScroll, ViewSizeHint,
-    ViewSpan, ViewStatusLine, ViewStyle, ViewTabBar, ViewTabItem, ViewTable, ViewTableCell,
-    ViewTableColumn, ViewTableRow, ViewZoneGroup, ViewZoneId, ViewZonePanel, ViewZoneSpec,
-    ViewportSize, WhisperDeskStatus, WhisperInboxSnapshot,
+    AwaitingRevealProgress, CurtainPinMode, CurtainPinPrompt, EndOfSeasonData, LIVE_CLUB_TURN_SECS,
+    LedgerProofView, LobbyCliOverrides, ReceivedWhisperView, RegentTimeoutRecord,
+    RemoteSeatObservationEnvelope, RemoteTableSnapshot, ReplayExportState, SEASON_MODE_TURN_SECS,
+    ScreenLayout, SeatKeyCode, SeatKeyEvent, SeatKeyModifiers, SeatScreenView,
+    TranscriptExportState, TurnClockDisplay, TurnPacePreset, ViewAlign, ViewAxis, ViewColor,
+    ViewLabel, ViewLayoutMode, ViewModal, ViewPanel, ViewRow, ViewScroll, ViewSizeHint, ViewSpan,
+    ViewStatusLine, ViewStyle, ViewTabBar, ViewTabItem, ViewTable, ViewTableCell, ViewTableColumn,
+    ViewTableRow, ViewZoneGroup, ViewZoneId, ViewZonePanel, ViewZoneSpec, ViewportSize,
+    WhisperDeskStatus, WhisperInboxSnapshot,
 };
+
+impl core::fmt::Debug for RemoteSeatObservationEnvelope {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RemoteSeatObservationEnvelope")
+            .field("table_id", &self.preview.table_id)
+            .field("seat", &self.preview.seat)
+            .field("turn", &self.preview.turn)
+            .field("phase", &self.preview.phase)
+            .field("has_own_mandate", &self.own_mandate.is_some())
+            .field("own_mandate", &"<redacted>")
+            .field("own_mandate_salt_hex", &"<redacted>")
+            .finish()
+    }
+}
 
 impl core::fmt::Debug for ReceivedWhisperView {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

@@ -8,12 +8,16 @@ use std::fmt::Write as _;
 use league_core::{
     AssetId, CommitmentHash, CreditTier, DRAND_QUICKNET_GENESIS_UNIX, DRAND_QUICKNET_PERIOD_SECS,
     DrandBeaconAuthStatus, DrandSchedule, EngineError, FinalScoreboard, LoggedTurn, MandateReveal,
-    MarketAction, OrderReveal, PublicSweepReceipt, ReplayOutcome, SealedMandateDeal,
-    SeasonReplayLog, Seat, SeatIdentity, TableMode, TableSpec, Turn, TurnEngine, TurnPhase, Units,
-    compute_mandate_commitment, derive_drand_beacon, eval_vrf_alpha, replay_season,
+    MarketAction, OrderReveal, PublicSweepReceipt, PublicTableSpec, ReplayOutcome,
+    SealedMandateDeal, SeasonReplayLog, Seat, SeatIdentity, TableId, TableMode, TableSpec, Turn,
+    TurnEngine, TurnPhase, Units, compute_mandate_commitment, compute_season_metrics,
+    derive_drand_beacon, eval_vrf_alpha, replay_season, replay_season_with_state_predicates,
 };
 use league_ledger::client::Transport;
 use league_season::{WipeProbeInput, WipeSignal, detect_ledger_wipe, ledger_went_backwards};
+use league_seat_types::{
+    EndOfSeasonData, RemoteSeatObservationEnvelope, ReplayExportState, TranscriptExportState,
+};
 use league_standalone::client::{StandAlone, StandAloneAccount, StandAloneError};
 use league_standalone::conformance::PREIMAGE_32_FINISH_FEE_DROPS;
 use serde::{Deserialize, Serialize};
@@ -1148,6 +1152,99 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
             .map_or(0, TicketPool::remaining)
     }
 
+    /// Concrete [`TableId`] bound to this table.
+    #[must_use]
+    pub fn table_id(&self) -> TableId {
+        self.engine.state().table_id
+    }
+
+    /// Seat count (`4..=6`) for this table.
+    #[must_use]
+    pub fn seat_count(&self) -> u8 {
+        self.engine.state().spec.seat_count
+    }
+
+    /// Disclosed identity per seat (`0..seat_count`).
+    #[must_use]
+    pub fn seat_identities(&self) -> Vec<SeatIdentity> {
+        self.engine
+            .state()
+            .seats
+            .iter()
+            .map(|s| s.identity)
+            .collect()
+    }
+
+    /// Whether `seat` is configured with an active Standing Regent (`RegentDoctrine`) and delegate key.
+    #[must_use]
+    pub fn seat_has_regent(&self, seat: u8) -> bool {
+        let idx = usize::from(seat);
+        self.engine
+            .state()
+            .spec
+            .seats
+            .get(idx)
+            .is_some_and(|s| s.regent.is_some())
+            && self.regent_accounts.get(idx).is_some_and(Option::is_some)
+    }
+
+    /// Public redacted table specification (`PublicTableSpec`).
+    #[must_use]
+    pub fn public_spec(&self) -> PublicTableSpec {
+        let s = &self.engine.state().spec;
+        self.engine.observe_seat(Seat(0)).map_or_else(
+            |_| PublicTableSpec {
+                table_id: s.table_id,
+                mode: s.mode,
+                seat_count: s.seat_count,
+                seats: s.seats.clone(),
+                projects: s.projects.clone(),
+                closing_hazard_bps: s.closing_hazard_bps,
+                mandate_deck: s.mandate_deck.clone(),
+                drand_schedule: s.drand_schedule,
+                eval_vrf_pubkey: s.eval_vrf_pubkey,
+                town_import_premium_bps: s.town_import_premium_bps,
+                works_stipend_per_unit_cred: s.works_stipend_per_unit_cred,
+                mandate_alpha_bps: s.mandate_alpha_bps,
+                cancel_lock_bps: s.cancel_lock_bps,
+                wash_round_trip_min_units: s.wash_round_trip_min_units,
+                wash_freeze_bond_cred: s.wash_freeze_bond_cred,
+                wash_freeze_bounty_cred: s.wash_freeze_bounty_cred,
+            },
+            |obs| obs.spec,
+        )
+    }
+
+    /// Builds a per-seat authenticated [`RemoteSeatObservationEnvelope`] carrying strictly `seat`'s
+    /// own public preview state, forecasts, auditor hints, swept receipts, mandate commitment, and
+    /// own dealt Turn-1 [`MandateReveal`] (verified client-side by `ClubHost::observe_remote_seat`).
+    pub fn remote_seat_observation_envelope(
+        &self,
+        seat: u8,
+    ) -> Result<RemoteSeatObservationEnvelope, StewardError> {
+        let obs = self.engine.observe_seat(Seat(seat))?;
+        let idx = usize::from(seat);
+        let mandate_commitment = self
+            .mandate_commits
+            .get(idx)
+            .and_then(|c| *c)
+            .unwrap_or(league_core::CommitmentHash([0u8; 32]));
+        let (own_mandate, own_mandate_salt_hex) =
+            match self.mandate_reveals.get(idx).and_then(Option::as_ref) {
+                Some(rev) => (Some(rev.mandate), Some(hex::encode(rev.salt.0))),
+                None => (None, None),
+            };
+        Ok(RemoteSeatObservationEnvelope {
+            preview: obs.to_public_preview_state(),
+            public_forecasts: obs.public_forecasts.clone(),
+            auditor_hints: obs.auditor_hints().to_vec(),
+            public_receipts: obs.public_receipts.clone(),
+            mandate_commitment,
+            own_mandate,
+            own_mandate_salt_hex,
+        })
+    }
+
     /// Read live validated `account_lines` balances in integer milli-units for `seat`.
     pub fn read_seat_balances_milli(
         &self,
@@ -2140,6 +2237,48 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
         })
     }
 
+    /// Reveals all Turn-1 mandates, verifies offline `replay_season` + state predicates, and builds
+    /// the completed [`SeasonSettlementReport`], canonical [`SeasonReplayLog`], and remote
+    /// [`EndOfSeasonData`] for closed Game Mode tables.
+    pub fn finalize_season_artifacts(
+        &mut self,
+    ) -> Result<(SeasonSettlementReport, SeasonReplayLog, EndOfSeasonData), StewardError> {
+        let report = self.finalize_and_verify_replay()?;
+        let log = SeasonReplayLog::from_rig_seed(
+            self.engine.state().spec.clone(),
+            self.layout_seed,
+            self.sealed_deal.clone(),
+            self.mandate_commits.clone(),
+            self.logged_turns.clone(),
+            self.mandate_reveals.clone(),
+        )?;
+        let (_outcome, section) = replay_season_with_state_predicates(&log)?;
+        let season_metrics = compute_season_metrics(&section);
+        let revealed_mandates = self
+            .mandate_reveals
+            .iter()
+            .filter_map(|opt| opt.as_ref().map(|r| r.mandate))
+            .collect();
+        let public_receipts = self
+            .engine
+            .observe_seat(Seat(0))
+            .map(|o| o.public_receipts)
+            .unwrap_or_default();
+        let eos_data = EndOfSeasonData {
+            table_id: self.engine.state().table_id,
+            closed_turn: Turn(report.closed_turn),
+            scoreboard: report.scoreboard.clone(),
+            revealed_mandates,
+            close_predicates: section.at_close,
+            season_metrics,
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts,
+            predicate_turns: section.turns,
+        };
+        Ok((report, log, eos_data))
+    }
+
     /// Assert `0` milli-unit divergence between `TurnEngine::state().seats` free balances and live
     /// `xrpld` `account_lines` across all seats, Steward, and all `1 + 2N` currencies.
     pub fn assert_account_lines_parity(&self) -> Result<(), StewardError> {
@@ -2745,7 +2884,7 @@ fn public_sweep_receipt_from_turn_engine_receipt(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
@@ -2793,12 +2932,12 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct ScriptedXrplNode {
+    pub(crate) struct ScriptedXrplNode {
         state: std::rc::Rc<RefCell<SimState>>,
     }
 
     impl ScriptedXrplNode {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self {
                 state: std::rc::Rc::new(RefCell::new(SimState {
                     ledger_seq: 2,

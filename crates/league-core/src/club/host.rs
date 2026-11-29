@@ -20,7 +20,7 @@ use crate::commit::{
     CommitmentHash, CouncilPlatform, EVAL_VRF_PROOF_BYTES, IntentPledge, MandateReveal,
     OrderReveal, PrivateMandate, RevealSalt, SealedEvalSeed, SealedMandateDeal, SealedOrderBundle,
     compute_mandate_commitment, compute_order_commitment, draw_nonzero_256_bits,
-    verify_and_extract_eval_vrf_beacon, verify_sealed_mandate_deal,
+    verify_and_extract_eval_vrf_beacon, verify_mandate_reveal, verify_sealed_mandate_deal,
 };
 use crate::contracts::{
     ActiveCharter, CartelDomain, CredOffer, CreditCheck, DualEscrowVault, FillRecord, MarketAction,
@@ -28,8 +28,8 @@ use crate::contracts::{
 };
 use crate::engine::{SeatState, ShockForecastEvent, TurnEngine, TurnPhase};
 use crate::observation::{
-    PublicSweepReceipt, PublicTableSpec, SeatObservation, compute_public_forecasts,
-    public_sweep_receipt_from_raw, public_table_spec_from_raw,
+    PublicSweepReceipt, PublicTableSpec, SeatObservation, assemble_verified_remote_observation,
+    compute_public_forecasts, public_sweep_receipt_from_raw, public_table_spec_from_raw,
 };
 use crate::predicates::{SeatSeasonMetrics, StatePredicateSection, compute_season_metrics};
 use crate::replay::{
@@ -731,6 +731,65 @@ impl ClubHost {
     pub fn observe_seat(&self, seat: Seat) -> Result<SeatObservation, EngineError> {
         let mandate = *self.mandate_for_seat(seat)?;
         self.engine.observe_seat_with_mandate(seat, mandate)
+    }
+
+    /// Assembles a [`SeatObservation`] for a remote `--join` client from a [`RemoteSeatObservationEnvelope`],
+    /// cryptographically verifying `own_mandate` + `own_mandate_salt_hex` against `mandate_commitment`.
+    pub fn observe_remote_seat(
+        env: &league_seat_types::RemoteSeatObservationEnvelope,
+    ) -> Result<SeatObservation, EngineError> {
+        let seat_count = env.preview.spec.seat_count;
+        if !(4..=6).contains(&seat_count) {
+            return Err(EngineError::InvalidConfig(format!(
+                "remote observation invalid seat_count {seat_count}"
+            )));
+        }
+        if env.preview.seat >= seat_count {
+            return Err(EngineError::InvalidSeat(env.preview.seat));
+        }
+        let verified_mandate = match (&env.own_mandate, &env.own_mandate_salt_hex) {
+            (Some(mandate), Some(salt_hex)) => {
+                let raw = hex::decode(salt_hex).map_err(|_| {
+                    EngineError::InvalidConfig(
+                        "remote observation own_mandate_salt_hex must be valid 64-char hex"
+                            .to_owned(),
+                    )
+                })?;
+                let salt_bytes: [u8; 32] = raw.try_into().map_err(|_| {
+                    EngineError::InvalidConfig(
+                        "remote observation own_mandate_salt_hex must decode to 32 bytes"
+                            .to_owned(),
+                    )
+                })?;
+                let reveal = MandateReveal {
+                    mandate: *mandate,
+                    salt: RevealSalt(salt_bytes),
+                };
+                if !verify_mandate_reveal(
+                    env.preview.table_id,
+                    Seat(env.preview.seat),
+                    env.mandate_commitment,
+                    &reveal,
+                )? {
+                    return Err(EngineError::Unauthorized(
+                        "remote observation own_mandate failed commitment verification".to_owned(),
+                    ));
+                }
+                Some(*mandate)
+            }
+            (Some(_), None) => {
+                return Err(EngineError::InvalidConfig(
+                    "remote observation with own_mandate requires own_mandate_salt_hex".to_owned(),
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(EngineError::InvalidConfig(
+                    "remote observation omitted own_mandate while supplying salt".to_owned(),
+                ));
+            }
+            (None, None) => None,
+        };
+        Ok(assemble_verified_remote_observation(env, verified_mandate))
     }
 
     /// Host-only lookup returning `seat`'s dealt [`PrivateMandate`] (without its reveal salt).
@@ -1659,5 +1718,92 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn observe_remote_seat_verifies_commitment_and_redacts_debug() {
+        let eval_seed = must_ok_host(
+            SealedEvalSeed::try_from_bytes([0x5A; 32]),
+            "SealedEvalSeed::try_from_bytes",
+        );
+        let salts: Vec<RevealSalt> = (0..4).map(|i| RevealSalt([0x31 + i; 32])).collect();
+        let host = must_ok_host(
+            ClubHost::from_explicit_setup(
+                TableId(905_111),
+                4,
+                7,
+                [0x4C; 32],
+                &salts,
+                eval_seed,
+                77,
+            ),
+            "ClubHost::from_explicit_setup",
+        );
+        let obs = must_ok_host(host.observe_seat(Seat(0)), "observe_seat");
+        let mandate = *must_ok_host(host.mandate_for_seat(Seat(0)), "mandate_for_seat");
+        let commitment = must_ok_host(
+            host.mandate_commits[0].ok_or("missing mandate_commit[0]"),
+            "mandate_commit[0]",
+        );
+        let salt_hex = hex::encode(salts[0].0);
+
+        let valid_env = league_seat_types::RemoteSeatObservationEnvelope {
+            preview: obs.to_public_preview_state(),
+            public_forecasts: obs.public_forecasts.clone(),
+            auditor_hints: obs.auditor_hints().to_vec(),
+            public_receipts: obs.public_receipts.clone(),
+            mandate_commitment: commitment,
+            own_mandate: Some(mandate),
+            own_mandate_salt_hex: Some(salt_hex),
+        };
+        let dbg = format!("{valid_env:?}");
+        assert!(dbg.contains("<redacted>") || !dbg.contains(&salts[0].0[0].to_string()));
+        let verified = must_ok_host(ClubHost::observe_remote_seat(&valid_env), "valid envelope");
+        assert_eq!(verified.own_mandate().copied(), Some(mandate));
+
+        let unrevealed = league_seat_types::RemoteSeatObservationEnvelope {
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+            ..valid_env.clone()
+        };
+        let obs_none = must_ok_host(ClubHost::observe_remote_seat(&unrevealed), "none envelope");
+        assert_eq!(obs_none.own_mandate().copied(), None);
+
+        let mut bad_hex = valid_env.clone();
+        bad_hex.own_mandate_salt_hex = Some("zz".to_owned());
+        assert!(ClubHost::observe_remote_seat(&bad_hex).is_err());
+
+        let mut short_hex = valid_env.clone();
+        short_hex.own_mandate_salt_hex = Some("abcd".to_owned());
+        assert!(ClubHost::observe_remote_seat(&short_hex).is_err());
+
+        let mut missing_salt = valid_env.clone();
+        missing_salt.own_mandate_salt_hex = None;
+        assert!(ClubHost::observe_remote_seat(&missing_salt).is_err());
+
+        let mut missing_mandate = valid_env.clone();
+        missing_mandate.own_mandate = None;
+        assert!(ClubHost::observe_remote_seat(&missing_mandate).is_err());
+
+        let mut wrong_salt = valid_env.clone();
+        wrong_salt.own_mandate_salt_hex = Some(hex::encode([0xFF_u8; 32]));
+        assert!(matches!(
+            ClubHost::observe_remote_seat(&wrong_salt),
+            Err(EngineError::Unauthorized(_))
+        ));
+
+        let mut bad_seat = valid_env.clone();
+        bad_seat.preview.seat = 9;
+        assert!(matches!(
+            ClubHost::observe_remote_seat(&bad_seat),
+            Err(EngineError::InvalidSeat(9))
+        ));
+
+        let mut bad_count = valid_env;
+        bad_count.preview.spec.seat_count = 3;
+        assert!(matches!(
+            ClubHost::observe_remote_seat(&bad_count),
+            Err(EngineError::InvalidConfig(_))
+        ));
     }
 }

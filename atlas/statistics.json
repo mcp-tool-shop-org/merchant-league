@@ -419,7 +419,7 @@
       },
       {
         "commits": 95,
-        "lines": 2049,
+        "lines": 2041,
         "path": "atlas/README.md"
       },
       {
@@ -429,17 +429,17 @@
       },
       {
         "commits": 95,
-        "lines": 7715,
+        "lines": 7652,
         "path": "atlas/page.json"
       },
       {
         "commits": 95,
-        "lines": 26112,
+        "lines": 26421,
         "path": "atlas/statistics.json"
       },
       {
         "commits": 95,
-        "lines": 102399,
+        "lines": 102435,
         "path": "atlas/structure.json"
       },
       {
@@ -1109,7 +1109,7 @@
       },
       {
         "commits": 2,
-        "lines": 2646,
+        "lines": 2717,
         "path": "crates/league-relay/src/whisper_relay.rs"
       },
       {
@@ -1444,7 +1444,7 @@
       },
       {
         "commits": 6,
-        "lines": 3334,
+        "lines": 3496,
         "path": "crates/league-seat-ui/src/lib.rs"
       },
       {
@@ -1549,7 +1549,7 @@
       },
       {
         "commits": 8,
-        "lines": 10791,
+        "lines": 11044,
         "path": "crates/league-tui/src/host.rs"
       },
       {
@@ -1559,7 +1559,7 @@
       },
       {
         "commits": 8,
-        "lines": 6570,
+        "lines": 6674,
         "path": "crates/league-tui/src/main.rs"
       },
       {
@@ -3898,9 +3898,9 @@
     "level": "low",
     "reason": "fewer than 25 source files reach 10 revisions in the window"
   },
-  "generatedAt": "2026-11-29T02:38:27.737Z",
+  "generatedAt": "2026-11-29T07:26:12.201Z",
   "generatedFrom": {
-    "commit": "09894639aebd9f5414c740613f2a537b7e75e41b"
+    "commit": "bdb713b7aed0fea821e8cd04afb6e7f1d8f8c5be"
   },
   "pairs": [
     {
@@ -4880,8 +4880,8 @@
     "floor": "fallen",
     "floorHeld": false,
     "floorTrigger": "revision-depth",
-    "headDate": "2026-11-28T19:50:53-05:00",
-    "inScopeFiles": 711,
+    "headDate": "2026-11-28T22:45:33-05:00",
+    "inScopeFiles": 713,
     "pinnedStart": null,
     "priorFloor": "fallen",
     "qualifyingCommits": 115,
@@ -4889,7 +4889,7 @@
     "revisions": 5,
     "shared": 10,
     "sharedFloorUsed": 3,
-    "since": "2026-06-02T00:50:53.000Z",
+    "since": "2026-06-02T03:45:33.000Z",
     "sourceExtensions": [
       ".js",
       ".mjs",

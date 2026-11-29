@@ -1823,6 +1823,9 @@ pub(crate) fn apply_end_of_season_key(
         {
             return Some(SeatIntent::export_replay());
         }
+        if key.code == SeatKeyCode::Char('t') && state.active_tab == EndOfSeasonTab::ReplayExport {
+            return Some(SeatIntent::export_transcript());
+        }
         if key.code == SeatKeyCode::Char('c') {
             state.plain_codes = !state.plain_codes;
             return None;

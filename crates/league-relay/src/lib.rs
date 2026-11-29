@@ -11,6 +11,7 @@ pub mod cli;
 pub mod error;
 pub mod keystore;
 pub mod relay;
+pub mod remote_table;
 pub mod seats;
 pub mod secret;
 pub mod transport;
@@ -19,7 +20,10 @@ pub mod wording;
 
 pub use cli::{EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR, EXIT_USER_ERROR, ErrorFormat};
 pub use error::{PreviewStateErrorKind, RelayError, StructuredError, ToStructuredError};
-pub use keystore::{KEYSTORE_SCHEMA_VERSION, LEAGUE_KEYSTORE_DIR_NAME, LocalKeyStore};
+pub use keystore::{
+    KEYSTORE_SCHEMA_VERSION, LEAGUE_KEYSTORE_DIR_NAME, LocalKeyStore,
+    verify_ed25519_domain_signature,
+};
 pub use relay::{
     CallLogEntry, GameSetupRecord, LocalReasoningBudgetKey, MemoryMode, NonPinnedModelFacingString,
     ResponseFormatConfig, Round, SavedDiscardedReplyRecord, SavedHttpReplyRecord,
@@ -34,6 +38,18 @@ pub use relay::{
     set_fail_from_seat_write_for_test, set_fail_pending_temp_write_for_test,
     set_fail_tool_round_write_for_test, take_durability_events_for_test,
     watch_durability_events_for_test,
+};
+pub use remote_table::{
+    ExportedTranscriptBundle, GameTableLoopbackClient, REMOTE_JOIN_DOMAIN_TAG,
+    REMOTE_MARKET_ACTION_DOMAIN_TAG, REMOTE_RESUME_SCHEMA_VERSION, REMOTE_TURN_BUNDLE_DOMAIN_TAG,
+    RedactionSummary, RemoteClientResumeState, RemoteTableInfo, RemoteTranscriptSource,
+    SCRUBBED_TRANSCRIPT_SCHEMA_VERSION, ScrubbedTranscriptEntry, SignedJoinRequest,
+    SignedMarketActionRequest, SignedTurnSubmissionRequest, TranscriptRawEntry,
+    build_scrubbed_transcript_bundle, encode_remote_snapshot_json, encode_remote_table_info_json,
+    load_remote_resume_state, load_scrubbed_transcript_file, read_raw_file_bytes,
+    remote_join_signing_bytes, remote_market_action_signing_bytes, remote_resume_sidecar_path,
+    remote_turn_bundle_signing_bytes, save_remote_resume_state, scrub_personal_details,
+    write_atomic_bytes, write_scrubbed_transcript_file,
 };
 pub use seats::{
     BackendKind, CostUnit, LOCAL_TIMEOUT_MARGIN_SECS, LocalSeat, OpenRouterSeat, ReasoningEffort,

@@ -23,7 +23,7 @@ use league_gen::{
     GeneratorConfig, RingTable, SeatCount, SeedPool, TablePurpose, TableSetupOptions,
     generate_ring_table_for_setup, is_reserved_test_seed, seed_pool,
 };
-use league_seat_types::{LobbyCliOverrides, ViewportSize};
+use league_seat_types::{LobbyCliOverrides, TurnPacePreset, ViewportSize};
 use league_seat_ui::LobbyAction;
 #[cfg(test)]
 use league_seat_ui::{Action, action_for};
@@ -91,6 +91,10 @@ struct CliOptions {
     no_color: bool,
     screen_reader: bool,
     whisper_relay_url: Option<String>,
+    join_url: Option<String>,
+    preset: Option<TurnPacePreset>,
+    export_transcript: bool,
+    export_transcript_path: Option<PathBuf>,
     seat: Option<u8>,
     table_id: Option<u64>,
     ledger_proof_path: Option<PathBuf>,
@@ -420,6 +424,42 @@ where
                 }
                 Err(err) => return CliAction::Error(err),
             },
+            "--join" => match take_flag_value(flag, inline_val, &tokens, idx) {
+                Ok((val, step)) => {
+                    opts.join_url = Some(val.to_owned());
+                    idx += step;
+                }
+                Err(err) => return CliAction::Error(err),
+            },
+            "--preset" => {
+                let (val, step) = match take_flag_value(flag, inline_val, &tokens, idx) {
+                    Ok(pair) => pair,
+                    Err(err) => return CliAction::Error(err),
+                };
+                let parsed = match val.trim().to_ascii_lowercase().as_str() {
+                    "season" | "season-mode" | "season_mode" => TurnPacePreset::SeasonMode,
+                    "live-club" | "live_club" | "live" => TurnPacePreset::LiveClub,
+                    _ => {
+                        return CliAction::Error(host::TuiError::InvalidUsage(
+                            "--preset must be 'season' or 'live-club'".to_owned(),
+                        ));
+                    }
+                };
+                opts.preset = Some(parsed);
+                idx += step;
+            }
+            "--export-transcript" => {
+                opts.export_transcript = true;
+                if let Some(val) = inline_val {
+                    if val.trim().is_empty() {
+                        return CliAction::Error(host::TuiError::InvalidUsage(
+                            "--export-transcript= path requires a non-empty file path".to_owned(),
+                        ));
+                    }
+                    opts.export_transcript_path = Some(PathBuf::from(val));
+                }
+                idx += 1;
+            }
             "--seat" => {
                 let (val, step) = match take_flag_value(flag, inline_val, &tokens, idx) {
                     Ok(pair) => pair,
@@ -487,6 +527,27 @@ where
                 )));
             }
         }
+    }
+    if opts.join_url.is_some() {
+        if opts.seat.is_none() {
+            return CliAction::Error(host::TuiError::InvalidUsage(
+                "--join requires --seat <0..=5>".to_owned(),
+            ));
+        }
+        if opts.resume_path.is_some()
+            || opts.pins_enabled
+            || opts.turn_clock_secs.is_some()
+            || opts.untimed
+        {
+            return CliAction::Error(host::TuiError::InvalidUsage(
+                "--join cannot be combined with --resume, --pins, --turn-clock, or --untimed"
+                    .to_owned(),
+            ));
+        }
+    } else if opts.preset.is_some() {
+        return CliAction::Error(host::TuiError::InvalidUsage(
+            "--preset requires --join <URL>".to_owned(),
+        ));
     }
     CliAction::RunClub(opts)
 }
@@ -726,6 +787,68 @@ where
             Some(PollEvent::Input(_)) => {
                 session.sync_clock(events.elapsed());
             }
+        }
+    }
+}
+
+fn run_remote_loop_with_sink<B, E>(
+    terminal: &mut Terminal<B>,
+    session: &mut host::RemoteTuiSession,
+    events: &mut E,
+    diag_sink: &mut host::TuiDiagnosticSink,
+) -> Result<(), host::TuiError>
+where
+    B: Backend,
+    B::Error: std::fmt::Display,
+    E: SessionEventSource,
+{
+    diag_sink.emit(
+        host::LogLevel::Normal,
+        &format!("remote session start ({})", session.metadata_summary()),
+    );
+    loop {
+        session.refresh_state_if_due();
+        if session.quit_requested() {
+            diag_sink.emit(
+                host::LogLevel::Normal,
+                &format!("remote session exit ({})", session.metadata_summary()),
+            );
+            return Ok(());
+        }
+        let mut render_err = None;
+        terminal
+            .draw(|frame| {
+                if let Err(err) = session.render_current_frame(frame) {
+                    render_err = Some(err);
+                }
+            })
+            .map_err(|err| host::TuiError::TerminalIo(scrub_secret_text(&err.to_string())))?;
+        if let Some(err) = render_err {
+            return Err(host::TuiError::SessionHalted(err.to_structured_error()));
+        }
+        let area = terminal
+            .size()
+            .map_err(|err| host::TuiError::TerminalIo(scrub_secret_text(&err.to_string())))?;
+        let vp = ViewportSize::new(area.width, area.height);
+        match events
+            .poll_event()
+            .map_err(|err| host::TuiError::TerminalIo(scrub_secret_text(&err.to_string())))?
+        {
+            None => return Ok(()),
+            Some(PollEvent::Tick) => {
+                session.refresh_state_if_due();
+            }
+            Some(PollEvent::Input(Event::Key(key))) => {
+                if let Some(mapped) = host::map_crossterm_key(key)
+                    && let Err(err) = session.handle_key_event(mapped, vp)
+                {
+                    diag_sink.emit(
+                        host::LogLevel::Debug,
+                        &format!("remote host refused input action [{}]", err.code),
+                    );
+                }
+            }
+            Some(PollEvent::Input(_)) => {}
         }
     }
 }
@@ -1018,6 +1141,58 @@ fn run_interactive(
     is_tty: bool,
     diag_sink: &mut host::TuiDiagnosticSink,
 ) -> Result<(), host::TuiError> {
+    if let Some(join_url) = opts.join_url.as_deref() {
+        let seat = opts.seat.ok_or_else(|| {
+            host::TuiError::InvalidUsage("--join requires --seat <0..=5>".to_owned())
+        })?;
+        let save_dir = opts.save_dir.clone().unwrap_or_else(|| PathBuf::from("."));
+        if let Some(script_path) = &opts.script_path {
+            return host::run_remote_scripted_session(
+                join_url,
+                seat,
+                &save_dir,
+                opts.preset,
+                opts.export_transcript,
+                opts.export_transcript_path.as_deref(),
+                script_path,
+                opts.frames_out_path.as_deref(),
+                opts.no_color,
+                opts.screen_reader,
+                diag_sink,
+            );
+        }
+        if !is_tty {
+            return Err(host::TuiError::TtyRequired);
+        }
+        enable_raw_mode()
+            .map_err(|err| host::TuiError::TerminalIo(scrub_secret_text(&err.to_string())))?;
+        let cleanup = TerminalCleanup;
+        let mut stdout = io::stdout();
+        enter_alternate_screen(&mut stdout)
+            .map_err(|err| host::TuiError::TerminalIo(scrub_secret_text(&err.to_string())))?;
+        let backend = CrosstermBackend::new(stdout);
+        let mut terminal = Terminal::new(backend)
+            .map_err(|err| host::TuiError::TerminalIo(scrub_secret_text(&err.to_string())))?;
+        diag_sink.set_alternate_screen_active(true);
+
+        let mut live_events = LiveTerminalEvents::new();
+        let mut session = host::RemoteTuiSession::connect(
+            join_url,
+            seat,
+            &save_dir,
+            opts.preset,
+            opts.export_transcript,
+            opts.export_transcript_path.clone(),
+            opts.no_color,
+            opts.screen_reader,
+        )?;
+        let res =
+            run_remote_loop_with_sink(&mut terminal, &mut session, &mut live_events, diag_sink);
+        finish_terminal_session(&mut terminal);
+        drop(cleanup);
+        diag_sink.set_alternate_screen_active(false);
+        return res;
+    }
     if let Some(script_path) = &opts.script_path {
         let save_dir = opts.save_dir.as_deref();
         let table_id = opts.table_id.unwrap_or(1);
@@ -1133,13 +1308,17 @@ where
             );
             let _ = writeln!(
                 out,
-                "Usage: league-tui [-h|--help] [-V|--version] [--save-dir <DIR>] [--resume <PATH>] [--turn-clock <180..=300> | --untimed] [--pins] [--no-color] [--screen-reader] [--whisper-relay <URL>] [--seat <0..=5>] [--table-id <N>] [--ledger-proof <FILE>] [--script <FILE>] [--frames-out <FILE>] [--error-format <text|json>] [--log-level <silent|normal|verbose|debug> | -q|--silent | -v|--verbose | --debug] [--log-file <PATH>]"
+                "Usage: league-tui [-h|--help] [-V|--version] [--save-dir <DIR>] [--resume <PATH>] [--turn-clock <180..=300> | --untimed] [--pins] [--no-color] [--screen-reader] [--join <URL> [--preset <season|live-club>] [--export-transcript[=<FILE>]]] [--whisper-relay <URL>] [--seat <0..=5>] [--table-id <N>] [--ledger-proof <FILE>] [--script <FILE>] [--frames-out <FILE>] [--error-format <text|json>] [--log-level <silent|normal|verbose|debug> | -q|--silent | -v|--verbose | --debug] [--log-file <PATH>]"
             );
             let _ = writeln!(
                 out,
                 "Precedence: CLI flags (--turn-clock, --untimed, --pins, --no-color, --screen-reader, --log-level/-q/-v/--debug) override Lobby choices, saved .seal settings, and env vars ({}, {}); `--pin` values are forbidden on CLI.",
                 host::LEAGUE_LOG_LEVEL_ENV,
                 host::NO_COLOR_ENV
+            );
+            let _ = writeln!(
+                out,
+                "Save folder (Windows): place `--save-dir` (for local saves or `--join`) inside a user-owned folder because `.league/` inherits its parent folder's permissions; transcript export is opt-in and off by default unless `--export-transcript` or End-of-Season Tab 4 `t` is requested."
             );
             let _ = writeln!(
                 out,
@@ -6177,6 +6356,261 @@ mod tests {
         };
         assert!(run_interactive(&missing_script, false, &mut sink).is_err());
 
+        // Step 7b --join / --preset / --export-transcript CLI parsing and Windows help note.
+        let mut help_out = Vec::new();
+        let mut help_err = Vec::new();
+        let help_code = dispatch_cli_with_env(
+            ["league-tui".to_owned(), "--help".to_owned()],
+            |_| None,
+            false,
+            &mut help_out,
+            &mut help_err,
+            run_interactive,
+        );
+        assert_eq!(help_code, ExitCode::from(host::EXIT_OK));
+        let help_str = String::from_utf8_lossy(&help_out);
+        assert!(help_str.contains("--join <URL>"));
+        assert!(help_str.contains("user-owned folder"));
+        assert!(help_str.contains("`.league/` inherits its parent folder's permissions"));
+
+        let CliAction::RunClub(join_opts) = parse_args([
+            "league-tui",
+            "--join",
+            "http://127.0.0.1:8123",
+            "--seat",
+            "0",
+            "--save-dir",
+            "/tmp/join_s0",
+            "--preset",
+            "live-club",
+            "--export-transcript=/tmp/t.json",
+        ]) else {
+            panic!("expected RunClub for --join");
+        };
+        assert_eq!(join_opts.join_url.as_deref(), Some("http://127.0.0.1:8123"));
+        assert_eq!(join_opts.seat, Some(0));
+        assert_eq!(join_opts.preset, Some(TurnPacePreset::LiveClub));
+        assert!(join_opts.export_transcript);
+        assert_eq!(
+            join_opts.export_transcript_path.as_deref(),
+            Some(Path::new("/tmp/t.json"))
+        );
+
+        for bad_join in [
+            vec!["league-tui", "--join", "http://127.0.0.1:8123"],
+            vec![
+                "league-tui",
+                "--join",
+                "http://127.0.0.1:8123",
+                "--seat",
+                "0",
+                "--pins",
+            ],
+            vec![
+                "league-tui",
+                "--join",
+                "http://127.0.0.1:8123",
+                "--seat",
+                "0",
+                "--resume",
+                "/tmp/a.save.json",
+            ],
+            vec![
+                "league-tui",
+                "--join",
+                "http://127.0.0.1:8123",
+                "--seat",
+                "0",
+                "--preset",
+                "invalid",
+            ],
+            vec!["league-tui", "--preset", "season"],
+            vec!["league-tui", "--export-transcript="],
+        ] {
+            assert!(
+                matches!(
+                    parse_args(bad_join.iter().copied()),
+                    CliAction::Error(host::TuiError::InvalidUsage(_))
+                ),
+                "expected InvalidUsage for {bad_join:?}"
+            );
+        }
+
+        // Non-loopback --join refusal & non-TTY refusal through run_interactive
+        let mut non_loopback_opts = join_opts.clone();
+        non_loopback_opts.join_url = Some("https://remote.example:8123".to_owned());
+        non_loopback_opts.save_dir = Some(dir.join("non_loopback"));
+        assert!(run_interactive(&non_loopback_opts, false, &mut sink).is_err());
+
+        let non_tty_opts = CliOptions {
+            join_url: Some("http://127.0.0.1:8123".to_owned()),
+            seat: Some(0),
+            save_dir: Some(dir.join("non_tty")),
+            ..CliOptions::default()
+        };
+        assert!(matches!(
+            run_interactive(&non_tty_opts, false, &mut sink),
+            Err(host::TuiError::TtyRequired)
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_event_loop_draws_and_handles_keys_with_scripted_events() {
+        use league_seat_types::{
+            LedgerProofView, RemoteSeatObservationEnvelope, RemoteTableSnapshot, SeatIdentity,
+            TurnClockDisplay, TurnPacePreset, TurnPhase, WhisperInboxSnapshot,
+        };
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = std::env::temp_dir().join(format!("ml_remote_loop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save0 = dir.join("s0");
+        if let Err(e) = std::fs::create_dir_all(&save0) {
+            panic!("mkdir: {e}");
+        }
+        let club_host = match league_core::ClubHost::from_standard_setup(TableId(98_201), 4, 1, 7) {
+            Ok(h) => h,
+            Err(e) => panic!("setup: {e}"),
+        };
+        let obs = match club_host.observe_seat(league_core::Seat(0)) {
+            Ok(o) => o,
+            Err(e) => panic!("observe: {e}"),
+        };
+        let env = RemoteSeatObservationEnvelope {
+            preview: obs.to_public_preview_state(),
+            public_forecasts: obs.public_forecasts.clone(),
+            auditor_hints: obs.auditor_hints().to_vec(),
+            public_receipts: obs.public_receipts.clone(),
+            mandate_commitment: league_seat_types::DEALT_MANDATE_COMMIT_SENTINEL,
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+        };
+        let snap = RemoteTableSnapshot {
+            table_id: TableId(98_201),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: TurnClockDisplay::timed(43_200, 43_200),
+            seat_submitted_this_turn: false,
+            submitted_seat_count: 0,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: LedgerProofView::default(),
+            whisper_inbox: WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: Some(env),
+            end_of_season: None,
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(98_201),
+            mode: league_seat_types::TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 1,
+            phase: TurnPhase::TalkAndMarket,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = league_relay::encode_remote_table_info_json(&info).unwrap_or_default();
+        let snap_bytes = league_relay::encode_remote_snapshot_json(&snap).unwrap_or_default();
+
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => panic!("bind: {e}"),
+        };
+        let addr = match listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => panic!("addr: {e}"),
+        };
+        let _ = listener.set_nonblocking(true);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req = String::new();
+                        if reader.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("");
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = reader.read_exact(&mut buf);
+                        }
+                        let body = if path == "/v1/table-info" {
+                            &info_bytes
+                        } else {
+                            &snap_bytes
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let mut session =
+            match host::RemoteTuiSession::connect(&url, 0, &save0, None, false, None, false, false)
+            {
+                Ok(s) => s,
+                Err(e) => panic!("connect: {e}"),
+            };
+        let mut terminal = match Terminal::new(TestBackend::new(100, 30)) {
+            Ok(t) => t,
+            Err(e) => panic!("term: {e}"),
+        };
+        let mut sink = host::TuiDiagnosticSink::new(host::LogLevel::Debug, None);
+        let mut events = ScriptedSessionEvents::from_events([
+            Event::Key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE)),
+            Event::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)),
+        ]);
+        if let Err(e) =
+            run_remote_loop_with_sink(&mut terminal, &mut session, &mut events, &mut sink)
+        {
+            panic!("run_remote_loop_with_sink: {e}");
+        }
+        assert!(session.quit_requested());
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = th.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
