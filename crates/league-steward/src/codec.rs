@@ -4,11 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use league_core::Units;
+use league_ledger::canonical_tx_network_id;
 use league_ledger::client::{Transport, decode_hex, transaction_hash};
 use league_standalone::STANDALONE_NETWORK_ID;
 use league_standalone::client::{StandAlone, StandAloneAccount, StandAloneError};
 use league_standalone::conformance::build_tx;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use xrpl::core::addresscodec::decode_classic_address;
 use xrpl::core::binarycodec::encode;
 use xrpl::models::transactions::Credential;
@@ -91,6 +93,20 @@ impl TicketPool {
     /// Pop the next pre-allocated ticket sequence if one is available.
     pub fn pop(&mut self) -> Option<u32> {
         self.available.pop_front()
+    }
+
+    /// Return an unconsumed ticket to the front of the pool (e.g. if submission never reached ledger).
+    pub fn push_front(&mut self, seq: u32) {
+        if !self.available.contains(&seq) {
+            self.available.push_front(seq);
+        }
+    }
+
+    /// Replace the cached queue with a freshly queried, sorted, deduplicated ticket list.
+    pub fn replace_tickets(&mut self, mut seqs: Vec<u32>) {
+        seqs.sort_unstable();
+        seqs.dedup();
+        self.available = VecDeque::from(seqs);
     }
 
     /// Allocate `count` new tickets via `TicketCreate` (`1..=250`) and synchronize from
@@ -266,6 +282,469 @@ pub struct QueuedBatch {
     pub inner_effective_seqs: Vec<u32>,
 }
 
+/// Maximum spike-fee ceiling expressed as a multiple of `BaseDrops` (`CapDrops = 50 * BaseDrops`).
+pub const FEE_SPIKE_CAP_MULTIPLIER: u64 = 50;
+
+/// Apply canonical XRPL `NetworkID` encoding (`XLS-38`):
+/// - For `network_id > 1024` (e.g. stand-alone `21337`), inserts `"NetworkID": network_id`.
+/// - For `network_id <= 1024` (including public Testnet `1`), removes `"NetworkID"` so
+///   `xrpld` never rejects the transaction with `telNETWORK_ID_MAKES_TX_NON_CANONICAL`.
+pub fn apply_canonical_network_id(obj: &mut Map<String, Value>, network_id: u32) {
+    match canonical_tx_network_id(network_id) {
+        Some(id) => {
+            obj.insert("NetworkID".to_string(), Value::from(id));
+        }
+        None => {
+            obj.remove("NetworkID");
+        }
+    }
+}
+
+/// Parsed XRPL `fee` RPC snapshot (`drops` and `levels`), intentionally ignoring
+/// `drops.median_fee` (which can report `5000` drops on live public Testnet even when
+/// `open_ledger_fee` is `10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeeSnapshot {
+    /// Standard transaction `drops.base_fee` (default `10`).
+    pub base_fee_drops: u64,
+    /// Current `drops.open_ledger_fee` (default `10`).
+    pub open_ledger_fee_drops: u64,
+    /// Current `drops.minimum_fee` (default `10`).
+    pub minimum_fee_drops: u64,
+    /// Reference fee level `levels.reference_level` (default `256`).
+    pub reference_level: u64,
+    /// Open-ledger fee level `levels.open_ledger_level` (default `256`).
+    pub open_ledger_level: u64,
+    /// Minimum fee level `levels.minimum_level` (default `256`).
+    pub minimum_level: u64,
+}
+
+impl Default for FeeSnapshot {
+    fn default() -> Self {
+        Self {
+            base_fee_drops: 10,
+            open_ledger_fee_drops: 10,
+            minimum_fee_drops: 10,
+            reference_level: 256,
+            open_ledger_level: 256,
+            minimum_level: 256,
+        }
+    }
+}
+
+impl FeeSnapshot {
+    /// Parse a `fee` JSON-RPC `result` payload (explicitly ignoring `drops.median_fee`).
+    #[must_use]
+    pub fn from_fee_rpc(reply: &Value) -> Self {
+        let parse_u64 = |section: &str, key: &str, default: u64| -> u64 {
+            reply
+                .get(section)
+                .and_then(|s| s.get(key))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|t| t.parse::<u64>().ok()))
+                })
+                .unwrap_or(default)
+        };
+        let base_fee_drops = parse_u64("drops", "base_fee", 10).max(10);
+        let open_ledger_fee_drops = parse_u64("drops", "open_ledger_fee", base_fee_drops).max(10);
+        let minimum_fee_drops = parse_u64("drops", "minimum_fee", base_fee_drops).max(10);
+        let reference_level = parse_u64("levels", "reference_level", 256).max(1);
+        let open_ledger_level = parse_u64("levels", "open_ledger_level", reference_level);
+        let minimum_level = parse_u64("levels", "minimum_level", reference_level);
+        Self {
+            base_fee_drops,
+            open_ledger_fee_drops,
+            minimum_fee_drops,
+            reference_level,
+            open_ledger_level,
+            minimum_level,
+        }
+    }
+}
+
+/// Compute the XRPL level-ratio scaled transaction fee in drops:
+/// `ceil(base_drops * max(L_open, L_min, L_ref) * safety_num / (L_ref * safety_den))`,
+/// clamped to `[base_drops, 50 * base_drops]` (`CapDrops`).
+#[must_use]
+pub fn compute_scaled_fee_drops(
+    base_drops: u64,
+    snapshot: &FeeSnapshot,
+    safety_num: u64,
+    safety_den: u64,
+) -> u64 {
+    let base = base_drops.max(10);
+    let cap_drops = base.saturating_mul(FEE_SPIKE_CAP_MULTIPLIER);
+    let eff_level = snapshot
+        .open_ledger_level
+        .max(snapshot.minimum_level)
+        .max(snapshot.reference_level);
+    let ref_level = snapshot.reference_level.max(1);
+    let num = safety_num.max(1);
+    let den = safety_den.max(1);
+
+    let numer = u128::from(base) * u128::from(eff_level) * u128::from(num);
+    let denom = u128::from(ref_level) * u128::from(den);
+    let scaled = u64::try_from(numer.div_ceil(denom)).unwrap_or(cap_drops);
+
+    let open_floor = if base == snapshot.base_fee_drops {
+        snapshot.open_ledger_fee_drops
+    } else {
+        base
+    };
+    scaled.max(base).max(open_floor).min(cap_drops)
+}
+
+/// Compute the XRPL `BatchV1_1` (`XLS-56`) unscaled base fee in drops:
+/// `(extra_signer_count + 2) * base_fee_drops + sum(inner_base_drops)`.
+#[must_use]
+pub fn batch_base_fee_drops(
+    extra_signer_count: usize,
+    inner_base_drops: &[u64],
+    base_fee_drops: u64,
+) -> u64 {
+    let base = base_fee_drops.max(10);
+    let outer_units = (extra_signer_count as u64).saturating_add(2);
+    let inner_sum = inner_base_drops
+        .iter()
+        .fold(0_u64, |acc, &d| acc.saturating_add(d.max(base)));
+    outer_units.saturating_mul(base).saturating_add(inner_sum)
+}
+
+/// Compute the standalone Standing Regent delegated transaction fee (`>= 1.25x` open-ledger
+/// fee, level-ratio scaled and clamped at `50 * base_drops`).
+#[must_use]
+pub fn regent_delegated_fee_drops(base_drops: u64, snapshot: &FeeSnapshot) -> u64 {
+    let base = base_drops.max(snapshot.base_fee_drops).max(10);
+    let cap_drops = base.saturating_mul(FEE_SPIKE_CAP_MULTIPLIER);
+    let level_scaled = compute_scaled_fee_drops(base, snapshot, 5, 4);
+    let open_scaled =
+        u64::try_from((u128::from(snapshot.open_ledger_fee_drops.max(base)) * 5).div_ceil(4))
+            .unwrap_or(cap_drops);
+    level_scaled.max(open_scaled).min(cap_drops)
+}
+
+/// Enforce Phase 4 Standing Regent safety policy before signing a delegated transaction:
+/// - Never embed a delegated transaction inside `Batch` or set `TF_INNER_BATCH_TXN`.
+/// - Only allow transaction types in [`REGENT_DELEGATE_PERMISSIONS`] (refuses `AccountDelete`,
+///   `AccountSet`, `DelegateSet`, `PaymentBurn`, etc.).
+/// - Refuse self-payments (`Destination == Account`) and pure-XRP `Payment` drains.
+pub fn validate_regent_delegated_tx(tx_json: &Value) -> Result<(), StewardError> {
+    let Some(obj) = tx_json.as_object() else {
+        return Err(StewardError::RegentPolicyViolation(
+            "delegated transaction must be a JSON object".into(),
+        ));
+    };
+    let tx_type = obj
+        .get("TransactionType")
+        .and_then(Value::as_str)
+        .ok_or_else(|| StewardError::RegentPolicyViolation("missing TransactionType".into()))?;
+    if tx_type == "Batch" {
+        return Err(StewardError::RegentPolicyViolation(
+            "delegated Regent transactions must be submitted standalone, never inside Batch".into(),
+        ));
+    }
+    if !REGENT_DELEGATE_PERMISSIONS.contains(&tx_type) {
+        return Err(StewardError::RegentPolicyViolation(format!(
+            "TransactionType {tx_type:?} is outside REGENT_DELEGATE_PERMISSIONS"
+        )));
+    }
+    let flags = obj.get("Flags").and_then(Value::as_u64).unwrap_or(0) as u32;
+    if (flags & TF_INNER_BATCH_TXN) != 0 {
+        return Err(StewardError::RegentPolicyViolation(
+            "delegated Regent transaction must not set tfInnerBatchTxn".into(),
+        ));
+    }
+    if tx_type == "Payment" {
+        if let (Some(acct), Some(dest)) = (
+            obj.get("Account").and_then(Value::as_str),
+            obj.get("Destination").and_then(Value::as_str),
+        ) && acct == dest
+        {
+            return Err(StewardError::RegentPolicyViolation(
+                "delegated Regent Payment must not self-pay / burn".into(),
+            ));
+        }
+        match obj.get("Amount") {
+            Some(Value::Object(_)) => {}
+            Some(Value::String(_)) => {
+                return Err(StewardError::RegentPolicyViolation(
+                    "delegated Regent Payment must transfer game IOU objects, never raw XRP drops"
+                        .into(),
+                ));
+            }
+            _ => {
+                return Err(StewardError::RegentPolicyViolation(
+                    "delegated Regent Payment missing IOU Amount object".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Signed transaction artifact produced by [`prepare_raw_json_tx_for_network`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedTx {
+    /// Binary-encoded signed transaction blob (uppercase hex).
+    pub blob_hex: String,
+    /// Locally computed transaction hash (uppercase 64-hex).
+    pub local_hash: String,
+    /// Transaction type name (`TransactionType`).
+    pub tx_type: String,
+    /// Submitting `Account` classic address.
+    pub account: String,
+    /// Effective `Sequence` or `TicketSequence`.
+    pub effective_sequence: u32,
+    /// Final signed JSON payload (with canonical `NetworkID` presence/absence).
+    pub signed_json: Value,
+}
+
+/// Signed `BatchV1_1` (`tfAllOrNothing`) artifact produced by
+/// [`prepare_batch_all_or_nothing_for_network`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedBatch {
+    /// Binary-encoded signed outer `Batch` blob (uppercase hex).
+    pub outer_blob_hex: String,
+    /// Locally computed outer `Batch` transaction hash (uppercase 64-hex).
+    pub outer_hash: String,
+    /// Pre-computed inner transaction hashes in `RawTransactions` order.
+    pub inner_hashes: Vec<String>,
+    /// Assigned `Sequence` or `TicketSequence` for each inner transaction.
+    pub inner_effective_seqs: Vec<u32>,
+    /// Count of extra `BatchSigners` beyond `outer_signer`.
+    pub extra_signer_count: usize,
+    /// Final signed outer `Batch` JSON payload.
+    pub outer_signed_json: Value,
+}
+
+/// Canonicalize, populate common fields (`Fee`, `LastLedgerSequence`, `Sequence`/`TicketSequence`,
+/// and canonical `NetworkID`), and sign an arbitrary JSON transaction for `network_id`.
+pub fn prepare_raw_json_tx_for_network(
+    signer: &StandAloneAccount,
+    mut tx_json: Value,
+    network_id: u32,
+    fee_drops: u64,
+    last_ledger_seq: u32,
+    seq_or_ticket: SeqOrTicket,
+) -> Result<PreparedTx, StewardError> {
+    let tx_type = tx_json
+        .get("TransactionType")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            StewardError::Protocol("raw transaction JSON missing TransactionType".into())
+        })?
+        .to_string();
+    let account = tx_json
+        .get("Account")
+        .and_then(Value::as_str)
+        .ok_or_else(|| StewardError::Protocol("raw transaction JSON missing Account".into()))?
+        .to_string();
+    let obj = tx_json
+        .as_object_mut()
+        .ok_or_else(|| StewardError::Protocol("raw transaction must be JSON object".into()))?;
+    apply_canonical_network_id(obj, network_id);
+    obj.entry("Flags").or_insert_with(|| Value::from(0_u32));
+    obj.insert("Fee".to_string(), Value::String(fee_drops.to_string()));
+    obj.insert(
+        "LastLedgerSequence".to_string(),
+        Value::from(last_ledger_seq),
+    );
+    let effective_sequence = match seq_or_ticket {
+        SeqOrTicket::Sequence(seq) => {
+            obj.insert("Sequence".to_string(), Value::from(seq));
+            obj.remove("TicketSequence");
+            seq
+        }
+        SeqOrTicket::Ticket(ticket) => {
+            obj.insert("Sequence".to_string(), Value::from(0_u32));
+            obj.insert("TicketSequence".to_string(), Value::from(ticket));
+            ticket
+        }
+    };
+    let (blob_hex, local_hash) = signer.sign_tx_json(&mut tx_json)?;
+    Ok(PreparedTx {
+        blob_hex,
+        local_hash,
+        tx_type,
+        account,
+        effective_sequence,
+        signed_json: tx_json,
+    })
+}
+
+/// Outer envelope parameters for [`prepare_batch_all_or_nothing_for_network`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchEnvelopeParams {
+    /// Target XRPL network ID (`1` omits `NetworkID`, `21337` includes `NetworkID`).
+    pub network_id: u32,
+    /// Outer `Batch` `Sequence` or `TicketSequence`.
+    pub outer_seq_or_ticket: SeqOrTicket,
+    /// Outer `Batch` `Fee` in integer drops.
+    pub fee_drops: u64,
+    /// Outer `Batch` `LastLedgerSequence`.
+    pub last_ledger_seq: u32,
+}
+
+/// Canonicalize, hash every inner leg, sign `BatchSigners`, and sign an atomic `BatchV1_1`
+/// (`tfAllOrNothing`) envelope for `params.network_id`.
+///
+/// - Omits `NetworkID` on every inner and outer tx when `network_id <= 1024` (Testnet `1`).
+/// - Refuses any inner leg containing `"Delegate"` (`RegentPolicyViolation`).
+/// - Accepts explicit [`SeqOrTicket`] per inner leg (`inner_seq_or_tickets`), so using
+///   `TicketSequence` (`Sequence: 0`) keeps `inner_hashes` bit-for-bit identical across
+///   `tefMAX_LEDGER` outer retries.
+pub fn prepare_batch_all_or_nothing_for_network(
+    outer_signer: &StandAloneAccount,
+    inner_templates: Vec<Value>,
+    extra_signers: &[&StandAloneAccount],
+    inner_seq_or_tickets: &[SeqOrTicket],
+    params: BatchEnvelopeParams,
+) -> Result<PreparedBatch, StewardError> {
+    let BatchEnvelopeParams {
+        network_id,
+        outer_seq_or_ticket,
+        fee_drops,
+        last_ledger_seq,
+    } = params;
+    if !(2..=MAX_BATCH_INNER_TXS).contains(&inner_templates.len()) {
+        return Err(StewardError::Protocol(format!(
+            "BatchV1_1 requires 2..={MAX_BATCH_INNER_TXS} inner transactions, got {}",
+            inner_templates.len()
+        )));
+    }
+    if inner_seq_or_tickets.len() != inner_templates.len() {
+        return Err(StewardError::Protocol(format!(
+            "inner_seq_or_tickets len {} does not match inner_templates len {}",
+            inner_seq_or_tickets.len(),
+            inner_templates.len()
+        )));
+    }
+
+    let mut raw_transactions = Vec::with_capacity(inner_templates.len());
+    let mut inner_hashes = Vec::with_capacity(inner_templates.len());
+    let mut inner_effective_seqs = Vec::with_capacity(inner_templates.len());
+    let mut distinct_inner_accounts = BTreeSet::<String>::new();
+
+    for (mut inner, &inner_seq_spec) in inner_templates.into_iter().zip(inner_seq_or_tickets.iter())
+    {
+        if inner.get("Delegate").is_some() {
+            return Err(StewardError::RegentPolicyViolation(
+                "delegated transactions cannot be embedded inside a BatchV1_1 envelope".into(),
+            ));
+        }
+        let acct = inner
+            .get("Account")
+            .and_then(Value::as_str)
+            .ok_or_else(|| StewardError::Protocol("inner Batch tx missing Account".into()))?
+            .to_string();
+        distinct_inner_accounts.insert(acct);
+
+        let base_flags = inner.get("Flags").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let obj = inner
+            .as_object_mut()
+            .ok_or_else(|| StewardError::Protocol("inner Batch tx must be JSON object".into()))?;
+        obj.insert(
+            "Flags".to_string(),
+            Value::from(base_flags | TF_INNER_BATCH_TXN),
+        );
+        obj.insert("Fee".to_string(), Value::String("0".to_string()));
+        obj.insert("SigningPubKey".to_string(), Value::String(String::new()));
+        apply_canonical_network_id(obj, network_id);
+        obj.remove("TxnSignature");
+        obj.remove("LastLedgerSequence");
+
+        let eff_seq = match inner_seq_spec {
+            SeqOrTicket::Sequence(seq) => {
+                obj.insert("Sequence".to_string(), Value::from(seq));
+                obj.remove("TicketSequence");
+                seq
+            }
+            SeqOrTicket::Ticket(ticket) => {
+                obj.insert("Sequence".to_string(), Value::from(0_u32));
+                obj.insert("TicketSequence".to_string(), Value::from(ticket));
+                ticket
+            }
+        };
+        inner_effective_seqs.push(eff_seq);
+
+        let inner_blob = encode(&inner)
+            .map_err(|err| StewardError::Protocol(format!("inner Batch binary encode: {err}")))?;
+        let inner_bytes = decode_hex(&inner_blob).map_err(StewardError::Protocol)?;
+        inner_hashes.push(transaction_hash(&inner_bytes));
+        raw_transactions.push(json!({ "RawTransaction": inner }));
+    }
+
+    let outer_seq_val = match outer_seq_or_ticket {
+        SeqOrTicket::Sequence(seq) => seq,
+        SeqOrTicket::Ticket(ticket) => ticket,
+    };
+    let mut batch_signers_with_keys: Vec<(Vec<u8>, Value)> = Vec::new();
+    for signer_addr in &distinct_inner_accounts {
+        if signer_addr == outer_signer.address() {
+            continue;
+        }
+        let signer = extra_signers
+            .iter()
+            .find(|acc| acc.address() == signer_addr)
+            .ok_or_else(|| {
+                StewardError::Protocol(format!(
+                    "missing BatchSigner keypair for inner account {signer_addr}"
+                ))
+            })?;
+        let raw_id = decode_classic_address(signer_addr).map_err(|err| {
+            StewardError::Protocol(format!("invalid BatchSigner classic address: {err}"))
+        })?;
+        let signer_entry = signer.sign_batch_payload(
+            outer_signer.address(),
+            outer_seq_val,
+            TF_BATCH_ALL_OR_NOTHING,
+            &inner_hashes,
+        )?;
+        batch_signers_with_keys.push((raw_id.to_vec(), signer_entry));
+    }
+    batch_signers_with_keys.sort_by(|a, b| a.0.cmp(&b.0));
+    let extra_signer_count = batch_signers_with_keys.len();
+
+    let mut batch_tx = json!({
+        "TransactionType": "Batch",
+        "Account": outer_signer.address(),
+        "Flags": TF_BATCH_ALL_OR_NOTHING,
+        "Fee": fee_drops.to_string(),
+        "LastLedgerSequence": last_ledger_seq,
+        "RawTransactions": raw_transactions
+    });
+    if let Some(obj) = batch_tx.as_object_mut() {
+        apply_canonical_network_id(obj, network_id);
+        match outer_seq_or_ticket {
+            SeqOrTicket::Sequence(seq) => {
+                obj.insert("Sequence".to_string(), Value::from(seq));
+            }
+            SeqOrTicket::Ticket(ticket) => {
+                obj.insert("Sequence".to_string(), Value::from(0_u32));
+                obj.insert("TicketSequence".to_string(), Value::from(ticket));
+            }
+        }
+        if !batch_signers_with_keys.is_empty() {
+            let entries: Vec<Value> = batch_signers_with_keys
+                .into_iter()
+                .map(|(_, entry)| entry)
+                .collect();
+            obj.insert("BatchSigners".to_string(), Value::Array(entries));
+        }
+    }
+
+    let (outer_blob_hex, outer_hash) = outer_signer.sign_tx_json(&mut batch_tx)?;
+    Ok(PreparedBatch {
+        outer_blob_hex,
+        outer_hash,
+        inner_hashes,
+        inner_effective_seqs,
+        extra_signer_count,
+        outer_signed_json: batch_tx,
+    })
+}
+
 pub(crate) fn open_ledger_unit_fee_drops<T: Transport>(
     client: &StandAlone<T>,
     fallback_base_fee: u64,
@@ -312,7 +791,7 @@ pub fn queue_raw_json_tx<T: Transport>(
     let obj = tx_json
         .as_object_mut()
         .ok_or_else(|| StewardError::Protocol("raw transaction must be JSON object".into()))?;
-    obj.insert("NetworkID".to_string(), Value::from(STANDALONE_NETWORK_ID));
+    apply_canonical_network_id(obj, STANDALONE_NETWORK_ID);
     obj.entry("Flags").or_insert_with(|| Value::from(0_u32));
     obj.insert("Fee".to_string(), Value::String(resolved_fee));
     obj.insert("LastLedgerSequence".to_string(), Value::from(last_ledger));
@@ -409,7 +888,7 @@ pub fn queue_batch_all_or_nothing<T: Transport>(
         );
         obj.insert("Fee".to_string(), Value::String("0".to_string()));
         obj.insert("SigningPubKey".to_string(), Value::String(String::new()));
-        obj.insert("NetworkID".to_string(), Value::from(STANDALONE_NETWORK_ID));
+        apply_canonical_network_id(obj, STANDALONE_NETWORK_ID);
         obj.remove("TxnSignature");
         obj.remove("LastLedgerSequence");
 
@@ -477,9 +956,11 @@ pub fn queue_batch_all_or_nothing<T: Transport>(
         "Flags": TF_BATCH_ALL_OR_NOTHING,
         "Fee": total_fee.to_string(),
         "LastLedgerSequence": last_ledger,
-        "NetworkID": STANDALONE_NETWORK_ID,
         "RawTransactions": raw_transactions
     });
+    if let Some(obj) = batch_tx.as_object_mut() {
+        apply_canonical_network_id(obj, STANDALONE_NETWORK_ID);
+    }
     match outer_seq_or_ticket {
         SeqOrTicket::Sequence(seq) => {
             batch_tx["Sequence"] = Value::from(seq);
@@ -681,7 +1162,7 @@ pub fn submit_raw_json_tx<T: Transport>(
     let obj = tx_json
         .as_object_mut()
         .ok_or_else(|| StewardError::Protocol("raw transaction must be JSON object".into()))?;
-    obj.insert("NetworkID".to_string(), Value::from(STANDALONE_NETWORK_ID));
+    apply_canonical_network_id(obj, STANDALONE_NETWORK_ID);
     obj.entry("Flags").or_insert_with(|| Value::from(0_u32));
     obj.insert("Fee".to_string(), Value::String(resolved_fee));
     obj.insert("LastLedgerSequence".to_string(), Value::from(last_ledger));
@@ -783,7 +1264,7 @@ pub fn submit_batch_all_or_nothing<T: Transport>(
         );
         obj.insert("Fee".to_string(), Value::String("0".to_string()));
         obj.insert("SigningPubKey".to_string(), Value::String(String::new()));
-        obj.insert("NetworkID".to_string(), Value::from(STANDALONE_NETWORK_ID));
+        apply_canonical_network_id(obj, STANDALONE_NETWORK_ID);
         obj.remove("TxnSignature");
         obj.remove("LastLedgerSequence");
 
@@ -854,9 +1335,11 @@ pub fn submit_batch_all_or_nothing<T: Transport>(
         "Flags": TF_BATCH_ALL_OR_NOTHING,
         "Fee": total_fee.to_string(),
         "LastLedgerSequence": last_ledger,
-        "NetworkID": STANDALONE_NETWORK_ID,
         "RawTransactions": raw_transactions
     });
+    if let Some(obj) = batch_tx.as_object_mut() {
+        apply_canonical_network_id(obj, STANDALONE_NETWORK_ID);
+    }
     if let Some(ticket) = outer_ticket {
         batch_tx["Sequence"] = Value::from(0_u32);
         batch_tx["TicketSequence"] = Value::from(ticket);
@@ -2115,5 +2598,303 @@ mod tests {
             verify_queued_batch(&client, &qb_nf),
             Err(StewardError::BatchInnerFailed { .. })
         ));
+    }
+
+    #[test]
+    fn canonical_network_id_fee_scaling_regent_policy_and_ticket_batch_invariance() {
+        use league_ledger::{TESTNET_NETWORK_ID, escrow_finish_base_drops_for_fulfillment};
+
+        // 1. Canonical NetworkID omits <= 1024 (Testnet 1) and keeps > 1024 (21337).
+        let mut map = serde_json::Map::new();
+        map.insert("NetworkID".into(), Value::from(21_337_u32));
+        apply_canonical_network_id(&mut map, TESTNET_NETWORK_ID);
+        assert!(!map.contains_key("NetworkID"));
+        apply_canonical_network_id(&mut map, STANDALONE_NETWORK_ID);
+        assert_eq!(map.get("NetworkID").and_then(Value::as_u64), Some(21_337));
+
+        // 2. FeeSnapshot ignores median_fee=5000 (live s.altnet response) and scales via levels.
+        let live_altnet_fee = json!({
+            "drops": {
+                "base_fee": "10",
+                "median_fee": "5000",
+                "minimum_fee": "10",
+                "open_ledger_fee": "10"
+            },
+            "levels": {
+                "reference_level": "256",
+                "open_ledger_level": "256",
+                "minimum_level": "256"
+            }
+        });
+        let snap = FeeSnapshot::from_fee_rpc(&live_altnet_fee);
+        let snap_json = serde_json::to_string(&snap).unwrap_or_else(|e| panic!("ser snap: {e}"));
+        let snap_rt: FeeSnapshot =
+            serde_json::from_str(&snap_json).unwrap_or_else(|e| panic!("de snap: {e}"));
+        assert_eq!(snap, snap_rt);
+        assert_eq!(snap.base_fee_drops, 10);
+        assert_eq!(compute_scaled_fee_drops(10, &snap, 6, 5), 12);
+        let escrow_base = escrow_finish_base_drops_for_fulfillment(36, snap.base_fee_drops);
+        assert_eq!(escrow_base, 350);
+        assert_eq!(compute_scaled_fee_drops(escrow_base, &snap, 6, 5), 420);
+
+        // Congested level 512 (2x reference) doubles scaled fee; extreme spike clamps at CapDrops = 50 * BaseDrops.
+        let congested = FeeSnapshot::from_fee_rpc(&json!({
+            "drops": { "base_fee": "10", "open_ledger_fee": "20", "minimum_fee": "10" },
+            "levels": { "reference_level": "256", "open_ledger_level": "512", "minimum_level": "256" }
+        }));
+        assert_eq!(compute_scaled_fee_drops(10, &congested, 6, 5), 24);
+        assert_eq!(compute_scaled_fee_drops(350, &congested, 6, 5), 840);
+        assert_eq!(regent_delegated_fee_drops(10, &congested), 25);
+
+        let extreme = FeeSnapshot::from_fee_rpc(&json!({
+            "drops": { "base_fee": "10", "open_ledger_fee": "100000", "minimum_fee": "10" },
+            "levels": { "reference_level": "256", "open_ledger_level": "256000", "minimum_level": "256" }
+        }));
+        assert_eq!(compute_scaled_fee_drops(10, &extreme, 6, 5), 500);
+        assert_eq!(compute_scaled_fee_drops(350, &extreme, 6, 5), 17_500);
+        assert_eq!(regent_delegated_fee_drops(10, &extreme), 500);
+
+        // Batch base formula: (extra_signers + 2) * base + sum(inner).
+        assert_eq!(batch_base_fee_drops(0, &[10, 10, 10, 10], 10), 60);
+        assert_eq!(batch_base_fee_drops(2, &[10, 10, 350], 10), 410);
+
+        // 3. Standing Regent policy rails.
+        let acct_a = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("a: {e}"));
+        let acct_b = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("b: {e}"));
+        assert!(validate_regent_delegated_tx(&Value::Null).is_err());
+        assert!(validate_regent_delegated_tx(&json!({})).is_err());
+        assert!(matches!(
+            validate_regent_delegated_tx(&json!({ "TransactionType": "Batch" })),
+            Err(StewardError::RegentPolicyViolation(_))
+        ));
+        assert!(matches!(
+            validate_regent_delegated_tx(&json!({ "TransactionType": "AccountDelete" })),
+            Err(StewardError::RegentPolicyViolation(_))
+        ));
+        assert!(matches!(
+            validate_regent_delegated_tx(&json!({
+                "TransactionType": "Payment",
+                "Account": acct_a.address(),
+                "Destination": acct_b.address(),
+                "Flags": TF_INNER_BATCH_TXN,
+                "Amount": { "currency": "CRED", "issuer": acct_a.address(), "value": "1" }
+            })),
+            Err(StewardError::RegentPolicyViolation(_))
+        ));
+        assert!(matches!(
+            validate_regent_delegated_tx(&json!({
+                "TransactionType": "Payment",
+                "Account": acct_a.address(),
+                "Destination": acct_a.address(),
+                "Amount": { "currency": "CRED", "issuer": acct_b.address(), "value": "1" }
+            })),
+            Err(StewardError::RegentPolicyViolation(_))
+        ));
+        assert!(matches!(
+            validate_regent_delegated_tx(&json!({
+                "TransactionType": "Payment",
+                "Account": acct_a.address(),
+                "Destination": acct_b.address(),
+                "Amount": "1000000"
+            })),
+            Err(StewardError::RegentPolicyViolation(_))
+        ));
+        assert!(matches!(
+            validate_regent_delegated_tx(&json!({
+                "TransactionType": "Payment",
+                "Account": acct_a.address(),
+                "Destination": acct_b.address()
+            })),
+            Err(StewardError::RegentPolicyViolation(_))
+        ));
+        assert!(
+            validate_regent_delegated_tx(&json!({
+                "TransactionType": "Payment",
+                "Account": acct_a.address(),
+                "Destination": acct_b.address(),
+                "Amount": { "currency": "CRED", "issuer": acct_b.address(), "value": "1" }
+            }))
+            .is_ok()
+        );
+        assert!(
+            validate_regent_delegated_tx(&json!({
+                "TransactionType": "OfferCancel",
+                "Account": acct_a.address(),
+                "OfferSequence": 7
+            }))
+            .is_ok()
+        );
+
+        // 4. Testnet BatchV1_1 omits NetworkID on outer + inner and preserves inner hashes across outer ticket/LLS retries.
+        let p_a = payment_iou_json(
+            acct_a.address(),
+            acct_b.address(),
+            acct_a.address(),
+            "R00",
+            1_000,
+        )
+        .unwrap_or_else(|e| panic!("p_a: {e}"));
+        let p_b = payment_iou_json(
+            acct_b.address(),
+            acct_a.address(),
+            acct_a.address(),
+            "R00",
+            1_000,
+        )
+        .unwrap_or_else(|e| panic!("p_b: {e}"));
+
+        let prep1 = prepare_batch_all_or_nothing_for_network(
+            &acct_a,
+            vec![p_a.clone(), p_b.clone()],
+            &[&acct_b],
+            &[SeqOrTicket::Ticket(101), SeqOrTicket::Ticket(201)],
+            BatchEnvelopeParams {
+                network_id: TESTNET_NETWORK_ID,
+                outer_seq_or_ticket: SeqOrTicket::Ticket(100),
+                fee_drops: 80,
+                last_ledger_seq: 50_006,
+            },
+        )
+        .unwrap_or_else(|e| panic!("prep1: {e}"));
+        assert!(prep1.outer_signed_json.get("NetworkID").is_none());
+        assert_eq!(prep1.outer_signed_json["Sequence"], 0);
+        assert_eq!(prep1.outer_signed_json["TicketSequence"], 100);
+        for raw in prep1.outer_signed_json["RawTransactions"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+        {
+            assert!(raw["RawTransaction"].get("NetworkID").is_none());
+            assert_eq!(raw["RawTransaction"]["Sequence"], 0);
+            assert!(raw["RawTransaction"].get("TicketSequence").is_some());
+        }
+
+        // Retry with bumped fee, new LLS, and fresh outer ticket 102 keeps inner hashes identical!
+        let prep2 = prepare_batch_all_or_nothing_for_network(
+            &acct_a,
+            vec![p_a.clone(), p_b.clone()],
+            &[&acct_b],
+            &[SeqOrTicket::Ticket(101), SeqOrTicket::Ticket(201)],
+            BatchEnvelopeParams {
+                network_id: TESTNET_NETWORK_ID,
+                outer_seq_or_ticket: SeqOrTicket::Ticket(102),
+                fee_drops: 120,
+                last_ledger_seq: 50_012,
+            },
+        )
+        .unwrap_or_else(|e| panic!("prep2: {e}"));
+        assert_ne!(prep1.outer_hash, prep2.outer_hash);
+        assert_eq!(prep1.inner_hashes, prep2.inner_hashes);
+
+        // Delegated inner leg inside Batch is refused.
+        let mut delegated_inner = p_a.clone();
+        delegated_inner["Delegate"] = Value::String(acct_b.address().to_string());
+        assert!(matches!(
+            prepare_batch_all_or_nothing_for_network(
+                &acct_a,
+                vec![delegated_inner, p_b],
+                &[&acct_b],
+                &[SeqOrTicket::Ticket(101), SeqOrTicket::Ticket(201)],
+                BatchEnvelopeParams {
+                    network_id: TESTNET_NETWORK_ID,
+                    outer_seq_or_ticket: SeqOrTicket::Ticket(100),
+                    fee_drops: 80,
+                    last_ledger_seq: 50_006,
+                },
+            ),
+            Err(StewardError::RegentPolicyViolation(_))
+        ));
+
+        // Prepared raw tx omits NetworkID on Testnet 1 and includes 21337 on StandAlone.
+        let raw_t = prepare_raw_json_tx_for_network(
+            &acct_a,
+            json!({ "TransactionType": "AccountSet", "Account": acct_a.address() }),
+            TESTNET_NETWORK_ID,
+            12,
+            50_006,
+            SeqOrTicket::Ticket(99),
+        )
+        .unwrap_or_else(|e| panic!("raw_t: {e}"));
+        assert!(raw_t.signed_json.get("NetworkID").is_none());
+        assert_eq!(raw_t.effective_sequence, 99);
+        let raw_s = prepare_raw_json_tx_for_network(
+            &acct_a,
+            json!({ "TransactionType": "AccountSet", "Account": acct_a.address() }),
+            STANDALONE_NETWORK_ID,
+            12,
+            50_006,
+            SeqOrTicket::Sequence(10),
+        )
+        .unwrap_or_else(|e| panic!("raw_s: {e}"));
+        assert_eq!(raw_s.signed_json["NetworkID"], STANDALONE_NETWORK_ID);
+        assert_eq!(raw_s.effective_sequence, 10);
+
+        // Edge validation errors on prepare_raw_json_tx_for_network & prepare_batch_all_or_nothing_for_network.
+        assert!(
+            prepare_raw_json_tx_for_network(
+                &acct_a,
+                json!({ "Account": acct_a.address() }),
+                TESTNET_NETWORK_ID,
+                12,
+                50_006,
+                SeqOrTicket::Sequence(1),
+            )
+            .is_err()
+        );
+        assert!(
+            prepare_raw_json_tx_for_network(
+                &acct_a,
+                json!({ "TransactionType": "AccountSet" }),
+                TESTNET_NETWORK_ID,
+                12,
+                50_006,
+                SeqOrTicket::Sequence(1),
+            )
+            .is_err()
+        );
+        let p_single = payment_iou_json(
+            acct_a.address(),
+            acct_b.address(),
+            acct_a.address(),
+            "R00",
+            500,
+        )
+        .unwrap_or_else(|e| panic!("ps: {e}"));
+        let env = BatchEnvelopeParams {
+            network_id: TESTNET_NETWORK_ID,
+            outer_seq_or_ticket: SeqOrTicket::Sequence(10),
+            fee_drops: 80,
+            last_ledger_seq: 50_006,
+        };
+        assert!(
+            prepare_batch_all_or_nothing_for_network(
+                &acct_a,
+                vec![p_single.clone()],
+                &[],
+                &[SeqOrTicket::Sequence(11)],
+                env,
+            )
+            .is_err()
+        );
+        assert!(
+            prepare_batch_all_or_nothing_for_network(
+                &acct_a,
+                vec![p_single.clone(), p_single.clone()],
+                &[],
+                &[SeqOrTicket::Sequence(11)],
+                env,
+            )
+            .is_err()
+        );
+        // Sequence mode outer + inner encodes cleanly with no extra signers.
+        let seq_batch = prepare_batch_all_or_nothing_for_network(
+            &acct_a,
+            vec![p_single.clone(), p_single],
+            &[],
+            &[SeqOrTicket::Sequence(11), SeqOrTicket::Sequence(12)],
+            env,
+        )
+        .unwrap_or_else(|e| panic!("seq batch: {e}"));
+        assert_eq!(seq_batch.outer_signed_json["Sequence"], 10);
+        assert_eq!(seq_batch.inner_effective_seqs, vec![11, 12]);
     }
 }

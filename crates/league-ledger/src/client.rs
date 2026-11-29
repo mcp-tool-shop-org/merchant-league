@@ -14,10 +14,15 @@
 //! The HTTP layer sits behind [`Transport`], so everything above it can be
 //! tested without a network.
 
-use crate::{NotTestnet, TESTNET_FAUCET, TESTNET_JSON_RPC};
+use crate::{
+    NotTestnet, TESTNET_FAUCET, TESTNET_JSON_RPC, TESTNET_REQUIRED_AMENDMENTS,
+    TESTNET_RETIRED_CORE_FEATURES, TESTNET_RPC_ENDPOINTS,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha512};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 use strum::IntoEnumIterator;
@@ -274,14 +279,101 @@ mod verified {
     }
 }
 
-/// The XRPL Testnet, through one JSON-RPC endpoint.
+/// Verified public-Testnet amendment report returned by [`Testnet::verify_required_amendments`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestnetAmendmentReport {
+    /// Required active amendments (`TESTNET_REQUIRED_AMENDMENTS`) confirmed `enabled: true`.
+    pub verified_enabled: Vec<String>,
+    /// Retired core-protocol features (`Checks`, `TicketBatch`, `Clawback`) observed with
+    /// `enabled: false` (expected on `xrpld 3.5+` once retired into core protocol).
+    pub retired_core_reported_false: Vec<String>,
+    /// Full feature map (`name` -> `enabled`) observed from the `feature` RPC.
+    pub all_features: BTreeMap<String, bool>,
+}
+
+/// Snapshot of validated ledger head, close-time fields, and `complete_ledgers` coverage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidatedLedgerStatus {
+    /// Latest validated ledger sequence reported by the node.
+    pub validated_seq: u64,
+    /// Validated ledger `close_time` in XRPL Ripple-epoch seconds (if reported).
+    pub close_time_ripple: Option<u64>,
+    /// Validated ledger `close_time_resolution` in seconds (if reported).
+    pub close_time_resolution: Option<u32>,
+    /// Validated ledger `close_flags` bitmask (`0x01` = `sLCF_NoConsensusTime`).
+    pub close_flags: u32,
+    /// Raw `complete_ledgers` string reported by `server_info` (e.g. `"16111-98793"`).
+    pub complete_ledgers: String,
+    /// Reported `reserve_base_xrp` from `server_info.validated_ledger` if present.
+    pub reserve_base_xrp: Option<f64>,
+    /// Reported `reserve_inc_xrp` from `server_info.validated_ledger` if present.
+    pub reserve_inc_xrp: Option<f64>,
+}
+
+/// Parse an XRPL `server_info.complete_ledgers` range list (e.g. `"16111-98793"`,
+/// `"7-100,101-200"`, `"42"`, `"empty"`) into sorted, merged inclusive `(start, end)` intervals.
+#[must_use]
+pub fn parse_complete_ledgers(spec: &str) -> Vec<(u64, u64)> {
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for raw_part in spec.split(',') {
+        let part = raw_part.trim();
+        if part.is_empty() || part.eq_ignore_ascii_case("empty") {
+            continue;
+        }
+        let parsed = if let Some((lo_s, hi_s)) = part.split_once('-') {
+            match (lo_s.trim().parse::<u64>(), hi_s.trim().parse::<u64>()) {
+                (Ok(lo), Ok(hi)) if lo <= hi => Some((lo, hi)),
+                _ => None,
+            }
+        } else {
+            part.parse::<u64>().ok().map(|n| (n, n))
+        };
+        if let Some(pair) = parsed {
+            ranges.push(pair);
+        }
+    }
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1.saturating_add(1)
+        {
+            if end > last.1 {
+                last.1 = end;
+            }
+            continue;
+        }
+        merged.push((start, end));
+    }
+    merged
+}
+
+/// Return `true` iff `complete_ledgers` continuously covers every ledger in `[start..=end]`.
+///
+/// Used before declaring `tefMAX_LEDGER` finality so a pruned or gapped public RPC node
+/// never tricks Steward into thinking an unfound transaction expired.
+#[must_use]
+pub fn complete_ledgers_covers(spec: &str, start: u64, end: u64) -> bool {
+    if start > end {
+        return false;
+    }
+    parse_complete_ledgers(spec)
+        .into_iter()
+        .any(|(lo, hi)| lo <= start && end <= hi)
+}
+
+/// The XRPL Testnet, through one or more failover JSON-RPC endpoints.
 ///
 /// Every constructor checks the server's network id before it returns, and
 /// each one has a test that network id 0 and a missing id are refused after
 /// that single request (CLAUDE.md: a new constructor needs the same test).
+/// Backup failover endpoints are also verified via `server_info` +
+/// `require_testnet` before any non-`server_info` RPC is ever sent to them.
 pub struct Testnet<T: Transport = Ureq> {
     transport: T,
-    rpc_url: String,
+    rpc_urls: Vec<String>,
+    active_rpc: Cell<usize>,
+    verified_endpoints: RefCell<Vec<bool>>,
     faucet_url: String,
     poll: Duration,
     max_polls: u32,
@@ -289,9 +381,15 @@ pub struct Testnet<T: Transport = Ureq> {
 }
 
 impl Testnet<Ureq> {
-    /// Connect to the public Testnet, checking the network id first.
+    /// Connect to the primary public Testnet RPC endpoint, checking the network id first.
     pub fn connect() -> Result<Self, LedgerError> {
         Testnet::public_testnet_through(Ureq)
+    }
+
+    /// Connect to the public Testnet failover pool (`s.altnet` -> `clio.altnet` -> `testnet.xrpl-labs.com`),
+    /// verifying `network_id == 1` before any other RPC is sent.
+    pub fn connect_failover() -> Result<Self, LedgerError> {
+        Testnet::public_testnet_failover_through(Ureq)
     }
 }
 
@@ -317,11 +415,43 @@ fn rpc<T: Transport>(
     Ok(result)
 }
 
+fn verify_endpoint_is_testnet<T: Transport>(
+    transport: &T,
+    url: &str,
+) -> Result<verified::Verified, LedgerError> {
+    let info = rpc(transport, url, "server_info", json!({}))?;
+    let reported = info["info"]["network_id"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok());
+    verified::Verified::check(reported).map_err(LedgerError::NotTestnet)
+}
+
+fn is_failover_error(err: &LedgerError) -> bool {
+    match err {
+        LedgerError::Transport(_) => true,
+        LedgerError::Rpc { error, .. } => matches!(
+            error.as_str(),
+            "tooBusy" | "slowDown" | "noCurrent" | "noNetwork" | "lgrNotFound"
+        ),
+        _ => false,
+    }
+}
+
 impl<T: Transport> Testnet<T> {
     /// What [`Testnet::connect`] does, through any transport, so a test can
-    /// check that path: the public Testnet's endpoints, network id checked.
+    /// check that path: the public Testnet's primary endpoint, network id checked.
     fn public_testnet_through(transport: T) -> Result<Self, LedgerError> {
         Testnet::with_transport(transport, TESTNET_JSON_RPC, TESTNET_FAUCET)
+    }
+
+    /// What [`Testnet::connect_failover`] does, through any transport, so a test can
+    /// check that path: all public Testnet failover endpoints, network id checked.
+    fn public_testnet_failover_through(transport: T) -> Result<Self, LedgerError> {
+        let urls: Vec<String> = TESTNET_RPC_ENDPOINTS
+            .iter()
+            .map(|u| (*u).to_string())
+            .collect();
+        Testnet::with_failover_transport(transport, urls, TESTNET_FAUCET)
     }
 
     /// Connect through a given transport. The server must report network id
@@ -331,19 +461,64 @@ impl<T: Transport> Testnet<T> {
         rpc_url: &str,
         faucet_url: &str,
     ) -> Result<Self, LedgerError> {
-        let info = rpc(&transport, rpc_url, "server_info", json!({}))?;
-        let reported = info["info"]["network_id"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok());
-        let verified = verified::Verified::check(reported).map_err(LedgerError::NotTestnet)?;
-        Ok(Testnet {
-            transport,
-            rpc_url: rpc_url.to_string(),
-            faucet_url: faucet_url.to_string(),
-            poll: Duration::from_secs(1),
-            max_polls: 60,
-            _verified: verified,
-        })
+        Testnet::with_failover_transport(transport, vec![rpc_url.to_string()], faucet_url)
+    }
+
+    /// Connect through a given transport with an ordered list of failover JSON-RPC endpoints.
+    ///
+    /// Endpoint 0 is verified immediately via `server_info` (`require_testnet`). Any server
+    /// reporting a non-Testnet `network_id` (or none) fails closed immediately with
+    /// [`LedgerError::NotTestnet`]. Backup endpoints are verified on demand before receiving
+    /// any non-`server_info` RPC.
+    pub fn with_failover_transport(
+        transport: T,
+        rpc_urls: Vec<String>,
+        faucet_url: &str,
+    ) -> Result<Self, LedgerError> {
+        if rpc_urls.is_empty() {
+            return Err(LedgerError::Reply(
+                "Testnet failover client requires at least one RPC endpoint".into(),
+            ));
+        }
+        let mut verified_flags = vec![false; rpc_urls.len()];
+        let mut last_err: Option<LedgerError> = None;
+        for (idx, url) in rpc_urls.iter().enumerate() {
+            match verify_endpoint_is_testnet(&transport, url) {
+                Ok(verified) => {
+                    verified_flags[idx] = true;
+                    return Ok(Testnet {
+                        transport,
+                        rpc_urls,
+                        active_rpc: Cell::new(idx),
+                        verified_endpoints: RefCell::new(verified_flags),
+                        faucet_url: faucet_url.to_string(),
+                        poll: Duration::from_secs(1),
+                        max_polls: 60,
+                        _verified: verified,
+                    });
+                }
+                Err(LedgerError::NotTestnet(e)) => {
+                    return Err(LedgerError::NotTestnet(e));
+                }
+                Err(err) if is_failover_error(&err) && idx + 1 < rpc_urls.len() => {
+                    last_err = Some(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| LedgerError::Transport("no reachable Testnet RPC".into())))
+    }
+
+    /// Configured JSON-RPC failover endpoints in priority order.
+    #[must_use]
+    pub fn rpc_urls(&self) -> &[String] {
+        &self.rpc_urls
+    }
+
+    /// Currently active JSON-RPC endpoint URL.
+    #[must_use]
+    pub fn active_rpc_url(&self) -> &str {
+        &self.rpc_urls[self.active_rpc.get()]
     }
 
     /// How often, and how many times, [`submit`](Self::submit) checks for a
@@ -354,9 +529,218 @@ impl<T: Transport> Testnet<T> {
         self
     }
 
-    /// Call a JSON-RPC method and return its `result`.
+    fn ensure_endpoint_verified(&self, idx: usize) -> Result<(), LedgerError> {
+        if self.verified_endpoints.borrow()[idx] {
+            return Ok(());
+        }
+        let _ = verify_endpoint_is_testnet(&self.transport, &self.rpc_urls[idx])?;
+        self.verified_endpoints.borrow_mut()[idx] = true;
+        Ok(())
+    }
+
+    /// Call a JSON-RPC method and return its `result`, failing over to backup verified
+    /// Testnet endpoints on transport errors or transient server-load RPC errors.
     pub fn call(&self, method: &str, params: Json) -> Result<Json, LedgerError> {
-        rpc(&self.transport, &self.rpc_url, method, params)
+        let count = self.rpc_urls.len();
+        let start = self.active_rpc.get();
+        let mut last_err: Option<LedgerError> = None;
+
+        for offset in 0..count {
+            let idx = (start + offset) % count;
+            if let Err(err) = self.ensure_endpoint_verified(idx) {
+                match err {
+                    LedgerError::NotTestnet(e) => return Err(LedgerError::NotTestnet(e)),
+                    other if is_failover_error(&other) && offset + 1 < count => {
+                        last_err = Some(other);
+                        continue;
+                    }
+                    other => return Err(other),
+                }
+            }
+            match rpc(&self.transport, &self.rpc_urls[idx], method, params.clone()) {
+                Ok(result) => {
+                    self.active_rpc.set(idx);
+                    return Ok(result);
+                }
+                Err(err) if is_failover_error(&err) && offset + 1 < count => {
+                    last_err = Some(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err
+            .unwrap_or_else(|| LedgerError::Transport("all Testnet RPC endpoints failed".into())))
+    }
+
+    /// Look up transaction `tx_hash`, checking the active endpoint first and falling through
+    /// to backup archival endpoints (such as Clio) when a pruned node reports `txnNotFound`
+    /// or `lgrNotFound`.
+    pub fn lookup_tx_across_endpoints(&self, tx_hash: &str) -> Result<Json, LedgerError> {
+        let count = self.rpc_urls.len();
+        let start = self.active_rpc.get();
+        let params = json!({ "transaction": tx_hash });
+        let mut last_err: Option<LedgerError> = None;
+
+        for offset in 0..count {
+            let idx = (start + offset) % count;
+            if let Err(err) = self.ensure_endpoint_verified(idx) {
+                match err {
+                    LedgerError::NotTestnet(e) => return Err(LedgerError::NotTestnet(e)),
+                    other if offset + 1 < count => {
+                        last_err = Some(other);
+                        continue;
+                    }
+                    other => return Err(other),
+                }
+            }
+            match rpc(&self.transport, &self.rpc_urls[idx], "tx", params.clone()) {
+                Ok(result) => return Ok(result),
+                Err(LedgerError::Rpc { ref error, .. })
+                    if (error == "txnNotFound" || error == "lgrNotFound") && offset + 1 < count =>
+                {
+                    last_err = Some(LedgerError::Rpc {
+                        method: "tx".to_string(),
+                        error: error.clone(),
+                    });
+                }
+                Err(err) if is_failover_error(&err) && offset + 1 < count => {
+                    last_err = Some(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| LedgerError::Rpc {
+            method: "tx".to_string(),
+            error: "txnNotFound".to_string(),
+        }))
+    }
+
+    /// Verify on boot that all 8 active public-Testnet amendments (`TESTNET_REQUIRED_AMENDMENTS`)
+    /// are reported `enabled: true` by the `feature` RPC.
+    ///
+    /// Retired core-protocol features (`Checks`, `TicketBatch`, `Clawback`) report
+    /// `enabled: false` on `xrpld 3.5+` and are intentionally NOT required to report `true`.
+    pub fn verify_required_amendments(&self) -> Result<TestnetAmendmentReport, LedgerError> {
+        let res = self.call("feature", json!({}))?;
+        let Some(map) = res
+            .get("features")
+            .and_then(Json::as_object)
+            .or_else(|| res.as_object())
+        else {
+            return Err(LedgerError::Reply(
+                "feature response did not contain a JSON feature map".into(),
+            ));
+        };
+
+        let mut by_name: BTreeMap<String, bool> = BTreeMap::new();
+        for (key, entry) in map {
+            if key == "status" || !entry.is_object() {
+                continue;
+            }
+            let enabled = entry
+                .get("enabled")
+                .and_then(Json::as_bool)
+                .unwrap_or(false);
+            if let Some(name) = entry.get("name").and_then(Json::as_str) {
+                by_name.insert(name.to_string(), enabled);
+            } else {
+                by_name.insert(key.clone(), enabled);
+            }
+        }
+
+        let mut verified_enabled = Vec::with_capacity(TESTNET_REQUIRED_AMENDMENTS.len());
+        let mut missing_or_disabled = Vec::new();
+        for name in TESTNET_REQUIRED_AMENDMENTS {
+            if by_name.get(*name).copied() == Some(true) {
+                verified_enabled.push((*name).to_string());
+            } else {
+                missing_or_disabled.push((*name).to_string());
+            }
+        }
+        if !missing_or_disabled.is_empty() {
+            return Err(LedgerError::Reply(format!(
+                "required Testnet amendments not enabled: {}",
+                missing_or_disabled.join(", ")
+            )));
+        }
+
+        let mut retired_core_reported_false = Vec::new();
+        for retired in TESTNET_RETIRED_CORE_FEATURES {
+            if by_name.get(*retired).copied() == Some(false) {
+                retired_core_reported_false.push((*retired).to_string());
+            }
+        }
+
+        Ok(TestnetAmendmentReport {
+            verified_enabled,
+            retired_core_reported_false,
+            all_features: by_name,
+        })
+    }
+
+    /// Query `server_info` and validated `ledger` header to inspect the validated head,
+    /// close-time resolution/flags, reserves, and `complete_ledgers` history range.
+    pub fn validated_ledger_status(&self) -> Result<ValidatedLedgerStatus, LedgerError> {
+        let info_reply = self.call("server_info", json!({}))?;
+        let info = info_reply
+            .get("info")
+            .ok_or_else(|| LedgerError::Reply("server_info: missing info object".into()))?;
+        let complete_ledgers = info
+            .get("complete_ledgers")
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let vl = info.get("validated_ledger");
+        let seq_from_info = vl.and_then(|v| v.get("seq")).and_then(Json::as_u64);
+        let reserve_base_xrp = vl
+            .and_then(|v| v.get("reserve_base_xrp"))
+            .and_then(Json::as_f64);
+        let reserve_inc_xrp = vl
+            .and_then(|v| v.get("reserve_inc_xrp"))
+            .and_then(Json::as_f64);
+
+        let ledger_reply = self.call(
+            "ledger",
+            json!({
+                "ledger_index": "validated",
+                "transactions": false,
+                "expand": false
+            }),
+        )?;
+        let ledger = ledger_reply.get("ledger");
+        let validated_seq = ledger
+            .and_then(|l| {
+                l.get("ledger_index").and_then(Json::as_u64).or_else(|| {
+                    l.get("ledger_index")
+                        .and_then(Json::as_str)
+                        .and_then(|s| s.parse::<u64>().ok())
+                })
+            })
+            .or_else(|| ledger_reply.get("ledger_index").and_then(Json::as_u64))
+            .or(seq_from_info)
+            .ok_or_else(|| LedgerError::Reply("validated_ledger_status: missing seq".into()))?;
+        let close_time_ripple = ledger
+            .and_then(|l| l.get("close_time"))
+            .and_then(Json::as_u64);
+        let close_time_resolution = ledger
+            .and_then(|l| l.get("close_time_resolution"))
+            .and_then(Json::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let close_flags = ledger
+            .and_then(|l| l.get("close_flags"))
+            .and_then(Json::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+
+        Ok(ValidatedLedgerStatus {
+            validated_seq,
+            close_time_ripple,
+            close_time_resolution,
+            close_flags,
+            complete_ledgers,
+            reserve_base_xrp,
+            reserve_inc_xrp,
+        })
     }
 
     /// Fund a new account from the Testnet faucet: one call. The seed must
@@ -615,14 +999,29 @@ mod tests {
         /// `Testnet::connect`: this is its path, with `Ureq` swapped for the
         /// fake transport. It must go to the public Testnet's endpoint.
         Connect,
+        /// `Testnet::with_failover_transport`.
+        WithFailoverTransport,
+        /// `Testnet::connect_failover`: verifies the public Testnet failover pool.
+        ConnectFailover,
     }
 
-    const CONSTRUCTORS: [Constructor; 2] = [Constructor::WithTransport, Constructor::Connect];
+    const CONSTRUCTORS: [Constructor; 4] = [
+        Constructor::WithTransport,
+        Constructor::Connect,
+        Constructor::WithFailoverTransport,
+        Constructor::ConnectFailover,
+    ];
 
     fn build(how: Constructor, fake: &Fake) -> Result<Testnet<Lent<'_>>, LedgerError> {
         match how {
             Constructor::WithTransport => Testnet::with_transport(Lent(fake), "rpc", "faucet"),
             Constructor::Connect => Testnet::public_testnet_through(Lent(fake)),
+            Constructor::WithFailoverTransport => Testnet::with_failover_transport(
+                Lent(fake),
+                vec!["rpc-primary".into(), "rpc-clio".into()],
+                "faucet",
+            ),
+            Constructor::ConnectFailover => Testnet::public_testnet_failover_through(Lent(fake)),
         }
     }
 
@@ -996,5 +1395,263 @@ mod tests {
                 assert!(!text.contains("sk-or-secret123"), "leaked api key: {text}");
             }
         }
+    }
+
+    type RpcHandler = Box<dyn FnMut(&str, &str, &Json) -> Result<Json, String>>;
+
+    /// URL-aware scripted transport for multi-RPC failover and archival Clio tests.
+    struct UrlFake {
+        handler: RefCell<RpcHandler>,
+        calls: RefCell<Vec<(String, String)>>,
+    }
+
+    impl UrlFake {
+        fn new<F>(f: F) -> Self
+        where
+            F: FnMut(&str, &str, &Json) -> Result<Json, String> + 'static,
+        {
+            Self {
+                handler: RefCell::new(Box::new(f)),
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Transport for UrlFake {
+        fn post(&self, url: &str, body: &Json) -> Result<Json, String> {
+            let method = body["method"].as_str().unwrap_or_default().to_string();
+            self.calls
+                .borrow_mut()
+                .push((url.to_string(), method.clone()));
+            (self.handler.borrow_mut())(url, &method, &body["params"][0])
+        }
+    }
+
+    #[test]
+    fn complete_ledgers_parser_merges_ranges_and_detects_pruned_gaps() {
+        assert_eq!(parse_complete_ledgers(""), Vec::<(u64, u64)>::new());
+        assert_eq!(parse_complete_ledgers("empty"), Vec::<(u64, u64)>::new());
+        assert_eq!(
+            parse_complete_ledgers("16111-98793"),
+            vec![(16_111, 98_793)]
+        );
+        assert_eq!(
+            parse_complete_ledgers(" 105-200 , 7-100 , 101-104 , 42 , bad-range , 99-50 "),
+            vec![(7, 200)]
+        );
+        assert_eq!(
+            parse_complete_ledgers("7-100,102-200"),
+            vec![(7, 100), (102, 200)]
+        );
+        assert!(complete_ledgers_covers("16111-98793", 16_111, 16_117));
+        assert!(!complete_ledgers_covers("16111-98793", 16_110, 16_116));
+        assert!(!complete_ledgers_covers("7-100,102-200", 98, 104));
+        assert!(complete_ledgers_covers("7-100,101-200", 98, 104));
+        assert!(!complete_ledgers_covers("7-200", 50, 40));
+    }
+
+    #[test]
+    fn failover_constructor_and_call_rotate_only_across_verified_testnet_nodes()
+    -> Result<(), LedgerError> {
+        // Empty RPC list is refused.
+        assert!(matches!(
+            Testnet::with_failover_transport(Fake::new(), Vec::new(), "faucet"),
+            Err(LedgerError::Reply(_))
+        ));
+
+        // Primary transport failure falls over to secondary during boot.
+        let boot_failover = UrlFake::new(|url, method, _| match (url, method) {
+            ("https://primary", "server_info") => Err("connection refused".into()),
+            ("https://clio", "server_info") => Ok(testnet_info()),
+            ("https://clio", "fee") => Ok(ok(json!({ "drops": { "base_fee": "10" } }))),
+            _ => Err(format!("unexpected {url} {method}")),
+        });
+        let net = Testnet::with_failover_transport(
+            boot_failover,
+            vec!["https://primary".into(), "https://clio".into()],
+            "faucet",
+        )?;
+        assert_eq!(net.active_rpc_url(), "https://clio");
+        assert_eq!(net.rpc_urls().len(), 2);
+        assert_eq!(net.call("fee", json!({}))?["drops"]["base_fee"], "10");
+
+        // Primary succeeds at boot, later returns tooBusy -> fails over to Clio after verifying Clio's network_id.
+        let runtime_failover = UrlFake::new(|url, method, _| match (url, method) {
+            ("https://primary", "server_info") => Ok(testnet_info()),
+            ("https://primary", "ledger_current") => Ok(ok(json!({ "error": "tooBusy" }))),
+            ("https://clio", "server_info") => Ok(testnet_info()),
+            ("https://clio", "ledger_current") => Ok(ok(json!({ "ledger_current_index": 500 }))),
+            ("https://clio", "tx") => Ok(ok(json!({
+                "validated": true,
+                "ledger_index": 450,
+                "meta": { "TransactionResult": "tesSUCCESS" }
+            }))),
+            _ => Err(format!("unexpected {url} {method}")),
+        });
+        let net2 = Testnet::with_failover_transport(
+            runtime_failover,
+            vec!["https://primary".into(), "https://clio".into()],
+            "faucet",
+        )?;
+        assert_eq!(net2.active_rpc_url(), "https://primary");
+        let cur = net2.call("ledger_current", json!({}))?;
+        assert_eq!(cur["ledger_current_index"], 500);
+        assert_eq!(net2.active_rpc_url(), "https://clio");
+
+        // Backup reporting non-Testnet network_id fails closed immediately with NotTestnet.
+        let bad_backup = UrlFake::new(|url, method, _| match (url, method) {
+            ("https://primary", "server_info") => Ok(testnet_info()),
+            ("https://primary", "fee") => Err("timeout".into()),
+            ("https://rogue", "server_info") => Ok(ok(json!({ "info": { "network_id": 0 } }))),
+            _ => Err(format!("unexpected {url} {method}")),
+        });
+        let net3 = Testnet::with_failover_transport(
+            bad_backup,
+            vec!["https://primary".into(), "https://rogue".into()],
+            "faucet",
+        )?;
+        assert!(matches!(
+            net3.call("fee", json!({})),
+            Err(LedgerError::NotTestnet(NotTestnet { reported: Some(0) }))
+        ));
+        // Confirm rogue endpoint never received the fee call after failing server_info.
+        assert!(
+            !net3
+                .transport
+                .calls
+                .borrow()
+                .iter()
+                .any(|(u, m)| u == "https://rogue" && m == "fee")
+        );
+
+        // Archival lookup_tx_across_endpoints falls through from pruned primary txnNotFound to Clio.
+        let archive_fake = UrlFake::new(|url, method, _| match (url, method) {
+            ("https://primary", "server_info") => Ok(testnet_info()),
+            ("https://primary", "tx") => Ok(ok(json!({ "error": "txnNotFound" }))),
+            ("https://clio", "server_info") => Ok(testnet_info()),
+            ("https://clio", "tx") => Ok(ok(json!({
+                "validated": true,
+                "ledger_index": 42,
+                "meta": { "TransactionResult": "tesSUCCESS" }
+            }))),
+            _ => Err(format!("unexpected {url} {method}")),
+        });
+        let net4 = Testnet::with_failover_transport(
+            archive_fake,
+            vec!["https://primary".into(), "https://clio".into()],
+            "faucet",
+        )?;
+        let tx = net4.lookup_tx_across_endpoints("AA")?;
+        assert_eq!(tx["validated"], true);
+        assert_eq!(tx["ledger_index"], 42);
+
+        // Lookup fails closed if backup reports non-Testnet.
+        let archive_rogue = UrlFake::new(|url, method, _| match (url, method) {
+            ("https://primary", "server_info") => Ok(testnet_info()),
+            ("https://primary", "tx") => Ok(ok(json!({ "error": "txnNotFound" }))),
+            ("https://rogue", "server_info") => Ok(ok(json!({ "info": { "network_id": 2 } }))),
+            _ => Err(format!("unexpected {url} {method}")),
+        });
+        let net5 = Testnet::with_failover_transport(
+            archive_rogue,
+            vec!["https://primary".into(), "https://rogue".into()],
+            "faucet",
+        )?;
+        assert!(matches!(
+            net5.lookup_tx_across_endpoints("AA"),
+            Err(LedgerError::NotTestnet(NotTestnet { reported: Some(2) }))
+        ));
+
+        // All endpoints unreachable at boot returns Transport error.
+        let all_down = UrlFake::new(|_, _, _| Err("down".into()));
+        assert!(matches!(
+            Testnet::with_failover_transport(
+                all_down,
+                vec!["https://a".into(), "https://b".into()],
+                "faucet",
+            ),
+            Err(LedgerError::Transport(_))
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn verify_required_amendments_accepts_retired_core_false_and_rejects_missing_active()
+    -> Result<(), LedgerError> {
+        let mut features = serde_json::Map::new();
+        for (idx, name) in TESTNET_REQUIRED_AMENDMENTS.iter().enumerate() {
+            features.insert(
+                format!("{idx:064X}"),
+                json!({ "name": name, "enabled": true, "supported": true }),
+            );
+        }
+        // Retired core features reported enabled=false on live xrpld 3.5.0-rc6.
+        for (idx, retired) in TESTNET_RETIRED_CORE_FEATURES.iter().enumerate() {
+            features.insert(
+                format!("{:064X}", 100 + idx),
+                json!({ "name": retired, "enabled": false, "supported": true }),
+            );
+        }
+        let fake_ok = Fake::new()
+            .on("server_info", testnet_info())
+            .on("feature", ok(json!({ "features": features.clone() })));
+        let report = connect(fake_ok)?.verify_required_amendments()?;
+        assert_eq!(report.verified_enabled.len(), 8);
+        assert_eq!(report.retired_core_reported_false.len(), 3);
+        assert_eq!(report.all_features.get("BatchV1_1"), Some(&true));
+        assert_eq!(report.all_features.get("Checks"), Some(&false));
+
+        // Disabling fixBatchV1_2 fails boot cleanly.
+        let mut bad_features = features;
+        for v in bad_features.values_mut() {
+            if v.get("name").and_then(Json::as_str) == Some("fixBatchV1_2") {
+                v["enabled"] = json!(false);
+            }
+        }
+        let fake_bad = Fake::new()
+            .on("server_info", testnet_info())
+            .on("feature", ok(json!({ "features": bad_features })));
+        let Err(err) = connect(fake_bad)?.verify_required_amendments() else {
+            panic!("missing fixBatchV1_2 must fail");
+        };
+        assert!(err.to_string().contains("fixBatchV1_2"), "{err}");
+
+        // Validated ledger status parses live xrpld 3.5.0-rc6 fields cleanly.
+        let fake_status = Fake::new()
+            .on(
+                "server_info",
+                ok(json!({
+                    "info": {
+                        "network_id": 1,
+                        "complete_ledgers": "16111-98793",
+                        "validated_ledger": {
+                            "seq": 98_793,
+                            "reserve_base_xrp": 1,
+                            "reserve_inc_xrp": 0.2
+                        }
+                    }
+                })),
+            )
+            .on(
+                "ledger",
+                ok(json!({
+                    "ledger": {
+                        "ledger_index": "98793",
+                        "close_time": 817_763_160_u64,
+                        "close_time_resolution": 10,
+                        "close_flags": 0
+                    }
+                })),
+            );
+        let status = connect(fake_status)?.validated_ledger_status()?;
+        assert_eq!(status.validated_seq, 98_793);
+        assert_eq!(status.close_time_ripple, Some(817_763_160));
+        assert_eq!(status.close_time_resolution, Some(10));
+        assert_eq!(status.close_flags, 0);
+        assert_eq!(status.complete_ledgers, "16111-98793");
+        assert_eq!(status.reserve_base_xrp, Some(1.0));
+        assert_eq!(status.reserve_inc_xrp, Some(0.2));
+        Ok(())
     }
 }

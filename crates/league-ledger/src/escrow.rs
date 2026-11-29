@@ -19,11 +19,27 @@ pub const ESCROW_FINISH_FULFILLMENT_BYTES: u64 = 36;
 /// minimum for a 32-byte preimage at a `10`-drop base fee.
 pub const ESCROW_FINISH_DEFAULT_FEE_DROPS: &str = "500";
 
+/// Minimum `EscrowFinish` base fee in drops required by XRPL for a DER-encoded
+/// `Fulfillment` of length `fulfillment_bytes_len` at `base_fee_drops`:
+/// `base_fee_drops` when unconditioned (`0`), otherwise
+/// `base_fee_drops * (33 + floor(fulfillment_bytes_len / 16))`.
+#[must_use]
+pub const fn escrow_finish_base_drops_for_fulfillment(
+    fulfillment_bytes_len: u64,
+    base_fee_drops: u64,
+) -> u64 {
+    if fulfillment_bytes_len == 0 {
+        base_fee_drops
+    } else {
+        base_fee_drops.saturating_mul(33 + fulfillment_bytes_len / 16)
+    }
+}
+
 /// Minimum `EscrowFinish` fee in drops required by XRPL for a 32-byte `PREIMAGE-SHA-256`
 /// fulfillment at `base_fee_drops`: `base_fee_drops * (33 + 36 / 16) = 35 * base_fee_drops`.
 #[must_use]
 pub const fn escrow_finish_min_fee_drops(base_fee_drops: u64) -> u64 {
-    base_fee_drops.saturating_mul(33 + ESCROW_FINISH_FULFILLMENT_BYTES / 16)
+    escrow_finish_base_drops_for_fulfillment(ESCROW_FINISH_FULFILLMENT_BYTES, base_fee_drops)
 }
 
 /// Encodes the uppercase hex XRPL `PREIMAGE-SHA-256` `Condition` (`A0258020` + `SHA-256(secret)` +
@@ -76,6 +92,11 @@ mod tests {
     #[test]
     fn finish_fee_rule_computes_expected_drops() {
         assert_eq!(ESCROW_FINISH_FULFILLMENT_BYTES, 36);
+        assert_eq!(escrow_finish_base_drops_for_fulfillment(0, 10), 10);
+        assert_eq!(escrow_finish_base_drops_for_fulfillment(15, 10), 330);
+        assert_eq!(escrow_finish_base_drops_for_fulfillment(16, 10), 340);
+        assert_eq!(escrow_finish_base_drops_for_fulfillment(36, 10), 350);
+        assert_eq!(escrow_finish_base_drops_for_fulfillment(64, 10), 370);
         assert_eq!(escrow_finish_min_fee_drops(10), 350);
         assert_eq!(escrow_finish_min_fee_drops(12), 420);
         assert_eq!(ESCROW_FINISH_DEFAULT_FEE_DROPS, "500");
