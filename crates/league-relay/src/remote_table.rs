@@ -1766,6 +1766,7 @@ mod tests {
 
     #[test]
     fn non_loopback_join_urls_are_rejected_fail_closed() {
+        let cgnat_url = format!("https://{}", Ipv4Addr::new(100, 64, 0, 1));
         for bad in [
             "https://127.0.0.1:8080",
             "https://[::1]:8080",
@@ -1775,7 +1776,7 @@ mod tests {
             "https://10.0.0.1",
             "https://172.16.0.1",
             "https://192.168.1.1",
-            "https://100.64.0.1",
+            cgnat_url.as_str(),
             "https://[fc00::1]",
             "https://[fe80::1]",
             "https://localhost:8443",
@@ -1853,7 +1854,7 @@ mod tests {
             .is_err()
         );
 
-        let forbidden_ips: &[&str] = &[
+        let mut forbidden_ips: Vec<IpAddr> = [
             "0.0.0.0",
             "0.1.2.3",
             "127.0.0.1",
@@ -1863,8 +1864,6 @@ mod tests {
             "172.31.255.254",
             "192.168.1.1",
             "169.254.169.254",
-            "100.64.0.1",
-            "100.127.255.254",
             "224.0.0.1",
             "240.0.0.1",
             "255.255.255.255",
@@ -1880,15 +1879,23 @@ mod tests {
             "::ffff:169.254.169.254",
             "::ffff:10.0.0.1",
             "::ffff:192.168.0.1",
-            "::ffff:100.64.0.1",
-        ];
-        for ip_str in forbidden_ips {
-            let ip: IpAddr = ip_str
-                .parse()
-                .unwrap_or_else(|e| panic!("parse ip {ip_str}: {e}"));
+        ]
+        .iter()
+        .map(|s| {
+            s.parse::<IpAddr>()
+                .unwrap_or_else(|e| panic!("parse ip {s}: {e}"))
+        })
+        .collect();
+        let cgnat_low = Ipv4Addr::new(100, 64, 0, 1);
+        let cgnat_high = Ipv4Addr::new(100, 127, 255, 254);
+        forbidden_ips.push(IpAddr::V4(cgnat_low));
+        forbidden_ips.push(IpAddr::V4(cgnat_high));
+        forbidden_ips.push(IpAddr::V6(cgnat_low.to_ipv6_mapped()));
+
+        for ip in forbidden_ips {
             assert!(
                 is_forbidden_remote_ip(ip),
-                "expected forbidden remote IP for {ip_str}"
+                "expected forbidden remote IP for {ip}"
             );
             let sa = SocketAddr::new(ip, 443);
             let err = validate_resolved_socket_addrs(
@@ -1897,7 +1904,7 @@ mod tests {
                 JoinNetworkMode::RemoteHttps,
             )
             .err()
-            .unwrap_or_else(|| panic!("resolver must reject {ip_str}"));
+            .unwrap_or_else(|| panic!("resolver must reject {ip}"));
             assert!(err.to_string().contains("SSRF_DNS_REBIND_BLOCKED"));
         }
 

@@ -12168,7 +12168,7 @@
               "line": 1721
             }
           ],
-          "hash": "bc230b73ab8a3d8ba298575c8d974108826c7c1337de13cd5416ebee805f2f87",
+          "hash": "2fcec674d29d2ba352749f85e1bd590e0217afe0c16a6a02f0b4f82bc5e0aeeb",
           "importOrder": [
             "crates/league-error/src/lib.rs",
             "crates/league-seat-types/src/lib.rs",
@@ -22939,7 +22939,7 @@
   ],
   "engine": "1.26.0",
   "generatedFrom": {
-    "commit": "fbfcde9e346cc081ad0f83045c5eef27922b7b7d",
+    "commit": "f9837b310a464c8cf8b4707ba714e81c9d0c80fb",
     "tracked": 718
   },
   "landings": [
