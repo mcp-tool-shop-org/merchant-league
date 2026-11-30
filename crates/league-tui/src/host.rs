@@ -4301,11 +4301,13 @@ pub(crate) struct RemoteTuiSession {
 }
 
 impl RemoteTuiSession {
-    /// Connects to `join_url` on loopback, authenticates seat `seat` (`SeatIdentity::Human`) with
-    /// `(table_id, seat)`'s `.league/` Ed25519 key, and restores any `.resume.json` sidecar.
+    /// Connects to `join_url` (`https://` remote or loopback `http://`), authenticates seat `seat`
+    /// (`SeatIdentity::Human`) with `(table_id, seat)`'s `.league/` Ed25519 key, and restores any
+    /// `.resume.json` sidecar.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn connect(
         join_url: &str,
+        allow_loopback_http: bool,
         seat: u8,
         save_dir: &Path,
         expected_preset: Option<TurnPacePreset>,
@@ -4314,8 +4316,9 @@ impl RemoteTuiSession {
         no_color: bool,
         screen_reader: bool,
     ) -> Result<Self, TuiError> {
-        let client = GameTableLoopbackClient::connect_loopback(join_url)
-            .map_err(|e| TuiError::InvalidUsage(scrub_tui_diagnostic_text(&e.to_string())))?;
+        let client =
+            GameTableLoopbackClient::connect_with_options(join_url, allow_loopback_http)
+                .map_err(|e| TuiError::InvalidUsage(scrub_tui_diagnostic_text(&e.to_string())))?;
         let info = client
             .fetch_table_info()
             .map_err(|e| TuiError::SessionHalted(e.to_structured_error()))?;
@@ -4491,7 +4494,7 @@ impl RemoteTuiSession {
     pub(crate) fn refresh_state(&mut self) -> Result<(), TuiError> {
         let snap = self
             .client
-            .fetch_state(self.seat)
+            .fetch_state(&mut self.keystore, self.snapshot.table_id, self.seat)
             .map_err(|e| TuiError::SessionHalted(e.to_structured_error()))?;
         self.sync_from_snapshot(snap);
         Ok(())
@@ -4704,7 +4707,7 @@ impl RemoteTuiSession {
         }
         let src = self
             .client
-            .fetch_transcript_source(self.seat)
+            .fetch_transcript_source(&mut self.keystore, self.snapshot.table_id, self.seat)
             .map_err(|e| e.to_structured_error())?;
         let turn = self.current_turn().max(1);
         let bundle =
@@ -4936,25 +4939,12 @@ impl RemoteTuiSession {
                 Ok(())
             }
             SeatIntentKind::ReleaseWhisperTick => {
-                match self.client.release_whisper_tick() {
-                    Ok(rel) => {
-                        let notice = format!(
-                            "Released whisper sub-round S{}: {} delivered, {} dropped.",
-                            rel.sub_round, rel.accepted_count, rel.dropped_count
-                        );
-                        self.whisper_events.push(notice.clone());
-                        self.whisper_statuses = Some(WhisperDeskStatus {
-                            is_error: false,
-                            message: notice,
-                        });
-                    }
-                    Err(e) => {
-                        self.whisper_statuses = Some(WhisperDeskStatus {
-                            is_error: true,
-                            message: scrub_player_alert_jargon(&e.to_string()),
-                        });
-                    }
-                }
+                let notice = "Whisper ticks advance automatically on Steward validated ledger milestones; refreshing inbox.".to_owned();
+                self.whisper_events.push(notice.clone());
+                self.whisper_statuses = Some(WhisperDeskStatus {
+                    is_error: false,
+                    message: notice,
+                });
                 let _ = self.refresh_state();
                 Ok(())
             }
@@ -5031,10 +5021,11 @@ fn select_legal_remote_human_bundle(obs: &SeatObservation) -> SealedOrderBundle 
     SealedOrderBundle::default()
 }
 
-/// Runs a deterministic scripted `--join` session against a live loopback [`StewardLoopbackServer`].
+/// Runs a deterministic scripted `--join` session against a live [`StewardLoopbackServer`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_remote_scripted_session(
     join_url: &str,
+    allow_loopback_http: bool,
     seat: u8,
     save_dir: &Path,
     preset: Option<TurnPacePreset>,
@@ -5048,6 +5039,7 @@ pub(crate) fn run_remote_scripted_session(
 ) -> Result<(), TuiError> {
     let mut session = RemoteTuiSession::connect(
         join_url,
+        allow_loopback_http,
         seat,
         save_dir,
         preset,
@@ -11380,11 +11372,9 @@ mod tests {
         let addr = must_ok(listener.local_addr(), "addr");
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let whisper_ok_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let tick_ok_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let submitted_turn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_bg = std::sync::Arc::clone(&stop);
         let whisper_bg = std::sync::Arc::clone(&whisper_ok_once);
-        let tick_bg = std::sync::Arc::clone(&tick_ok_once);
         let sub_bg = std::sync::Arc::clone(&submitted_turn);
         must_ok(listener.set_nonblocking(true), "nonblocking");
         let server_handle = std::thread::spawn(move || {
@@ -11399,15 +11389,21 @@ mod tests {
                         }
                         let path = req_line.split_whitespace().nth(1).unwrap_or("");
                         let mut cl = 0usize;
+                        let mut saw_read_sig = false;
                         loop {
                             let mut line = String::new();
                             if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
                                 break;
                             }
-                            if let Some((k, v)) = line.split_once(':')
-                                && k.trim().eq_ignore_ascii_case("content-length")
-                            {
-                                cl = v.trim().parse().unwrap_or(0);
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    cl = v.trim().parse().unwrap_or(0);
+                                }
+                                if k.trim().eq_ignore_ascii_case("x-game-signature")
+                                    && v.trim().len() == 128
+                                {
+                                    saw_read_sig = true;
+                                }
                             }
                         }
                         if cl > 0 {
@@ -11418,7 +11414,9 @@ mod tests {
                             "/v1/table-info" => (200, "OK", &info_bytes),
                             "/v1/join" | "/v1/market-action" => (200, "OK", &snap_bytes),
                             "/v1/state/0" => {
-                                if sub_bg.load(std::sync::atomic::Ordering::SeqCst) {
+                                if !saw_read_sig {
+                                    (401, "Unauthorized", br#"{"error":"missing read sig"}"#)
+                                } else if sub_bg.load(std::sync::atomic::Ordering::SeqCst) {
                                     (200, "OK", &eos_snap_bytes)
                                 } else {
                                     (200, "OK", &snap_bytes)
@@ -11428,27 +11426,22 @@ mod tests {
                                 sub_bg.store(true, std::sync::atomic::Ordering::SeqCst);
                                 (200, "OK", &snap_bytes)
                             }
-                            "/v1/transcript-source/0" => (
-                                200,
-                                "OK",
-                                br#"{"table_id":98101,"perspective_seat":0,"entries":[]}"#,
-                            ),
+                            "/v1/transcript-source/0" => {
+                                if !saw_read_sig {
+                                    (401, "Unauthorized", br#"{"error":"missing read sig"}"#)
+                                } else {
+                                    (
+                                        200,
+                                        "OK",
+                                        br#"{"table_id":98101,"perspective_seat":0,"entries":[]}"#,
+                                    )
+                                }
+                            }
                             "/v1/whisper/submit" => {
                                 if whisper_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
                                     (200, "OK", br#"{"accepted":true}"#)
                                 } else {
                                     (422, "Unprocessable Entity", br#"{"error":"relay drop"}"#)
-                                }
-                            }
-                            "/v1/whisper/tick" => {
-                                if tick_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                                    (
-                                        200,
-                                        "OK",
-                                        br#"{"turn":1,"sub_round":1,"batches":[],"accepted_count":1,"dropped_count":0}"#,
-                                    )
-                                } else {
-                                    (409, "Conflict", br#"{"error":"tick busy"}"#)
                                 }
                             }
                             "/v1/replay-bytes" => (409, "Conflict", br#"{"error":"not ready"}"#),
@@ -11482,6 +11475,7 @@ mod tests {
         assert!(
             RemoteTuiSession::connect(
                 &url,
+                false,
                 0,
                 &save0,
                 Some(TurnPacePreset::LiveClub),
@@ -11493,15 +11487,18 @@ mod tests {
             .is_err()
         );
         assert!(
-            RemoteTuiSession::connect(&url, 9, &save0, None, false, None, false, false).is_err()
+            RemoteTuiSession::connect(&url, false, 9, &save0, None, false, None, false, false)
+                .is_err()
         );
         assert!(
-            RemoteTuiSession::connect(&url, 1, &save0, None, false, None, false, false).is_err()
+            RemoteTuiSession::connect(&url, false, 1, &save0, None, false, None, false, false)
+                .is_err()
         );
 
         let mut remote = must_ok(
             RemoteTuiSession::connect(
                 &url,
+                false,
                 0,
                 &save0,
                 Some(TurnPacePreset::SeasonMode),
@@ -11714,11 +11711,7 @@ mod tests {
         }
         must_ok(
             remote.apply_remote_intent(&obs, SeatIntent::release_whisper_tick()),
-            "tick 200 handled",
-        );
-        must_ok(
-            remote.apply_remote_intent(&obs, SeatIntent::release_whisper_tick()),
-            "tick 409 handled",
+            "tick intent refreshes inbox without HTTP trigger",
         );
 
         // Phase-restricted intents during TalkAndMarket + pre-condition errors + Quit
@@ -11790,6 +11783,7 @@ mod tests {
         must_ok(
             run_remote_scripted_session(
                 &url,
+                false,
                 0,
                 &save0,
                 Some(TurnPacePreset::SeasonMode),
@@ -11819,7 +11813,8 @@ mod tests {
         );
         assert!(
             run_remote_scripted_session(
-                &url, 0, &save0, None, false, None, &timeout_p, None, false, false, &mut sink,
+                &url, false, 0, &save0, None, false, None, &timeout_p, None, false, false,
+                &mut sink,
             )
             .is_err()
         );
@@ -11839,7 +11834,7 @@ mod tests {
         );
         assert!(
             run_remote_scripted_session(
-                &url, 0, &save0, None, false, None, &skip_p, None, false, false, &mut sink,
+                &url, false, 0, &save0, None, false, None, &skip_p, None, false, false, &mut sink,
             )
             .is_err()
         );

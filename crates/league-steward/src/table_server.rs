@@ -1,37 +1,202 @@
-//! Loopback Game Mode table server bridging [`GameTableSteward`] onto remote
-//! `league-tui --join` (Human) and `league-relay --join` (disclosed `SEAT_AI_SYNDICATE`) clients.
+//! Hardened `hyper 1.12.0` HTTP/1.1 Game Mode table server bridging [`GameTableSteward`] onto
+//! remote `league-tui --join` (Human) and `league-relay --join` (disclosed `SEAT_AI_SYNDICATE`)
+//! clients (typically deployed behind Caddy 2 Auto-TLS on `127.0.0.1:<port>`).
 //!
-//! Enforces `.league/` Ed25519 authentication per seat, `TurnPacePreset::SeasonMode` (12h) and
-//! `TurnPacePreset::LiveClub` (10m) turn timers with early advance when all seats submit,
-//! `RegentDoctrine` + `DelegateSet` settlement when a seat times out, and per-seat isolated
-//! [`RemoteSeatObservationEnvelope`] + opt-in transcript sources.
+//! Enforces strict HTTP/1.1 framing, header/body read timeouts, a hard `64 KiB` body cap, bounded
+//! concurrency, canonical route matching, `.league/` Ed25519 write and read authentication with
+//! bounded per-seat replay protection (`512` live nonces, `±60s` window), ledger-anchored discrete
+//! whisper tick barriers (zero HTTP tick trigger route), `TurnPacePreset::SeasonMode` (12h) and
+//! `TurnPacePreset::LiveClub` (10m) turn timers with early advance when all seats submit, and
+//! `RegentDoctrine` + `DelegateSet` settlement when a seat times out.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::convert::Infallible;
 use std::net::TcpListener;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri, header};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use league_core::{
-    OrderReveal, RevealSalt, SealedOrderBundle, SeasonReplayLog, Seat, Turn, TurnPhase,
-    compute_order_commitment,
+    OrderReveal, RevealSalt, SealedOrderBundle, SeasonReplayLog, Seat, TableId, Turn, TurnPhase,
+    XRPL_RIPPLE_EPOCH_UNIX, XrplLedgerHeaderRef, compute_order_commitment,
 };
 use league_ledger::client::Transport;
 use league_relay::{
-    DeliveredWhisper, REMOTE_JOIN_DOMAIN_TAG, REMOTE_MARKET_ACTION_DOMAIN_TAG,
+    DeliveredWhisper, HEADER_GAME_NONCE, HEADER_GAME_SEAT, HEADER_GAME_SIGNATURE,
+    HEADER_GAME_TABLE, HEADER_GAME_TIMESTAMP, HTTP_READ_AUTH_MAX_NONCES_PER_SEAT,
+    HTTP_READ_AUTH_MAX_SKEW_SECS, REMOTE_JOIN_DOMAIN_TAG, REMOTE_MARKET_ACTION_DOMAIN_TAG,
     REMOTE_TURN_BUNDLE_DOMAIN_TAG, RemoteTableInfo, RemoteTranscriptSource, SeatSessionPubkey,
     SignedJoinRequest, SignedMarketActionRequest, SignedTurnSubmissionRequest, SubRoundTickRelease,
-    TranscriptRawEntry, WhisperRelayCoordinator, WhisperTableConfig, delivered_to_received_view,
-    ed25519_pubkey_hex_from_secret, format_intent_header_summary, remote_join_signing_bytes,
-    remote_market_action_signing_bytes, remote_turn_bundle_signing_bytes,
-    verify_ed25519_domain_signature,
+    TranscriptRawEntry, WhisperRelayCoordinator, WhisperTableConfig, current_unix_timestamp_secs,
+    delivered_to_received_view, ed25519_pubkey_hex_from_secret, format_intent_header_summary,
+    remote_join_signing_bytes, remote_market_action_signing_bytes,
+    remote_turn_bundle_signing_bytes, verify_ed25519_domain_signature,
+    verify_http_read_auth_signature,
 };
 use league_seat_types::{
     CommodityDisplayMap, EndOfSeasonData, LedgerProofView, RegentTimeoutRecord,
     RemoteTableSnapshot, TableMode, TurnClockDisplay, TurnPacePreset, WhisperInboxSnapshot,
 };
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 
 use crate::error::StewardError;
 use crate::steward::{GameTableSteward, SeasonSettlementReport};
+
+/// Hard request body limit (`64 KiB` = `65_536` bytes); larger bodies fail with `413`.
+pub const MAX_HTTP_REQUEST_BODY_BYTES: usize = 65_536;
+
+/// Default maximum time allowed to receive complete HTTP/1.1 request headers (`5s`).
+pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Default maximum time allowed to receive a complete HTTP/1.1 request body (`10s`).
+pub const DEFAULT_BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Default maximum concurrent in-flight HTTP request handlers (`8`).
+pub const DEFAULT_MAX_CONCURRENT_HANDLERS: usize = 8;
+
+/// Default maximum HTTP request headers accepted per request (`64`).
+pub const DEFAULT_MAX_HEADERS: usize = 64;
+
+/// Default maximum total HTTP request header block size (`16 KiB`).
+pub const DEFAULT_MAX_HEADER_SIZE_BYTES: usize = 16_384;
+
+/// Discrete whisper sub-round tick interval on 10-minute `LiveClub` tables (`60s`).
+pub const LIVE_CLUB_WHISPER_TICK_INTERVAL_SECS: u64 = 60;
+
+/// Number of scheduled discrete whisper ticks per turn on `LiveClub` tables (`10`).
+pub const LIVE_CLUB_WHISPER_TICK_COUNT: u8 = 10;
+
+/// Discrete whisper sub-round tick interval on 12-hour `SeasonMode` tables (`1_800s` = 30 min).
+pub const SEASON_MODE_WHISPER_TICK_INTERVAL_SECS: u64 = 1_800;
+
+/// Number of scheduled discrete whisper ticks per turn on `SeasonMode` tables (`24`).
+pub const SEASON_MODE_WHISPER_TICK_COUNT: u8 = 24;
+
+/// Hardening parameters for [`StewardLoopbackServer`]'s `hyper 1.12.0` HTTP/1.1 listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StewardHttpServerConfig {
+    /// Maximum duration to finish reading HTTP/1.1 request headers before closing (`5s` default).
+    pub header_read_timeout: Duration,
+    /// Maximum duration to finish reading an HTTP/1.1 request body before returning `408` (`10s`).
+    pub body_read_timeout: Duration,
+    /// Hard request body byte cap (`65_536` bytes = `64 KiB`); overflow returns `413`.
+    pub max_body_bytes: usize,
+    /// Maximum concurrent in-flight HTTP request handlers (`8` default; excess returns `503`).
+    pub max_concurrent_handlers: usize,
+    /// Maximum concurrent open TCP connections (`32` default for keepalive pooling).
+    pub max_concurrent_connections: usize,
+    /// Maximum header count accepted per request (`64` default).
+    pub max_headers: usize,
+    /// Maximum total header bytes accepted per request (`16_384` default; overflow returns `431`).
+    pub max_header_size_bytes: usize,
+}
+
+impl Default for StewardHttpServerConfig {
+    fn default() -> Self {
+        Self {
+            header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
+            body_read_timeout: DEFAULT_BODY_READ_TIMEOUT,
+            max_body_bytes: MAX_HTTP_REQUEST_BODY_BYTES,
+            max_concurrent_handlers: DEFAULT_MAX_CONCURRENT_HANDLERS,
+            max_concurrent_connections: DEFAULT_MAX_CONCURRENT_HANDLERS.saturating_mul(4),
+            max_headers: DEFAULT_MAX_HEADERS,
+            max_header_size_bytes: DEFAULT_MAX_HEADER_SIZE_BYTES,
+        }
+    }
+}
+
+/// Deterministic sub-round whisper release milestones anchored to a turn's opening validated XRPL
+/// ledger close time (`T_tick(k) = open_close_time_unix + k * tick_interval_secs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WhisperTickSchedule {
+    /// Validated XRPL ledger close time (UTC Unix seconds) when the active turn opened.
+    pub open_close_time_unix: u64,
+    /// Interval in seconds between discrete whisper ticks (`60s` LiveClub, `1_800s` SeasonMode).
+    pub tick_interval_secs: u64,
+    /// Total scheduled sub-round ticks in the turn (`10` LiveClub, `24` SeasonMode).
+    pub total_ticks: u8,
+    /// Next unreleased 1-based tick index (`1..=total_ticks`, or `total_ticks + 1` once exhausted).
+    pub next_whisper_tick: u8,
+}
+
+impl WhisperTickSchedule {
+    /// Computes the deterministic whisper release schedule for `preset` anchored at
+    /// `open_close_time_unix`.
+    #[must_use]
+    pub const fn for_preset(preset: TurnPacePreset, open_close_time_unix: u64) -> Self {
+        let (tick_interval_secs, total_ticks) = match preset {
+            TurnPacePreset::LiveClub => (
+                LIVE_CLUB_WHISPER_TICK_INTERVAL_SECS,
+                LIVE_CLUB_WHISPER_TICK_COUNT,
+            ),
+            TurnPacePreset::SeasonMode => (
+                SEASON_MODE_WHISPER_TICK_INTERVAL_SECS,
+                SEASON_MODE_WHISPER_TICK_COUNT,
+            ),
+        };
+        Self {
+            open_close_time_unix,
+            tick_interval_secs,
+            total_ticks,
+            next_whisper_tick: 1,
+        }
+    }
+
+    /// Returns `T_tick(k) = open_close_time_unix + k * tick_interval_secs` for `1 <= k <= total_ticks`.
+    #[must_use]
+    pub const fn milestone_unix(&self, k: u8) -> Option<u64> {
+        if k == 0 || k > self.total_ticks {
+            return None;
+        }
+        self.open_close_time_unix
+            .checked_add((k as u64).saturating_mul(self.tick_interval_secs))
+    }
+
+    /// Returns the UTC Unix timestamp of the next unreleased scheduled whisper tick, if any.
+    #[must_use]
+    pub const fn next_milestone_unix(&self) -> Option<u64> {
+        self.milestone_unix(self.next_whisper_tick)
+    }
+}
+
+#[derive(Default)]
+struct SeatNonceWindow {
+    seen: HashSet<[u8; 16]>,
+    queue: VecDeque<(i64, [u8; 16])>,
+}
+
+impl SeatNonceWindow {
+    fn evict_front_expired(&mut self, cutoff_unix_ts: i64) {
+        while let Some(&(req_ts, _)) = self.queue.front() {
+            if req_ts < cutoff_unix_ts {
+                if let Some((_, old_nonce)) = self.queue.pop_front() {
+                    self.seen.remove(&old_nonce);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn evict_all_expired(&mut self, cutoff_unix_ts: i64) {
+        let mut retained = VecDeque::with_capacity(self.queue.len());
+        while let Some((req_ts, nonce)) = self.queue.pop_front() {
+            if req_ts < cutoff_unix_ts {
+                self.seen.remove(&nonce);
+            } else {
+                retained.push_back((req_ts, nonce));
+            }
+        }
+        self.queue = retained;
+    }
+}
 
 /// Configuration for hosting a remote `--join` Game Mode table over loopback.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,9 +220,12 @@ where
     config: StewardTableConfig,
     beacon_provider: B,
     whisper_coord: WhisperRelayCoordinator,
+    whisper_schedule: WhisperTickSchedule,
     delivered_whispers: BTreeMap<u8, Vec<DeliveredWhisper>>,
     whisper_history: Vec<TranscriptRawEntry>,
     registered_pubkeys: BTreeMap<u8, String>,
+    read_auth_nonces: BTreeMap<(TableId, u8), SeatNonceWindow>,
+    read_auth_clock_override: Option<i64>,
     initial_seat_identities: Vec<league_core::SeatIdentity>,
     market_seqs: BTreeMap<u8, u64>,
     turn_opened_at: Instant,
@@ -96,6 +264,11 @@ where
         };
         let whisper_coord = WhisperRelayCoordinator::new(whisper_cfg, steward.turn().max(1), 1)
             .map_err(|e| StewardError::Protocol(format!("whisper init failed: {e}")))?;
+        let open_close_time_unix = steward
+            .current_window()
+            .open_ripple_close
+            .saturating_add(XRPL_RIPPLE_EPOCH_UNIX);
+        let whisper_schedule = WhisperTickSchedule::for_preset(config.preset, open_close_time_unix);
         let initial_seat_identities = steward
             .public_spec()
             .seats
@@ -110,9 +283,12 @@ where
             },
             beacon_provider,
             whisper_coord,
+            whisper_schedule,
             delivered_whispers: BTreeMap::new(),
             whisper_history: Vec::new(),
             registered_pubkeys: BTreeMap::new(),
+            read_auth_nonces: BTreeMap::new(),
+            read_auth_clock_override: None,
             initial_seat_identities,
             market_seqs: BTreeMap::new(),
             turn_opened_at: Instant::now(),
@@ -121,6 +297,32 @@ where
             regent_timeout_turns: Vec::new(),
             completed: None,
         })
+    }
+
+    /// Returns the active turn's deterministic ledger-anchored whisper tick schedule.
+    #[must_use]
+    pub const fn whisper_tick_schedule(&self) -> WhisperTickSchedule {
+        self.whisper_schedule
+    }
+
+    /// Returns the next unreleased 1-based whisper tick index for the active turn.
+    #[must_use]
+    pub const fn next_whisper_tick(&self) -> u8 {
+        self.whisper_schedule.next_whisper_tick
+    }
+
+    /// Overrides the server's wall-clock Unix timestamp (seconds) used by Ed25519 read-auth
+    /// replay-window checks (`None` restores live system time).
+    pub fn set_read_auth_clock(&mut self, unix_ts: Option<i64>) {
+        self.read_auth_clock_override = unix_ts;
+    }
+
+    /// Returns the number of cached read-authentication nonces currently tracked for `seat`.
+    #[must_use]
+    pub fn read_auth_nonce_count(&self, seat: u8) -> usize {
+        self.read_auth_nonces
+            .get(&(self.steward.table_id(), seat))
+            .map_or(0, |win| win.seen.len())
     }
 
     /// Borrows the underlying [`GameTableSteward`].
@@ -421,14 +623,50 @@ where
             .map_err(|drop_rec| (422, format!("whisper dropped: {:?}", drop_rec.reason)))
     }
 
-    /// Releases queued whispers across the current sub-round tick barrier and records them for
-    /// optional post-season scrubbed transcript export.
-    pub fn handle_whisper_tick(&mut self) -> Result<SubRoundTickRelease, (u16, String)> {
-        let release = self
+    /// Advances internalized discrete whisper tick barriers when the Steward observes a validated
+    /// XRPL ledger with UTC close time `close_time_unix` crossing one or more scheduled milestones
+    /// `T_tick(k) = open_close_time_unix + k * tick_interval_secs`.
+    ///
+    /// Atomically promotes buffered envelopes up to each crossed tick (canonically sorted by
+    /// `(sender_seat, envelope_seq)`) into `delivered_whispers` and increments `next_whisper_tick`
+    /// with zero network trigger endpoint.
+    pub fn on_validated_ledger(
+        &mut self,
+        close_time_unix: u64,
+    ) -> Result<Vec<SubRoundTickRelease>, StewardError> {
+        if self.completed.is_some() || self.steward.phase() != TurnPhase::TalkAndMarket {
+            return Ok(Vec::new());
+        }
+        let mut releases = Vec::new();
+        while let Some(milestone_unix) = self.whisper_schedule.next_milestone_unix() {
+            if close_time_unix < milestone_unix {
+                break;
+            }
+            let release = self.release_current_whisper_tick()?;
+            releases.push(release);
+        }
+        Ok(releases)
+    }
+
+    /// Convenience adapter for [`Self::on_validated_ledger`] accepting a validated
+    /// [`XrplLedgerHeaderRef`].
+    pub fn on_validated_ledger_header(
+        &mut self,
+        header: &XrplLedgerHeaderRef,
+    ) -> Result<Vec<SubRoundTickRelease>, StewardError> {
+        let close_time_unix = header.close_time_unix()?;
+        self.on_validated_ledger(close_time_unix)
+    }
+
+    fn release_current_whisper_tick(&mut self) -> Result<SubRoundTickRelease, StewardError> {
+        let mut release = self
             .whisper_coord
             .release_sub_round()
-            .map_err(|e| (409, format!("whisper tick failed: {e}")))?;
-        for batch in &release.batches {
+            .map_err(|e| StewardError::Protocol(format!("whisper tick failed: {e}")))?;
+        for batch in &mut release.batches {
+            batch
+                .messages
+                .sort_by_key(|m| (m.sender_seat, m.envelope_seq));
             for msg in &batch.messages {
                 self.delivered_whispers
                     .entry(batch.recipient_seat)
@@ -446,11 +684,160 @@ where
                 });
             }
         }
-        let (turn, sub_round) = self.whisper_coord.active_window();
+        self.whisper_schedule.next_whisper_tick =
+            self.whisper_schedule.next_whisper_tick.saturating_add(1);
+        let (turn, _) = self.whisper_coord.active_window();
         self.whisper_coord
-            .advance_window(turn, sub_round.saturating_add(1))
-            .map_err(|e| (500, format!("whisper advance failed: {e}")))?;
+            .advance_window(turn, self.whisper_schedule.next_whisper_tick)
+            .map_err(|e| StewardError::Protocol(format!("whisper advance failed: {e}")))?;
         Ok(release)
+    }
+
+    fn current_read_auth_unix_ts(&self) -> Result<i64, HttpDispatchResponse> {
+        if let Some(override_ts) = self.read_auth_clock_override {
+            return Ok(override_ts);
+        }
+        current_unix_timestamp_secs().map_err(|e| {
+            HttpDispatchResponse::json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())
+        })
+    }
+
+    fn verify_read_auth(
+        &mut self,
+        expected_seat: u8,
+        raw_path_and_query: &str,
+        extracted: &ReadAuthHeaderExtract,
+    ) -> Result<(), HttpDispatchResponse> {
+        let raw = match extracted {
+            ReadAuthHeaderExtract::Present(h) => h,
+            ReadAuthHeaderExtract::Duplicate(name) => {
+                return Err(HttpDispatchResponse::json_error(
+                    StatusCode::UNAUTHORIZED,
+                    &format!("duplicate read authentication header {name}"),
+                ));
+            }
+            ReadAuthHeaderExtract::InvalidEncoding(name) => {
+                return Err(HttpDispatchResponse::json_error(
+                    StatusCode::UNAUTHORIZED,
+                    &format!("invalid UTF-8 in read authentication header {name}"),
+                ));
+            }
+        };
+
+        let (Some(table_hdr), Some(seat_hdr), Some(ts_hdr), Some(nonce_hdr), Some(sig_hdr)) = (
+            raw.table.as_deref(),
+            raw.seat.as_deref(),
+            raw.timestamp.as_deref(),
+            raw.nonce.as_deref(),
+            raw.signature.as_deref(),
+        ) else {
+            return Err(HttpDispatchResponse::json_error(
+                StatusCode::UNAUTHORIZED,
+                "missing required Ed25519 read authentication headers",
+            ));
+        };
+
+        // Step 1: Assert X-Game-Seat matches URL <seat> (403) and X-Game-Table matches hosted table_id (403).
+        let expected_seat_str = expected_seat.to_string();
+        if seat_hdr != expected_seat_str {
+            return Err(HttpDispatchResponse::json_error(
+                StatusCode::FORBIDDEN,
+                "X-Game-Seat does not match target URL seat",
+            ));
+        }
+        let table_id = self.steward.table_id();
+        let expected_table_str = table_id.0.to_string();
+        if table_hdr != expected_table_str {
+            return Err(HttpDispatchResponse::json_error(
+                StatusCode::FORBIDDEN,
+                "X-Game-Table does not match hosted table_id",
+            ));
+        }
+        if expected_seat >= self.steward.seat_count() {
+            return Err(HttpDispatchResponse::json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid seat",
+            ));
+        }
+
+        // Step 2: Check |server_unix_ts - req_unix_ts| <= 60s (return 401 with server_unix_ts on skew).
+        let server_unix_ts = self.current_read_auth_unix_ts()?;
+        let Ok(req_unix_ts) = parse_canonical_i64(ts_hdr) else {
+            return Err(HttpDispatchResponse::json_value(
+                StatusCode::UNAUTHORIZED,
+                None,
+                &serde_json::json!({
+                    "error": "invalid X-Game-Timestamp integer",
+                    "server_unix_ts": server_unix_ts,
+                }),
+            ));
+        };
+        let skew_secs = (i128::from(server_unix_ts) - i128::from(req_unix_ts)).unsigned_abs();
+        if skew_secs > u128::from(HTTP_READ_AUTH_MAX_SKEW_SECS) {
+            return Err(HttpDispatchResponse::json_value(
+                StatusCode::UNAUTHORIZED,
+                None,
+                &serde_json::json!({
+                    "error": "timestamp outside 60s read-auth window",
+                    "code": "CLOCK_SKEW",
+                    "server_unix_ts": server_unix_ts,
+                    "client_unix_ts": req_unix_ts,
+                }),
+            ));
+        }
+
+        // Step 3: Verify VerifyingKey::verify_strict BEFORE touching the nonce cache (zero allocation on unauth floods).
+        let Some(pubkey_hex) = self.registered_pubkeys.get(&expected_seat) else {
+            return Err(HttpDispatchResponse::json_error(
+                StatusCode::UNAUTHORIZED,
+                &format!("seat {expected_seat} has not joined"),
+            ));
+        };
+        let nonce = verify_http_read_auth_signature(
+            pubkey_hex,
+            table_hdr,
+            seat_hdr,
+            "GET",
+            raw_path_and_query,
+            req_unix_ts,
+            nonce_hdr,
+            sig_hdr,
+        )
+        .map_err(|e| {
+            HttpDispatchResponse::json_error(
+                StatusCode::UNAUTHORIZED,
+                &format!("invalid read authentication signature: {e}"),
+            )
+        })?;
+
+        // Step 4: Bounded per-(table_id, seat) nonce cache capped at 512 unexpired live nonces.
+        let cutoff = server_unix_ts.saturating_sub(HTTP_READ_AUTH_MAX_SKEW_SECS as i64);
+        let window = self
+            .read_auth_nonces
+            .entry((table_id, expected_seat))
+            .or_default();
+        window.evict_front_expired(cutoff);
+        if window.seen.contains(&nonce) {
+            return Err(HttpDispatchResponse::json_error(
+                StatusCode::UNAUTHORIZED,
+                "replayed read authentication nonce",
+            ));
+        }
+        if window.seen.len() >= HTTP_READ_AUTH_MAX_NONCES_PER_SEAT {
+            window.evict_all_expired(cutoff);
+            if window.seen.len() >= HTTP_READ_AUTH_MAX_NONCES_PER_SEAT {
+                return Err(HttpDispatchResponse::json_value(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Some("2"),
+                    &serde_json::json!({
+                        "error": "read authentication nonce window full; retry later"
+                    }),
+                ));
+            }
+        }
+        window.seen.insert(nonce);
+        window.queue.push_back((req_unix_ts, nonce));
+        Ok(())
     }
 
     /// Returns only whispers involving `seat` (`sender_seat == seat || recipient_seat == Some(seat)`).
@@ -535,7 +922,7 @@ where
         let seat_count = self.steward.seat_count();
 
         if self.whisper_coord.pending_count() > 0 {
-            let _ = self.handle_whisper_tick();
+            let _ = self.release_current_whisper_tick();
         } else {
             let _ = self.whisper_coord.release_sub_round();
         }
@@ -587,47 +974,675 @@ where
         } else {
             self.turn_opened_at = Instant::now();
             let next_turn = self.steward.turn();
+            let next_open_unix = self
+                .steward
+                .current_window()
+                .open_ripple_close
+                .saturating_add(XRPL_RIPPLE_EPOCH_UNIX);
+            self.whisper_schedule =
+                WhisperTickSchedule::for_preset(self.config.preset, next_open_unix);
             let _ = self.whisper_coord.advance_window(next_turn, 1);
         }
         Ok(())
     }
 }
 
-/// Nonblocking loopback HTTP/1.1 server pumping a [`StewardTableCoordinator`] on `127.0.0.1:<port>`.
+#[derive(Debug, Default, Clone)]
+struct ReadAuthRawHeaders {
+    table: Option<String>,
+    seat: Option<String>,
+    timestamp: Option<String>,
+    nonce: Option<String>,
+    signature: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum ReadAuthHeaderExtract {
+    Present(ReadAuthRawHeaders),
+    Duplicate(&'static str),
+    InvalidEncoding(&'static str),
+}
+
+fn extract_single_header(
+    headers: &HeaderMap,
+    name: &'static str,
+) -> Result<Option<String>, ReadAuthHeaderExtract> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(ReadAuthHeaderExtract::Duplicate(name));
+    }
+    let val = first
+        .to_str()
+        .map_err(|_| ReadAuthHeaderExtract::InvalidEncoding(name))?;
+    Ok(Some(val.trim().to_owned()))
+}
+
+fn extract_read_auth_headers(headers: &HeaderMap) -> ReadAuthHeaderExtract {
+    let parsed = (|| -> Result<ReadAuthRawHeaders, ReadAuthHeaderExtract> {
+        Ok(ReadAuthRawHeaders {
+            table: extract_single_header(headers, HEADER_GAME_TABLE)?,
+            seat: extract_single_header(headers, HEADER_GAME_SEAT)?,
+            timestamp: extract_single_header(headers, HEADER_GAME_TIMESTAMP)?,
+            nonce: extract_single_header(headers, HEADER_GAME_NONCE)?,
+            signature: extract_single_header(headers, HEADER_GAME_SIGNATURE)?,
+        })
+    })();
+    match parsed {
+        Ok(raw) => ReadAuthHeaderExtract::Present(raw),
+        Err(err) => err,
+    }
+}
+
+fn parse_canonical_u8(seg: &str) -> Option<u8> {
+    if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if seg.len() > 1 && seg.starts_with('0') {
+        return None;
+    }
+    seg.parse::<u8>().ok()
+}
+
+fn parse_canonical_i64(val: &str) -> Result<i64, ()> {
+    if val.is_empty() {
+        return Err(());
+    }
+    let digits = val.strip_prefix('-').unwrap_or(val);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(());
+    }
+    if digits.len() > 1 && digits.starts_with('0') {
+        return Err(());
+    }
+    if val == "-0" {
+        return Err(());
+    }
+    val.parse::<i64>().map_err(|_| ())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CanonicalRoute {
+    TableInfo,
+    Join,
+    State { seat: u8 },
+    MarketAction,
+    SubmitTurn,
+    WhisperSubmit,
+    ReplayBytes,
+    TranscriptSource { seat: u8 },
+}
+
+fn parse_canonical_route(
+    method: &Method,
+    uri: &Uri,
+) -> Result<(CanonicalRoute, String), HttpDispatchResponse> {
+    if uri.scheme().is_some() || uri.authority().is_some() {
+        return Err(HttpDispatchResponse::json_error(
+            StatusCode::BAD_REQUEST,
+            "request target must use origin-form path",
+        ));
+    }
+    let Some(pq) = uri.path_and_query() else {
+        return Err(HttpDispatchResponse::json_error(
+            StatusCode::BAD_REQUEST,
+            "missing request path",
+        ));
+    };
+    let raw_pq = pq.as_str();
+    if !raw_pq.starts_with('/') {
+        return Err(HttpDispatchResponse::json_error(
+            StatusCode::BAD_REQUEST,
+            "request path must start with '/'",
+        ));
+    }
+    if raw_pq.contains('?') || uri.query().is_some() {
+        return Err(HttpDispatchResponse::json_error(
+            StatusCode::BAD_REQUEST,
+            "query strings are not permitted",
+        ));
+    }
+    if raw_pq.contains('%')
+        || raw_pq.contains('\\')
+        || raw_pq.bytes().any(|b| b <= 0x20 || b >= 0x7f)
+    {
+        return Err(HttpDispatchResponse::json_error(
+            StatusCode::BAD_REQUEST,
+            "malformed path encoding",
+        ));
+    }
+    let segments: Vec<&str> = raw_pq[1..].split('/').collect();
+    if segments
+        .iter()
+        .any(|s| s.is_empty() || *s == "." || *s == "..")
+    {
+        return Err(HttpDispatchResponse::json_error(
+            StatusCode::BAD_REQUEST,
+            "malformed or non-canonical path segments",
+        ));
+    }
+    let route = match (method, segments.as_slice()) {
+        (&Method::GET, ["v1", "table-info"]) => CanonicalRoute::TableInfo,
+        (&Method::POST, ["v1", "join"]) => CanonicalRoute::Join,
+        (&Method::GET, ["v1", "state", seat_seg]) => {
+            let Some(seat) = parse_canonical_u8(seat_seg) else {
+                return Err(HttpDispatchResponse::json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid seat",
+                ));
+            };
+            CanonicalRoute::State { seat }
+        }
+        (&Method::POST, ["v1", "market-action"]) => CanonicalRoute::MarketAction,
+        (&Method::POST, ["v1", "submit-turn"]) => CanonicalRoute::SubmitTurn,
+        (&Method::POST, ["v1", "whisper", "submit"]) => CanonicalRoute::WhisperSubmit,
+        (&Method::GET, ["v1", "replay-bytes"]) => CanonicalRoute::ReplayBytes,
+        (&Method::GET, ["v1", "transcript-source", seat_seg]) => {
+            let Some(seat) = parse_canonical_u8(seat_seg) else {
+                return Err(HttpDispatchResponse::json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid seat",
+                ));
+            };
+            CanonicalRoute::TranscriptSource { seat }
+        }
+        _ => {
+            return Err(HttpDispatchResponse::json_error(
+                StatusCode::NOT_FOUND,
+                "not found",
+            ));
+        }
+    };
+    Ok((route, raw_pq.to_owned()))
+}
+
+#[derive(Debug)]
+struct HttpDispatchResponse {
+    status: StatusCode,
+    retry_after: Option<&'static str>,
+    body: Vec<u8>,
+}
+
+impl HttpDispatchResponse {
+    fn json_ok(body: Vec<u8>) -> Self {
+        Self {
+            status: StatusCode::OK,
+            retry_after: None,
+            body,
+        }
+    }
+
+    fn json_error(status: StatusCode, message: &str) -> Self {
+        Self {
+            status,
+            retry_after: None,
+            body: serde_json::json!({ "error": message })
+                .to_string()
+                .into_bytes(),
+        }
+    }
+
+    fn json_value(
+        status: StatusCode,
+        retry_after: Option<&'static str>,
+        value: &serde_json::Value,
+    ) -> Self {
+        Self {
+            status,
+            retry_after,
+            body: value.to_string().into_bytes(),
+        }
+    }
+
+    fn from_coord_err((code, msg): (u16, String)) -> Self {
+        let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        Self::json_error(status, &msg)
+    }
+
+    fn into_hyper_response(self) -> Response<Full<Bytes>> {
+        build_json_response(self.status, self.retry_after, self.body)
+    }
+}
+
+fn build_json_response(
+    status: StatusCode,
+    retry_after: Option<&str>,
+    body: Vec<u8>,
+) -> Response<Full<Bytes>> {
+    let mut resp = Response::new(Full::new(Bytes::from(body)));
+    *resp.status_mut() = status;
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    if let Some(secs) = retry_after
+        && let Ok(val) = HeaderValue::from_str(secs)
+    {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
+
+struct DispatchedHttpRequest {
+    method: Method,
+    uri: Uri,
+    read_auth: ReadAuthHeaderExtract,
+    body: Vec<u8>,
+    respond_to: oneshot::Sender<HttpDispatchResponse>,
+}
+
+fn dispatch_steward_request<T: Transport, B>(
+    coord: &mut StewardTableCoordinator<'_, T, B>,
+    method: &Method,
+    uri: &Uri,
+    read_auth: &ReadAuthHeaderExtract,
+    body: &[u8],
+) -> HttpDispatchResponse
+where
+    B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
+{
+    let (route, raw_pq) = match parse_canonical_route(method, uri) {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+
+    match route {
+        CanonicalRoute::TableInfo => HttpDispatchResponse::json_ok(
+            serde_json::to_vec(&coord.table_info()).unwrap_or_else(|_| b"{}".to_vec()),
+        ),
+        CanonicalRoute::Join => match serde_json::from_slice::<SignedJoinRequest>(body) {
+            Ok(req) => match coord.handle_join(&req) {
+                Ok(snap) => HttpDispatchResponse::json_ok(
+                    serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
+                ),
+                Err(err) => HttpDispatchResponse::from_coord_err(err),
+            },
+            Err(e) => HttpDispatchResponse::json_error(
+                StatusCode::BAD_REQUEST,
+                &format!("bad join json: {e}"),
+            ),
+        },
+        CanonicalRoute::State { seat } => {
+            if let Err(resp) = coord.verify_read_auth(seat, &raw_pq, read_auth) {
+                return resp;
+            }
+            let _ = coord.check_clock_and_maybe_advance();
+            match coord.snapshot_for_seat(seat) {
+                Ok(snap) => HttpDispatchResponse::json_ok(
+                    serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
+                ),
+                Err(e) => HttpDispatchResponse::json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+            }
+        }
+        CanonicalRoute::MarketAction => {
+            match serde_json::from_slice::<SignedMarketActionRequest>(body) {
+                Ok(req) => match coord.handle_market_action(&req) {
+                    Ok(snap) => HttpDispatchResponse::json_ok(
+                        serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
+                    ),
+                    Err(err) => HttpDispatchResponse::from_coord_err(err),
+                },
+                Err(e) => HttpDispatchResponse::json_error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("bad market action json: {e}"),
+                ),
+            }
+        }
+        CanonicalRoute::SubmitTurn => {
+            match serde_json::from_slice::<SignedTurnSubmissionRequest>(body) {
+                Ok(req) => match coord.handle_submit_turn(&req) {
+                    Ok(snap) => HttpDispatchResponse::json_ok(
+                        serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
+                    ),
+                    Err(err) => HttpDispatchResponse::from_coord_err(err),
+                },
+                Err(e) => HttpDispatchResponse::json_error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("bad submit-turn json: {e}"),
+                ),
+            }
+        }
+        CanonicalRoute::WhisperSubmit => match serde_json::from_slice::<serde_json::Value>(body) {
+            Ok(raw) => match coord.handle_whisper_submit(&raw) {
+                Ok(()) => HttpDispatchResponse::json_ok(b"{\"accepted\":true}".to_vec()),
+                Err(err) => HttpDispatchResponse::from_coord_err(err),
+            },
+            Err(e) => HttpDispatchResponse::json_error(
+                StatusCode::BAD_REQUEST,
+                &format!("bad whisper json: {e}"),
+            ),
+        },
+        CanonicalRoute::ReplayBytes => match coord.completed() {
+            Some((_, bytes, _)) => HttpDispatchResponse::json_ok(bytes.clone()),
+            None => HttpDispatchResponse::json_error(
+                StatusCode::CONFLICT,
+                "season replay not ready until completion",
+            ),
+        },
+        CanonicalRoute::TranscriptSource { seat } => {
+            if let Err(resp) = coord.verify_read_auth(seat, &raw_pq, read_auth) {
+                return resp;
+            }
+            HttpDispatchResponse::json_ok(
+                serde_json::to_vec(&coord.transcript_source_for_seat(seat))
+                    .unwrap_or_else(|_| b"{}".to_vec()),
+            )
+        }
+    }
+}
+
+enum Either2<A, B> {
+    First(A),
+    Second(B),
+}
+
+async fn race2<F1: std::future::Future, F2: std::future::Future>(
+    fut1: F1,
+    fut2: F2,
+) -> Either2<F1::Output, F2::Output> {
+    let mut fut1 = std::pin::pin!(fut1);
+    let mut fut2 = std::pin::pin!(fut2);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(out) = fut1.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Either2::First(out));
+        }
+        if let std::task::Poll::Ready(out) = fut2.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Either2::Second(out));
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+async fn handle_hyper_request(
+    req: Request<Incoming>,
+    cfg: StewardHttpServerConfig,
+    handler_sem: Arc<Semaphore>,
+    req_tx: mpsc::Sender<DispatchedHttpRequest>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let Ok(_handler_permit) = handler_sem.try_acquire_owned() else {
+        return Ok(build_json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("1"),
+            br#"{"error":"server concurrency limit reached"}"#.to_vec(),
+        ));
+    };
+
+    let (parts, body) = req.into_parts();
+
+    if parts.method == Method::GET {
+        if parts.headers.contains_key(header::TRANSFER_ENCODING) {
+            return Ok(build_json_response(
+                StatusCode::BAD_REQUEST,
+                None,
+                br#"{"error":"GET requests must not include Transfer-Encoding"}"#.to_vec(),
+            ));
+        }
+        for val in parts.headers.get_all(header::CONTENT_LENGTH) {
+            if val.to_str().ok().map(str::trim) != Some("0") {
+                return Ok(build_json_response(
+                    StatusCode::BAD_REQUEST,
+                    None,
+                    br#"{"error":"GET requests must not include a body"}"#.to_vec(),
+                ));
+            }
+        }
+    }
+
+    for val in parts.headers.get_all(header::CONTENT_LENGTH) {
+        if let Ok(text) = val.to_str()
+            && let Ok(declared) = text.trim().parse::<u64>()
+            && declared > cfg.max_body_bytes as u64
+        {
+            return Ok(build_json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                None,
+                br#"{"error":"request body exceeds 64 KiB limit"}"#.to_vec(),
+            ));
+        }
+    }
+
+    let body_bytes = match tokio::time::timeout(
+        cfg.body_read_timeout,
+        Limited::new(body, cfg.max_body_bytes).collect(),
+    )
+    .await
+    {
+        Ok(Ok(collected)) => collected.to_bytes().to_vec(),
+        Ok(Err(err)) => {
+            if err.downcast_ref::<LengthLimitError>().is_some() {
+                return Ok(build_json_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    None,
+                    br#"{"error":"request body exceeds 64 KiB limit"}"#.to_vec(),
+                ));
+            }
+            return Ok(build_json_response(
+                StatusCode::BAD_REQUEST,
+                None,
+                br#"{"error":"malformed or truncated request body"}"#.to_vec(),
+            ));
+        }
+        Err(_) => {
+            return Ok(build_json_response(
+                StatusCode::REQUEST_TIMEOUT,
+                None,
+                br#"{"error":"request body read timeout"}"#.to_vec(),
+            ));
+        }
+    };
+
+    if parts.method == Method::GET && !body_bytes.is_empty() {
+        return Ok(build_json_response(
+            StatusCode::BAD_REQUEST,
+            None,
+            br#"{"error":"GET requests must not include a body"}"#.to_vec(),
+        ));
+    }
+
+    let read_auth = extract_read_auth_headers(&parts.headers);
+    let (resp_tx, resp_rx) = oneshot::channel();
+    let dispatched = DispatchedHttpRequest {
+        method: parts.method,
+        uri: parts.uri,
+        read_auth,
+        body: body_bytes,
+        respond_to: resp_tx,
+    };
+
+    if req_tx.send(dispatched).await.is_err() {
+        return Ok(build_json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("1"),
+            br#"{"error":"table server shutting down"}"#.to_vec(),
+        ));
+    }
+
+    match race2(resp_rx, shutdown_rx.changed()).await {
+        Either2::First(Ok(resp)) => Ok(resp.into_hyper_response()),
+        Either2::First(Err(_)) => Ok(build_json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("1"),
+            br#"{"error":"table server closed"}"#.to_vec(),
+        )),
+        Either2::Second(_) => Ok(build_json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("1"),
+            br#"{"error":"table server shutting down"}"#.to_vec(),
+        )),
+    }
+}
+
+/// Hardened `hyper 1.12.0` loopback HTTP/1.1 server pumping a [`StewardTableCoordinator`] on
+/// `127.0.0.1:<port>` (intended to sit behind Caddy 2 Auto-TLS on production Linux hosts).
 pub struct StewardLoopbackServer<'a, T: Transport, B>
 where
     B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
 {
-    listener: TcpListener,
     base_url: String,
+    http_config: StewardHttpServerConfig,
     coordinator: StewardTableCoordinator<'a, T, B>,
+    req_rx: mpsc::Receiver<DispatchedHttpRequest>,
+    shutdown_tx: Option<watch::Sender<bool>>,
+    server_thread: Option<JoinHandle<()>>,
+}
+
+impl<'a, T: Transport, B> Drop for StewardLoopbackServer<'a, T, B>
+where
+    B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
+{
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(true);
+        }
+        self.req_rx.close();
+        if let Some(handle) = self.server_thread.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl<'a, T: Transport, B> StewardLoopbackServer<'a, T, B>
 where
     B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
 {
-    /// Binds a nonblocking loopback HTTP server on `127.0.0.1:<port>` (`0` selects an ephemeral port).
+    /// Binds a hardened `hyper 1.12.0` HTTP/1.1 server on `127.0.0.1:<port>` (`0` selects an
+    /// ephemeral port) with default [`StewardHttpServerConfig`].
     pub fn bind_loopback(
         coordinator: StewardTableCoordinator<'a, T, B>,
         port: u16,
     ) -> Result<Self, StewardError> {
-        let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+        Self::bind_loopback_with_config(coordinator, port, StewardHttpServerConfig::default())
+    }
+
+    /// Binds a hardened `hyper 1.12.0` HTTP/1.1 server on `127.0.0.1:<port>` with explicit
+    /// [`StewardHttpServerConfig`] timeouts, body caps, and concurrency limits.
+    pub fn bind_loopback_with_config(
+        coordinator: StewardTableCoordinator<'a, T, B>,
+        port: u16,
+        http_config: StewardHttpServerConfig,
+    ) -> Result<Self, StewardError> {
+        let http_config = StewardHttpServerConfig {
+            max_concurrent_handlers: http_config.max_concurrent_handlers.max(1),
+            max_concurrent_connections: http_config
+                .max_concurrent_connections
+                .max(http_config.max_concurrent_handlers.max(1)),
+            ..http_config
+        };
+        let std_listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
             StewardError::Protocol(format!(
                 "failed to bind Steward loopback server on 127.0.0.1:{port}: {e}"
             ))
         })?;
-        let local_addr = listener.local_addr().map_err(|e| {
+        let local_addr = std_listener.local_addr().map_err(|e| {
             StewardError::Protocol(format!("failed reading bound loopback port: {e}"))
         })?;
-        listener.set_nonblocking(true).map_err(|e| {
+        std_listener.set_nonblocking(true).map_err(|e| {
             StewardError::Protocol(format!("failed setting nonblocking listener: {e}"))
         })?;
         let base_url = format!("http://127.0.0.1:{}", local_addr.port());
+
+        let (req_tx, req_rx) = mpsc::channel(http_config.max_concurrent_handlers.max(1));
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| {
+                StewardError::Protocol(format!("failed starting Steward HTTP runtime: {e}"))
+            })?;
+
+        let server_thread = std::thread::Builder::new()
+            .name(format!("steward-http-{}", local_addr.port()))
+            .spawn(move || {
+                rt.block_on(async move {
+                    let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else {
+                        return;
+                    };
+                    let conn_sem = Arc::new(Semaphore::new(http_config.max_concurrent_connections));
+                    let handler_sem = Arc::new(Semaphore::new(http_config.max_concurrent_handlers));
+
+                    loop {
+                        let permit =
+                            match race2(shutdown_rx.changed(), conn_sem.clone().acquire_owned())
+                                .await
+                            {
+                                Either2::First(_) => break,
+                                Either2::Second(Ok(p)) => p,
+                                Either2::Second(Err(_)) => break,
+                            };
+
+                        let accepted = match race2(shutdown_rx.changed(), listener.accept()).await {
+                            Either2::First(_) => {
+                                drop(permit);
+                                break;
+                            }
+                            Either2::Second(res) => res,
+                        };
+
+                        let Ok((stream, _peer)) = accepted else {
+                            drop(permit);
+                            continue;
+                        };
+                        let _ = stream.set_nodelay(true);
+                        let req_tx_c = req_tx.clone();
+                        let handler_sem_c = Arc::clone(&handler_sem);
+                        let mut conn_shutdown = shutdown_rx.clone();
+
+                        tokio::spawn(async move {
+                            let _conn_permit = permit;
+                            let io = TokioIo::new(stream);
+                            let mut builder = http1::Builder::new();
+                            builder
+                                .keep_alive(true)
+                                .half_close(false)
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(http_config.header_read_timeout)
+                                .max_headers(http_config.max_headers)
+                                .max_header_size(http_config.max_header_size_bytes)
+                                .max_buf_size(http_config.max_header_size_bytes.max(8_192))
+                                .ignore_invalid_headers(false)
+                                .allow_multiple_spaces_in_request_line_delimiters(false);
+
+                            let svc_shutdown = conn_shutdown.clone();
+                            let service = service_fn(move |req: Request<Incoming>| {
+                                handle_hyper_request(
+                                    req,
+                                    http_config,
+                                    Arc::clone(&handler_sem_c),
+                                    req_tx_c.clone(),
+                                    svc_shutdown.clone(),
+                                )
+                            });
+                            let mut conn = std::pin::pin!(builder.serve_connection(io, service));
+                            let shutdown_triggered = matches!(
+                                race2(conn.as_mut(), conn_shutdown.changed()).await,
+                                Either2::Second(_)
+                            );
+                            if shutdown_triggered {
+                                conn.as_mut().graceful_shutdown();
+                                let _ =
+                                    tokio::time::timeout(Duration::from_millis(50), conn.as_mut())
+                                        .await;
+                            }
+                        });
+                    }
+                });
+            })
+            .map_err(|e| {
+                StewardError::Protocol(format!("failed spawning Steward HTTP server thread: {e}"))
+            })?;
+
         Ok(Self {
-            listener,
             base_url,
+            http_config,
             coordinator,
+            req_rx,
+            shutdown_tx: Some(shutdown_tx),
+            server_thread: Some(server_thread),
         })
     }
 
@@ -635,6 +1650,12 @@ where
     #[must_use]
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    /// Active [`StewardHttpServerConfig`] hardening parameters.
+    #[must_use]
+    pub const fn http_config(&self) -> StewardHttpServerConfig {
+        self.http_config
     }
 
     /// Borrows the inner [`StewardTableCoordinator`].
@@ -648,26 +1669,27 @@ where
         &mut self.coordinator
     }
 
-    /// Advances turn timers and serves up to 16 queued HTTP connections without blocking.
+    /// Advances turn timers and dispatches up to 16 queued Hyper HTTP/1.1 requests without blocking.
     pub fn poll_once(&mut self) -> Result<bool, StewardError> {
         let mut did_work = self.coordinator.check_clock_and_maybe_advance()?;
         for _ in 0..16 {
-            match self.listener.accept() {
-                Ok((mut stream, _peer)) => {
+            match self.req_rx.try_recv() {
+                Ok(req) => {
                     did_work = true;
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                    if let Ok(cloned) = stream.try_clone() {
-                        let mut reader = BufReader::new(cloned);
-                        handle_steward_http_conn(&mut reader, &mut stream, &mut self.coordinator);
-                    }
+                    let resp = dispatch_steward_request(
+                        &mut self.coordinator,
+                        &req.method,
+                        &req.uri,
+                        &req.read_auth,
+                        &req.body,
+                    );
+                    let _ = req.respond_to.send(resp);
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(err) => {
-                    return Err(StewardError::Protocol(format!(
-                        "loopback accept error: {err}"
-                    )));
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return Err(StewardError::Protocol(
+                        "Steward HTTP server worker exited unexpectedly".to_owned(),
+                    ));
                 }
             }
         }
@@ -676,235 +1698,6 @@ where
         }
         Ok(did_work)
     }
-}
-
-fn handle_steward_http_conn<R: BufRead, W: Write, T: Transport, B>(
-    reader: &mut R,
-    writer: &mut W,
-    coord: &mut StewardTableCoordinator<'_, T, B>,
-) where
-    B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
-{
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
-        return;
-    }
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("");
-
-    let mut content_length = 0usize;
-    loop {
-        let mut header_line = String::new();
-        if reader.read_line(&mut header_line).is_err() {
-            return;
-        }
-        let trimmed = header_line.trim();
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((name, val)) = trimmed.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-            && let Ok(len) = val.trim().parse::<usize>()
-        {
-            content_length = len.min(256 * 1024);
-        }
-    }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 && reader.read_exact(&mut body).is_err() {
-        write_http_bytes(
-            writer,
-            400,
-            "application/json",
-            b"{\"error\":\"truncated body\"}",
-        );
-        return;
-    }
-
-    let (status, content_type, resp_bytes): (u16, &str, Vec<u8>) = match (method, path) {
-        ("GET", "/v1/table-info") => (
-            200,
-            "application/json",
-            serde_json::to_vec(&coord.table_info()).unwrap_or_else(|_| b"{}".to_vec()),
-        ),
-        ("POST", "/v1/join") => match serde_json::from_slice::<SignedJoinRequest>(&body) {
-            Ok(req) => match coord.handle_join(&req) {
-                Ok(snap) => (
-                    200,
-                    "application/json",
-                    serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
-                ),
-                Err((code, msg)) => (
-                    code,
-                    "application/json",
-                    serde_json::json!({ "error": msg }).to_string().into_bytes(),
-                ),
-            },
-            Err(e) => (
-                400,
-                "application/json",
-                serde_json::json!({ "error": format!("bad join json: {e}") })
-                    .to_string()
-                    .into_bytes(),
-            ),
-        },
-        ("GET", p) if p.starts_with("/v1/state/") => {
-            let seat_str = &p["/v1/state/".len()..];
-            match seat_str.parse::<u8>() {
-                Ok(seat) => {
-                    let _ = coord.check_clock_and_maybe_advance();
-                    match coord.snapshot_for_seat(seat) {
-                        Ok(snap) => (
-                            200,
-                            "application/json",
-                            serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
-                        ),
-                        Err(e) => (
-                            400,
-                            "application/json",
-                            serde_json::json!({ "error": e.to_string() })
-                                .to_string()
-                                .into_bytes(),
-                        ),
-                    }
-                }
-                Err(_) => (
-                    400,
-                    "application/json",
-                    b"{\"error\":\"invalid seat\"}".to_vec(),
-                ),
-            }
-        }
-        ("POST", "/v1/market-action") => {
-            match serde_json::from_slice::<SignedMarketActionRequest>(&body) {
-                Ok(req) => match coord.handle_market_action(&req) {
-                    Ok(snap) => (
-                        200,
-                        "application/json",
-                        serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
-                    ),
-                    Err((code, msg)) => (
-                        code,
-                        "application/json",
-                        serde_json::json!({ "error": msg }).to_string().into_bytes(),
-                    ),
-                },
-                Err(e) => (
-                    400,
-                    "application/json",
-                    serde_json::json!({ "error": format!("bad market action json: {e}") })
-                        .to_string()
-                        .into_bytes(),
-                ),
-            }
-        }
-        ("POST", "/v1/submit-turn") => {
-            match serde_json::from_slice::<SignedTurnSubmissionRequest>(&body) {
-                Ok(req) => match coord.handle_submit_turn(&req) {
-                    Ok(snap) => (
-                        200,
-                        "application/json",
-                        serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
-                    ),
-                    Err((code, msg)) => (
-                        code,
-                        "application/json",
-                        serde_json::json!({ "error": msg }).to_string().into_bytes(),
-                    ),
-                },
-                Err(e) => (
-                    400,
-                    "application/json",
-                    serde_json::json!({ "error": format!("bad submit-turn json: {e}") })
-                        .to_string()
-                        .into_bytes(),
-                ),
-            }
-        }
-        ("POST", "/v1/whisper/submit") => {
-            match serde_json::from_slice::<serde_json::Value>(&body) {
-                Ok(raw) => match coord.handle_whisper_submit(&raw) {
-                    Ok(()) => (200, "application/json", b"{\"accepted\":true}".to_vec()),
-                    Err((code, msg)) => (
-                        code,
-                        "application/json",
-                        serde_json::json!({ "error": msg }).to_string().into_bytes(),
-                    ),
-                },
-                Err(e) => (
-                    400,
-                    "application/json",
-                    serde_json::json!({ "error": format!("bad whisper json: {e}") })
-                        .to_string()
-                        .into_bytes(),
-                ),
-            }
-        }
-        ("POST", "/v1/whisper/tick") => match coord.handle_whisper_tick() {
-            Ok(rel) => (
-                200,
-                "application/json",
-                serde_json::to_vec(&rel).unwrap_or_else(|_| b"{}".to_vec()),
-            ),
-            Err((code, msg)) => (
-                code,
-                "application/json",
-                serde_json::json!({ "error": msg }).to_string().into_bytes(),
-            ),
-        },
-        ("GET", "/v1/replay-bytes") => match coord.completed() {
-            Some((_, bytes, _)) => (200, "application/json", bytes.clone()),
-            None => (
-                409,
-                "application/json",
-                b"{\"error\":\"season replay not ready until completion\"}".to_vec(),
-            ),
-        },
-        ("GET", p) if p.starts_with("/v1/transcript-source/") => {
-            let seat_str = &p["/v1/transcript-source/".len()..];
-            match seat_str.parse::<u8>() {
-                Ok(seat) if seat < coord.steward().seat_count() => (
-                    200,
-                    "application/json",
-                    serde_json::to_vec(&coord.transcript_source_for_seat(seat))
-                        .unwrap_or_else(|_| b"{}".to_vec()),
-                ),
-                _ => (
-                    400,
-                    "application/json",
-                    b"{\"error\":\"invalid seat\"}".to_vec(),
-                ),
-            }
-        }
-        _ => (
-            404,
-            "application/json",
-            b"{\"error\":\"not found\"}".to_vec(),
-        ),
-    };
-
-    write_http_bytes(writer, status, content_type, &resp_bytes);
-}
-
-fn write_http_bytes<W: Write>(stream: &mut W, status: u16, content_type: &str, body: &[u8]) {
-    let reason = match status {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        409 => "Conflict",
-        422 => "Unprocessable Entity",
-        _ => "Internal Server Error",
-    };
-    let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
 }
 
 #[cfg(test)]
@@ -1029,7 +1822,7 @@ mod tests {
             StewardTableConfig {
                 network_id: STANDALONE_NETWORK_ID,
                 preset: TurnPacePreset::LiveClub,
-                clock_scale: 4_000, // 600s / 4000 = 150ms per turn
+                clock_scale: 600, // 600s / 600 = 1.0s per turn (robust under llvm-cov)
                 commodities: None,
             },
             vendored_quicknet_sig,
@@ -2074,108 +2867,222 @@ mod tests {
         );
         assert!(coord.snapshot_for_seat(9).is_err());
 
-        // Exercise HTTP handler routes directly over in-memory buffers
-        let call_http = |c: &mut StewardTableCoordinator<'_, _, _>, req_bytes: &[u8]| -> String {
-            let mut reader = BufReader::new(std::io::Cursor::new(req_bytes));
-            let mut writer = Vec::new();
-            handle_steward_http_conn(&mut reader, &mut writer, c);
-            String::from_utf8_lossy(&writer).into_owned()
+        // Exercise canonical HTTP dispatch routes directly (including authenticated reads and
+        // removed POST /v1/whisper/tick -> 404).
+        let call_dispatch = |c: &mut StewardTableCoordinator<'_, _, _>,
+                             method: Method,
+                             target: &str,
+                             auth: ReadAuthHeaderExtract,
+                             body: &[u8]|
+         -> HttpDispatchResponse {
+            let uri: Uri = target
+                .parse()
+                .unwrap_or_else(|e| panic!("parse uri `{target}`: {e}"));
+            dispatch_steward_request(c, &method, &uri, &auth, body)
         };
+        let no_auth = || ReadAuthHeaderExtract::Present(ReadAuthRawHeaders::default());
+        let signed_auth = |ks: &mut LocalKeyStore,
+                           table: TableId,
+                           seat: u8,
+                           path: &str,
+                           ts: i64,
+                           nonce: [u8; 16]|
+         -> ReadAuthHeaderExtract {
+            let hdrs = must(
+                league_relay::sign_http_read_auth(ks, table, seat, path, ts, nonce),
+                "sign read auth",
+            );
+            ReadAuthHeaderExtract::Present(ReadAuthRawHeaders {
+                table: Some(hdrs.table),
+                seat: Some(hdrs.seat),
+                timestamp: Some(hdrs.timestamp),
+                nonce: Some(hdrs.nonce),
+                signature: Some(hdrs.signature),
+            })
+        };
+        coord.set_read_auth_clock(Some(1_796_000_000));
 
-        assert!(call_http(&mut coord, b"").is_empty());
-        assert!(
-            call_http(
-                &mut coord,
-                b"POST /v1/join HTTP/1.1\r\nContent-Length: 50\r\n\r\nshort"
-            )
-            .starts_with("HTTP/1.1 400 Bad Request")
-        );
-        for (route, code) in [
-            ("GET /v1/table-info HTTP/1.1\r\n\r\n", "HTTP/1.1 200 OK"),
+        for (method, target, body, expected_status) in [
+            (Method::GET, "/v1/table-info", &b""[..], StatusCode::OK),
             (
-                "POST /v1/join HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
-                "HTTP/1.1 400 Bad Request",
+                Method::POST,
+                "/v1/join",
+                &b"{}"[..],
+                StatusCode::BAD_REQUEST,
             ),
             (
-                "GET /v1/state/bad HTTP/1.1\r\n\r\n",
-                "HTTP/1.1 400 Bad Request",
+                Method::GET,
+                "/v1/state/bad",
+                &b""[..],
+                StatusCode::BAD_REQUEST,
             ),
             (
-                "GET /v1/state/9 HTTP/1.1\r\n\r\n",
-                "HTTP/1.1 400 Bad Request",
+                Method::GET,
+                "/v1/state/00",
+                &b""[..],
+                StatusCode::BAD_REQUEST,
             ),
             (
-                "POST /v1/market-action HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
-                "HTTP/1.1 400 Bad Request",
+                Method::GET,
+                "/v1/state/+0",
+                &b""[..],
+                StatusCode::BAD_REQUEST,
             ),
             (
-                "POST /v1/submit-turn HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
-                "HTTP/1.1 400 Bad Request",
+                Method::GET,
+                "/v1/state%2f0",
+                &b""[..],
+                StatusCode::BAD_REQUEST,
             ),
             (
-                "POST /v1/whisper/submit HTTP/1.1\r\nContent-Length: 4\r\n\r\nnull",
-                "HTTP/1.1 422 Unprocessable Entity",
+                Method::GET,
+                "/v1/state/0/../1",
+                &b""[..],
+                StatusCode::BAD_REQUEST,
             ),
             (
-                "GET /v1/replay-bytes HTTP/1.1\r\n\r\n",
-                "HTTP/1.1 409 Conflict",
+                Method::GET,
+                "/v1/state/0?foo=bar",
+                &b""[..],
+                StatusCode::BAD_REQUEST,
             ),
             (
-                "GET /v1/transcript-source/0 HTTP/1.1\r\n\r\n",
-                "HTTP/1.1 200 OK",
+                Method::GET,
+                "/v1/state/0",
+                &b""[..],
+                StatusCode::UNAUTHORIZED,
             ),
             (
-                "GET /v1/transcript-source/9 HTTP/1.1\r\n\r\n",
-                "HTTP/1.1 400 Bad Request",
+                Method::POST,
+                "/v1/market-action",
+                &b"{}"[..],
+                StatusCode::BAD_REQUEST,
             ),
-            ("GET /v1/nope HTTP/1.1\r\n\r\n", "HTTP/1.1 404 Not Found"),
-            ("POST /v1/whisper/tick HTTP/1.1\r\n\r\n", "HTTP/1.1 200 OK"),
             (
-                "POST /v1/whisper/submit HTTP/1.1\r\nContent-Length: 1\r\n\r\n{",
-                "HTTP/1.1 400 Bad Request",
+                Method::POST,
+                "/v1/submit-turn",
+                &b"{}"[..],
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                Method::POST,
+                "/v1/whisper/submit",
+                &b"null"[..],
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                Method::GET,
+                "/v1/replay-bytes",
+                &b""[..],
+                StatusCode::CONFLICT,
+            ),
+            (
+                Method::GET,
+                "/v1/transcript-source/0",
+                &b""[..],
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                Method::GET,
+                "/v1/transcript-source/bad",
+                &b""[..],
+                StatusCode::BAD_REQUEST,
+            ),
+            (Method::GET, "/v1/nope", &b""[..], StatusCode::NOT_FOUND),
+            (
+                Method::POST,
+                "/v1/whisper/tick",
+                &b""[..],
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                Method::POST,
+                "/v1/whisper/submit",
+                &b"{"[..],
+                StatusCode::BAD_REQUEST,
             ),
         ] {
-            let resp = call_http(&mut coord, route.as_bytes());
-            assert!(resp.starts_with(code), "route `{route}` gave `{resp}`");
+            let resp = call_dispatch(&mut coord, method.clone(), target, no_auth(), body);
+            assert_eq!(
+                resp.status,
+                expected_status,
+                "route `{method} {target}` gave {} ({})",
+                resp.status,
+                String::from_utf8_lossy(&resp.body)
+            );
         }
-        let m_json = must(serde_json::to_string(&bad_msig), "m_json");
-        let t_json = must(serde_json::to_string(&bad_tsig), "t_json");
-        assert!(
-            call_http(
-                &mut coord,
-                format!(
-                    "POST /v1/market-action HTTP/1.1\r\nContent-Length: {}\r\n\r\n{m_json}",
-                    m_json.len()
-                )
-                .as_bytes(),
-            )
-            .starts_with("HTTP/1.1 401 Unauthorized")
+
+        // Authenticated GET /v1/state/0 and GET /v1/transcript-source/0 succeed with 200 OK.
+        let auth_state = signed_auth(
+            &mut k0,
+            TableId(9703),
+            0,
+            "/v1/state/0",
+            1_796_000_000,
+            [0x11; 16],
         );
-        assert!(
-            call_http(
+        assert_eq!(
+            call_dispatch(&mut coord, Method::GET, "/v1/state/0", auth_state, b"").status,
+            StatusCode::OK
+        );
+        let auth_tx = signed_auth(
+            &mut k0,
+            TableId(9703),
+            0,
+            "/v1/transcript-source/0",
+            1_796_000_000,
+            [0x22; 16],
+        );
+        assert_eq!(
+            call_dispatch(
                 &mut coord,
-                format!(
-                    "POST /v1/submit-turn HTTP/1.1\r\nContent-Length: {}\r\n\r\n{t_json}",
-                    t_json.len()
-                )
-                .as_bytes(),
+                Method::GET,
+                "/v1/transcript-source/0",
+                auth_tx,
+                b""
             )
-            .starts_with("HTTP/1.1 401 Unauthorized")
+            .status,
+            StatusCode::OK
+        );
+
+        let m_json = must(serde_json::to_vec(&bad_msig), "m_json");
+        let t_json = must(serde_json::to_vec(&bad_tsig), "t_json");
+        assert_eq!(
+            call_dispatch(
+                &mut coord,
+                Method::POST,
+                "/v1/market-action",
+                no_auth(),
+                &m_json
+            )
+            .status,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call_dispatch(
+                &mut coord,
+                Method::POST,
+                "/v1/submit-turn",
+                no_auth(),
+                &t_json
+            )
+            .status,
+            StatusCode::UNAUTHORIZED
         );
         let m2_json = must(
-            serde_json::to_string(&sign_market(&mut k0, TableId(9703), 1, 0, 2, &action0)),
+            serde_json::to_vec(&sign_market(&mut k0, TableId(9703), 1, 0, 2, &action0)),
             "m2_json",
         );
-        assert!(
-            call_http(
+        assert_eq!(
+            call_dispatch(
                 &mut coord,
-                format!(
-                    "POST /v1/market-action HTTP/1.1\r\nContent-Length: {}\r\n\r\n{m2_json}",
-                    m2_json.len()
-                )
-                .as_bytes(),
+                Method::POST,
+                "/v1/market-action",
+                no_auth(),
+                &m2_json
             )
-            .starts_with("HTTP/1.1 200 OK")
+            .status,
+            StatusCode::OK
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2301,13 +3208,13 @@ mod tests {
             );
         }
 
-        let release = must(
-            coord
-                .handle_whisper_tick()
-                .map_err(|(c, m)| format!("{c}: {m}")),
-            "release whisper",
-        );
-        assert_eq!(release.accepted_count, 1);
+        let Some(first_tick_unix) = coord.whisper_tick_schedule().milestone_unix(1) else {
+            panic!("missing milestone 1");
+        };
+        let releases = must(coord.on_validated_ledger(first_tick_unix), "release tick 1");
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].accepted_count, 1);
+        assert_eq!(coord.next_whisper_tick(), 2);
 
         let src = coord.transcript_source_for_seat(1);
         assert_eq!(src.entries.len(), 1);
@@ -2324,6 +3231,722 @@ mod tests {
                 "missing redaction marker `{marker}` in `{merged_tx}`"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hyper_server_enforces_framing_body_cap_timeouts_concurrency_and_keepalive() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpStream;
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(TableId(9705), &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 17, deal),
+            "bootstrap",
+        );
+        let coord = must(
+            StewardTableCoordinator::new(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+            ),
+            "coord",
+        );
+        let http_cfg = StewardHttpServerConfig {
+            header_read_timeout: Duration::from_millis(200),
+            body_read_timeout: Duration::from_millis(200),
+            max_body_bytes: MAX_HTTP_REQUEST_BODY_BYTES,
+            max_concurrent_handlers: 2,
+            max_concurrent_connections: 16,
+            ..StewardHttpServerConfig::default()
+        };
+        let mut srv = must(
+            StewardLoopbackServer::bind_loopback_with_config(coord, 0, http_cfg),
+            "bind hyper",
+        );
+        assert_eq!(srv.http_config().max_body_bytes, 65_536);
+        let addr = srv.base_url().trim_start_matches("http://").to_owned();
+
+        let send_raw = |srv: &mut StewardLoopbackServer<'_, _, _>, payload: Vec<u8>| -> String {
+            let addr_c = addr.clone();
+            let h = std::thread::spawn(move || {
+                let mut stream = must(TcpStream::connect(&addr_c), "tcp connect");
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                must(stream.write_all(&payload), "write raw");
+                let _ = stream.flush();
+                let mut out = Vec::new();
+                let _ = stream.read_to_end(&mut out);
+                String::from_utf8_lossy(&out).into_owned()
+            });
+            while !h.is_finished() {
+                must(srv.poll_once(), "poll raw");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.join().unwrap_or_else(|_| panic!("raw thread panicked"))
+        };
+
+        // 1. Duplicate Content-Length smuggling attempt -> 400 Bad Request from hyper
+        let dup_cl = send_raw(
+            &mut srv,
+            b"POST /v1/join HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{}".to_vec(),
+        );
+        assert!(dup_cl.starts_with("HTTP/1.1 400"), "dup CL: {dup_cl}");
+
+        // 2. Conflicting Transfer-Encoding + Content-Length smuggling -> 400 Bad Request
+        let te_cl = send_raw(
+            &mut srv,
+            b"POST /v1/join HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\nConnection: close\r\n\r\n0\r\n\r\n".to_vec(),
+        );
+        assert!(te_cl.starts_with("HTTP/1.1 400"), "TE+CL: {te_cl}");
+
+        // 3. Bare LF in chunked framing, bare CR in header, obs-fold, and multi-space request line -> 400 Bad Request
+        let chunked_bare_lf = send_raw(
+            &mut srv,
+            b"POST /v1/join HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\n{}\r\n0\r\n\r\n".to_vec(),
+        );
+        assert!(
+            chunked_bare_lf.starts_with("HTTP/1.1 400"),
+            "chunked bare LF: {chunked_bare_lf}"
+        );
+        let bare_cr = send_raw(
+            &mut srv,
+            b"GET /v1/table-info HTTP/1.1\r\nHost: 127.0.0.1\rX-Evil: 1\r\nConnection: close\r\n\r\n".to_vec(),
+        );
+        assert!(bare_cr.starts_with("HTTP/1.1 400"), "bare CR: {bare_cr}");
+        let multi_space = send_raw(
+            &mut srv,
+            b"GET  /v1/table-info HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+        );
+        assert!(
+            multi_space.starts_with("HTTP/1.1 400"),
+            "multi-space request line: {multi_space}"
+        );
+
+        // 4. GET with body / Transfer-Encoding -> 400 Bad Request
+        let get_body = send_raw(
+            &mut srv,
+            b"GET /v1/table-info HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntest".to_vec(),
+        );
+        assert!(get_body.starts_with("HTTP/1.1 400"), "GET body: {get_body}");
+        let get_te = send_raw(
+            &mut srv,
+            b"GET /v1/table-info HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n".to_vec(),
+        );
+        assert!(get_te.starts_with("HTTP/1.1 400"), "GET TE: {get_te}");
+
+        // 5. > 64 KiB Content-Length -> 413 Payload Too Large
+        let big_cl = send_raw(
+            &mut srv,
+            b"POST /v1/join HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 70000\r\nConnection: close\r\n\r\n{}".to_vec(),
+        );
+        assert!(big_cl.starts_with("HTTP/1.1 413"), "big CL: {big_cl}");
+
+        // 6. > 64 KiB chunked Transfer-Encoding -> 413 Payload Too Large (zero OOM!)
+        let mut chunked_req = b"POST /v1/join HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        let chunk_8k = vec![b'a'; 8_192];
+        for _ in 0..9 {
+            chunked_req.extend_from_slice(b"2000\r\n");
+            chunked_req.extend_from_slice(&chunk_8k);
+            chunked_req.extend_from_slice(b"\r\n");
+        }
+        chunked_req.extend_from_slice(b"0\r\n\r\n");
+        let big_chunked = send_raw(&mut srv, chunked_req);
+        assert!(
+            big_chunked.starts_with("HTTP/1.1 413"),
+            "big chunked: {big_chunked}"
+        );
+
+        // 7. Slowloris incomplete header -> closed by hyper header_read_timeout
+        let addr_slow_hdr = addr.clone();
+        let h_slow_hdr = std::thread::spawn(move || {
+            let mut stream = must(TcpStream::connect(&addr_slow_hdr), "connect slow hdr");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            must(
+                stream.write_all(b"GET /v1/table-info HTTP/1.1\r\nHost: 127.0.0.1\r\n"),
+                "write partial hdr",
+            );
+            let _ = stream.flush();
+            let mut buf = Vec::new();
+            let _ = stream.read_to_end(&mut buf);
+            buf
+        });
+        while !h_slow_hdr.is_finished() {
+            must(srv.poll_once(), "poll slow hdr");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let slow_hdr_out = h_slow_hdr
+            .join()
+            .unwrap_or_else(|_| panic!("slow hdr thread panicked"));
+        assert!(
+            slow_hdr_out.is_empty()
+                || String::from_utf8_lossy(&slow_hdr_out).starts_with("HTTP/1.1 408"),
+            "slow header must time out cleanly, got {}",
+            String::from_utf8_lossy(&slow_hdr_out)
+        );
+
+        // 8. Slowloris stalled body -> 408 Request Timeout
+        let addr_slow_body = addr.clone();
+        let h_slow_body = std::thread::spawn(move || {
+            let mut stream = must(TcpStream::connect(&addr_slow_body), "connect slow body");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            must(
+                stream.write_all(
+                    b"POST /v1/join HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{",
+                ),
+                "write partial body",
+            );
+            let _ = stream.flush();
+            let mut buf = Vec::new();
+            let _ = stream.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        while !h_slow_body.is_finished() {
+            must(srv.poll_once(), "poll slow body");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let slow_body_out = h_slow_body
+            .join()
+            .unwrap_or_else(|_| panic!("slow body thread panicked"));
+        assert!(
+            slow_body_out.starts_with("HTTP/1.1 408"),
+            "slow body must return 408, got `{slow_body_out}`"
+        );
+
+        // 9. Persistent keep-alive connection: GET /v1/table-info (200) + POST /v1/whisper/tick (404)
+        //    + malformed %2f route (400) cleanly framed on one TCP socket!
+        let addr_ka = addr.clone();
+        let h_ka = std::thread::spawn(move || {
+            let mut stream = must(TcpStream::connect(&addr_ka), "connect ka");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+            let reqs = concat!(
+                "GET /v1/table-info HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n",
+                "POST /v1/whisper/tick HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+                "GET /v1/state%2f0 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            );
+            must(stream.write_all(reqs.as_bytes()), "write ka");
+            let _ = stream.flush();
+            let mut buf = Vec::new();
+            let _ = stream.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        while !h_ka.is_finished() {
+            must(srv.poll_once(), "poll ka");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ka_out = h_ka.join().unwrap_or_else(|_| panic!("ka thread panicked"));
+        assert!(ka_out.contains("HTTP/1.1 200 OK"), "ka 200: {ka_out}");
+        assert!(
+            ka_out.contains("HTTP/1.1 404 Not Found"),
+            "ka 404: {ka_out}"
+        );
+        assert!(
+            ka_out.contains("HTTP/1.1 400 Bad Request"),
+            "ka 400: {ka_out}"
+        );
+
+        // 10. Bounded concurrency (max_concurrent_handlers = 2): hold 2 requests before poll_once(),
+        //     3rd immediately receives 503 Service Unavailable + Retry-After: 1.
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let mut s = must(TcpStream::connect(&addr), "connect held");
+            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+            must(
+                s.write_all(
+                    b"GET /v1/table-info HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                ),
+                "write held",
+            );
+            let _ = s.flush();
+            held.push(s);
+        }
+        // Give Hyper worker a moment to acquire both handler permits and enqueue both requests.
+        std::thread::sleep(Duration::from_millis(60));
+        let mut third = must(TcpStream::connect(&addr), "connect 3rd");
+        let _ = third.set_read_timeout(Some(Duration::from_secs(2)));
+        must(
+            third.write_all(
+                b"GET /v1/table-info HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            ),
+            "write 3rd",
+        );
+        let _ = third.flush();
+        let mut third_buf = Vec::new();
+        let _ = third.read_to_end(&mut third_buf);
+        let third_text = String::from_utf8_lossy(&third_buf);
+        assert!(
+            third_text.starts_with("HTTP/1.1 503"),
+            "3rd concurrent request must return 503, got `{third_text}`"
+        );
+        assert!(
+            third_text.to_ascii_lowercase().contains("retry-after: 1"),
+            "503 missing Retry-After: `{third_text}`"
+        );
+
+        // Now drain poll_once() so the 2 held requests complete with 200 OK.
+        must(srv.poll_once(), "drain held");
+        for mut s in held {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            let txt = String::from_utf8_lossy(&buf);
+            assert!(
+                txt.starts_with("HTTP/1.1 200 OK"),
+                "held request must complete 200, got `{txt}`"
+            );
+        }
+    }
+
+    #[test]
+    fn ed25519_read_auth_enforces_seat_table_skew_verify_before_cache_replay_and_429_cap() {
+        let dir = std::env::temp_dir().join(format!("ml_read_auth_cov_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        must(std::fs::create_dir_all(&dir), "mkdir");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(TableId(9706), &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 17, deal),
+            "bootstrap",
+        );
+        let mut coord = must(
+            StewardTableCoordinator::new(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+            ),
+            "coord",
+        );
+
+        let mut ks0 = must(LocalKeyStore::open(&dir.join("s0")), "ks0");
+        let mut ks1 = must(LocalKeyStore::open(&dir.join("s1")), "ks1");
+        let pub0 = must(ks0.ensure_seat_key(TableId(9706), 0), "pub0");
+        let join0_sig = must(
+            ks0.sign_domain_bytes(
+                TableId(9706),
+                0,
+                REMOTE_JOIN_DOMAIN_TAG,
+                &remote_join_signing_bytes(TableId(9706), 0, SeatIdentity::Human, &pub0),
+            ),
+            "join0 sig",
+        );
+        must(
+            coord
+                .handle_join(&SignedJoinRequest {
+                    table_id: TableId(9706),
+                    seat: 0,
+                    claimed_identity: SeatIdentity::Human,
+                    ed25519_pubkey_hex: pub0,
+                    signature: join0_sig,
+                })
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "join0",
+        );
+
+        let base_ts: i64 = 1_796_100_000;
+        coord.set_read_auth_clock(Some(base_ts));
+
+        let make_auth = |ks: &mut LocalKeyStore,
+                         table: TableId,
+                         seat: u8,
+                         path: &str,
+                         ts: i64,
+                         nonce: [u8; 16]|
+         -> ReadAuthHeaderExtract {
+            let h = must(
+                league_relay::sign_http_read_auth(ks, table, seat, path, ts, nonce),
+                "sign read",
+            );
+            ReadAuthHeaderExtract::Present(ReadAuthRawHeaders {
+                table: Some(h.table),
+                seat: Some(h.seat),
+                timestamp: Some(h.timestamp),
+                nonce: Some(h.nonce),
+                signature: Some(h.signature),
+            })
+        };
+
+        let uri0: Uri = must("/v1/state/0".parse(), "uri0");
+        let uri1: Uri = must("/v1/state/1".parse(), "uri1");
+        let uri9: Uri = must("/v1/state/9".parse(), "uri9");
+
+        // Duplicate / invalid UTF-8 header extraction from HeaderMap + non-canonical timestamps +
+        // absolute/asterisk URIs fail closed cleanly.
+        let mut dup_hdrs = HeaderMap::new();
+        dup_hdrs.append(HEADER_GAME_SEAT, HeaderValue::from_static("0"));
+        dup_hdrs.append(HEADER_GAME_SEAT, HeaderValue::from_static("1"));
+        assert!(matches!(
+            extract_read_auth_headers(&dup_hdrs),
+            ReadAuthHeaderExtract::Duplicate(HEADER_GAME_SEAT)
+        ));
+        let mut bad_utf8_hdrs = HeaderMap::new();
+        if let Ok(bad_val) = HeaderValue::from_bytes(&[0xff, 0xfe]) {
+            bad_utf8_hdrs.insert(HEADER_GAME_NONCE, bad_val);
+            assert!(matches!(
+                extract_read_auth_headers(&bad_utf8_hdrs),
+                ReadAuthHeaderExtract::InvalidEncoding(HEADER_GAME_NONCE)
+            ));
+        }
+        for bad_uri_str in ["http://127.0.0.1/v1/table-info", "*"] {
+            let bad_uri: Uri = must(bad_uri_str.parse(), "parse bad uri");
+            assert_eq!(
+                dispatch_steward_request(
+                    &mut coord,
+                    &Method::GET,
+                    &bad_uri,
+                    &ReadAuthHeaderExtract::Present(ReadAuthRawHeaders::default()),
+                    b""
+                )
+                .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for bad_ts in ["", "notanint", "01", "-0"] {
+            let bad_ts_auth = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders {
+                table: Some("9706".to_owned()),
+                seat: Some("0".to_owned()),
+                timestamp: Some(bad_ts.to_owned()),
+                nonce: Some("00".repeat(16)),
+                signature: Some("00".repeat(64)),
+            });
+            let resp = dispatch_steward_request(&mut coord, &Method::GET, &uri0, &bad_ts_auth, b"");
+            assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
+            let body_json: serde_json::Value = must(serde_json::from_slice(&resp.body), "ts json");
+            assert_eq!(body_json["server_unix_ts"], base_ts);
+        }
+
+        assert_eq!(
+            dispatch_steward_request(
+                &mut coord,
+                &Method::GET,
+                &uri0,
+                &ReadAuthHeaderExtract::Duplicate(HEADER_GAME_SEAT),
+                b""
+            )
+            .status,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            dispatch_steward_request(
+                &mut coord,
+                &Method::GET,
+                &uri0,
+                &ReadAuthHeaderExtract::InvalidEncoding(HEADER_GAME_NONCE),
+                b""
+            )
+            .status,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Seat mismatch (X-Game-Seat=1 on /v1/state/0) -> 403 Forbidden
+        let seat_mismatch = make_auth(&mut ks1, TableId(9706), 1, "/v1/state/0", base_ts, [1; 16]);
+        assert_eq!(
+            dispatch_steward_request(&mut coord, &Method::GET, &uri0, &seat_mismatch, b"").status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Table mismatch -> 403 Forbidden
+        let table_mismatch = make_auth(&mut ks0, TableId(9999), 0, "/v1/state/0", base_ts, [2; 16]);
+        assert_eq!(
+            dispatch_steward_request(&mut coord, &Method::GET, &uri0, &table_mismatch, b"").status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Out-of-range seat with matching header -> 400 Bad Request
+        let bad_seat = make_auth(&mut ks0, TableId(9706), 9, "/v1/state/9", base_ts, [3; 16]);
+        assert_eq!(
+            dispatch_steward_request(&mut coord, &Method::GET, &uri9, &bad_seat, b"").status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Unjoined seat 1 -> 401 Unauthorized
+        let unjoined = make_auth(&mut ks1, TableId(9706), 1, "/v1/state/1", base_ts, [4; 16]);
+        assert_eq!(
+            dispatch_steward_request(&mut coord, &Method::GET, &uri1, &unjoined, b"").status,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Clock skew > 60s (both past and future) -> 401 with server_unix_ts in JSON!
+        for skewed_ts in [base_ts - 61, base_ts + 61] {
+            let auth = make_auth(
+                &mut ks0,
+                TableId(9706),
+                0,
+                "/v1/state/0",
+                skewed_ts,
+                [5; 16],
+            );
+            let resp = dispatch_steward_request(&mut coord, &Method::GET, &uri0, &auth, b"");
+            assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
+            let body_json: serde_json::Value =
+                must(serde_json::from_slice(&resp.body), "skew json");
+            assert_eq!(body_json["server_unix_ts"], base_ts);
+            assert_eq!(body_json["code"], "CLOCK_SKEW");
+        }
+        assert_eq!(coord.read_auth_nonce_count(0), 0);
+
+        // Unauthenticated flood (100 bad signatures) allocates ZERO nonce cache entries!
+        for i in 0..100_u32 {
+            let mut nonce = [0u8; 16];
+            nonce[..4].copy_from_slice(&i.to_be_bytes());
+            let bad = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders {
+                table: Some("9706".to_owned()),
+                seat: Some("0".to_owned()),
+                timestamp: Some(base_ts.to_string()),
+                nonce: Some(hex::encode(nonce)),
+                signature: Some("00".repeat(64)),
+            });
+            assert_eq!(
+                dispatch_steward_request(&mut coord, &Method::GET, &uri0, &bad, b"").status,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(
+            coord.read_auth_nonce_count(0),
+            0,
+            "invalid signatures must never allocate nonce cache entries"
+        );
+
+        // Boundary timestamps (+60s and -60s) succeed; replay of exact same nonce fails with 401.
+        let future_nonce = [0xfe; 16];
+        let future_auth = make_auth(
+            &mut ks0,
+            TableId(9706),
+            0,
+            "/v1/state/0",
+            base_ts + 60,
+            future_nonce,
+        );
+        assert_eq!(
+            dispatch_steward_request(&mut coord, &Method::GET, &uri0, &future_auth, b"").status,
+            StatusCode::OK
+        );
+        assert_eq!(
+            dispatch_steward_request(&mut coord, &Method::GET, &uri0, &future_auth, b"").status,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Fill remaining 511 live nonces at base_ts (total 512 unexpired live nonces).
+        for idx in 1..HTTP_READ_AUTH_MAX_NONCES_PER_SEAT {
+            let mut nonce = [0u8; 16];
+            nonce[..8].copy_from_slice(&(idx as u64).to_be_bytes());
+            let auth = make_auth(&mut ks0, TableId(9706), 0, "/v1/state/0", base_ts, nonce);
+            assert_eq!(
+                dispatch_steward_request(&mut coord, &Method::GET, &uri0, &auth, b"").status,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(coord.read_auth_nonce_count(0), 512);
+
+        // 513th distinct valid nonce inside the 120s window -> 429 Too Many Requests + Retry-After: 2
+        // without evicting any unexpired nonce!
+        let overflow_auth = make_auth(
+            &mut ks0,
+            TableId(9706),
+            0,
+            "/v1/state/0",
+            base_ts,
+            [0xaa; 16],
+        );
+        let resp_429 =
+            dispatch_steward_request(&mut coord, &Method::GET, &uri0, &overflow_auth, b"");
+        assert_eq!(resp_429.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(resp_429.retry_after, Some("2"));
+        assert_eq!(coord.read_auth_nonce_count(0), 512);
+        // Replaying the very first nonce (still unexpired!) MUST still be rejected with 401!
+        assert_eq!(
+            dispatch_steward_request(&mut coord, &Method::GET, &uri0, &future_auth, b"").status,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Advance server clock to base_ts + 61: the 511 base_ts nonces expire (< base_ts + 1),
+        // while future_auth (base_ts + 60) is STILL live and MUST remain protected against replay!
+        coord.set_read_auth_clock(Some(base_ts + 61));
+        assert_eq!(
+            dispatch_steward_request(&mut coord, &Method::GET, &uri0, &future_auth, b"").status,
+            StatusCode::UNAUTHORIZED
+        );
+        let fresh_after_evict = make_auth(
+            &mut ks0,
+            TableId(9706),
+            0,
+            "/v1/state/0",
+            base_ts + 61,
+            [0xbb; 16],
+        );
+        assert_eq!(
+            dispatch_steward_request(&mut coord, &Method::GET, &uri0, &fresh_after_evict, b"")
+                .status,
+            StatusCode::OK
+        );
+        assert_eq!(coord.read_auth_nonce_count(0), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ledger_anchored_whisper_ticks_follow_live_club_and_season_schedules_canonically() {
+        let dir = std::env::temp_dir().join(format!("ml_whisper_ticks_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for s in 0..4_u8 {
+            must(std::fs::create_dir_all(dir.join(format!("s{s}"))), "mkdir");
+        }
+
+        // Verify schedule arithmetic for both LiveClub (60s x 10) and SeasonMode (1_800s x 24).
+        let live_sched = WhisperTickSchedule::for_preset(TurnPacePreset::LiveClub, 1_796_000_000);
+        assert_eq!(live_sched.tick_interval_secs, 60);
+        assert_eq!(live_sched.total_ticks, 10);
+        assert_eq!(live_sched.milestone_unix(0), None);
+        assert_eq!(live_sched.milestone_unix(1), Some(1_796_000_060));
+        assert_eq!(live_sched.milestone_unix(10), Some(1_796_000_600));
+        assert_eq!(live_sched.milestone_unix(11), None);
+
+        let season_sched =
+            WhisperTickSchedule::for_preset(TurnPacePreset::SeasonMode, 1_796_000_000);
+        assert_eq!(season_sched.tick_interval_secs, 1_800);
+        assert_eq!(season_sched.total_ticks, 24);
+        assert_eq!(season_sched.milestone_unix(1), Some(1_796_001_800));
+        assert_eq!(season_sched.milestone_unix(24), Some(1_796_043_200));
+        assert_eq!(season_sched.milestone_unix(25), None);
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(TableId(9707), &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 17, deal),
+            "bootstrap",
+        );
+        let mut coord = must(
+            StewardTableCoordinator::new(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+            ),
+            "coord",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(LocalKeyStore::open(&dir.join(format!("s{seat}"))), "ks");
+            let pk = must(ks.ensure_seat_key(TableId(9707), seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    TableId(9707),
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(TableId(9707), seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id: TableId(9707),
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        // Queue whispers to seat 1 from seat 3 first, then seat 0 (out of sender_seat order).
+        for (sender, body) in [(3_u8, "from seat 3"), (0_u8, "from seat 0")] {
+            let env = league_relay::UnsignedWhisperEnvelope {
+                table_id: TableId(9707),
+                turn: 1,
+                sub_round: 1,
+                sender_seat: sender,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: 1_000,
+                    domain_id: None,
+                },
+                untrusted_body: body.to_owned(),
+            };
+            let signed = must(stores[usize::from(sender)].sign_whisper(&env), "sign w");
+            let val = must(serde_json::to_value(&signed), "w val");
+            must(
+                coord
+                    .handle_whisper_submit(&val)
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "submit w",
+            );
+        }
+
+        let open_unix = coord.whisper_tick_schedule().open_close_time_unix;
+        // Ledger close before T_tick(1) releases nothing.
+        assert!(must(coord.on_validated_ledger(open_unix + 59), "pre tick").is_empty());
+        assert_eq!(coord.next_whisper_tick(), 1);
+        assert!(
+            must(coord.snapshot_for_seat(1), "snap1")
+                .whisper_inbox
+                .messages
+                .is_empty()
+        );
+
+        // Validated ledger header at T_tick(1) promotes both envelopes sorted by (sender_seat, envelope_seq).
+        let hdr_t1 = XrplLedgerHeaderRef {
+            ledger_index: 100,
+            ledger_hash: "11".repeat(32),
+            parent_hash: "00".repeat(32),
+            close_time_ripple: (open_unix + 60) - XRPL_RIPPLE_EPOCH_UNIX,
+            close_time_resolution: 10,
+            close_flags: 0,
+        };
+        let rel1 = must(coord.on_validated_ledger_header(&hdr_t1), "tick 1 header");
+        assert_eq!(rel1.len(), 1);
+        assert_eq!(rel1[0].accepted_count, 2);
+        assert_eq!(coord.next_whisper_tick(), 2);
+        let inbox1 = must(coord.snapshot_for_seat(1), "snap1 after t1").whisper_inbox;
+        assert_eq!(inbox1.messages.len(), 2);
+        assert_eq!(inbox1.messages[0].sender_seat, 0);
+        assert_eq!(inbox1.messages[1].sender_seat, 3);
+        assert_eq!(inbox1.current_sub_round, 2);
+
+        // Multi-tick jump across T_tick(2) and T_tick(3) advances next_whisper_tick to 4 cleanly.
+        let rel_jump = must(coord.on_validated_ledger(open_unix + 180), "tick jump");
+        assert_eq!(rel_jump.len(), 2);
+        assert_eq!(coord.next_whisper_tick(), 4);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

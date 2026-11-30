@@ -1,16 +1,19 @@
 #![forbid(unsafe_code)]
-//! Loopback Game Mode table client, resume sidecar, and opt-in PII-scrubbed transcript export.
+//! Hardened Game Mode table client, Ed25519 HTTP read authentication, SSRF-safe URL validation,
+//! resume sidecar, and opt-in PII-scrubbed transcript export.
 //!
-//! `league-tui --join` and `league-relay --join` share this transport module over HTTP/1.1 on
-//! loopback only (`127.0.0.1`, `[::1]`, or `localhost`). Raw secrets and personal details stay off
-//! transcripts: opt-in transcript export runs [`scrub_personal_details`] deterministically before
-//! writing `game-<id>-seat-<seat>.transcript.json` (`ml.transcript.scrubbed.v1`).
+//! `league-tui --join` and `league-relay --join` share this transport module over loopback HTTP
+//! (`127.0.0.1`, `[::1]`, or `localhost` with explicit opt-in) or remote HTTPS behind Caddy 2 with
+//! strict DNS-rebinding protection. Raw secrets and personal details stay off transcripts: opt-in
+//! transcript export runs [`scrub_personal_details`] deterministically before writing
+//! `game-<id>-seat-<seat>.transcript.json` (`ml.transcript.scrubbed.v1`).
 
 use std::fmt;
 use std::fs;
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use league_error::scrub_secret_text;
 use league_seat_types::{
@@ -18,10 +21,14 @@ use league_seat_types::{
     TurnPacePreset, TurnPhase,
 };
 use serde::{Deserialize, Serialize};
+use ureq::config::Config;
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use crate::error::RelayError;
-use crate::keystore::LocalKeyStore;
-use crate::whisper_relay::{SignedWhisperEnvelope, SubRoundTickRelease};
+use crate::keystore::{LocalKeyStore, verify_ed25519_domain_signature};
+use crate::whisper_relay::SignedWhisperEnvelope;
 
 /// Domain separator prefixed to `/v1/join` Ed25519 signatures.
 pub const REMOTE_JOIN_DOMAIN_TAG: &[u8] = b"merchant-league/v2/remote-join\0";
@@ -31,6 +38,31 @@ pub const REMOTE_MARKET_ACTION_DOMAIN_TAG: &[u8] = b"merchant-league/v2/remote-m
 
 /// Domain separator prefixed to `/v1/submit-turn` Ed25519 signatures.
 pub const REMOTE_TURN_BUNDLE_DOMAIN_TAG: &[u8] = b"merchant-league/v2/remote-turn-bundle\0";
+
+/// Domain separator prefixed to Ed25519 HTTP read-authentication preimages (`GET /v1/state/<seat>`,
+/// `GET /v1/transcript-source/<seat>`).
+pub const HTTP_READ_AUTH_DOMAIN_TAG: &[u8] = b"ml.http-read-auth.v1\0";
+
+/// HTTP header carrying the canonical decimal table ID for Ed25519 read authentication.
+pub const HEADER_GAME_TABLE: &str = "X-Game-Table";
+
+/// HTTP header carrying the canonical decimal seat index for Ed25519 read authentication.
+pub const HEADER_GAME_SEAT: &str = "X-Game-Seat";
+
+/// HTTP header carrying the signed `i64` Unix timestamp (seconds) for Ed25519 read authentication.
+pub const HEADER_GAME_TIMESTAMP: &str = "X-Game-Timestamp";
+
+/// HTTP header carrying the 32 lowercase hex chars (16 CSPRNG bytes) nonce for read authentication.
+pub const HEADER_GAME_NONCE: &str = "X-Game-Nonce";
+
+/// HTTP header carrying the 128 lowercase hex chars (64-byte Ed25519 signature) for read auth.
+pub const HEADER_GAME_SIGNATURE: &str = "X-Game-Signature";
+
+/// Maximum allowed absolute clock skew (seconds) between client and server (`120s` total window).
+pub const HTTP_READ_AUTH_MAX_SKEW_SECS: u64 = 60;
+
+/// Maximum live nonces retained per `(table_id, seat)` before returning `429 Too Many Requests`.
+pub const HTTP_READ_AUTH_MAX_NONCES_PER_SEAT: usize = 512;
 
 /// Schema tag for opt-in scrubbed conversation + seat-note transcript exports.
 pub const SCRUBBED_TRANSCRIPT_SCHEMA_VERSION: &str = "ml.transcript.scrubbed.v1";
@@ -1001,53 +1033,481 @@ pub fn encode_remote_snapshot_json(snap: &RemoteTableSnapshot) -> Result<Vec<u8>
         .map_err(|e| RelayError::Io(format!("failed encoding RemoteTableSnapshot: {e}")))
 }
 
-/// Loopback-only HTTP client connecting `league-tui --join` and `league-relay --join` to a
-/// [`GameTableSteward`](https://docs.rs/) table server.
+/// Canonical Ed25519 read-authentication HTTP header values attached to
+/// `GET /v1/state/<seat>` and `GET /v1/transcript-source/<seat>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GameTableLoopbackClient {
-    base_url: String,
+pub struct SignedReadAuthHeaders {
+    /// `X-Game-Table`: canonical decimal table ID.
+    pub table: String,
+    /// `X-Game-Seat`: canonical decimal seat index.
+    pub seat: String,
+    /// `X-Game-Timestamp`: signed `i64` Unix seconds.
+    pub timestamp: String,
+    /// `X-Game-Nonce`: 32 lowercase ASCII hex chars (`16` CSPRNG bytes).
+    pub nonce: String,
+    /// `X-Game-Signature`: 128 lowercase ASCII hex chars (`64`-byte Ed25519 signature).
+    pub signature: String,
 }
 
-impl GameTableLoopbackClient {
-    /// Connects after verifying `raw_url` uses `http://` strictly on loopback
-    /// (`127.0.0.1`, `[::1]`, or `localhost`).
-    pub fn connect_loopback(raw_url: &str) -> Result<Self, RelayError> {
-        let trimmed = raw_url.trim().trim_end_matches('/');
-        let Some(rest) = trimmed.strip_prefix("http://") else {
+fn push_len_prefixed_u16(out: &mut Vec<u8>, label: &str, value: &str) -> Result<(), RelayError> {
+    let len = u16::try_from(value.len()).map_err(|_| {
+        RelayError::Usage(format!(
+            "HTTP read-auth field '{label}' exceeds u16::MAX bytes"
+        ))
+    })?;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(value.as_bytes());
+    Ok(())
+}
+
+/// Builds the unambiguous length-prefixed binary payload signed after
+/// [`HTTP_READ_AUTH_DOMAIN_TAG`]:
+/// `u16_be(table_id.len()) || table_id || u16_be(seat.len()) || seat || u16_be(method.len()) ||
+/// method || u16_be(raw_path_and_query.len()) || raw_path_and_query || i64_be(unix_ts) ||
+/// nonce_16_bytes`.
+pub fn http_read_auth_payload(
+    table_id: &str,
+    seat: &str,
+    method: &str,
+    raw_path_and_query: &str,
+    unix_ts: i64,
+    nonce: &[u8; 16],
+) -> Result<Vec<u8>, RelayError> {
+    let mut out = Vec::with_capacity(
+        8 + table_id.len() + seat.len() + method.len() + raw_path_and_query.len() + 8 + 16,
+    );
+    push_len_prefixed_u16(&mut out, "table_id", table_id)?;
+    push_len_prefixed_u16(&mut out, "seat", seat)?;
+    push_len_prefixed_u16(&mut out, "method", method)?;
+    push_len_prefixed_u16(&mut out, "raw_path_and_query", raw_path_and_query)?;
+    out.extend_from_slice(&unix_ts.to_be_bytes());
+    out.extend_from_slice(nonce);
+    Ok(out)
+}
+
+/// Builds the full domain-tagged Ed25519 read-authentication binary preimage:
+/// `b"ml.http-read-auth.v1\0" || http_read_auth_payload(...)`.
+pub fn http_read_auth_preimage(
+    table_id: &str,
+    seat: &str,
+    method: &str,
+    raw_path_and_query: &str,
+    unix_ts: i64,
+    nonce: &[u8; 16],
+) -> Result<Vec<u8>, RelayError> {
+    let payload =
+        http_read_auth_payload(table_id, seat, method, raw_path_and_query, unix_ts, nonce)?;
+    let mut out = Vec::with_capacity(HTTP_READ_AUTH_DOMAIN_TAG.len() + payload.len());
+    out.extend_from_slice(HTTP_READ_AUTH_DOMAIN_TAG);
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+/// Generates a fresh 16-byte OS-CSPRNG nonce for Ed25519 HTTP read authentication.
+pub fn generate_read_auth_nonce() -> Result<[u8; 16], RelayError> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce)
+        .map_err(|e| RelayError::Io(format!("OS CSPRNG failed generating read-auth nonce: {e}")))?;
+    Ok(nonce)
+}
+
+/// Returns current wall-clock Unix timestamp in whole seconds (`i64`).
+pub fn current_unix_timestamp_secs() -> Result<i64, RelayError> {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| RelayError::Io(format!("system clock precedes UNIX_EPOCH: {e}")))?;
+    i64::try_from(dur.as_secs())
+        .map_err(|_| RelayError::Io("system clock Unix timestamp overflows i64".to_owned()))
+}
+
+fn is_lower_hex_str(s: &str) -> bool {
+    s.bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+/// Parses a strictly lowercase 32-char hex nonce into `[u8; 16]`.
+pub fn parse_read_auth_nonce_hex(nonce_hex: &str) -> Result<[u8; 16], RelayError> {
+    if nonce_hex.len() != 32 || !is_lower_hex_str(nonce_hex) {
+        return Err(RelayError::SeatConfig(
+            "X-Game-Nonce must be 32 lowercase ASCII hex characters".to_owned(),
+        ));
+    }
+    let decoded = hex::decode(nonce_hex)
+        .map_err(|_| RelayError::SeatConfig("invalid X-Game-Nonce hex".to_owned()))?;
+    decoded
+        .try_into()
+        .map_err(|_| RelayError::SeatConfig("X-Game-Nonce must decode to 16 bytes".to_owned()))
+}
+
+/// Signs an HTTP `GET` read-authentication request using `(table_id, seat)`'s `.league/` Ed25519
+/// session key.
+pub fn sign_http_read_auth(
+    keystore: &mut LocalKeyStore,
+    table_id: TableId,
+    seat: u8,
+    raw_path_and_query: &str,
+    unix_ts: i64,
+    nonce: [u8; 16],
+) -> Result<SignedReadAuthHeaders, RelayError> {
+    let table_str = table_id.0.to_string();
+    let seat_str = seat.to_string();
+    let payload = http_read_auth_payload(
+        &table_str,
+        &seat_str,
+        "GET",
+        raw_path_and_query,
+        unix_ts,
+        &nonce,
+    )?;
+    let signature =
+        keystore.sign_domain_bytes(table_id, seat, HTTP_READ_AUTH_DOMAIN_TAG, &payload)?;
+    Ok(SignedReadAuthHeaders {
+        table: table_str,
+        seat: seat_str,
+        timestamp: unix_ts.to_string(),
+        nonce: hex::encode(nonce),
+        signature,
+    })
+}
+
+/// Strictly verifies Ed25519 read-authentication headers against `pubkey_hex` using
+/// `VerifyingKey::verify_strict`, returning the decoded 16-byte nonce on success.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_http_read_auth_signature(
+    pubkey_hex: &str,
+    table_id: &str,
+    seat: &str,
+    method: &str,
+    raw_path_and_query: &str,
+    unix_ts: i64,
+    nonce_hex: &str,
+    signature_hex: &str,
+) -> Result<[u8; 16], RelayError> {
+    let nonce = parse_read_auth_nonce_hex(nonce_hex)?;
+    if signature_hex.len() != 128 || !is_lower_hex_str(signature_hex) {
+        return Err(RelayError::SeatConfig(
+            "X-Game-Signature must be 128 lowercase ASCII hex characters".to_owned(),
+        ));
+    }
+    let payload =
+        http_read_auth_payload(table_id, seat, method, raw_path_and_query, unix_ts, &nonce)?;
+    verify_ed25519_domain_signature(
+        pubkey_hex,
+        HTTP_READ_AUTH_DOMAIN_TAG,
+        &payload,
+        signature_hex,
+    )?;
+    Ok(nonce)
+}
+
+/// Returns `true` when `ip` (after canonical IPv4-mapped IPv6 collapsing via
+/// [`IpAddr::to_canonical`]) belongs to any forbidden remote destination range:
+/// loopback (`127.0.0.0/8`, `::1`), RFC 1918 private (`10/8`, `172.16/12`, `192.168/16`),
+/// link-local / cloud IMDS (`169.254/16`, `fe80::/10`), ULA (`fc00::/7`), CGNAT (`100.64/10`),
+/// multicast, broadcast / reserved (`240/4`), or unspecified (`0.0.0.0/8`, `::`).
+#[must_use]
+pub fn is_forbidden_remote_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            v4.is_unspecified()
+                || a == 0
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (a == 100 && (64..=127).contains(&b))
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || a >= 240
+        }
+        IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            let is_ula = (segs[0] & 0xfe00) == 0xfc00;
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
+            let is_nat64_well_known = segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0];
+            let is_ipv4_compat = segs[0..6] == [0, 0, 0, 0, 0, 0];
+            v6.is_unspecified()
+                || v6.is_loopback()
+                || v6.is_multicast()
+                || is_ula
+                || is_link_local
+                || is_site_local
+                || is_nat64_well_known
+                || is_ipv4_compat
+        }
+    }
+}
+
+fn is_strict_loopback_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST,
+        IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JoinNetworkMode {
+    LoopbackHttp,
+    RemoteHttps,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SsrfGuardedResolver {
+    mode: JoinNetworkMode,
+}
+
+fn validate_resolved_socket_addrs(
+    mut out: ResolvedSocketAddrs,
+    resolved: &[SocketAddr],
+    mode: JoinNetworkMode,
+) -> Result<ResolvedSocketAddrs, ureq::Error> {
+    if resolved.is_empty() {
+        return Err(ureq::Error::HostNotFound);
+    }
+    for sa in resolved {
+        let canonical = sa.ip().to_canonical();
+        match mode {
+            JoinNetworkMode::RemoteHttps => {
+                if is_forbidden_remote_ip(canonical) {
+                    return Err(ureq::Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "SSRF_DNS_REBIND_BLOCKED: remote HTTPS host resolved to forbidden address {canonical}"
+                        ),
+                    )));
+                }
+            }
+            JoinNetworkMode::LoopbackHttp => {
+                if !is_strict_loopback_ip(canonical) {
+                    return Err(ureq::Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "LOOPBACK_DNS_BLOCKED: loopback host resolved to non-loopback address {canonical}"
+                        ),
+                    )));
+                }
+            }
+        }
+        out.push(SocketAddr::new(canonical, sa.port()));
+    }
+    Ok(out)
+}
+
+impl Resolver for SsrfGuardedResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let resolved = DefaultResolver::default().resolve(uri, config, timeout)?;
+        validate_resolved_socket_addrs(self.empty(), &resolved, self.mode)
+    }
+}
+
+fn parse_and_validate_join_url(
+    raw_url: &str,
+    allow_loopback_http: bool,
+) -> Result<(String, JoinNetworkMode), RelayError> {
+    let trimmed = raw_url.trim();
+    let parsed = url::Url::parse(trimmed).map_err(|e| {
+        RelayError::Usage(format!(
+            "JOIN_URL_INVALID: invalid --join URL '{trimmed}': {e}"
+        ))
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(RelayError::Usage(
+            "JOIN_URL_USERINFO_FORBIDDEN: --join URL must not contain userinfo or password"
+                .to_owned(),
+        ));
+    }
+    if parsed.query().is_some() {
+        return Err(RelayError::Usage(
+            "JOIN_URL_QUERY_FORBIDDEN: --join URL must not contain a query string".to_owned(),
+        ));
+    }
+    if parsed.fragment().is_some() {
+        return Err(RelayError::Usage(
+            "JOIN_URL_FRAGMENT_FORBIDDEN: --join URL must not contain a fragment".to_owned(),
+        ));
+    }
+    if matches!(parsed.port_or_known_default(), None | Some(0)) {
+        return Err(RelayError::Usage(
+            "JOIN_URL_INVALID_PORT: --join URL must specify a non-zero port".to_owned(),
+        ));
+    }
+    if parsed.path() != "/" {
+        return Err(RelayError::Usage(format!(
+            "JOIN_URL_PATH_FORBIDDEN: --join URL must be an origin URL without a path suffix, got '{}'",
+            parsed.path()
+        )));
+    }
+    let Some(host) = parsed.host() else {
+        return Err(RelayError::Usage(
+            "JOIN_URL_MISSING_HOST: --join URL must specify a host".to_owned(),
+        ));
+    };
+
+    let mode = match parsed.scheme() {
+        "http" => match host {
+            url::Host::Ipv4(v4) if v4 == Ipv4Addr::LOCALHOST => JoinNetworkMode::LoopbackHttp,
+            url::Host::Ipv6(v6) if v6 == Ipv6Addr::LOCALHOST => JoinNetworkMode::LoopbackHttp,
+            url::Host::Domain(dom)
+                if allow_loopback_http && dom.eq_ignore_ascii_case("localhost") =>
+            {
+                JoinNetworkMode::LoopbackHttp
+            }
+            url::Host::Domain(dom) if dom.eq_ignore_ascii_case("localhost") => {
+                return Err(RelayError::Usage(
+                    "JOIN_URL_LOCALHOST_OPT_IN: http://localhost requires explicit --allow-loopback-http flag (or use literal 127.0.0.1 / [::1])".to_owned(),
+                ));
+            }
+            _ => {
+                return Err(RelayError::Usage(format!(
+                    "JOIN_URL_NOT_LOOPBACK: http:// is allowed exclusively for literal 127.0.0.1 or [::1]; remote hosts require https:// (got '{trimmed}')"
+                )));
+            }
+        },
+        "https" => match host {
+            url::Host::Ipv4(v4) => {
+                let canonical = IpAddr::V4(v4).to_canonical();
+                if is_forbidden_remote_ip(canonical) {
+                    return Err(RelayError::Usage(format!(
+                        "JOIN_URL_SSRF_BLOCKED: remote https:// target IP {canonical} is in a forbidden private/loopback/link-local range"
+                    )));
+                }
+                JoinNetworkMode::RemoteHttps
+            }
+            url::Host::Ipv6(v6) => {
+                let canonical = IpAddr::V6(v6).to_canonical();
+                if is_forbidden_remote_ip(canonical) {
+                    return Err(RelayError::Usage(format!(
+                        "JOIN_URL_SSRF_BLOCKED: remote https:// target IP {canonical} is in a forbidden private/loopback/link-local range"
+                    )));
+                }
+                JoinNetworkMode::RemoteHttps
+            }
+            url::Host::Domain(dom) => {
+                let clean = dom.trim_end_matches('.').to_ascii_lowercase();
+                if clean.is_empty() || clean == "localhost" || clean.ends_with(".localhost") {
+                    return Err(RelayError::Usage(format!(
+                        "JOIN_URL_SSRF_BLOCKED: remote https:// host '{dom}' targets loopback"
+                    )));
+                }
+                JoinNetworkMode::RemoteHttps
+            }
+        },
+        scheme => {
             return Err(RelayError::Usage(format!(
-                "remote --join URL must start with http:// on loopback only, got '{trimmed}'"
-            )));
-        };
-        let authority = rest.split('/').next().unwrap_or("");
-        let is_loopback = authority.starts_with("127.0.0.1:")
-            || authority == "127.0.0.1"
-            || authority.starts_with("[::1]:")
-            || authority == "[::1]"
-            || authority.starts_with("localhost:")
-            || authority == "localhost";
-        if !is_loopback {
-            return Err(RelayError::Usage(format!(
-                "JOIN_URL_NOT_LOOPBACK: remote --join accepts loopback URLs only, got '{trimmed}'"
+                "JOIN_URL_BAD_SCHEME: --join URL scheme must be http or https, got '{scheme}'"
             )));
         }
+    };
+
+    let host_str = parsed
+        .host_str()
+        .ok_or_else(|| RelayError::Usage("JOIN_URL_MISSING_HOST: missing host".to_owned()))?;
+    let base_url = match parsed.port() {
+        Some(port) => format!("{}://{host_str}:{port}", parsed.scheme()),
+        None => format!("{}://{host_str}", parsed.scheme()),
+    };
+    Ok((base_url, mode))
+}
+
+fn build_guarded_agent(mode: JoinNetworkMode) -> ureq::Agent {
+    let builder = Config::builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(10)));
+    let config = match mode {
+        JoinNetworkMode::RemoteHttps => builder.https_only(true).build(),
+        JoinNetworkMode::LoopbackHttp => builder.build(),
+    };
+    ureq::Agent::with_parts(
+        config,
+        DefaultConnector::default(),
+        SsrfGuardedResolver { mode },
+    )
+}
+
+/// Hardened HTTP/HTTPS client connecting `league-tui --join` and `league-relay --join` to a
+/// [`GameTableSteward`](https://docs.rs/) table server with SSRF/DNS-rebinding protection and
+/// canonical Ed25519 read authentication.
+#[derive(Clone)]
+pub struct GameTableLoopbackClient {
+    base_url: String,
+    mode: JoinNetworkMode,
+    agent: ureq::Agent,
+}
+
+impl fmt::Debug for GameTableLoopbackClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GameTableLoopbackClient")
+            .field("base_url", &self.base_url)
+            .field("mode", &self.mode)
+            .finish()
+    }
+}
+
+impl PartialEq for GameTableLoopbackClient {
+    fn eq(&self, other: &Self) -> bool {
+        self.base_url == other.base_url && self.mode == other.mode
+    }
+}
+
+impl Eq for GameTableLoopbackClient {}
+
+impl GameTableLoopbackClient {
+    /// Connects to a validated `--join <url>` (literal loopback `http://127.0.0.1` / `http://[::1]`
+    /// or remote `https://` with connect-time SSRF / DNS-rebinding enforcement).
+    pub fn connect(raw_url: &str) -> Result<Self, RelayError> {
+        Self::connect_with_options(raw_url, false)
+    }
+
+    /// Connects to a validated `--join <url>`, optionally permitting `http://localhost` when
+    /// `allow_loopback_http` is `true` (still enforcing loopback-only DNS resolution).
+    pub fn connect_with_options(
+        raw_url: &str,
+        allow_loopback_http: bool,
+    ) -> Result<Self, RelayError> {
+        let (base_url, mode) = parse_and_validate_join_url(raw_url, allow_loopback_http)?;
+        let agent = build_guarded_agent(mode);
         Ok(Self {
-            base_url: trimmed.to_owned(),
+            base_url,
+            mode,
+            agent,
         })
     }
 
-    /// Returns the validated loopback base URL (`http://127.0.0.1:<port>`).
+    /// Connects strictly to a literal loopback `http://127.0.0.1` or `http://[::1]` table server,
+    /// refusing remote URLs and `localhost` unless [`Self::connect_with_options`] is used.
+    pub fn connect_loopback(raw_url: &str) -> Result<Self, RelayError> {
+        let (base_url, mode) = parse_and_validate_join_url(raw_url, false)?;
+        if mode != JoinNetworkMode::LoopbackHttp {
+            return Err(RelayError::Usage(format!(
+                "JOIN_URL_NOT_LOOPBACK: connect_loopback accepts literal loopback http:// URLs only, got '{base_url}'"
+            )));
+        }
+        let agent = build_guarded_agent(mode);
+        Ok(Self {
+            base_url,
+            mode,
+            agent,
+        })
+    }
+
+    /// Returns the validated canonical base URL (`http://127.0.0.1:<port>` or `https://<host>`).
     #[must_use]
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
 
-    fn http_agent() -> ureq::Agent {
-        ureq::Agent::new_with_config(
-            ureq::config::Config::builder()
-                .http_status_as_error(false)
-                .timeout_global(Some(Duration::from_secs(10)))
-                .build(),
-        )
+    /// Returns `true` when this client targets a remote `https://` host with SSRF guard active.
+    #[must_use]
+    pub const fn is_remote_https(&self) -> bool {
+        matches!(self.mode, JoinNetworkMode::RemoteHttps)
     }
 
     fn parse_json_text<T: serde::de::DeserializeOwned>(
@@ -1065,15 +1525,16 @@ impl GameTableLoopbackClient {
     /// Fetches public table discovery metadata from `GET /v1/table-info`.
     pub fn fetch_table_info(&self) -> Result<RemoteTableInfo, RelayError> {
         let url = format!("{}/v1/table-info", self.base_url);
-        let mut resp = Self::http_agent()
+        let mut resp = self
+            .agent
             .get(&url)
             .call()
-            .map_err(|e| RelayError::Io(format!("loopback /v1/table-info failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/table-info failed: {e}")))?;
         let status = resp.status().as_u16();
         let text = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| RelayError::Io(format!("loopback /v1/table-info read failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/table-info read failed: {e}")))?;
         Self::parse_json_text(status, &text, "/v1/table-info")
     }
 
@@ -1098,32 +1559,59 @@ impl GameTableLoopbackClient {
             signature,
         };
         let url = format!("{}/v1/join", self.base_url);
-        let mut resp = Self::http_agent()
+        let mut resp = self
+            .agent
             .post(&url)
             .send_json(&req)
-            .map_err(|e| RelayError::Io(format!("loopback /v1/join failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/join failed: {e}")))?;
         let status = resp.status().as_u16();
         let text = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| RelayError::Io(format!("loopback /v1/join read failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/join read failed: {e}")))?;
         let snap = Self::parse_json_text(status, &text, "/v1/join")?;
         Ok((pubkey_hex, snap))
     }
 
-    /// Fetches the current [`RemoteTableSnapshot`] for `seat` from `GET /v1/state/<seat>`.
-    pub fn fetch_state(&self, seat: u8) -> Result<RemoteTableSnapshot, RelayError> {
-        let endpoint = format!("/v1/state/{seat}");
+    fn authenticated_get_text(
+        &self,
+        keystore: &mut LocalKeyStore,
+        table_id: TableId,
+        seat: u8,
+        endpoint: &str,
+    ) -> Result<(u16, String), RelayError> {
+        let unix_ts = current_unix_timestamp_secs()?;
+        let nonce = generate_read_auth_nonce()?;
+        let headers = sign_http_read_auth(keystore, table_id, seat, endpoint, unix_ts, nonce)?;
         let url = format!("{}{endpoint}", self.base_url);
-        let mut resp = Self::http_agent()
+        let mut resp = self
+            .agent
             .get(&url)
+            .header(HEADER_GAME_TABLE, &headers.table)
+            .header(HEADER_GAME_SEAT, &headers.seat)
+            .header(HEADER_GAME_TIMESTAMP, &headers.timestamp)
+            .header(HEADER_GAME_NONCE, &headers.nonce)
+            .header(HEADER_GAME_SIGNATURE, &headers.signature)
             .call()
-            .map_err(|e| RelayError::Io(format!("loopback {endpoint} failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table {endpoint} failed: {e}")))?;
         let status = resp.status().as_u16();
         let text = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| RelayError::Io(format!("loopback {endpoint} read failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table {endpoint} read failed: {e}")))?;
+        Ok((status, text))
+    }
+
+    /// Fetches the Ed25519-authenticated [`RemoteTableSnapshot`] for `seat` from
+    /// `GET /v1/state/<seat>`.
+    pub fn fetch_state(
+        &self,
+        keystore: &mut LocalKeyStore,
+        table_id: TableId,
+        seat: u8,
+    ) -> Result<RemoteTableSnapshot, RelayError> {
+        let endpoint = format!("/v1/state/{seat}");
+        let (status, text) = self.authenticated_get_text(keystore, table_id, seat, &endpoint)?;
         Self::parse_json_text(status, &text, &endpoint)
     }
 
@@ -1153,15 +1641,16 @@ impl GameTableLoopbackClient {
             signature,
         };
         let url = format!("{}/v1/market-action", self.base_url);
-        let mut resp = Self::http_agent()
+        let mut resp = self
+            .agent
             .post(&url)
             .send_json(&req)
-            .map_err(|e| RelayError::Io(format!("loopback /v1/market-action failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/market-action failed: {e}")))?;
         let status = resp.status().as_u16();
         let text = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| RelayError::Io(format!("loopback /v1/market-action read failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/market-action read failed: {e}")))?;
         Self::parse_json_text(status, &text, "/v1/market-action")
     }
 
@@ -1185,25 +1674,27 @@ impl GameTableLoopbackClient {
             signature,
         };
         let url = format!("{}/v1/submit-turn", self.base_url);
-        let mut resp = Self::http_agent()
+        let mut resp = self
+            .agent
             .post(&url)
             .send_json(&req)
-            .map_err(|e| RelayError::Io(format!("loopback /v1/submit-turn failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/submit-turn failed: {e}")))?;
         let status = resp.status().as_u16();
         let text = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| RelayError::Io(format!("loopback /v1/submit-turn read failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/submit-turn read failed: {e}")))?;
         Self::parse_json_text(status, &text, "/v1/submit-turn")
     }
 
     /// Submits one signed whisper envelope to `POST /v1/whisper/submit`.
     pub fn submit_whisper(&self, envelope: &SignedWhisperEnvelope) -> Result<(), RelayError> {
         let url = format!("{}/v1/whisper/submit", self.base_url);
-        let mut resp = Self::http_agent()
+        let mut resp = self
+            .agent
             .post(&url)
             .send_json(envelope)
-            .map_err(|e| RelayError::Io(format!("loopback /v1/whisper/submit failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/whisper/submit failed: {e}")))?;
         let status = resp.status().as_u16();
         let body = resp.body_mut().read_to_string().unwrap_or_default();
         if status == 200 {
@@ -1212,33 +1703,19 @@ impl GameTableLoopbackClient {
         Err(map_http_error(status, "/v1/whisper/submit", &body))
     }
 
-    /// Releases the active sub-round tick barrier via `POST /v1/whisper/tick`.
-    pub fn release_whisper_tick(&self) -> Result<SubRoundTickRelease, RelayError> {
-        let url = format!("{}/v1/whisper/tick", self.base_url);
-        let mut resp = Self::http_agent()
-            .post(&url)
-            .send_empty()
-            .map_err(|e| RelayError::Io(format!("loopback /v1/whisper/tick failed: {e}")))?;
-        let status = resp.status().as_u16();
-        let text = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| RelayError::Io(format!("loopback /v1/whisper/tick read failed: {e}")))?;
-        Self::parse_json_text(status, &text, "/v1/whisper/tick")
-    }
-
     /// Fetches canonical completed season replay JSON bytes via `GET /v1/replay-bytes`.
     pub fn fetch_replay_bytes(&self) -> Result<Vec<u8>, RelayError> {
         let url = format!("{}/v1/replay-bytes", self.base_url);
-        let mut resp = Self::http_agent()
+        let mut resp = self
+            .agent
             .get(&url)
             .call()
-            .map_err(|e| RelayError::Io(format!("loopback /v1/replay-bytes failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/replay-bytes failed: {e}")))?;
         let status = resp.status().as_u16();
         let bytes = resp
             .body_mut()
             .read_to_vec()
-            .map_err(|e| RelayError::Io(format!("loopback /v1/replay-bytes read failed: {e}")))?;
+            .map_err(|e| RelayError::Io(format!("table /v1/replay-bytes read failed: {e}")))?;
         if status != 200 {
             let text = String::from_utf8_lossy(&bytes);
             return Err(map_http_error(status, "/v1/replay-bytes", &text));
@@ -1246,29 +1723,37 @@ impl GameTableLoopbackClient {
         Ok(bytes)
     }
 
-    /// Fetches raw whisper entries visible to `seat` for opt-in scrubbed transcript export.
-    pub fn fetch_transcript_source(&self, seat: u8) -> Result<RemoteTranscriptSource, RelayError> {
+    /// Fetches Ed25519-authenticated raw whisper entries visible to `seat` for opt-in scrubbed
+    /// transcript export via `GET /v1/transcript-source/<seat>`.
+    pub fn fetch_transcript_source(
+        &self,
+        keystore: &mut LocalKeyStore,
+        table_id: TableId,
+        seat: u8,
+    ) -> Result<RemoteTranscriptSource, RelayError> {
         let endpoint = format!("/v1/transcript-source/{seat}");
-        let url = format!("{}{endpoint}", self.base_url);
-        let mut resp = Self::http_agent()
-            .get(&url)
-            .call()
-            .map_err(|e| RelayError::Io(format!("loopback {endpoint} failed: {e}")))?;
-        let status = resp.status().as_u16();
-        let text = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| RelayError::Io(format!("loopback {endpoint} read failed: {e}")))?;
+        let (status, text) = self.authenticated_get_text(keystore, table_id, seat, &endpoint)?;
         Self::parse_json_text(status, &text, &endpoint)
     }
 }
 
 fn map_http_error(status: u16, endpoint: &str, body: &str) -> RelayError {
-    let msg = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let msg = parsed
+        .as_ref()
         .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
         .unwrap_or_else(|| body.trim().to_owned());
-    let detail = scrub_secret_text(&format!("table {endpoint} ({status}): {msg}"));
+    let detail = if status == 401
+        && let Some(server_ts) = parsed
+            .as_ref()
+            .and_then(|v| v.get("server_unix_ts").and_then(|t| t.as_i64()))
+    {
+        scrub_secret_text(&format!(
+            "CLOCK_SKEW: table {endpoint} (401): {msg} (server_unix_ts={server_ts}; sync local clock with NTP)"
+        ))
+    } else {
+        scrub_secret_text(&format!("table {endpoint} ({status}): {msg}"))
+    };
     match status {
         400 | 401 | 403 | 409 | 422 => RelayError::SeatConfig(detail),
         _ => RelayError::Io(detail),
@@ -1281,24 +1766,323 @@ mod tests {
 
     #[test]
     fn non_loopback_join_urls_are_rejected_fail_closed() {
+        let cgnat_url = format!("https://{}", Ipv4Addr::new(100, 64, 0, 1));
         for bad in [
             "https://127.0.0.1:8080",
+            "https://[::1]:8080",
+            "https://[::ffff:127.0.0.1]:8080",
+            "https://[::ffff:169.254.169.254]:8080",
+            "https://169.254.169.254",
+            "https://10.0.0.1",
+            "https://172.16.0.1",
+            "https://192.168.1.1",
+            cgnat_url.as_str(),
+            "https://[fc00::1]",
+            "https://[fe80::1]",
+            "https://localhost:8443",
+            "https://sub.localhost:8443",
             "http://192.168.1.10:8080",
             "http://example.test:8080",
-            "ws://127.0.0.1:8080",
-        ] {
-            let Err(err) = GameTableLoopbackClient::connect_loopback(bad) else {
-                panic!("non-loopback URL must be refused: {bad}");
-            };
-            assert_eq!(err.code(), "INVALID_USAGE");
-        }
-        for ok in [
-            "http://127.0.0.1:7070/",
             "http://localhost:7070",
-            "http://[::1]:7070",
+            "http://[::ffff:127.0.0.1]:8080",
+            "http://127.0.0.1:0",
+            "https://table.example.test:0",
+            "https://user:pass@table.example.test",
+            "https://user@table.example.test",
+            "https://table.example.test?foo=bar",
+            "https://table.example.test#frag",
+            "https://table.example.test/subpath",
+            "ws://127.0.0.1:8080",
+            "file:///etc/passwd",
+            "not-a-url",
         ] {
-            assert!(GameTableLoopbackClient::connect_loopback(ok).is_ok());
+            let Err(err) = GameTableLoopbackClient::connect(bad) else {
+                panic!("invalid or unsafe URL must be refused: {bad}");
+            };
+            assert_eq!(err.code(), "INVALID_USAGE", "bad URL `{bad}`: {err}");
         }
+        for ok_loopback in [
+            "http://127.0.0.1:7070/",
+            "http://127.0.0.1",
+            "http://[::1]:7070",
+            "http://[::1]",
+        ] {
+            let cli = GameTableLoopbackClient::connect_loopback(ok_loopback)
+                .unwrap_or_else(|e| panic!("loopback {ok_loopback}: {e}"));
+            assert!(!cli.is_remote_https());
+        }
+        // localhost requires explicit allow_loopback_http opt-in
+        assert!(GameTableLoopbackClient::connect_loopback("http://localhost:7070").is_err());
+        let local_opt =
+            GameTableLoopbackClient::connect_with_options("http://localhost:7070", true)
+                .unwrap_or_else(|e| panic!("localhost opt-in: {e}"));
+        assert_eq!(local_opt.base_url(), "http://localhost:7070");
+        assert!(!local_opt.is_remote_https());
+
+        // Remote HTTPS host allowed with connect(), refused by connect_loopback()
+        let remote = GameTableLoopbackClient::connect("https://table.example.test:8443/")
+            .unwrap_or_else(|e| panic!("remote https: {e}"));
+        assert_eq!(remote.base_url(), "https://table.example.test:8443");
+        assert!(remote.is_remote_https());
+        assert!(GameTableLoopbackClient::connect_loopback("https://table.example.test").is_err());
+        let remote_ip = GameTableLoopbackClient::connect("https://203.0.113.10:443")
+            .unwrap_or_else(|e| panic!("public ipv4 https: {e}"));
+        assert!(remote_ip.is_remote_https());
+        let remote_v6 = GameTableLoopbackClient::connect("https://[2001:db8::1]:8443")
+            .unwrap_or_else(|e| panic!("public ipv6 https: {e}"));
+        assert!(remote_v6.is_remote_https());
+        assert_eq!(remote, remote.clone());
+        assert!(format!("{remote:?}").contains("RemoteHttps"));
+    }
+
+    #[test]
+    fn ssrf_resolver_blocks_dns_rebinding_and_ipv4_mapped_ipv6_at_connect_time() {
+        let resolver_remote = SsrfGuardedResolver {
+            mode: JoinNetworkMode::RemoteHttps,
+        };
+        let resolver_loopback = SsrfGuardedResolver {
+            mode: JoinNetworkMode::LoopbackHttp,
+        };
+
+        // Empty resolution fails closed with HostNotFound.
+        assert!(
+            validate_resolved_socket_addrs(
+                resolver_remote.empty(),
+                &[],
+                JoinNetworkMode::RemoteHttps
+            )
+            .is_err()
+        );
+
+        let mut forbidden_ips: Vec<IpAddr> = [
+            "0.0.0.0",
+            "0.1.2.3",
+            "127.0.0.1",
+            "127.0.0.2",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.1",
+            "169.254.169.254",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "fe80::1",
+            "fc00::1",
+            "fd12:3456:789a::1",
+            "ff02::1",
+            "fec0::1",
+            "64:ff9b::169.254.169.254",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:10.0.0.1",
+            "::ffff:192.168.0.1",
+        ]
+        .iter()
+        .map(|s| {
+            s.parse::<IpAddr>()
+                .unwrap_or_else(|e| panic!("parse ip {s}: {e}"))
+        })
+        .collect();
+        let cgnat_low = Ipv4Addr::new(100, 64, 0, 1);
+        let cgnat_high = Ipv4Addr::new(100, 127, 255, 254);
+        forbidden_ips.push(IpAddr::V4(cgnat_low));
+        forbidden_ips.push(IpAddr::V4(cgnat_high));
+        forbidden_ips.push(IpAddr::V6(cgnat_low.to_ipv6_mapped()));
+
+        for ip in forbidden_ips {
+            assert!(
+                is_forbidden_remote_ip(ip),
+                "expected forbidden remote IP for {ip}"
+            );
+            let sa = SocketAddr::new(ip, 443);
+            let err = validate_resolved_socket_addrs(
+                resolver_remote.empty(),
+                &[sa],
+                JoinNetworkMode::RemoteHttps,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("resolver must reject {ip}"));
+            assert!(err.to_string().contains("SSRF_DNS_REBIND_BLOCKED"));
+        }
+
+        // Dual-record DNS rebinding (one public + one private) must still fail closed.
+        let mixed = [
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)), 443),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)), 443),
+        ];
+        assert!(
+            validate_resolved_socket_addrs(
+                resolver_remote.empty(),
+                &mixed,
+                JoinNetworkMode::RemoteHttps
+            )
+            .is_err()
+        );
+
+        // Public IPv4, public IPv6, and IPv4-mapped public IPv6 pass remote HTTPS resolver.
+        let ok_remote = [
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)), 443),
+            SocketAddr::new(
+                "2001:db8::5"
+                    .parse::<IpAddr>()
+                    .unwrap_or_else(|e| panic!("v6: {e}")),
+                443,
+            ),
+            SocketAddr::new(
+                "::ffff:203.0.113.11"
+                    .parse::<IpAddr>()
+                    .unwrap_or_else(|e| panic!("mapped v6: {e}")),
+                443,
+            ),
+        ];
+        let accepted = validate_resolved_socket_addrs(
+            resolver_remote.empty(),
+            &ok_remote,
+            JoinNetworkMode::RemoteHttps,
+        )
+        .unwrap_or_else(|e| panic!("public remote addrs: {e}"));
+        assert_eq!(accepted.len(), 3);
+        assert_eq!(accepted[2].ip(), IpAddr::V4(Ipv4Addr::new(203, 0, 113, 11)));
+
+        // Loopback resolver accepts 127.0.0.1 and ::1, rejects non-loopback (e.g. poisoned localhost).
+        let ok_loop = [
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 8080),
+        ];
+        assert_eq!(
+            validate_resolved_socket_addrs(
+                resolver_loopback.empty(),
+                &ok_loop,
+                JoinNetworkMode::LoopbackHttp
+            )
+            .unwrap_or_else(|e| panic!("loopback addrs: {e}"))
+            .len(),
+            2
+        );
+        let bad_loop = [SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+            8080,
+        )];
+        assert!(
+            validate_resolved_socket_addrs(
+                resolver_loopback.empty(),
+                &bad_loop,
+                JoinNetworkMode::LoopbackHttp
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn http_read_auth_binary_preimage_and_strict_verify_round_trip() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let mut ks = LocalKeyStore::open(dir.path()).unwrap_or_else(|e| panic!("open: {e}"));
+        let pubkey = ks
+            .ensure_seat_key(TableId(9701), 2)
+            .unwrap_or_else(|e| panic!("ensure key: {e}"));
+        let nonce = [
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60,
+            0x70, 0x80,
+        ];
+        let ts: i64 = 1_796_000_123;
+        let path = "/v1/state/2";
+
+        let preimage = http_read_auth_preimage("9701", "2", "GET", path, ts, &nonce)
+            .unwrap_or_else(|e| panic!("preimage: {e}"));
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"ml.http-read-auth.v1\0");
+        expected.extend_from_slice(&4_u16.to_be_bytes());
+        expected.extend_from_slice(b"9701");
+        expected.extend_from_slice(&1_u16.to_be_bytes());
+        expected.extend_from_slice(b"2");
+        expected.extend_from_slice(&3_u16.to_be_bytes());
+        expected.extend_from_slice(b"GET");
+        expected.extend_from_slice(&(path.len() as u16).to_be_bytes());
+        expected.extend_from_slice(path.as_bytes());
+        expected.extend_from_slice(&ts.to_be_bytes());
+        expected.extend_from_slice(&nonce);
+        assert_eq!(preimage, expected);
+
+        let hdrs = sign_http_read_auth(&mut ks, TableId(9701), 2, path, ts, nonce)
+            .unwrap_or_else(|e| panic!("sign: {e}"));
+        assert_eq!(hdrs.table, "9701");
+        assert_eq!(hdrs.seat, "2");
+        assert_eq!(hdrs.timestamp, ts.to_string());
+        assert_eq!(hdrs.nonce, "0123456789abcdef1020304050607080");
+        assert_eq!(hdrs.signature.len(), 128);
+        assert!(is_lower_hex_str(&hdrs.signature));
+
+        let verified_nonce = verify_http_read_auth_signature(
+            &pubkey,
+            &hdrs.table,
+            &hdrs.seat,
+            "GET",
+            path,
+            ts,
+            &hdrs.nonce,
+            &hdrs.signature,
+        )
+        .unwrap_or_else(|e| panic!("verify: {e}"));
+        assert_eq!(verified_nonce, nonce);
+
+        // Tampered path, tampered ts, uppercase nonce, uppercase signature all fail closed.
+        assert!(
+            verify_http_read_auth_signature(
+                &pubkey,
+                &hdrs.table,
+                &hdrs.seat,
+                "GET",
+                "/v1/state/1",
+                ts,
+                &hdrs.nonce,
+                &hdrs.signature,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_http_read_auth_signature(
+                &pubkey,
+                &hdrs.table,
+                &hdrs.seat,
+                "GET",
+                path,
+                ts + 1,
+                &hdrs.nonce,
+                &hdrs.signature,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_http_read_auth_signature(
+                &pubkey,
+                &hdrs.table,
+                &hdrs.seat,
+                "GET",
+                path,
+                ts,
+                &hdrs.nonce.to_ascii_uppercase(),
+                &hdrs.signature,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_http_read_auth_signature(
+                &pubkey,
+                &hdrs.table,
+                &hdrs.seat,
+                "GET",
+                path,
+                ts,
+                &hdrs.nonce,
+                &hdrs.signature.to_ascii_uppercase(),
+            )
+            .is_err()
+        );
+        let huge = "a".repeat(usize::from(u16::MAX) + 1);
+        assert!(http_read_auth_payload("1", "0", "GET", &huge, ts, &nonce).is_err());
     }
 
     #[test]
@@ -1416,18 +2200,22 @@ mod tests {
             "http://127.0.0.1",
             "http://[::1]:9000",
             "http://[::1]",
-            "http://localhost:7000",
-            "http://localhost",
         ] {
             let cli = GameTableLoopbackClient::connect_loopback(ok_url)
                 .unwrap_or_else(|e| panic!("valid loopback {ok_url}: {e}"));
             assert!(cli.base_url().starts_with("http://"));
+        }
+        for ok_opt in ["http://localhost:7000", "http://localhost"] {
+            let cli = GameTableLoopbackClient::connect_with_options(ok_opt, true)
+                .unwrap_or_else(|e| panic!("valid localhost opt-in {ok_opt}: {e}"));
+            assert!(cli.base_url().starts_with("http://localhost"));
         }
         for bad_url in [
             "https://127.0.0.1:8080",
             "ws://127.0.0.1:8080",
             "http://example.com:8080",
             "http://192.168.1.10:8080",
+            "http://localhost:7000",
         ] {
             assert!(
                 GameTableLoopbackClient::connect_loopback(bad_url).is_err(),
@@ -1496,8 +2284,16 @@ mod tests {
 
     #[test]
     fn loopback_client_maps_http_error_and_success_responses() {
+        use std::collections::BTreeMap;
         use std::io::{BufRead, BufReader};
         use std::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let mut ks = LocalKeyStore::open(dir.path()).unwrap_or_else(|e| panic!("keystore: {e}"));
+        let pub0 = ks
+            .ensure_seat_key(TableId(1), 0)
+            .unwrap_or_else(|e| panic!("pub0: {e}"));
+        let pub0_srv = pub0.clone();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
         let addr = listener
@@ -1513,17 +2309,21 @@ mod tests {
                 if reader.read_line(&mut req_line).is_err() {
                     break;
                 }
-                let path = req_line.split_whitespace().nth(1).unwrap_or("");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("").to_owned();
                 let mut cl = 0usize;
+                let mut hdrs: BTreeMap<String, String> = BTreeMap::new();
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
                         break;
                     }
-                    if let Some((k, v)) = line.split_once(':')
-                        && k.trim().eq_ignore_ascii_case("content-length")
-                    {
-                        cl = v.trim().parse().unwrap_or(0);
+                    if let Some((k, v)) = line.split_once(':') {
+                        let key = k.trim().to_ascii_lowercase();
+                        let val = v.trim().to_owned();
+                        if key == "content-length" {
+                            cl = val.parse().unwrap_or(0);
+                        }
+                        hdrs.insert(key, val);
                     }
                 }
                 if cl > 0 {
@@ -1531,19 +2331,58 @@ mod tests {
                     let mut buf = vec![0u8; cl];
                     let _ = reader.read_exact(&mut buf);
                 }
-                let (status, reason, body): (u16, &str, &[u8]) = match path {
-                    "/v1/market-action" => {
-                        (422, "Unprocessable Entity", br#"{"error":"bad order"}"#)
-                    }
-                    "/v1/submit-turn" => (500, "Internal Server Error", b"boom"),
-                    "/v1/whisper/submit" => (422, "Unprocessable Entity", br#"{"error":"drop"}"#),
-                    "/v1/whisper/tick" => (409, "Conflict", br#"{"error":"tick blocked"}"#),
-                    "/v1/replay-bytes" => (200, "OK", b"{\"replay\":true}"),
-                    "/v1/transcript-source/0" => (400, "Bad Request", br#"{"error":"bad seat"}"#),
-                    _ => (200, "OK", b"{}"),
-                };
+                let (status, reason, extra_hdr, body): (u16, &str, &str, &[u8]) =
+                    match path.as_str() {
+                        "/v1/market-action" => {
+                            (422, "Unprocessable Entity", "", br#"{"error":"bad order"}"#)
+                        }
+                        "/v1/submit-turn" => (500, "Internal Server Error", "", b"boom"),
+                        "/v1/whisper/submit" => {
+                            (422, "Unprocessable Entity", "", br#"{"error":"drop"}"#)
+                        }
+                        "/v1/replay-bytes" => (200, "OK", "", b"{\"replay\":true}"),
+                        "/v1/transcript-source/0" => {
+                            let ts = hdrs
+                                .get("x-game-timestamp")
+                                .and_then(|s| s.parse::<i64>().ok())
+                                .unwrap_or(0);
+                            assert!(
+                                verify_http_read_auth_signature(
+                                    &pub0_srv,
+                                    hdrs.get("x-game-table").map_or("", String::as_str),
+                                    hdrs.get("x-game-seat").map_or("", String::as_str),
+                                    "GET",
+                                    "/v1/transcript-source/0",
+                                    ts,
+                                    hdrs.get("x-game-nonce").map_or("", String::as_str),
+                                    hdrs.get("x-game-signature").map_or("", String::as_str),
+                                )
+                                .is_ok(),
+                                "client must attach valid Ed25519 read-auth headers"
+                            );
+                            (
+                                401,
+                                "Unauthorized",
+                                "",
+                                br#"{"error":"clock skew exceeded","server_unix_ts":1796000000}"#,
+                            )
+                        }
+                        "/v1/table-info" => (
+                            302,
+                            "Found",
+                            "Location: http://169.254.169.254/latest/meta-data/\r\n",
+                            b"",
+                        ),
+                        "/v1/state/0" => (
+                            429,
+                            "Too Many Requests",
+                            "Retry-After: 2\r\n",
+                            br#"{"error":"rate limit"}"#,
+                        ),
+                        _ => (200, "OK", "", b"{}"),
+                    };
                 let hdr = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} {reason}\r\n{extra_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(hdr.as_bytes());
@@ -1552,8 +2391,6 @@ mod tests {
             }
         });
 
-        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
-        let mut ks = LocalKeyStore::open(dir.path()).unwrap_or_else(|e| panic!("keystore: {e}"));
         let cli = GameTableLoopbackClient::connect_loopback(&format!("http://{addr}"))
             .unwrap_or_else(|e| panic!("connect: {e}"));
 
@@ -1590,13 +2427,35 @@ mod tests {
             .sign_whisper(&env)
             .unwrap_or_else(|e| panic!("sign whisper: {e}"));
         assert!(cli.submit_whisper(&signed).is_err());
-        assert!(cli.release_whisper_tick().is_err());
         assert_eq!(
             cli.fetch_replay_bytes()
                 .unwrap_or_else(|e| panic!("replay bytes: {e}")),
             b"{\"replay\":true}"
         );
-        assert!(cli.fetch_transcript_source(0).is_err());
+
+        // Clock-skew 401 surfaces NTP diagnostic + server_unix_ts.
+        let skew_err = cli
+            .fetch_transcript_source(&mut ks, TableId(1), 0)
+            .err()
+            .unwrap_or_else(|| panic!("expected clock skew 401"));
+        assert!(skew_err.to_string().contains("CLOCK_SKEW"));
+        assert!(skew_err.to_string().contains("1796000000"));
+        assert!(skew_err.to_string().contains("NTP"));
+
+        // 302 redirect to cloud IMDS is never followed (max_redirects(0)).
+        let redir_err = cli
+            .fetch_table_info()
+            .err()
+            .unwrap_or_else(|| panic!("302 redirect must fail"));
+        assert!(
+            redir_err.to_string().contains("302") || redir_err.to_string().contains("redirect")
+        );
+
+        // 429 Too Many Requests maps to retryable Io error.
+        assert!(matches!(
+            cli.fetch_state(&mut ks, TableId(1), 0),
+            Err(RelayError::Io(_))
+        ));
 
         // Also cover encode helpers
         let info = RemoteTableInfo {
@@ -1615,8 +2474,6 @@ mod tests {
                 .unwrap_or_default()
                 .is_empty()
         );
-
-        let _ = cli.fetch_state(99);
         let _ = handle.join();
     }
 }

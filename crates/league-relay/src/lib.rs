@@ -40,15 +40,20 @@ pub use relay::{
     watch_durability_events_for_test,
 };
 pub use remote_table::{
-    ExportedTranscriptBundle, GameTableLoopbackClient, REMOTE_JOIN_DOMAIN_TAG,
+    ExportedTranscriptBundle, GameTableLoopbackClient, HEADER_GAME_NONCE, HEADER_GAME_SEAT,
+    HEADER_GAME_SIGNATURE, HEADER_GAME_TABLE, HEADER_GAME_TIMESTAMP, HTTP_READ_AUTH_DOMAIN_TAG,
+    HTTP_READ_AUTH_MAX_NONCES_PER_SEAT, HTTP_READ_AUTH_MAX_SKEW_SECS, REMOTE_JOIN_DOMAIN_TAG,
     REMOTE_MARKET_ACTION_DOMAIN_TAG, REMOTE_RESUME_SCHEMA_VERSION, REMOTE_TURN_BUNDLE_DOMAIN_TAG,
     RedactionSummary, RemoteClientResumeState, RemoteTableInfo, RemoteTranscriptSource,
     SCRUBBED_TRANSCRIPT_SCHEMA_VERSION, ScrubbedTranscriptEntry, SignedJoinRequest,
-    SignedMarketActionRequest, SignedTurnSubmissionRequest, TranscriptRawEntry,
-    build_scrubbed_transcript_bundle, encode_remote_snapshot_json, encode_remote_table_info_json,
-    load_remote_resume_state, load_scrubbed_transcript_file, read_raw_file_bytes,
-    remote_join_signing_bytes, remote_market_action_signing_bytes, remote_resume_sidecar_path,
-    remote_turn_bundle_signing_bytes, save_remote_resume_state, scrub_personal_details,
+    SignedMarketActionRequest, SignedReadAuthHeaders, SignedTurnSubmissionRequest,
+    TranscriptRawEntry, build_scrubbed_transcript_bundle, current_unix_timestamp_secs,
+    encode_remote_snapshot_json, encode_remote_table_info_json, generate_read_auth_nonce,
+    http_read_auth_payload, http_read_auth_preimage, is_forbidden_remote_ip,
+    load_remote_resume_state, load_scrubbed_transcript_file, parse_read_auth_nonce_hex,
+    read_raw_file_bytes, remote_join_signing_bytes, remote_market_action_signing_bytes,
+    remote_resume_sidecar_path, remote_turn_bundle_signing_bytes, save_remote_resume_state,
+    scrub_personal_details, sign_http_read_auth, verify_http_read_auth_signature,
     write_atomic_bytes, write_scrubbed_transcript_file,
 };
 pub use seats::{

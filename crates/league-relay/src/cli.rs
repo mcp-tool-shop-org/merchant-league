@@ -87,13 +87,14 @@ Usage:
   league-relay turn --game-dir <dir> --day <DD> --round <talk|act> --seats <file> [options]
   league-relay prebook-check --seats <file> --wrapper <path> [--response-schema <path>] [options]
   league-relay whisper-tick --table-keys <file> --envelopes <file> --out-dir <dir> --table-id <id> --turn <N> --sub-round <K> [options]
-  league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--export-transcript[=<file>]] [options]
+  league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--allow-loopback-http] [--export-transcript[=<file>]] [options]
 
 Options:
-  --join <table-url>               Join a loopback Game Mode table as a disclosed SEAT_AI_SYNDICATE seat
+  --join <table-url>               Join a Game Mode table (https:// or loopback http://) as a disclosed SEAT_AI_SYNDICATE seat
   --seat <0..=5>                   Seat index to claim when joining a Game Mode table
   --save-dir <dir>                 Local save/keystore directory for remote --join (.league/ lives inside). On Windows, `--save-dir` should sit inside a user-owned folder because `.league/` inherits its parent folder's permissions.
   --preset <season|live-club>      Expected turn-pace preset (Season Mode 12h or Live Club 10m turns)
+  --allow-loopback-http            Permit http://localhost in addition to literal 127.0.0.1 / [::1] for local testing
   --export-transcript[=<file>]     Opt-in scrubbed conversation transcript export at season close (off by default)
   --wrapper <path>                 System wrapper markdown sent as role='system' (required on turn 1)
   --memory-mode <mode>             Prompt memory mode: snapshot (default), emc, or full
@@ -134,7 +135,7 @@ pub enum CliCommand {
 /// Parsed arguments for `league-relay --join <table-url>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteJoinArgs {
-    /// `--join <table-url>` (loopback only).
+    /// `--join <table-url>` (`https://` remote or loopback `http://`).
     pub join_url: String,
     /// `--seat <0..=5>`
     pub seat: u8,
@@ -142,6 +143,8 @@ pub struct RemoteJoinArgs {
     pub save_dir: PathBuf,
     /// Optional `--preset <season|live-club>` assertion against the remote table.
     pub preset: Option<TurnPacePreset>,
+    /// Explicit opt-in permitting `http://localhost` for local testing.
+    pub allow_loopback_http: bool,
     /// Opt-in transcript export (`false` by default).
     pub export_transcript: bool,
     /// Optional explicit output file for `--export-transcript=<FILE>`.
@@ -446,7 +449,12 @@ where
         }
         if matches!(
             flag,
-            "--join" | "--seat" | "--save-dir" | "--preset" | "--export-transcript"
+            "--join"
+                | "--seat"
+                | "--save-dir"
+                | "--preset"
+                | "--allow-loopback-http"
+                | "--export-transcript"
         ) {
             return parse_remote_join_args(
                 &tokens[pos..],
@@ -2066,6 +2074,7 @@ fn parse_remote_join_args(
     let mut seat: Option<u8> = None;
     let mut save_dir: Option<PathBuf> = None;
     let mut preset: Option<TurnPacePreset> = None;
+    let mut allow_loopback_http = false;
     let mut export_transcript = false;
     let mut export_transcript_path: Option<PathBuf> = None;
 
@@ -2121,6 +2130,15 @@ fn parse_remote_join_args(
                 preset = Some(parse_turn_pace_preset(val)?);
                 idx += step;
             }
+            "--allow-loopback-http" => {
+                if inline_val.is_some() {
+                    return Err(RelayError::Usage(
+                        "--allow-loopback-http does not accept a value".to_owned(),
+                    ));
+                }
+                allow_loopback_http = true;
+                idx += 1;
+            }
             "--export-transcript" => {
                 export_transcript = true;
                 if let Some(v) = inline_val {
@@ -2156,6 +2174,7 @@ fn parse_remote_join_args(
         save_dir: save_dir
             .ok_or_else(|| RelayError::Usage("missing required --save-dir <dir>".to_owned()))?,
         preset,
+        allow_loopback_http,
         export_transcript,
         export_transcript_path,
         error_format,
@@ -2229,7 +2248,8 @@ fn run_remote_ai_join(
     log_level: LogLevel,
 ) -> Result<CliRunOutcome, RelayError> {
     let redact_ref = redaction_keys.first();
-    let client = GameTableLoopbackClient::connect_loopback(&args.join_url)?;
+    let client =
+        GameTableLoopbackClient::connect_with_options(&args.join_url, args.allow_loopback_http)?;
     let info = client.fetch_table_info()?;
     if let Some(expected_preset) = args.preset
         && info.preset != expected_preset
@@ -2272,14 +2292,14 @@ fn run_remote_ai_join(
             )));
         }
         let Some(ref env) = snap.observation else {
-            snap = client.fetch_state(args.seat)?;
+            snap = client.fetch_state(&mut keystore, info.table_id, args.seat)?;
             std::thread::sleep(Duration::from_millis(15));
             continue;
         };
         let active_turn = env.preview.turn;
         if env.preview.phase != TurnPhase::TalkAndMarket {
             std::thread::sleep(Duration::from_millis(15));
-            snap = client.fetch_state(args.seat)?;
+            snap = client.fetch_state(&mut keystore, info.table_id, args.seat)?;
             continue;
         }
         if !sent_intro_whisper && active_turn == 1 && info.seat_count >= 2 {
@@ -2326,7 +2346,7 @@ fn run_remote_ai_join(
             continue;
         }
         std::thread::sleep(Duration::from_millis(15));
-        snap = client.fetch_state(args.seat)?;
+        snap = client.fetch_state(&mut keystore, info.table_id, args.seat)?;
     }
 
     let eos = snap
@@ -2336,7 +2356,7 @@ fn run_remote_ai_join(
 
     let mut transcript_out = None;
     if args.export_transcript {
-        let src = client.fetch_transcript_source(args.seat)?;
+        let src = client.fetch_transcript_source(&mut keystore, info.table_id, args.seat)?;
         let bundle = build_scrubbed_transcript_bundle(&src, None);
         let out_path = args.export_transcript_path.clone().unwrap_or_else(|| {
             args.save_dir.join(format!(
@@ -2452,7 +2472,8 @@ mod silent_flag_tests {
 
         let sub = parse_args([
             "join",
-            "--join=http://127.0.0.1:7002",
+            "--join=http://localhost:7002",
+            "--allow-loopback-http",
             "--seat=3",
             "--save-dir=/tmp/s3",
             "--preset=live-club",
@@ -2463,7 +2484,18 @@ mod silent_flag_tests {
             panic!("expected RemoteJoin");
         };
         assert_eq!(sub_args.preset, Some(TurnPacePreset::LiveClub));
+        assert!(sub_args.allow_loopback_http);
         assert!(sub_args.export_transcript);
+        assert!(
+            parse_args([
+                "join",
+                "--join=http://127.0.0.1:7002",
+                "--allow-loopback-http=1",
+                "--seat=3",
+                "--save-dir=/tmp/s3",
+            ])
+            .is_err()
+        );
         assert_eq!(
             sub_args.export_transcript_path.as_deref(),
             Some(std::path::Path::new("/tmp/out.json"))
