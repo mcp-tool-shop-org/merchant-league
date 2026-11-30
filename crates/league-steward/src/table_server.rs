@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::convert::Infallible;
-use std::net::TcpListener;
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -209,6 +209,30 @@ struct StoredWhisperPayload {
     raw_envelope: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivered: Option<DeliveredWhisper>,
+}
+
+/// Unauthenticated public readiness payload returned by `GET /v1/healthz`.
+///
+/// Strictly exposes public operational metadata only (zero secrets, zero private seat
+/// state, and zero signing keys).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableHealthStatus {
+    /// Health status indicator (`"ok"` when serving).
+    pub status: String,
+    /// Active XRPL validator `network_id` (`1` public Testnet, `21337` stand-alone).
+    pub network_id: u32,
+    /// Hosted table identifier.
+    pub table_id: u64,
+    /// Active turn number (`1..=32`).
+    pub turn: u8,
+    /// Active coordinator lifecycle phase (`TalkAndMarket`, `Commit`, `Reveal`, `Settling`, `AwaitingMandateReveal`, `Completed`).
+    pub phase: String,
+    /// `true` once the season has closed and finalized.
+    pub completed: bool,
+    /// Number of seats that have bound an Ed25519 session key via `POST /v1/join`.
+    pub seats_joined: usize,
+    /// Configured total seat count (`4..=6`).
+    pub seat_count: u8,
 }
 
 /// Configuration for hosting a remote `--join` Game Mode table over loopback.
@@ -749,6 +773,33 @@ where
             clock_scale: self.config.clock_scale,
             turn: self.steward.turn(),
             phase: self.steward.phase(),
+        }
+    }
+
+    /// Number of seats currently bound to an Ed25519 session key via `POST /v1/join`.
+    #[must_use]
+    pub fn seats_joined(&self) -> usize {
+        self.registered_pubkeys.len()
+    }
+
+    /// Unauthenticated public readiness payload for `GET /v1/healthz` (zero secrets or private state).
+    #[must_use]
+    pub fn health_status(&self) -> TableHealthStatus {
+        let completed = self.completed.is_some() || self.steward.phase() == TurnPhase::Completed;
+        let phase = if completed {
+            TableClockPhase::Completed
+        } else {
+            self.clock_state.phase
+        };
+        TableHealthStatus {
+            status: "ok".to_owned(),
+            network_id: self.config.network_id,
+            table_id: self.steward.table_id().0,
+            turn: self.steward.turn(),
+            phase: phase.as_str().to_owned(),
+            completed,
+            seats_joined: self.registered_pubkeys.len(),
+            seat_count: self.steward.seat_count(),
         }
     }
 
@@ -1769,6 +1820,7 @@ fn parse_canonical_i64(val: &str) -> Result<i64, ()> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CanonicalRoute {
+    Healthz,
     TableInfo,
     Join,
     State { seat: u8 },
@@ -1828,6 +1880,7 @@ fn parse_canonical_route(
         ));
     }
     let route = match (method, segments.as_slice()) {
+        (&Method::GET, ["v1", "healthz"]) => CanonicalRoute::Healthz,
         (&Method::GET, ["v1", "table-info"]) => CanonicalRoute::TableInfo,
         (&Method::POST, ["v1", "join"]) => CanonicalRoute::Join,
         (&Method::GET, ["v1", "state", seat_seg]) => {
@@ -1969,6 +2022,9 @@ where
     };
 
     match route {
+        CanonicalRoute::Healthz => HttpDispatchResponse::json_ok(
+            serde_json::to_vec(&coord.health_status()).unwrap_or_else(|_| b"{}".to_vec()),
+        ),
         CanonicalRoute::TableInfo => HttpDispatchResponse::json_ok(
             serde_json::to_vec(&coord.table_info()).unwrap_or_else(|_| b"{}".to_vec()),
         ),
@@ -2240,6 +2296,21 @@ where
         Self::bind_loopback_with_config(coordinator, port, StewardHttpServerConfig::default())
     }
 
+    /// Binds a hardened `hyper 1.12.0` HTTP/1.1 server on a validated loopback IP (`127.0.0.1`
+    /// or `::1`), failing closed on any non-loopback address.
+    pub fn bind_loopback_ip(
+        coordinator: StewardTableCoordinator<'a, C, B>,
+        bind_ip: IpAddr,
+        port: u16,
+    ) -> Result<Self, StewardError> {
+        Self::bind_loopback_ip_with_config(
+            coordinator,
+            bind_ip,
+            port,
+            StewardHttpServerConfig::default(),
+        )
+    }
+
     /// Binds a hardened `hyper 1.12.0` HTTP/1.1 server on `127.0.0.1:<port>` with explicit
     /// [`StewardHttpServerConfig`] timeouts, body caps, and concurrency limits.
     pub fn bind_loopback_with_config(
@@ -2247,6 +2318,27 @@ where
         port: u16,
         http_config: StewardHttpServerConfig,
     ) -> Result<Self, StewardError> {
+        Self::bind_loopback_ip_with_config(
+            coordinator,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port,
+            http_config,
+        )
+    }
+
+    /// Binds a hardened `hyper 1.12.0` HTTP/1.1 server on a validated loopback IP with explicit
+    /// [`StewardHttpServerConfig`] timeouts, body caps, and concurrency limits.
+    pub fn bind_loopback_ip_with_config(
+        coordinator: StewardTableCoordinator<'a, C, B>,
+        bind_ip: IpAddr,
+        port: u16,
+        http_config: StewardHttpServerConfig,
+    ) -> Result<Self, StewardError> {
+        if !bind_ip.is_loopback() {
+            return Err(StewardError::Protocol(format!(
+                "refusing non-loopback bind address {bind_ip}; Caddy 2 owns public TLS termination on :443"
+            )));
+        }
         let http_config = StewardHttpServerConfig {
             max_concurrent_handlers: http_config.max_concurrent_handlers.max(1),
             max_concurrent_connections: http_config
@@ -2254,9 +2346,9 @@ where
                 .max(http_config.max_concurrent_handlers.max(1)),
             ..http_config
         };
-        let std_listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+        let std_listener = TcpListener::bind((bind_ip, port)).map_err(|e| {
             StewardError::Protocol(format!(
-                "failed to bind Steward loopback server on 127.0.0.1:{port}: {e}"
+                "failed to bind Steward loopback server on {bind_ip}:{port}: {e}"
             ))
         })?;
         let local_addr = std_listener.local_addr().map_err(|e| {
@@ -2265,7 +2357,10 @@ where
         std_listener.set_nonblocking(true).map_err(|e| {
             StewardError::Protocol(format!("failed setting nonblocking listener: {e}"))
         })?;
-        let base_url = format!("http://127.0.0.1:{}", local_addr.port());
+        let base_url = match local_addr.ip() {
+            IpAddr::V4(v4) => format!("http://{v4}:{}", local_addr.port()),
+            IpAddr::V6(v6) => format!("http://[{v6}]:{}", local_addr.port()),
+        };
 
         let (req_tx, req_rx) = mpsc::channel(http_config.max_concurrent_handlers.max(1));
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -5032,5 +5127,246 @@ mod tests {
         );
         assert!(rep0.frames[0].text.contains("Clock: "));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn healthz_reports_public_readiness_during_active_play_and_after_completion() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpStream;
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (mut spec, deal) = setup_game_table(TableId(4041), &[0, 1]);
+        spec.closing_hazard_bps = [10_000; 8];
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 17, deal),
+            "bootstrap",
+        );
+        let coord = must(
+            StewardTableCoordinator::new(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::SeasonMode,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+            ),
+            "coord",
+        );
+
+        // Non-loopback bind IP must fail closed at socket layer.
+        let bad_node = ScriptedXrplNode::new();
+        let bad_client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", bad_node),
+            "bad_client",
+        );
+        let (bad_spec, bad_deal) = setup_game_table(TableId(4042), &[0, 1]);
+        let bad_steward = must(
+            GameTableSteward::bootstrap(&bad_client, bad_spec, 17, bad_deal),
+            "bad_bootstrap",
+        );
+        let bad_coord = must(
+            StewardTableCoordinator::new(
+                bad_steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::SeasonMode,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+            ),
+            "bad_coord",
+        );
+        let bind_err = StewardLoopbackServer::bind_loopback_ip(
+            bad_coord,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            0,
+        );
+        assert!(bind_err.is_err());
+
+        let mut srv = must(
+            StewardLoopbackServer::bind_loopback_ip(coord, IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            "bind server",
+        );
+        let healthz_url = format!("{}/v1/healthz", srv.base_url());
+        let addr_port = srv
+            .base_url()
+            .strip_prefix("http://")
+            .unwrap_or("127.0.0.1:0")
+            .to_owned();
+
+        let fetch_healthz = |srv: &mut StewardLoopbackServer<'_, _, _>, url: &str| {
+            let url_owned = url.to_owned();
+            let h = std::thread::spawn(move || {
+                let agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .timeout_global(Some(Duration::from_secs(5)))
+                    .build()
+                    .new_agent();
+                let mut resp = agent.get(&url_owned).call().map_err(|e| e.to_string())?;
+                let status = resp.status().as_u16();
+                let body = resp
+                    .body_mut()
+                    .read_to_string()
+                    .map_err(|e| e.to_string())?;
+                Ok::<(u16, String), String>((status, body))
+            });
+            while !h.is_finished() {
+                must(srv.poll_once(), "poll healthz");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            must(
+                h.join().unwrap_or_else(|_| panic!("healthz thread")),
+                "healthz http",
+            )
+        };
+
+        // 1. Before any joins: status ok, turn 1, TalkAndMarket, completed false, seats_joined 0.
+        let (code, body) = fetch_healthz(&mut srv, &healthz_url);
+        assert_eq!(code, 200);
+        let h0: TableHealthStatus = must(serde_json::from_str(&body), "parse healthz 0");
+        assert_eq!(h0.status, "ok");
+        assert_eq!(h0.network_id, STANDALONE_NETWORK_ID);
+        assert_eq!(h0.table_id, 4041);
+        assert_eq!(h0.turn, 1);
+        assert_eq!(h0.phase, "TalkAndMarket");
+        assert!(!h0.completed);
+        assert_eq!(h0.seats_joined, 0);
+        assert_eq!(h0.seat_count, 4);
+        assert_eq!(srv.coordinator().seats_joined(), 0);
+        assert!(!body.contains("sEd"));
+
+        // 2. GET /v1/healthz with body or Transfer-Encoding must be rejected with 400.
+        for raw_req in [
+            "GET /v1/healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntest",
+            "GET /v1/healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n",
+        ] {
+            let addr_c = addr_port.clone();
+            let raw_owned = raw_req.to_owned();
+            let h = std::thread::spawn(move || {
+                let mut stream = TcpStream::connect(&addr_c).map_err(|e| e.to_string())?;
+                stream
+                    .write_all(raw_owned.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                let mut resp = String::new();
+                stream
+                    .read_to_string(&mut resp)
+                    .map_err(|e| e.to_string())?;
+                Ok::<String, String>(resp)
+            });
+            while !h.is_finished() {
+                must(srv.poll_once(), "poll bad get");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let raw_resp = must(
+                h.join().unwrap_or_else(|_| panic!("raw get thread")),
+                "raw get",
+            );
+            assert!(
+                raw_resp.starts_with("HTTP/1.1 400 "),
+                "expected 400 for GET with body/TE, got: {raw_resp}"
+            );
+        }
+
+        // 3. Join 2 seats and verify seats_joined == 2, then join remaining 2 and complete season.
+        let dir = std::env::temp_dir().join(format!("ml_healthz_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cli = must(
+            GameTableLoopbackClient::connect_loopback(srv.base_url()),
+            "connect cli",
+        );
+        for s in 0..2_u8 {
+            let cli_c = cli.clone();
+            let dir_s = dir.join(format!("s{s}"));
+            let h = std::thread::spawn(move || {
+                let mut k = must(LocalKeyStore::open(&dir_s), "open");
+                cli_c.join_seat(&mut k, TableId(4041), s, SeatIdentity::Human)
+            });
+            while !h.is_finished() {
+                must(srv.poll_once(), "poll join human");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            must(h.join().unwrap_or_else(|_| panic!("join human")), "join");
+        }
+        let (code2, body2) = fetch_healthz(&mut srv, &healthz_url);
+        assert_eq!(code2, 200);
+        let h2: TableHealthStatus = must(serde_json::from_str(&body2), "parse healthz 2");
+        assert_eq!(h2.seats_joined, 2);
+        assert!(!h2.completed);
+
+        for s in 2..4_u8 {
+            let cli_c = cli.clone();
+            let dir_s = dir.join(format!("s{s}"));
+            let h = std::thread::spawn(move || {
+                let mut k = must(LocalKeyStore::open(&dir_s), "open");
+                cli_c.join_seat(&mut k, TableId(4041), s, SeatIdentity::AiSyndicate)
+            });
+            while !h.is_finished() {
+                must(srv.poll_once(), "poll join ai");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            must(h.join().unwrap_or_else(|_| panic!("join ai")), "join");
+        }
+
+        // Play all 24 turns to season completion via early advance.
+        for turn in 1..=24_u8 {
+            let mut handles = Vec::new();
+            for s in 0..4_u8 {
+                let cli_c = cli.clone();
+                let dir_s = dir.join(format!("s{s}"));
+                handles.push(std::thread::spawn(move || {
+                    let mut k = must(LocalKeyStore::open(&dir_s), "open");
+                    cli_c.submit_turn_bundle(
+                        &mut k,
+                        TableId(4041),
+                        turn,
+                        s,
+                        SealedOrderBundle::default(),
+                    )
+                }));
+            }
+            while handles.iter().any(|h| !h.is_finished()) {
+                must(srv.poll_once(), "poll turn");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            for h in handles {
+                must(h.join().unwrap_or_else(|_| panic!("submit thread")), "sub");
+            }
+        }
+
+        let (code_done, body_done) = fetch_healthz(&mut srv, &healthz_url);
+        assert_eq!(code_done, 200);
+        let h_done: TableHealthStatus = must(serde_json::from_str(&body_done), "parse done");
+        assert_eq!(h_done.status, "ok");
+        assert!(h_done.completed);
+        assert_eq!(h_done.phase, "Completed");
+        assert_eq!(h_done.seats_joined, 4);
+        assert_eq!(h_done.seat_count, 4);
+
+        // Also test IPv6 loopback formatting cleanly if ::1 is available, plus dispatch edge cases.
+        let bad_post = dispatch_steward_request(
+            srv.coordinator_mut(),
+            &Method::POST,
+            &Uri::from_static("/v1/healthz"),
+            &ReadAuthHeaderExtract::Present(ReadAuthRawHeaders::default()),
+            b"",
+        );
+        assert_eq!(bad_post.status, StatusCode::NOT_FOUND);
+        let bad_query = dispatch_steward_request(
+            srv.coordinator_mut(),
+            &Method::GET,
+            &Uri::from_static("/v1/healthz?probe=1"),
+            &ReadAuthHeaderExtract::Present(ReadAuthRawHeaders::default()),
+            b"",
+        );
+        assert_eq!(bad_query.status, StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -388,11 +388,16 @@ impl<T: Transport> StewardLedgerClient for StandAlone<T> {
         &self,
         items: Vec<WaveBatchItem<'_>>,
         outer_ticket_pool: &mut TicketPool,
-        _inner_ticket_pools: &mut BTreeMap<String, TicketPool>,
+        inner_ticket_pools: &mut BTreeMap<String, TicketPool>,
     ) -> Result<Vec<VerifiedBatchResult>, StewardError> {
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            let outer_ticket = outer_ticket_pool.pop();
+            let outer_ticket =
+                if let Some(pool) = inner_ticket_pools.get_mut(item.outer_signer.address()) {
+                    pool.pop()
+                } else {
+                    outer_ticket_pool.pop()
+                };
             out.push(submit_batch_all_or_nothing_standalone(
                 self,
                 item.outer_signer,
@@ -1302,10 +1307,18 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
 
             for (local_i, item) in chunk.iter().enumerate() {
                 let global_idx = offset + local_i;
-                let outer_ticket = outer_ticket_pool.pop().ok_or_else(|| {
+                let outer_addr = item.outer_signer.address();
+                let outer_uses_inner_map = inner_ticket_pools.contains_key(outer_addr);
+                let outer_ticket = if outer_uses_inner_map {
+                    inner_ticket_pools
+                        .get_mut(outer_addr)
+                        .and_then(TicketPool::pop)
+                } else {
+                    outer_ticket_pool.pop()
+                }
+                .ok_or_else(|| {
                     StewardError::TicketPoolExhausted(format!(
-                        "batch wave exhausted outer ticket for {}",
-                        item.outer_signer.address()
+                        "batch wave exhausted outer ticket for {outer_addr}"
                     ))
                 })?;
                 let mut inner_specs = Vec::with_capacity(item.inner_templates.len());
@@ -1318,10 +1331,15 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                             StewardError::Protocol("inner Batch tx missing Account".into())
                         })?
                         .to_string();
-                    let t = if acct == item.outer_signer.address() {
+                    let t = if let Some(pool) = inner_ticket_pools.get_mut(&acct) {
+                        pool.pop()
+                    } else if (!outer_uses_inner_map && acct == outer_addr)
+                        || (outer_uses_inner_map
+                            && item.extra_signers.iter().any(|s| s.address() == acct))
+                    {
                         outer_ticket_pool.pop()
                     } else {
-                        inner_ticket_pools.get_mut(&acct).and_then(TicketPool::pop)
+                        None
                     }
                     .ok_or_else(|| {
                         StewardError::TicketPoolExhausted(format!(
@@ -1504,27 +1522,66 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
             for (idx, outer_opt, inner_list) in retry_restore {
                 let item = &items[idx];
                 let outer_addr = item.outer_signer.address();
+                let outer_uses_inner_map = inner_ticket_pools.contains_key(outer_addr);
                 for (acct, t) in inner_list.into_iter().rev() {
-                    if acct == outer_addr {
-                        outer_ticket_pool.push_front(t);
-                    } else if let Some(pool) = inner_ticket_pools.get_mut(&acct) {
+                    if let Some(pool) = inner_ticket_pools.get_mut(&acct) {
                         pool.push_front(t);
+                    } else if (!outer_uses_inner_map && acct == outer_addr)
+                        || (outer_uses_inner_map
+                            && item.extra_signers.iter().any(|s| s.address() == acct))
+                    {
+                        outer_ticket_pool.push_front(t);
                     }
                 }
-                if let Some(ot) = outer_opt {
-                    outer_ticket_pool.push_front(ot);
-                }
-                let receipt = self.submitter.submit_batch_reliable(
-                    self.testnet,
-                    BatchSubmitRequest {
-                        outer_signer: item.outer_signer,
-                        inner_templates: item.inner_templates.clone(),
-                        extra_signers: &item.extra_signers,
-                        inner_base_drops: None,
-                    },
-                    outer_ticket_pool,
-                    inner_ticket_pools,
-                )?;
+                let receipt = if outer_uses_inner_map {
+                    let mut seat_outer_pool =
+                        inner_ticket_pools.remove(outer_addr).unwrap_or_default();
+                    if let Some(ot) = outer_opt {
+                        seat_outer_pool.push_front(ot);
+                    }
+                    let fallback_extra_addr = item
+                        .extra_signers
+                        .iter()
+                        .map(|s| s.address().to_owned())
+                        .find(|addr| !inner_ticket_pools.contains_key(addr));
+                    if let Some(ref extra_addr) = fallback_extra_addr {
+                        inner_ticket_pools
+                            .insert(extra_addr.clone(), std::mem::take(outer_ticket_pool));
+                    }
+                    let retry_res = self.submitter.submit_batch_reliable(
+                        self.testnet,
+                        BatchSubmitRequest {
+                            outer_signer: item.outer_signer,
+                            inner_templates: item.inner_templates.clone(),
+                            extra_signers: &item.extra_signers,
+                            inner_base_drops: None,
+                        },
+                        &mut seat_outer_pool,
+                        inner_ticket_pools,
+                    );
+                    if let Some(extra_addr) = fallback_extra_addr
+                        && let Some(restored) = inner_ticket_pools.remove(&extra_addr)
+                    {
+                        *outer_ticket_pool = restored;
+                    }
+                    inner_ticket_pools.insert(outer_addr.to_owned(), seat_outer_pool);
+                    retry_res?
+                } else {
+                    if let Some(ot) = outer_opt {
+                        outer_ticket_pool.push_front(ot);
+                    }
+                    self.submitter.submit_batch_reliable(
+                        self.testnet,
+                        BatchSubmitRequest {
+                            outer_signer: item.outer_signer,
+                            inner_templates: item.inner_templates.clone(),
+                            extra_signers: &item.extra_signers,
+                            inner_base_drops: None,
+                        },
+                        outer_ticket_pool,
+                        inner_ticket_pools,
+                    )?
+                };
                 results[idx] = Some(receipt.batch);
             }
             offset = end;
@@ -4583,5 +4640,137 @@ mod tests {
             0,
             "expanded ledger verification must avoid per-inner tx RPC calls"
         );
+    }
+
+    #[test]
+    fn seat_outer_signed_batch_wave_pops_from_inner_pool_and_retries_cleanly() {
+        let steward = must(StandAloneAccount::generate_ed25519(), "steward");
+        let seat0 = must(StandAloneAccount::generate_ed25519(), "seat0");
+        let seat1 = must(StandAloneAccount::generate_ed25519(), "seat1");
+        let rpc = MockTestnetRpc::new(steward.address(), 100 * DROPS_PER_XRP);
+        rpc.set_account(
+            seat0.address(),
+            20 * DROPS_PER_XRP,
+            1,
+            vec![101, 102, 103, 104],
+        );
+        rpc.set_account(
+            seat1.address(),
+            20 * DROPS_PER_XRP,
+            1,
+            vec![201, 202, 203, 204],
+        );
+        // Force the 2nd batch in the wave to take a retryable preliminary error (`telINSUF_FEE_P`)
+        // so `retry_restore` exercises seat-outer + steward-extra ticket pool swapping and restore!
+        rpc.state
+            .borrow_mut()
+            .submit_override
+            .push_back("tesSUCCESS".to_owned());
+        rpc.state
+            .borrow_mut()
+            .submit_override
+            .push_back("telINSUF_FEE_P".to_owned());
+
+        let testnet = must(
+            Testnet::with_transport(rpc.clone(), "https://s.altnet", "https://faucet"),
+            "testnet",
+        );
+        let client = TestnetLedgerClient::with_config(
+            &testnet,
+            must(steward.clone_ed25519(), "clone steward"),
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 4,
+                max_attempts: 3,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig::default(),
+        );
+
+        let mut steward_pool = TicketPool::default();
+        steward_pool.replace_tickets(vec![501, 502, 503]);
+        let mut seat_pools = BTreeMap::new();
+        let mut s0_pool = TicketPool::default();
+        s0_pool.replace_tickets(vec![101, 102, 103]);
+        let mut s1_pool = TicketPool::default();
+        s1_pool.replace_tickets(vec![201, 202, 203]);
+        seat_pools.insert(seat0.address().to_owned(), s0_pool);
+        seat_pools.insert(seat1.address().to_owned(), s1_pool);
+
+        let mk_pair = |seat: &StandAloneAccount, cur: &str| {
+            vec![
+                json!({
+                    "TransactionType": "TrustSet",
+                    "Account": seat.address(),
+                    "LimitAmount": {
+                        "currency": cur,
+                        "issuer": steward.address(),
+                        "value": "1000000"
+                    }
+                }),
+                json!({
+                    "TransactionType": "TrustSet",
+                    "Account": steward.address(),
+                    "LimitAmount": {
+                        "currency": cur,
+                        "issuer": seat.address(),
+                        "value": "0"
+                    }
+                }),
+            ]
+        };
+
+        let verified = must(
+            client.submit_batch_wave(
+                vec![
+                    WaveBatchItem {
+                        outer_signer: &seat0,
+                        inner_templates: mk_pair(&seat0, "MKT"),
+                        extra_signers: vec![&steward],
+                    },
+                    WaveBatchItem {
+                        outer_signer: &seat1,
+                        inner_templates: mk_pair(&seat1, "R00"),
+                        extra_signers: vec![&steward],
+                    },
+                ],
+                &mut steward_pool,
+                &mut seat_pools,
+            ),
+            "seat-outer submit_batch_wave",
+        );
+        assert_eq!(verified.len(), 2);
+        // Each seat consumed 1 outer + 1 inner ticket (leaving 1 of 3); steward consumed 2 inner tickets (leaving 1 of 3).
+        assert_eq!(steward_pool.remaining(), 1);
+        assert_eq!(seat_pools[seat0.address()].remaining(), 1);
+        assert_eq!(seat_pools[seat1.address()].remaining(), 1);
+
+        // Also cover StandAlone::submit_batch_wave seat-outer ticket popping.
+        let sa_node = ScriptedXrplNode::new();
+        let sa = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", sa_node),
+            "sa",
+        );
+        let mut sa_steward_pool = TicketPool::default();
+        sa_steward_pool.replace_tickets(vec![701]);
+        let mut sa_seat_pools = BTreeMap::new();
+        let mut sa_s0 = TicketPool::default();
+        sa_s0.replace_tickets(vec![801]);
+        sa_seat_pools.insert(seat0.address().to_owned(), sa_s0);
+        let sa_res = must(
+            sa.submit_batch_wave(
+                vec![WaveBatchItem {
+                    outer_signer: &seat0,
+                    inner_templates: mk_pair(&seat0, "MKT"),
+                    extra_signers: vec![&steward],
+                }],
+                &mut sa_steward_pool,
+                &mut sa_seat_pools,
+            ),
+            "sa seat-outer batch wave",
+        );
+        assert_eq!(sa_res.len(), 1);
+        assert_eq!(sa_seat_pools[seat0.address()].remaining(), 0);
+        assert_eq!(sa_steward_pool.remaining(), 1);
     }
 }

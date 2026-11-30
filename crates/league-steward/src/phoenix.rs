@@ -1315,8 +1315,11 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
         }
     }
 
-    let mut pair_entries = Vec::<(usize, [Value; 2])>::with_capacity(n * all_currencies.len());
-    for (s_idx, seat_acc) in seat_accounts.iter().enumerate().take(n) {
+    // Let each Seat outer-sign its own paired [seat TrustSet(NoRipple), steward TrustSet(SetAuth)]
+    // batches (`<= 3` per seat for 4-5 seats, `extra_signers = [steward]`) so all Wave 3A batches
+    // remain below rippled's per-account TxQ cap and land in 1 consensus ledger instead of 2.
+    for seat_acc in seat_accounts.iter().take(n) {
+        let mut seat_pairs = Vec::with_capacity(all_currencies.len());
         for cur in &all_currencies {
             let seat_leg = json!({
                 "TransactionType": "TrustSet",
@@ -1338,26 +1341,20 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
                     "value": "0"
                 }
             });
-            pair_entries.push((s_idx, [seat_leg, auth_leg]));
+            seat_pairs.push([seat_leg, auth_leg]);
         }
-    }
-    for pair_chunk in pair_entries.chunks(4) {
-        let mut flat_legs = Vec::with_capacity(pair_chunk.len() * 2);
-        let mut signer_indices = std::collections::BTreeSet::<usize>::new();
-        for (s_idx, [seat_leg, auth_leg]) in pair_chunk {
-            signer_indices.insert(*s_idx);
-            flat_legs.push(seat_leg.clone());
-            flat_legs.push(auth_leg.clone());
+        for pair_chunk in seat_pairs.chunks(4) {
+            let mut flat_legs = Vec::with_capacity(pair_chunk.len() * 2);
+            for [seat_leg, auth_leg] in pair_chunk {
+                flat_legs.push(seat_leg.clone());
+                flat_legs.push(auth_leg.clone());
+            }
+            wave3a_batches.push(WaveBatchItem {
+                outer_signer: seat_acc,
+                inner_templates: flat_legs,
+                extra_signers: vec![steward_account],
+            });
         }
-        let extra_signers: Vec<&StandAloneAccount> = signer_indices
-            .into_iter()
-            .map(|i| &seat_accounts[i])
-            .collect();
-        wave3a_batches.push(WaveBatchItem {
-            outer_signer: steward_account,
-            inner_templates: flat_legs,
-            extra_signers,
-        });
     }
 
     let verified_3a =

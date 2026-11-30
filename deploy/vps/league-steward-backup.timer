@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly Online SQLite WAL & Archivist Backup for Merchant League Steward
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=120
+Persistent=true
+Unit=league-steward-backup.service
+
+[Install]
+WantedBy=timers.target

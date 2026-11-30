@@ -1,0 +1,31 @@
+[Unit]
+Description=Merchant League SQLite WAL & Archivist Online Backup
+Documentation=https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/vps-deployment.md
+After=league-steward.service
+
+[Service]
+Type=oneshot
+User=merchant-league
+Group=merchant-league
+UMask=0027
+ExecStart=/usr/local/bin/merchant-league-backup-wal.sh
+
+# Sandboxing: SQLite WAL online `.backup` needs write access to `-shm` lock files in
+# `/var/lib/merchant-league` plus output writes to `/var/backups/merchant-league`.
+# `/etc/merchant-league` (XRPL seeds) is completely inaccessible to this unit!
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/merchant-league /var/backups/merchant-league
+InaccessiblePaths=/etc/merchant-league
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=league-steward-backup

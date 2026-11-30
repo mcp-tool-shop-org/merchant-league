@@ -1,0 +1,48 @@
+[Unit]
+Description=Merchant League Game Mode Steward Daemon (XRPL Testnet)
+Documentation=https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/vps-deployment.md
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+
+[Service]
+Type=simple
+User=merchant-league
+Group=merchant-league
+EnvironmentFile=/etc/merchant-league/league-steward.env
+WorkingDirectory=/var/lib/merchant-league
+
+ExecStartPre=/bin/rm -f /var/lib/merchant-league/.shutdown-requested
+ExecStart=/usr/local/bin/league-steward serve --stop-file /var/lib/merchant-league/.shutdown-requested
+ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://${STEWARD_BIND_HOST}:${STEWARD_PORT} --retries 120 --retry-delay-ms 1000
+ExecStop=/bin/sh -c 'touch /var/lib/merchant-league/.shutdown-requested && while kill -0 "$MAINPID" 2>/dev/null; do sleep 0.2; done'
+ExecStopPost=/bin/rm -f /var/lib/merchant-league/.shutdown-requested
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=180s
+TimeoutStopSec=30s
+UMask=0027
+
+# Filesystem & privilege sandboxing
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+ReadWritePaths=/var/lib/merchant-league
+ReadOnlyPaths=/etc/merchant-league
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=league-steward
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Idempotent Ubuntu 24.04 / Debian 12 VPS provisioning script for Merchant League `league-steward`
+# behind Caddy 2 Auto-TLS.
+#
+# Run as root (e.g. `sudo bash deploy/vps/provision-ubuntu.sh`).
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "[provision] ERROR: run as root (sudo bash deploy/vps/provision-ubuntu.sh)" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+echo "[provision] Installing base packages (sqlite3, ufw, systemd-timesyncd, apt HTTPS tools)..."
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq \
+  ca-certificates \
+  curl \
+  debian-archive-keyring \
+  debian-keyring \
+  apt-transport-https \
+  sqlite3 \
+  systemd-timesyncd \
+  ufw
+
+echo "[provision] Ensuring system user/group merchant-league and directory permissions..."
+if ! getent group merchant-league >/dev/null 2>&1; then
+  groupadd --system merchant-league
+fi
+if ! id -u merchant-league >/dev/null 2>&1; then
+  useradd \
+    --system \
+    --gid merchant-league \
+    --home-dir /var/lib/merchant-league \
+    --no-create-home \
+    --shell /usr/sbin/nologin \
+    merchant-league
+fi
+
+install -d -m 0750 -o merchant-league -g merchant-league /var/lib/merchant-league
+install -d -m 0750 -o merchant-league -g merchant-league /var/backups/merchant-league
+install -d -m 0700 -o merchant-league -g merchant-league /etc/merchant-league
+
+echo "[provision] Enabling NTP clock synchronization (required for Ed25519 60s read-auth skew window)..."
+systemctl enable --now systemd-timesyncd
+timedatectl set-ntp true || true
+
+if ! command -v caddy >/dev/null 2>&1; then
+  echo "[provision] Installing Caddy 2 from official Cloudsmith Debian repository..."
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+    | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+    > /etc/apt/sources.list.d/caddy-stable.list
+  chmod 0644 /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+  apt-get update -qq
+  apt-get install -y -qq caddy
+fi
+
+install -d -m 0750 -o caddy -g caddy /var/log/caddy
+
+echo "[provision] Configuring UFW firewall (allow ONLY 22/tcp, 80/tcp, 443/tcp; deny public 8470)..."
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow 22/tcp comment 'SSH'
+ufw allow 80/tcp comment 'Caddy ACME HTTP-01 + HTTPS redirect'
+ufw allow 443/tcp comment 'Caddy Auto-TLS HTTPS'
+ufw deny 8470/tcp comment 'Deny public access to loopback league-steward port'
+ufw --force enable
+
+echo "[provision] Installing environment template, WAL backup script, systemd units, and Caddyfile..."
+if [ ! -f /etc/merchant-league/league-steward.env ]; then
+  install -m 0600 -o merchant-league -g merchant-league \
+    "$SCRIPT_DIR/league-steward.env.example" /etc/merchant-league/league-steward.env
+fi
+
+install -m 0750 -o root -g merchant-league \
+  "$SCRIPT_DIR/backup-wal.sh" /usr/local/bin/merchant-league-backup-wal.sh
+
+install -m 0644 -o root -g root \
+  "$SCRIPT_DIR/league-steward.service" /etc/systemd/system/league-steward.service
+install -m 0644 -o root -g root \
+  "$SCRIPT_DIR/league-steward-backup.service" /etc/systemd/system/league-steward-backup.service
+install -m 0644 -o root -g root \
+  "$SCRIPT_DIR/league-steward-backup.timer" /etc/systemd/system/league-steward-backup.timer
+
+install -m 0644 -o root -g root \
+  "$SCRIPT_DIR/Caddyfile" /etc/caddy/Caddyfile
+
+# Provide a dedicated Caddy environment drop-in holding ONLY STEWARD_DOMAIN and STEWARD_PORT
+# (never exposing /etc/merchant-league/ XRPL seeds to the caddy system user).
+install -d -m 0755 /etc/caddy/env
+if [ ! -f /etc/caddy/env/merchant-league.env ]; then
+  cat > /etc/caddy/env/merchant-league.env <<'EOF'
+STEWARD_DOMAIN=table.example.invalid
+STEWARD_PORT=8470
+EOF
+  chown root:caddy /etc/caddy/env/merchant-league.env
+  chmod 0640 /etc/caddy/env/merchant-league.env
+fi
+
+install -d -m 0755 /etc/systemd/system/caddy.service.d
+cat > /etc/systemd/system/caddy.service.d/merchant-league.conf <<'EOF'
+[Service]
+EnvironmentFile=/etc/caddy/env/merchant-league.env
+EOF
+
+systemctl daemon-reload
+systemctl enable league-steward-backup.timer
+
+echo "[provision] Validating /etc/caddy/Caddyfile..."
+set -a
+# shellcheck disable=SC1091
+source /etc/caddy/env/merchant-league.env
+set +a
+caddy validate --config /etc/caddy/Caddyfile
+
+echo "[provision] OK: host provisioned."
+echo "Next steps:"
+echo "  1. Edit /etc/caddy/env/merchant-league.env and /etc/merchant-league/league-steward.env with your real STEWARD_DOMAIN."
+echo "  2. Install /usr/local/bin/league-steward (0755)."
+echo "  3. Run preflight & start services per docs/vps-deployment.md."

@@ -130,7 +130,7 @@
       "confidence": "low",
       "highWater": null,
       "name": "league-ledger",
-      "qualifyingSourceCommits": 12,
+      "qualifyingSourceCommits": 13,
       "rebaseline": null
     },
     {
@@ -418,8 +418,8 @@
         "path": "SHIP_GATE.md"
       },
       {
-        "commits": 101,
-        "lines": 2149,
+        "commits": 102,
+        "lines": 2200,
         "path": "atlas/README.md"
       },
       {
@@ -428,18 +428,18 @@
         "path": "atlas/boundaries.yaml"
       },
       {
-        "commits": 101,
-        "lines": 8016,
+        "commits": 102,
+        "lines": 8134,
         "path": "atlas/page.json"
       },
       {
-        "commits": 101,
-        "lines": 27897,
+        "commits": 102,
+        "lines": 28125,
         "path": "atlas/statistics.json"
       },
       {
-        "commits": 101,
-        "lines": 109079,
+        "commits": 102,
+        "lines": 112162,
         "path": "atlas/structure.json"
       },
       {
@@ -1008,8 +1008,8 @@
         "path": "crates/league-ledger/examples/testnet_requireauth.rs"
       },
       {
-        "commits": 8,
-        "lines": 2696,
+        "commits": 9,
+        "lines": 2754,
         "path": "crates/league-ledger/src/client.rs"
       },
       {
@@ -1499,7 +1499,7 @@
       },
       {
         "commits": 1,
-        "lines": 2551,
+        "lines": 2648,
         "path": "crates/league-steward/examples/testnet_qualification_drills.rs"
       },
       {
@@ -1513,8 +1513,8 @@
         "path": "crates/league-steward/src/archivist.rs"
       },
       {
-        "commits": 1,
-        "lines": 641,
+        "commits": 2,
+        "lines": 659,
         "path": "crates/league-steward/src/cleanup.rs"
       },
       {
@@ -1539,7 +1539,7 @@
       },
       {
         "commits": 1,
-        "lines": 4351,
+        "lines": 4587,
         "path": "crates/league-steward/src/ledger_client.rs"
       },
       {
@@ -1574,12 +1574,12 @@
       },
       {
         "commits": 4,
-        "lines": 5971,
+        "lines": 6050,
         "path": "crates/league-steward/src/table_server.rs"
       },
       {
-        "commits": 1,
-        "lines": 2617,
+        "commits": 2,
+        "lines": 2653,
         "path": "crates/league-steward/src/testnet_submit.rs"
       },
       {
@@ -1793,8 +1793,8 @@
         "path": "docs/paper-test/results.md"
       },
       {
-        "commits": 2,
-        "lines": 40,
+        "commits": 3,
+        "lines": 45,
         "path": "docs/receipts/README.md"
       },
       {
@@ -1981,6 +1981,36 @@
         "commits": 2,
         "lines": 186,
         "path": "docs/receipts/m2c-patched-xrpl-rust-proof-2026-11-14/raw/hash_check.py"
+      },
+      {
+        "commits": 1,
+        "lines": 30,
+        "path": "docs/receipts/phase4a-testnet-qualification-2026-11-30/README.md"
+      },
+      {
+        "commits": 1,
+        "lines": 118,
+        "path": "docs/receipts/phase4a-testnet-qualification-2026-11-30/raw/drill0-preflight.json"
+      },
+      {
+        "commits": 1,
+        "lines": 4317,
+        "path": "docs/receipts/phase4a-testnet-qualification-2026-11-30/raw/drillA-season.replay.json"
+      },
+      {
+        "commits": 1,
+        "lines": 367,
+        "path": "docs/receipts/phase4a-testnet-qualification-2026-11-30/raw/drillA-smoke-season.json"
+      },
+      {
+        "commits": 1,
+        "lines": 79,
+        "path": "docs/receipts/phase4a-testnet-qualification-2026-11-30/raw/drillB-sigkill-wal.json"
+      },
+      {
+        "commits": 1,
+        "lines": 107,
+        "path": "docs/receipts/phase4a-testnet-qualification-2026-11-30/raw/drillC-phoenix-cleanup.json"
       },
       {
         "commits": 2,
@@ -3978,38 +4008,38 @@
     "level": "low",
     "reason": "fewer than 25 source files reach 10 revisions in the window"
   },
-  "generatedAt": "2026-11-30T11:45:14.709Z",
+  "generatedAt": "2026-11-30T20:30:45.434Z",
   "generatedFrom": {
-    "commit": "ab39143bcf9908273a6e547086ae2367c8ee559f"
+    "commit": "0c44d916f74c4ec13b2df3a882719789132e274f"
   },
   "pairs": [
     {
       "a": "CHANGELOG.md",
       "b": "atlas/README.md",
-      "either": 105,
+      "either": 106,
       "shared": 58,
-      "strength": 0.552381
+      "strength": 0.54717
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/page.json",
-      "either": 105,
+      "either": 106,
       "shared": 58,
-      "strength": 0.552381
+      "strength": 0.54717
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/statistics.json",
-      "either": 105,
+      "either": 106,
       "shared": 58,
-      "strength": 0.552381
+      "strength": 0.54717
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/structure.json",
-      "either": 105,
+      "either": 106,
       "shared": 58,
-      "strength": 0.552381
+      "strength": 0.54717
     },
     {
       "a": "README.es.md",
@@ -4217,43 +4247,43 @@
     {
       "a": "atlas/README.md",
       "b": "atlas/page.json",
-      "either": 82,
-      "shared": 82,
+      "either": 83,
+      "shared": 83,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/statistics.json",
-      "either": 82,
-      "shared": 82,
+      "either": 83,
+      "shared": 83,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/structure.json",
-      "either": 82,
-      "shared": 82,
+      "either": 83,
+      "shared": 83,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/statistics.json",
-      "either": 82,
-      "shared": 82,
+      "either": 83,
+      "shared": 83,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/structure.json",
-      "either": 82,
-      "shared": 82,
+      "either": 83,
+      "shared": 83,
       "strength": 1
     },
     {
       "a": "atlas/statistics.json",
       "b": "atlas/structure.json",
-      "either": 82,
-      "shared": 82,
+      "either": 83,
+      "shared": 83,
       "strength": 1
     },
     {
@@ -5030,8 +5060,8 @@
     "floor": "fallen",
     "floorHeld": false,
     "floorTrigger": "revision-depth",
-    "headDate": "2026-11-30T03:48:19-05:00",
-    "inScopeFiles": 733,
+    "headDate": "2026-11-30T10:17:06-05:00",
+    "inScopeFiles": 743,
     "pinnedStart": null,
     "priorFloor": "fallen",
     "qualifyingCommits": 124,
@@ -5039,7 +5069,7 @@
     "revisions": 5,
     "shared": 10,
     "sharedFloorUsed": 3,
-    "since": "2026-06-03T08:48:19.000Z",
+    "since": "2026-06-03T15:17:06.000Z",
     "sourceExtensions": [
       ".js",
       ".mjs",
