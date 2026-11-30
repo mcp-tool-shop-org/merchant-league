@@ -1,7 +1,7 @@
 //! Phase 4a Live Public XRPL Testnet Qualification Drill Harness (`Drills 0, A, B, C`).
 //!
 //! Runs against **public XRPL Testnet (`network_id == 1`)** and live League of Entropy
-//! **`drand quicknet`** relays ONLY (`$0` spend). Never writes XRPL seeds, private keys, or
+//! **`drand quicknet`** relays ONLY (public Testnet faucet only). Never writes XRPL seeds, private keys, or
 //! local home directory paths to receipts, SQLite, or stdout.
 //!
 //! # Usage
@@ -506,6 +506,23 @@ fn build_live_cleanup_plan(
         inspected_addresses.push(seat.address().to_owned());
     }
 
+    let now_ripple_close = client
+        .rpc_call(
+            "ledger",
+            json!({
+                "ledger_index": "validated",
+                "transactions": false,
+                "expand": false
+            }),
+        )
+        .ok()
+        .and_then(|r| {
+            r.get("ledger")
+                .and_then(|l| l.get("close_time"))
+                .and_then(Value::as_u64)
+        })
+        .unwrap_or(0);
+
     for addr in inspected_addresses {
         let objects = match fetch_all_account_objects(client, &addr) {
             Ok(objs) => objs,
@@ -518,6 +535,11 @@ fn build_live_cleanup_plan(
                 .unwrap_or("");
             match entry_type {
                 "Escrow" => {
+                    let cancel_after = obj.get("CancelAfter").and_then(Value::as_u64).unwrap_or(0);
+                    // Only attempt EscrowCancel once CancelAfter has strictly elapsed on-ledger.
+                    if cancel_after > 0 && now_ripple_close <= cancel_after {
+                        continue;
+                    }
                     let owner = obj
                         .get("Account")
                         .and_then(Value::as_str)
@@ -537,6 +559,14 @@ fn build_live_cleanup_plan(
                     if let Some(check_id) = obj.get("index").and_then(Value::as_str)
                         && seen_checks.insert(check_id.to_owned())
                     {
+                        let creator = obj.get("Account").and_then(Value::as_str).unwrap_or("");
+                        let dest = obj.get("Destination").and_then(Value::as_str).unwrap_or("");
+                        if let Some(seat_idx) = seat_accounts
+                            .iter()
+                            .position(|s| s.address() == creator || s.address() == dest)
+                        {
+                            plan.check_signers.insert(check_id.to_owned(), seat_idx);
+                        }
                         plan.check_ids.push(check_id.to_owned());
                     }
                 }
@@ -914,7 +944,11 @@ fn run_drill_a(cfg: &CliConfig) -> Res<()> {
     let ledger_client = TestnetLedgerClient::with_config(
         &testnet,
         treasury_acc,
-        SubmitPolicy::default(),
+        SubmitPolicy {
+            poll_interval: Duration::from_millis(500),
+            max_polls_per_attempt: 60,
+            ..SubmitPolicy::default()
+        },
         TestnetFundingConfig::default(),
     );
 
@@ -1024,7 +1058,7 @@ fn run_drill_a(cfg: &CliConfig) -> Res<()> {
                 TuiScriptOp::AutoPlayRemoteSeason {
                     skip_turns: Vec::new(),
                     disconnect_after_submit_turn: None,
-                    timeout_ms: 1_500_000,
+                    timeout_ms: 2_400_000,
                 },
                 TuiScriptOp::Key {
                     key: "4".to_owned(),
@@ -1048,7 +1082,7 @@ fn run_drill_a(cfg: &CliConfig) -> Res<()> {
                 TuiScriptOp::AutoPlayRemoteSeason {
                     skip_turns: vec![4],
                     disconnect_after_submit_turn: None,
-                    timeout_ms: 1_500_000,
+                    timeout_ms: 2_400_000,
                 },
                 TuiScriptOp::Capture {
                     tag: "eos_s1".to_owned(),
@@ -1132,13 +1166,13 @@ fn run_drill_a(cfg: &CliConfig) -> Res<()> {
     let mut last_verified_turn = 0_u8;
     let mut per_turn_parity = Vec::<Value>::new();
     let mut t4_timeout_forced = false;
-    let deadline = Instant::now() + Duration::from_secs(1_500);
+    let deadline = Instant::now() + Duration::from_secs(2_400);
 
     while Instant::now() < deadline {
         let _ = srv.poll_once()?;
         let active_turn = srv.coordinator().steward().turn();
-        if active_turn > last_verified_turn + 1 {
-            let settled_turn = active_turn - 1;
+        while active_turn > last_verified_turn + 1 {
+            let settled_turn = last_verified_turn + 1;
             srv.coordinator().steward().assert_account_lines_parity()?;
             eprintln!("[Drill A] Turn {settled_turn}/24 settled & verified 0 milli-unit parity");
             per_turn_parity.push(json!({
@@ -1156,6 +1190,37 @@ fn run_drill_a(cfg: &CliConfig) -> Res<()> {
             eprintln!(
                 "[Drill A] Turn 4 Seat 1 timeout triggered -> Standing Regent Delegate executed"
             );
+        }
+
+        let mut failed_child: Option<&str> = None;
+        for (label, ch) in [
+            ("seat0-tui", &mut c0),
+            ("seat1-tui", &mut c1),
+            ("seat2-relay", &mut c2),
+            ("seat3-relay", &mut c3),
+        ] {
+            if let Some(st) = ch.try_wait()?
+                && !st.success()
+            {
+                failed_child = Some(label);
+                break;
+            }
+        }
+        if let Some(bad) = failed_child {
+            for ch in [&mut c0, &mut c1, &mut c2, &mut c3] {
+                let _ = ch.kill();
+            }
+            let s0_out = c0.wait_with_output()?;
+            let s1_out = c1.wait_with_output()?;
+            let s2_out = c2.wait_with_output()?;
+            let s3_out = c3.wait_with_output()?;
+            let stderr = match bad {
+                "seat0-tui" => String::from_utf8_lossy(&s0_out.stderr).into_owned(),
+                "seat1-tui" => String::from_utf8_lossy(&s1_out.stderr).into_owned(),
+                "seat2-relay" => String::from_utf8_lossy(&s2_out.stderr).into_owned(),
+                _ => String::from_utf8_lossy(&s3_out.stderr).into_owned(),
+            };
+            return Err(format!("{bad} exited early with failure: stderr={stderr}").into());
         }
 
         let c0_done = c0.try_wait()?.is_some();
@@ -1682,13 +1747,22 @@ fn run_drill_b_worker(cfg: &CliConfig) -> Res<()> {
             // and marks step 0 ValidatedSuccess (leaving Step 5 Turn 2 open for post-Kill-#3 recovery).
             let poll_deadline = Instant::now() + Duration::from_secs(60);
             loop {
-                let outcome = reconcile_on_startup(&ledger_client, &store, &req)?;
+                let res = reconcile_on_startup(&ledger_client, &store, &req);
                 let intents = store.list_tx_intents_for_turn(1)?;
                 if let Some(step0) = intents.first()
                     && step0.status == TxIntentStatus::ValidatedSuccess
                 {
                     break;
                 }
+                let outcome = match res {
+                    Ok(o) => o,
+                    Err(StewardError::Protocol(msg))
+                        if msg.contains("Step 5 parity gate requires") =>
+                    {
+                        break;
+                    }
+                    Err(err) => return Err(err.into()),
+                };
                 if Instant::now() >= poll_deadline {
                     return Err(format!(
                         "stage 3 timed out waiting for BatchV1_1 validation (last outcome={outcome:?})"
@@ -1718,7 +1792,11 @@ fn run_drill_b(cfg: &CliConfig) -> Res<()> {
     let ledger_client = TestnetLedgerClient::with_config(
         &testnet,
         treasury_acc,
-        SubmitPolicy::default(),
+        SubmitPolicy {
+            poll_interval: Duration::from_millis(500),
+            max_polls_per_attempt: 60,
+            ..SubmitPolicy::default()
+        },
         TestnetFundingConfig::default(),
     );
 
@@ -1738,8 +1816,6 @@ fn run_drill_b(cfg: &CliConfig) -> Res<()> {
     let seat_addresses: Vec<String> = (0..4_u8)
         .filter_map(|s| steward.seat_account(s).map(|a| a.address().to_owned()))
         .collect();
-    let pre_drill_balances =
-        read_live_balance_snapshot(&ledger_client, &steward_address, &seat_addresses)?;
     drop(steward);
 
     let temp_dir = TempDirGuard::create("ml_drillb_sigkill")?;
@@ -1870,16 +1946,27 @@ fn run_drill_b(cfg: &CliConfig) -> Res<()> {
 
     // --- Final Recovery after 3x real OS SIGKILL ---
     let cred_currency = league_steward::asset_currency_code(AssetId::Cred)?;
-    let mut expected_post = pre_drill_balances.clone();
-    for seat_idx in [0_u8, 1_u8] {
-        if let Some(seat_exp) = expected_post.seat_balances.get_mut(&seat_idx) {
-            let entry = seat_exp
-                .balances_milli
-                .entry(cred_currency.clone())
-                .or_insert(0);
-            *entry = entry.saturating_add(UNIT_SCALE);
+    let expected_post = {
+        let store = StewardStore::open(&db_path)?;
+        let pinned_pre_step = store
+            .load_pinned_ledger_record(
+                PinnedLedgerRecordKind::PreStepAccountLines,
+                &pre_step_snapshot_key(1, 0),
+            )?
+            .ok_or("missing pinned pre-step account_lines snapshot after Kill #3")?;
+        let mut snap: AccountLinesBalanceSnapshot =
+            serde_json::from_str(&pinned_pre_step.payload_json)?;
+        for seat_idx in [0_u8, 1_u8] {
+            if let Some(seat_exp) = snap.seat_balances.get_mut(&seat_idx) {
+                let entry = seat_exp
+                    .balances_milli
+                    .entry(cred_currency.clone())
+                    .or_insert(0);
+                *entry = entry.saturating_add(UNIT_SCALE);
+            }
         }
-    }
+        snap
+    };
 
     let (turn_completed_ledger, wal_ckpt, candidate_count, inner_count, watermark_replay_409) = {
         let store = StewardStore::open(&db_path)?;
@@ -2086,28 +2173,34 @@ fn remap_archivist_bytes(
     old_keyring: &StewardKeyRing,
     new_keyring: &StewardKeyRing,
 ) -> Res<Vec<u8>> {
-    let mut text = String::from_utf8(bytes.to_vec())?;
-    text = text.replace(
-        old_keyring.steward_account.address(),
-        new_keyring.steward_account.address(),
-    );
-    for (old_s, new_s) in old_keyring
-        .seat_accounts
-        .iter()
-        .zip(new_keyring.seat_accounts.iter())
-    {
-        text = text.replace(old_s.address(), new_s.address());
-    }
-    for (old_r, new_r) in old_keyring
-        .regent_accounts
-        .iter()
-        .zip(new_keyring.regent_accounts.iter())
-    {
-        if let (Some(o), Some(n)) = (old_r, new_r) {
-            text = text.replace(o.address(), n.address());
+    let orig = league_steward::ArchivistMirror::from_json_slice(bytes)?;
+    let mut rebuilt = league_steward::ArchivistMirror::new();
+    for event in orig.events() {
+        let mut text = serde_json::to_string(event)?;
+        text = text.replace(
+            old_keyring.steward_account.address(),
+            new_keyring.steward_account.address(),
+        );
+        for (old_s, new_s) in old_keyring
+            .seat_accounts
+            .iter()
+            .zip(new_keyring.seat_accounts.iter())
+        {
+            text = text.replace(old_s.address(), new_s.address());
         }
+        for (old_r, new_r) in old_keyring
+            .regent_accounts
+            .iter()
+            .zip(new_keyring.regent_accounts.iter())
+        {
+            if let (Some(o), Some(n)) = (old_r, new_r) {
+                text = text.replace(o.address(), n.address());
+            }
+        }
+        let remapped: league_steward::ArchivistEvent = serde_json::from_str(&text)?;
+        rebuilt.append(remapped)?;
     }
-    Ok(text.into_bytes())
+    Ok(rebuilt.to_json_bytes()?)
 }
 
 fn drive_drill_c_turn(
@@ -2280,7 +2373,11 @@ fn run_drill_c(cfg: &CliConfig) -> Res<()> {
     let ledger_client = TestnetLedgerClient::with_config(
         &testnet,
         treasury_acc,
-        SubmitPolicy::default(),
+        SubmitPolicy {
+            poll_interval: Duration::from_millis(500),
+            max_polls_per_attempt: 60,
+            ..SubmitPolicy::default()
+        },
         TestnetFundingConfig::default(),
     );
 

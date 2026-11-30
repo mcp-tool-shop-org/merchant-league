@@ -1367,6 +1367,7 @@ where
         expected_seat: u8,
         raw_path_and_query: &str,
         extracted: &ReadAuthHeaderExtract,
+        received_unix_ts: Option<i64>,
     ) -> Result<(), HttpDispatchResponse> {
         let raw = match extracted {
             ReadAuthHeaderExtract::Present(h) => h,
@@ -1421,7 +1422,12 @@ where
         }
 
         // Step 2: Check |server_unix_ts - req_unix_ts| <= 60s (return 401 with server_unix_ts on skew).
-        let server_unix_ts = self.current_read_auth_unix_ts()?;
+        // Prefer the wire-arrival timestamp captured by hyper when the HTTP request arrived so a
+        // legitimate read queued behind a >60s live XRPL turn settlement is never falsely rejected.
+        let server_unix_ts = match self.read_auth_clock_override.or(received_unix_ts) {
+            Some(ts) => ts,
+            None => self.current_read_auth_unix_ts()?,
+        };
         let Ok(req_unix_ts) = parse_canonical_i64(ts_hdr) else {
             return Err(HttpDispatchResponse::json_value(
                 StatusCode::UNAUTHORIZED,
@@ -1927,15 +1933,31 @@ struct DispatchedHttpRequest {
     method: Method,
     uri: Uri,
     read_auth: ReadAuthHeaderExtract,
+    received_unix_ts: Option<i64>,
     body: Vec<u8>,
     respond_to: oneshot::Sender<HttpDispatchResponse>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn dispatch_steward_request<C: StewardLedgerClient, B>(
     coord: &mut StewardTableCoordinator<'_, C, B>,
     method: &Method,
     uri: &Uri,
     read_auth: &ReadAuthHeaderExtract,
+    body: &[u8],
+) -> HttpDispatchResponse
+where
+    B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
+{
+    dispatch_steward_request_at(coord, method, uri, read_auth, None, body)
+}
+
+fn dispatch_steward_request_at<C: StewardLedgerClient, B>(
+    coord: &mut StewardTableCoordinator<'_, C, B>,
+    method: &Method,
+    uri: &Uri,
+    read_auth: &ReadAuthHeaderExtract,
+    received_unix_ts: Option<i64>,
     body: &[u8],
 ) -> HttpDispatchResponse
 where
@@ -1963,7 +1985,7 @@ where
             ),
         },
         CanonicalRoute::State { seat } => {
-            if let Err(resp) = coord.verify_read_auth(seat, &raw_pq, read_auth) {
+            if let Err(resp) = coord.verify_read_auth(seat, &raw_pq, read_auth, received_unix_ts) {
                 return resp;
             }
             let _ = coord.check_clock_and_maybe_advance();
@@ -2020,7 +2042,7 @@ where
             ),
         },
         CanonicalRoute::TranscriptSource { seat } => {
-            if let Err(resp) = coord.verify_read_auth(seat, &raw_pq, read_auth) {
+            if let Err(resp) = coord.verify_read_auth(seat, &raw_pq, read_auth, received_unix_ts) {
                 return resp;
             }
             HttpDispatchResponse::json_ok(
@@ -2142,11 +2164,13 @@ async fn handle_hyper_request(
     }
 
     let read_auth = extract_read_auth_headers(&parts.headers);
+    let received_unix_ts = current_unix_timestamp_secs().ok();
     let (resp_tx, resp_rx) = oneshot::channel();
     let dispatched = DispatchedHttpRequest {
         method: parts.method,
         uri: parts.uri,
         read_auth,
+        received_unix_ts,
         body: body_bytes,
         respond_to: resp_tx,
     };
@@ -2374,11 +2398,12 @@ where
             match self.req_rx.try_recv() {
                 Ok(req) => {
                     did_work = true;
-                    let resp = dispatch_steward_request(
+                    let resp = dispatch_steward_request_at(
                         &mut self.coordinator,
                         &req.method,
                         &req.uri,
                         &req.read_auth,
+                        req.received_unix_ts,
                         &req.body,
                     );
                     let _ = req.respond_to.send(resp);
@@ -4517,6 +4542,52 @@ mod tests {
             StatusCode::OK
         );
         assert_eq!(coord.read_auth_nonce_count(0), 2);
+
+        // Wire-arrival timestamp: clear clock override and verify a request captured at `arrived_ts`
+        // succeeds even if dispatched after >60s of coordinator settlement work, while a stale
+        // request (>60s old at wire arrival) is still refused with 401 CLOCK_SKEW.
+        coord.set_read_auth_clock(None);
+        let arrived_ts = base_ts + 200;
+        let queued_valid = make_auth(
+            &mut ks0,
+            TableId(9706),
+            0,
+            "/v1/state/0",
+            arrived_ts,
+            [0xcc; 16],
+        );
+        assert_eq!(
+            dispatch_steward_request_at(
+                &mut coord,
+                &Method::GET,
+                &uri0,
+                &queued_valid,
+                Some(arrived_ts),
+                b""
+            )
+            .status,
+            StatusCode::OK
+        );
+        let stale_at_arrival = make_auth(
+            &mut ks0,
+            TableId(9706),
+            0,
+            "/v1/state/0",
+            arrived_ts - 65,
+            [0xcd; 16],
+        );
+        assert_eq!(
+            dispatch_steward_request_at(
+                &mut coord,
+                &Method::GET,
+                &uri0,
+                &stale_at_arrival,
+                Some(arrived_ts),
+                b""
+            )
+            .status,
+            StatusCode::UNAUTHORIZED
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

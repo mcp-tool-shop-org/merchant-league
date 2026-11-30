@@ -48,9 +48,27 @@ pub const STANDALONE_BOOTSTRAP_FUNDING_DROPS: u64 = 500 * DROPS_PER_XRP;
 /// Stand-alone Phoenix funding per account (`5,000 XRP`, matching Phase 1–3 defaults).
 pub const STANDALONE_PHOENIX_FUNDING_DROPS: u64 = 5_000 * DROPS_PER_XRP;
 
-/// Maximum concurrent transactions submitted in one open-ledger wave chunk on live Testnet
-/// (kept below rippled's 10-tx per-account `TxQ` cap).
+/// Maximum concurrent transactions per account submitted in one open-ledger wave chunk on live
+/// Testnet (kept below rippled's 10-tx per-account `TxQ` cap).
 const MAX_WAVE_CHUNK_SIZE: usize = 8;
+
+/// Maximum total transactions packed across distinct accounts in one open-ledger wave chunk.
+const MAX_WAVE_TOTAL_ITEMS: usize = 24;
+
+fn next_wave_chunk_end(accounts: &[&str], offset: usize) -> usize {
+    let mut per_account = BTreeMap::<&str, usize>::new();
+    let mut end = offset;
+    while end < accounts.len() && end - offset < MAX_WAVE_TOTAL_ITEMS {
+        let acct = accounts[end];
+        let count = per_account.entry(acct).or_insert(0);
+        if *count >= MAX_WAVE_CHUNK_SIZE {
+            break;
+        }
+        *count += 1;
+        end += 1;
+    }
+    end.max((offset + 1).min(accounts.len()))
+}
 
 /// Role of an XRPL account funded during table bootstrap or 3-wave Phoenix rehydration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -613,7 +631,13 @@ impl<'a, T: Transport> TestnetLedgerClient<'a, T> {
                                 result: engine_result,
                             }));
                         }
-                        match verify_batch_inners(self, &outer_hash, &prepared.inner_hashes) {
+                        match verify_batch_inners_at_ledger(
+                            self,
+                            &outer_hash,
+                            ledger_index,
+                            &prepared.inner_hashes,
+                            &mut BTreeMap::new(),
+                        ) {
                             Ok(inners) => {
                                 return Ok(VerifiedBatchResult {
                                     outer_hash,
@@ -1043,8 +1067,9 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
         let mut results: Vec<Option<(String, Value)>> = vec![None; items.len()];
         let mut offset = 0_usize;
 
+        let item_accounts: Vec<&str> = items.iter().map(|i| i.signer.address()).collect();
         while offset < items.len() {
-            let end = (offset + MAX_WAVE_CHUNK_SIZE).min(items.len());
+            let end = next_wave_chunk_end(&item_accounts, offset);
             let chunk = &items[offset..end];
             let (validated_a, _) = query_validated_head_and_complete(self)?;
             let lls = u32::try_from(validated_a.saturating_add(u64::from(policy.lls_offset)))
@@ -1127,6 +1152,9 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
             }
 
             // Shared polling loop across all pending txs in this chunk.
+            if !pending.is_empty() && !self.is_standalone() && !policy.poll_interval.is_zero() {
+                std::thread::sleep(Duration::from_millis(1_000));
+            }
             let max_polls = policy.max_polls_per_attempt.max(1);
             for poll_idx in 0..max_polls {
                 if pending.is_empty() {
@@ -1134,7 +1162,7 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                 }
                 let mut still_pending = Vec::new();
                 for entry in pending {
-                    match lookup_validated_tx(self, &entry.hash)? {
+                    match lookup_validated_tx_primary(self, &entry.hash)? {
                         Some((ledger_index, engine_result, meta)) => {
                             if entry.require_tes_success && engine_result != "tesSUCCESS" {
                                 return Err(StewardError::StandAlone(StandAloneError::TxFailed {
@@ -1251,8 +1279,9 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
         let mut results: Vec<Option<VerifiedBatchResult>> = vec![None; items.len()];
         let mut offset = 0_usize;
 
+        let batch_accounts: Vec<&str> = items.iter().map(|i| i.outer_signer.address()).collect();
         while offset < items.len() {
-            let end = (offset + MAX_WAVE_CHUNK_SIZE).min(items.len());
+            let end = next_wave_chunk_end(&batch_accounts, offset);
             let chunk = &items[offset..end];
             let (validated_a, _) = query_validated_head_and_complete(self)?;
             let lls = u32::try_from(validated_a.saturating_add(u64::from(policy.lls_offset)))
@@ -1350,6 +1379,10 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                 }
             }
 
+            let mut expanded_ledger_cache = BTreeMap::<u64, BTreeMap<String, Value>>::new();
+            if !pending.is_empty() && !self.is_standalone() && !policy.poll_interval.is_zero() {
+                std::thread::sleep(Duration::from_millis(1_000));
+            }
             let max_polls = policy.max_polls_per_attempt.max(1);
             for poll_idx in 0..max_polls {
                 if pending.is_empty() {
@@ -1357,7 +1390,7 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                 }
                 let mut still_pending = Vec::new();
                 for entry in pending {
-                    match lookup_validated_tx(self, &entry.outer_hash)? {
+                    match lookup_validated_tx_primary(self, &entry.outer_hash)? {
                         Some((ledger_index, engine_result, _)) => {
                             if engine_result != "tesSUCCESS" {
                                 return Err(StewardError::StandAlone(StandAloneError::TxFailed {
@@ -1365,8 +1398,13 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                                     result: engine_result,
                                 }));
                             }
-                            match verify_batch_inners(self, &entry.outer_hash, &entry.inner_hashes)
-                            {
+                            match verify_batch_inners_at_ledger(
+                                self,
+                                &entry.outer_hash,
+                                ledger_index,
+                                &entry.inner_hashes,
+                                &mut expanded_ledger_cache,
+                            ) {
                                 Ok(inners) => {
                                     results[entry.global_idx] = Some(VerifiedBatchResult {
                                         outer_hash: entry.outer_hash,
@@ -1406,10 +1444,12 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                                         },
                                     ));
                                 }
-                                match verify_batch_inners(
+                                match verify_batch_inners_at_ledger(
                                     self,
                                     &entry.outer_hash,
+                                    ledger_index,
                                     &entry.inner_hashes,
+                                    &mut expanded_ledger_cache,
                                 ) {
                                     Ok(inners) => {
                                         results[entry.global_idx] = Some(VerifiedBatchResult {
@@ -2129,11 +2169,24 @@ fn query_validated_head_and_complete(
     ))
 }
 
+fn lookup_validated_tx_primary(
+    client: &dyn XrplRpcClient,
+    tx_hash: &str,
+) -> Result<Option<(u64, String, Value)>, StewardError> {
+    parse_validated_tx_lookup(client.rpc_call("tx", json!({ "transaction": tx_hash })))
+}
+
 fn lookup_validated_tx(
     client: &dyn XrplRpcClient,
     tx_hash: &str,
 ) -> Result<Option<(u64, String, Value)>, StewardError> {
-    match client.lookup_tx(tx_hash) {
+    parse_validated_tx_lookup(client.lookup_tx(tx_hash))
+}
+
+fn parse_validated_tx_lookup(
+    reply: Result<Value, StewardError>,
+) -> Result<Option<(u64, String, Value)>, StewardError> {
+    match reply {
         Ok(tx_reply) => {
             if tx_reply
                 .get("validated")
@@ -2181,13 +2234,18 @@ fn poll_hashes_until_final(
     lls: u32,
     policy: SubmitPolicy,
 ) -> Result<WavePollOutcome, StewardError> {
+    if !client.is_standalone() && !policy.poll_interval.is_zero() {
+        std::thread::sleep(Duration::from_millis(1_000));
+    }
     let max_polls = policy.max_polls_per_attempt.max(1);
     for poll_idx in 0..max_polls {
         for hash in candidates.iter().rev() {
             if excluded_reverted.iter().any(|ex| ex == hash) {
                 continue;
             }
-            if let Some((ledger_index, engine_result, _)) = lookup_validated_tx(client, hash)? {
+            if let Some((ledger_index, engine_result, _)) =
+                lookup_validated_tx_primary(client, hash)?
+            {
                 return Ok(WavePollOutcome::Validated {
                     tx_hash: hash.clone(),
                     ledger_index,
@@ -2227,22 +2285,90 @@ fn poll_hashes_until_final(
     )))
 }
 
-fn verify_batch_inners(
+fn fetch_expanded_validated_ledger_txs(
+    client: &dyn XrplRpcClient,
+    ledger_index: u64,
+) -> BTreeMap<String, Value> {
+    let mut map = BTreeMap::new();
+    if ledger_index == 0 {
+        return map;
+    }
+    let Ok(reply) = client.rpc_call(
+        "ledger",
+        json!({
+            "ledger_index": ledger_index,
+            "transactions": true,
+            "expand": true
+        }),
+    ) else {
+        return map;
+    };
+    if !reply
+        .get("validated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return map;
+    }
+    let Some(txs) = reply
+        .get("ledger")
+        .and_then(|l| l.get("transactions"))
+        .and_then(Value::as_array)
+    else {
+        return map;
+    };
+    for tx in txs {
+        let Some(hash) = tx.get("hash").and_then(Value::as_str) else {
+            continue;
+        };
+        let meta = tx
+            .get("metaData")
+            .or_else(|| tx.get("meta"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mut normalized = tx.clone();
+        if let Some(obj) = normalized.as_object_mut() {
+            obj.insert("validated".to_string(), Value::Bool(true));
+            obj.insert("ledger_index".to_string(), Value::from(ledger_index));
+            obj.insert("meta".to_string(), meta);
+        }
+        map.insert(hash.to_ascii_uppercase(), normalized);
+    }
+    map
+}
+
+fn verify_batch_inners_at_ledger(
     client: &dyn XrplRpcClient,
     outer_hash: &str,
+    ledger_index: u64,
     inner_hashes: &[String],
+    expanded_cache: &mut BTreeMap<u64, BTreeMap<String, Value>>,
 ) -> Result<Vec<VerifiedBatchInner>, StewardError> {
+    if ledger_index > 0 && !expanded_cache.contains_key(&ledger_index) {
+        let txs = fetch_expanded_validated_ledger_txs(client, ledger_index);
+        expanded_cache.insert(ledger_index, txs);
+    }
     let mut inners = Vec::with_capacity(inner_hashes.len());
     for inner_hash in inner_hashes {
-        let inner_tx = match client.lookup_tx(inner_hash) {
-            Ok(v) => v,
-            Err(err) => {
-                return Err(StewardError::BatchInnerFailed {
-                    outer_hash: outer_hash.to_string(),
-                    inner_hash: inner_hash.clone(),
-                    detail: format!("inner tx lookup failed: {err}"),
-                });
-            }
+        let cached = expanded_cache
+            .get(&ledger_index)
+            .and_then(|m| m.get(&inner_hash.to_ascii_uppercase()))
+            .cloned();
+        let inner_tx = match cached {
+            Some(v) => v,
+            None => match client
+                .rpc_call("tx", json!({ "transaction": inner_hash }))
+                .or_else(|_| client.lookup_tx(inner_hash))
+            {
+                Ok(v) => v,
+                Err(err) => {
+                    return Err(StewardError::BatchInnerFailed {
+                        outer_hash: outer_hash.to_string(),
+                        inner_hash: inner_hash.clone(),
+                        detail: format!("inner tx lookup failed: {err}"),
+                    });
+                }
+            },
         };
         let validated = inner_tx
             .get("validated")
@@ -4347,5 +4473,115 @@ mod tests {
             ),
             Err(StewardError::TicketPoolExhausted(_))
         ));
+    }
+
+    #[test]
+    fn expanded_validated_ledger_cache_verifies_batch_inners_and_chunking_caps_per_account() {
+        // Multi-account wave chunking packs up to 24 across accounts while keeping every account <= 8.
+        let mut mixed = vec!["rSteward"; 5];
+        for _ in 0..4 {
+            mixed.push("rSeat0");
+            mixed.push("rSeat1");
+        }
+        assert_eq!(next_wave_chunk_end(&mixed, 0), 13);
+        let single = vec!["rSteward"; 11];
+        assert_eq!(next_wave_chunk_end(&single, 0), 8);
+        assert_eq!(next_wave_chunk_end(&single, 8), 11);
+
+        let outer_hash = "AA".repeat(32);
+        let inner1 = "11".repeat(32);
+        let inner2 = "22".repeat(32);
+        let tx_rpc_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tx_rpc_bg = std::sync::Arc::clone(&tx_rpc_calls);
+        let outer_c = outer_hash.clone();
+        let i1_c = inner1.clone();
+        let i2_c = inner2.clone();
+
+        struct ExpandedMock {
+            outer: String,
+            i1: String,
+            i2: String,
+            tx_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl XrplRpcClient for ExpandedMock {
+            fn network_id(&self) -> u32 {
+                TESTNET_NETWORK_ID
+            }
+            fn is_standalone(&self) -> bool {
+                false
+            }
+            fn rpc_call(&self, method: &str, params: Value) -> Result<Value, StewardError> {
+                match method {
+                    "ledger" if params.get("ledger_index") == Some(&json!(500)) => Ok(json!({
+                        "validated": true,
+                        "ledger": {
+                            "transactions": [
+                                {
+                                    "hash": self.i1,
+                                    "metaData": {
+                                        "ParentBatchID": self.outer,
+                                        "TransactionResult": "tesSUCCESS"
+                                    }
+                                },
+                                {
+                                    "hash": self.i2,
+                                    "metaData": {
+                                        "ParentBatchID": self.outer,
+                                        "TransactionResult": "tesSUCCESS"
+                                    }
+                                }
+                            ]
+                        }
+                    })),
+                    "ledger" => Ok(json!({ "validated": false })),
+                    "tx" => {
+                        self.tx_calls
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Err(StewardError::Protocol("unexpected tx rpc".into()))
+                    }
+                    _ => Ok(json!({})),
+                }
+            }
+            fn lookup_tx(&self, _tx_hash: &str) -> Result<Value, StewardError> {
+                self.tx_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(StewardError::Protocol("unexpected lookup_tx".into()))
+            }
+            fn advance_ledger_if_standalone(&self) -> Result<(), StewardError> {
+                Ok(())
+            }
+            fn verify_boot_amendments(&self) -> Result<Vec<String>, StewardError> {
+                Ok(Vec::new())
+            }
+        }
+
+        let mock = ExpandedMock {
+            outer: outer_c,
+            i1: i1_c,
+            i2: i2_c,
+            tx_calls: tx_rpc_bg,
+        };
+        assert!(fetch_expanded_validated_ledger_txs(&mock, 0).is_empty());
+        assert!(fetch_expanded_validated_ledger_txs(&mock, 499).is_empty());
+
+        let mut cache = BTreeMap::new();
+        let verified = must(
+            verify_batch_inners_at_ledger(
+                &mock,
+                &outer_hash,
+                500,
+                &[inner1.clone(), inner2.clone()],
+                &mut cache,
+            ),
+            "verify from expanded ledger cache",
+        );
+        assert_eq!(verified.len(), 2);
+        assert_eq!(verified[0].ledger_index, 500);
+        assert_eq!(verified[1].parent_batch_id, outer_hash);
+        assert_eq!(
+            tx_rpc_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "expanded ledger verification must avoid per-inner tx RPC calls"
+        );
     }
 }

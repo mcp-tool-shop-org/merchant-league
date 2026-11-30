@@ -1,0 +1,118 @@
+{
+  "amendments_verified_enabled": [
+    "BatchV1_1",
+    "fixBatchV1_2",
+    "PermissionDelegationV1_1",
+    "fixCleanup3_4_0",
+    "TokenEscrow",
+    "PermissionedDomains",
+    "Credentials",
+    "PriceOracle"
+  ],
+  "drand_quicknet_round_probed": 34408440,
+  "drand_relay_probes": [
+    {
+      "api_version": "v2",
+      "authenticated": true,
+      "base_url": "https://api.drand.sh",
+      "http_status": 200,
+      "latency_ms": 542,
+      "round": 34408440,
+      "signature_hex_len": 96,
+      "turn_beacon_hex": "965062bf5c13105c2c6809733b7ff1819434e3e5e1b668588b0da3b09faa3688"
+    },
+    {
+      "api_version": "v1",
+      "authenticated": true,
+      "base_url": "https://drand.cloudflare.com",
+      "http_status": 200,
+      "latency_ms": 207,
+      "round": 34408440,
+      "signature_hex_len": 96,
+      "turn_beacon_hex": "965062bf5c13105c2c6809733b7ff1819434e3e5e1b668588b0da3b09faa3688"
+    },
+    {
+      "api_version": "v2",
+      "authenticated": true,
+      "base_url": "https://api2.drand.sh",
+      "http_status": 200,
+      "latency_ms": 723,
+      "round": 34408440,
+      "signature_hex_len": 96,
+      "turn_beacon_hex": "965062bf5c13105c2c6809733b7ff1819434e3e5e1b668588b0da3b09faa3688"
+    },
+    {
+      "api_version": "v2",
+      "authenticated": true,
+      "base_url": "https://api3.drand.sh",
+      "http_status": 200,
+      "latency_ms": 1479,
+      "round": 34408440,
+      "signature_hex_len": 96,
+      "turn_beacon_hex": "965062bf5c13105c2c6809733b7ff1819434e3e5e1b668588b0da3b09faa3688"
+    }
+  ],
+  "drill": "drill0-preflight",
+  "network_id": 1,
+  "primary_complete_ledgers": "16111-112182",
+  "primary_validated_ledger_seq": 112182,
+  "retired_core_features_reported_false": [
+    "Checks",
+    "TicketBatch",
+    "Clawback"
+  ],
+  "rpc_endpoint_probes": [
+    {
+      "build_version": "3.5.0-rc6",
+      "complete_ledgers": "16111-112208",
+      "latency_ms": 2637,
+      "network_id": 1,
+      "reachable": true,
+      "reserve_base_xrp": 1.0,
+      "reserve_inc_xrp": 0.2,
+      "tx_lookup_hash": "043F6D593AC7F3FA2C1C7FD9ED17E710CADADAD85BCC5FE8E0847A95F98CF9D3",
+      "tx_lookup_validated": true,
+      "url": "https://s.altnet.rippletest.net:51234",
+      "validated_ledger_seq": 112209
+    },
+    {
+      "build_version": null,
+      "complete_ledgers": "7-112209",
+      "latency_ms": 3187,
+      "network_id": 1,
+      "reachable": true,
+      "reserve_base_xrp": 1.0,
+      "reserve_inc_xrp": 0.2,
+      "tx_lookup_hash": "043F6D593AC7F3FA2C1C7FD9ED17E710CADADAD85BCC5FE8E0847A95F98CF9D3",
+      "tx_lookup_validated": true,
+      "url": "https://clio.altnet.rippletest.net:51234",
+      "validated_ledger_seq": 112210
+    },
+    {
+      "build_version": "3.4.1",
+      "complete_ledgers": "110811-112210",
+      "latency_ms": 1530,
+      "network_id": 1,
+      "reachable": true,
+      "reserve_base_xrp": 1.0,
+      "reserve_inc_xrp": 0.2,
+      "tx_lookup_hash": "043F6D593AC7F3FA2C1C7FD9ED17E710CADADAD85BCC5FE8E0847A95F98CF9D3",
+      "tx_lookup_validated": true,
+      "url": "https://testnet.xrpl-labs.com",
+      "validated_ledger_seq": 112210
+    }
+  ],
+  "status": "PASS",
+  "timestamp_unix": 1796028698,
+  "treasury": {
+    "address": "rZMzWDyuujwxoX82ML9kaNWmGAdSySvGL",
+    "donor_swept_drops": 395599600,
+    "donors_swept": 4,
+    "faucet_calls": 5,
+    "final_balance_drops": 495599600,
+    "final_balance_xrp": 495.5996,
+    "initial_balance_drops": 100000000,
+    "rate_limit_retries": 0,
+    "reused_existing_treasury": false
+  }
+}
