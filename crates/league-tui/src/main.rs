@@ -92,6 +92,7 @@ struct CliOptions {
     screen_reader: bool,
     whisper_relay_url: Option<String>,
     join_url: Option<String>,
+    allow_loopback_http: bool,
     preset: Option<TurnPacePreset>,
     export_transcript: bool,
     export_transcript_path: Option<PathBuf>,
@@ -431,6 +432,15 @@ where
                 }
                 Err(err) => return CliAction::Error(err),
             },
+            "--allow-loopback-http" => {
+                if inline_val.is_some() {
+                    return CliAction::Error(host::TuiError::InvalidUsage(
+                        "--allow-loopback-http does not take a value".to_owned(),
+                    ));
+                }
+                opts.allow_loopback_http = true;
+                idx += 1;
+            }
             "--preset" => {
                 let (val, step) = match take_flag_value(flag, inline_val, &tokens, idx) {
                     Ok(pair) => pair,
@@ -547,6 +557,10 @@ where
     } else if opts.preset.is_some() {
         return CliAction::Error(host::TuiError::InvalidUsage(
             "--preset requires --join <URL>".to_owned(),
+        ));
+    } else if opts.allow_loopback_http {
+        return CliAction::Error(host::TuiError::InvalidUsage(
+            "--allow-loopback-http requires --join <URL>".to_owned(),
         ));
     }
     CliAction::RunClub(opts)
@@ -1149,6 +1163,7 @@ fn run_interactive(
         if let Some(script_path) = &opts.script_path {
             return host::run_remote_scripted_session(
                 join_url,
+                opts.allow_loopback_http,
                 seat,
                 &save_dir,
                 opts.preset,
@@ -1178,6 +1193,7 @@ fn run_interactive(
         let mut live_events = LiveTerminalEvents::new();
         let mut session = host::RemoteTuiSession::connect(
             join_url,
+            opts.allow_loopback_http,
             seat,
             &save_dir,
             opts.preset,
@@ -1308,7 +1324,7 @@ where
             );
             let _ = writeln!(
                 out,
-                "Usage: league-tui [-h|--help] [-V|--version] [--save-dir <DIR>] [--resume <PATH>] [--turn-clock <180..=300> | --untimed] [--pins] [--no-color] [--screen-reader] [--join <URL> [--preset <season|live-club>] [--export-transcript[=<FILE>]]] [--whisper-relay <URL>] [--seat <0..=5>] [--table-id <N>] [--ledger-proof <FILE>] [--script <FILE>] [--frames-out <FILE>] [--error-format <text|json>] [--log-level <silent|normal|verbose|debug> | -q|--silent | -v|--verbose | --debug] [--log-file <PATH>]"
+                "Usage: league-tui [-h|--help] [-V|--version] [--save-dir <DIR>] [--resume <PATH>] [--turn-clock <180..=300> | --untimed] [--pins] [--no-color] [--screen-reader] [--join <URL> [--allow-loopback-http] [--preset <season|live-club>] [--export-transcript[=<FILE>]]] [--whisper-relay <URL>] [--seat <0..=5>] [--table-id <N>] [--ledger-proof <FILE>] [--script <FILE>] [--frames-out <FILE>] [--error-format <text|json>] [--log-level <silent|normal|verbose|debug> | -q|--silent | -v|--verbose | --debug] [--log-file <PATH>]"
             );
             let _ = writeln!(
                 out,
@@ -6376,7 +6392,8 @@ mod tests {
         let CliAction::RunClub(join_opts) = parse_args([
             "league-tui",
             "--join",
-            "http://127.0.0.1:8123",
+            "http://localhost:8123",
+            "--allow-loopback-http",
             "--seat",
             "0",
             "--save-dir",
@@ -6387,7 +6404,8 @@ mod tests {
         ]) else {
             panic!("expected RunClub for --join");
         };
-        assert_eq!(join_opts.join_url.as_deref(), Some("http://127.0.0.1:8123"));
+        assert_eq!(join_opts.join_url.as_deref(), Some("http://localhost:8123"));
+        assert!(join_opts.allow_loopback_http);
         assert_eq!(join_opts.seat, Some(0));
         assert_eq!(join_opts.preset, Some(TurnPacePreset::LiveClub));
         assert!(join_opts.export_transcript);
@@ -6398,6 +6416,15 @@ mod tests {
 
         for bad_join in [
             vec!["league-tui", "--join", "http://127.0.0.1:8123"],
+            vec!["league-tui", "--allow-loopback-http"],
+            vec![
+                "league-tui",
+                "--join",
+                "http://127.0.0.1:8123",
+                "--seat",
+                "0",
+                "--allow-loopback-http=1",
+            ],
             vec![
                 "league-tui",
                 "--join",
@@ -6593,12 +6620,12 @@ mod tests {
         });
 
         let url = format!("http://{addr}");
-        let mut session =
-            match host::RemoteTuiSession::connect(&url, 0, &save0, None, false, None, false, false)
-            {
-                Ok(s) => s,
-                Err(e) => panic!("connect: {e}"),
-            };
+        let mut session = match host::RemoteTuiSession::connect(
+            &url, false, 0, &save0, None, false, None, false, false,
+        ) {
+            Ok(s) => s,
+            Err(e) => panic!("connect: {e}"),
+        };
         let mut terminal = match Terminal::new(TestBackend::new(100, 30)) {
             Ok(t) => t,
             Err(e) => panic!("term: {e}"),

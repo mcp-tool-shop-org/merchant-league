@@ -765,7 +765,7 @@ impl WhisperRelayCoordinator {
         let mut batches = Vec::with_capacity(seat_entries.len());
         for seat_entry in seat_entries {
             let mut msgs = by_recipient.remove(&seat_entry.seat).unwrap_or_default();
-            msgs.sort_by_key(|m| m.sender_seat);
+            msgs.sort_by_key(|m| (m.sender_seat, m.envelope_seq));
             accepted_count += msgs.len();
             let rendered_frames = msgs.iter().map(render_untrusted_message_frame).collect();
             batches.push(RecipientTickBatch {
