@@ -128,6 +128,7 @@ See [`SECURITY.md`](SECURITY.md) for the threat model and how to report a vulner
 - [Handbook](https://mcp-tool-shop-org.github.io/merchant-league/handbook/)
 - [Design v2](docs/design-v2.md): the rules, the economy and the two modes
 - [Game mode protocol](docs/game-mode-protocol.md): Steward `BatchV1_1` + `Clawback` clearing, `MemoData` firewall, Ed25519 whispers, and remote `--join` sessions
+- [VPS deployment](docs/vps-deployment.md): hosting `league-steward` behind Caddy 2 Auto-TLS, hardened `systemd`, and online SQLite WAL backups
 - [Club mode design](docs/club-mode-design.md): offline hot-seat TUI architecture, Privacy Curtain, and save/resume contract
 - [Evaluation harness](docs/eval-harness.md) & [Decision scorer](docs/decision-scorer.md): fixed-scaffold AI benchmarks, `seed-block`, blind scoring, and `report`
 - [Stand-alone `xrpld` harness](docs/standalone-xrpld.md)

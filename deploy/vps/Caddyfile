@@ -1,0 +1,51 @@
+# Merchant League — Caddy 2 Auto-TLS reverse proxy for `league-steward`
+#
+# Caddy 2 owns public :80 (HTTP -> HTTPS redirect) and :443 (automatic TLS).
+# `league-steward` binds loopback `127.0.0.1:${STEWARD_PORT}` only.
+#
+# Load `/etc/merchant-league/league-steward.env` into caddy.service via the
+# systemd drop-in installed by `provision-ubuntu.sh` so `{$STEWARD_DOMAIN}`
+# and `{$STEWARD_PORT}` resolve at start and reload.
+
+{$STEWARD_DOMAIN} {
+	tls {
+		protocols tls1.2 tls1.3
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	request_body {
+		max_size 64KB
+	}
+
+	log {
+		output file /var/log/caddy/merchant-league-access.log {
+			roll_size 25MiB
+			roll_keep 7
+		}
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Game-Signature replace [REDACTED]
+				request>headers>Authorization delete
+			}
+		}
+	}
+
+	reverse_proxy 127.0.0.1:{$STEWARD_PORT:8470} {
+		health_uri /v1/healthz
+		health_interval 15s
+		health_timeout 5s
+
+		transport http {
+			dial_timeout 5s
+			read_timeout 180s
+			write_timeout 30s
+		}
+	}
+}

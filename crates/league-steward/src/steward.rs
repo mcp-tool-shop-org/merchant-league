@@ -3736,7 +3736,11 @@ pub(crate) mod tests {
             }
         }
 
-        fn wipe_to_fresh_testnet(&self, treasury_addr: &str) {
+        pub(crate) fn set_close_time(&self, close_time: u64) {
+            self.state.borrow_mut().close_time = close_time;
+        }
+
+        pub(crate) fn wipe_to_fresh_testnet(&self, treasury_addr: &str) {
             let mut st = self.state.borrow_mut();
             st.ledger_seq = 2;
             st.close_time = 815_000_000;

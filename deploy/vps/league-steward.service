@@ -1,0 +1,44 @@
+[Unit]
+Description=Merchant League Game Mode Steward Daemon (XRPL Testnet)
+Documentation=https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/vps-deployment.md
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+
+[Service]
+Type=simple
+User=merchant-league
+Group=merchant-league
+EnvironmentFile=/etc/merchant-league/league-steward.env
+WorkingDirectory=/var/lib/merchant-league
+
+ExecStart=/usr/local/bin/league-steward serve
+ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://127.0.0.1:8470 --retries 10
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0027
+
+# Filesystem & privilege sandboxing
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+ReadWritePaths=/var/lib/merchant-league
+ReadOnlyPaths=/etc/merchant-league
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=league-steward
+
+[Install]
+WantedBy=multi-user.target

@@ -371,6 +371,10 @@
         {
           "hash": "9f9868c70cfc67ec9d33d478a7f8c73449bd2289976430127330007b009de042",
           "path": "docs/standalone-xrpld.md"
+        },
+        {
+          "hash": "fd33e8d1a9d5d6cca7093615870644bccd846f73c1fd8c95d262c22b415819c9",
+          "path": "docs/vps-deployment.md"
         }
       ],
       "globs": [
@@ -20925,7 +20929,7 @@
           "path": "README.ja.md"
         },
         {
-          "hash": "9aeb28f70db3682523db639c37d0897d3b989c26cad09984e1c5ab826024d543",
+          "hash": "9f6086d87f7ac6b148c667639f2ebfa9018d146e88d520744b38fc80b90039a5",
           "path": "README.md"
         },
         {
@@ -21107,7 +21111,7 @@
   ],
   "doors": [
     {
-      "checksCount": 13,
+      "checksCount": 14,
       "commands": [
         {
           "dir": "",
@@ -21943,6 +21947,20 @@
           "via": "cargo test"
         },
         {
+          "job": "audit",
+          "matched": true,
+          "path": "crates/league-steward/src/bin/league-steward.rs",
+          "runKind": "checks",
+          "via": "cargo install"
+        },
+        {
+          "job": "check",
+          "matched": true,
+          "path": "crates/league-steward/src/bin/league-steward.rs",
+          "runKind": "checks",
+          "via": "cargo clippy"
+        },
+        {
           "job": "check",
           "matched": true,
           "path": "crates/league-steward/src/cleanup.rs",
@@ -21953,6 +21971,13 @@
           "job": "check",
           "matched": true,
           "path": "crates/league-steward/src/codec.rs",
+          "runKind": "executes",
+          "via": "cargo test"
+        },
+        {
+          "job": "check",
+          "matched": true,
+          "path": "crates/league-steward/src/daemon.rs",
           "runKind": "executes",
           "via": "cargo test"
         },
@@ -22116,7 +22141,7 @@
           "via": "astro build"
         }
       ],
-      "runsCount": 88,
+      "runsCount": 90,
       "secrets": [],
       "sends": {
         "deploysPages": false,
@@ -22131,14 +22156,14 @@
       "stages": [],
       "tests": [
         {
-          "files": 101,
+          "files": 102,
           "job": "check",
           "runner": "cargo test",
           "step": "Test (doc tests)"
         },
         {
           "coverage": true,
-          "files": 101,
+          "files": 102,
           "job": "check",
           "runner": "cargo test",
           "step": "Coverage"
@@ -22151,7 +22176,7 @@
           "step": "Site build"
         },
         {
-          "files": 22,
+          "files": 23,
           "job": "check",
           "runner": "cargo test",
           "step": "Stand-alone xrpld harness"
@@ -22738,6 +22763,106 @@
       "checksCount": 0,
       "commands": [],
       "elsewhere": [],
+      "file": "crates/league-steward/Cargo.toml",
+      "kind": "command",
+      "landings": [],
+      "mentions": [],
+      "name": "league-steward",
+      "permissions": [],
+      "pushes": false,
+      "reach": [
+        {
+          "boundary": "league-core",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-core/src/lib.rs",
+            "from": "crates/league-steward/src/daemon.rs"
+          },
+          "files": 16
+        },
+        {
+          "boundary": "league-error",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-error/src/lib.rs",
+            "from": "crates/league-steward/src/daemon.rs"
+          },
+          "files": 1
+        },
+        {
+          "boundary": "league-ledger",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-ledger/src/client.rs",
+            "from": "crates/league-steward/src/daemon.rs"
+          },
+          "files": 3
+        },
+        {
+          "boundary": "league-relay",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-relay/src/lib.rs",
+            "from": "crates/league-steward/src/daemon.rs"
+          },
+          "files": 11
+        },
+        {
+          "boundary": "league-seat-types",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-seat-types/src/lib.rs",
+            "from": "crates/league-steward/src/daemon.rs"
+          },
+          "files": 12
+        },
+        {
+          "boundary": "league-standalone",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-standalone/src/client.rs",
+            "from": "crates/league-steward/src/daemon.rs"
+          },
+          "files": 4
+        },
+        {
+          "boundary": "league-season",
+          "depth": 3,
+          "enters": {
+            "file": "crates/league-season/src/lib.rs",
+            "from": "crates/league-steward/src/reconcile.rs"
+          },
+          "files": 1
+        }
+      ],
+      "readers": [],
+      "runs": [
+        {
+          "path": "crates/league-steward/src/bin/league-steward.rs",
+          "runKind": "executes"
+        }
+      ],
+      "runsCount": 1,
+      "secrets": [],
+      "sends": {
+        "deploysPages": false,
+        "dispatchesTo": [],
+        "opensIssues": false,
+        "opensIssuesOnFailure": false,
+        "opensPullRequests": false,
+        "publishes": false,
+        "publishesTo": [],
+        "releases": false
+      },
+      "stages": [],
+      "triggers": [],
+      "uses": [],
+      "usesWorkflowToken": false
+    },
+    {
+      "checksCount": 0,
+      "commands": [],
+      "elsewhere": [],
       "example": true,
       "file": "crates/league-steward/Cargo.toml",
       "kind": "command",
@@ -23093,8 +23218,8 @@
   ],
   "engine": "1.26.0",
   "generatedFrom": {
-    "commit": "ab39143bcf9908273a6e547086ae2367c8ee559f",
-    "tracked": 728
+    "commit": "0c44d916f74c4ec13b2df3a882719789132e274f",
+    "tracked": 738
   },
   "landings": [
     {
@@ -23374,6 +23499,11 @@
           "call": "include_str",
           "confidence": "ast",
           "fromTests": true
+        },
+        {
+          "by": "crates/league-steward/src/daemon.rs",
+          "call": "include_str",
+          "confidence": "ast"
         },
         {
           "by": "crates/league-steward/src/drand.rs",
@@ -26361,6 +26491,149 @@
       "testsInside": true
     },
     {
+      "entry": "main",
+      "entryRule": 1,
+      "hash": "8b0ac9cdbfc3bc9c809f146666a572f0ab1f0772ac117109a4a1a65f77fae0c7",
+      "importsFiles": [
+        "crates/league-steward/src/daemon.rs"
+      ],
+      "library": "crates/league-steward/src/lib.rs",
+      "path": "crates/league-steward/src/bin/league-steward.rs",
+      "sequences": [
+        {
+          "calls": [
+            {
+              "inner": [
+                {
+                  "branch": "args.is_empty()",
+                  "line": 555,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "parse_cli_args"
+                },
+                {
+                  "line": 530,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "take_flag_value"
+                },
+                {
+                  "branch": "trimmed.is_empty()",
+                  "line": 399,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "validate_loopback_bind_host"
+                },
+                {
+                  "line": 412,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "validate_loopback_bind_host"
+                },
+                {
+                  "branch": "!ip.is_loopback()",
+                  "line": 417,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "validate_loopback_bind_host"
+                },
+                {
+                  "line": 679,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "parse_serve_args"
+                },
+                {
+                  "line": 708,
+                  "name": "require_loopback_http_url",
+                  "target": {
+                    "file": "crates/league-standalone/src/lib.rs"
+                  },
+                  "via": "parse_serve_args"
+                },
+                {
+                  "line": 709,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "parse_serve_args"
+                },
+                {
+                  "branch": "table_id == 0",
+                  "line": 724,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "parse_serve_args"
+                },
+                {
+                  "line": 731,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "parse_serve_args"
+                },
+                {
+                  "branch": "!(4..=6).contains(&seats)",
+                  "line": 737,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "parse_serve_args"
+                },
+                {
+                  "branch": "tok.is_empty()",
+                  "line": 494,
+                  "name": "Protocol",
+                  "receiver": "StewardError",
+                  "target": {
+                    "file": "crates/league-steward/src/error.rs"
+                  },
+                  "via": "parse_human_seats_csv"
+                }
+              ],
+              "innerTruncated": true,
+              "line": 9,
+              "name": "run_cli_main",
+              "target": {
+                "file": "crates/league-steward/src/daemon.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": true,
+          "isDefaultExport": false,
+          "name": "main"
+        }
+      ]
+    },
+    {
       "exports": [
         "compute_sweepable_xrp_drops",
         "execute_three_wave_cleanup"
@@ -26628,6 +26901,3295 @@
       "testsInside": true
     },
     {
+      "entry": "execute_cli",
+      "entryRule": 4,
+      "exports": [
+        "execute_cli",
+        "parse_cli_args",
+        "run_cleanup_with_client",
+        "run_cli_main",
+        "run_healthcheck",
+        "run_preflight_with_clients",
+        "run_serve_with_client",
+        "run_status",
+        "validate_loopback_bind_host",
+        "validate_secret_file_path"
+      ],
+      "failurePaths": [
+        {
+          "in": "parse",
+          "kind": "err",
+          "line": 134
+        },
+        {
+          "in": "validate_loopback_bind_host",
+          "kind": "err",
+          "line": 399
+        },
+        {
+          "in": "validate_loopback_bind_host",
+          "kind": "err",
+          "line": 417
+        },
+        {
+          "in": "validate_secret_file_path",
+          "kind": "err",
+          "line": 443
+        },
+        {
+          "in": "parse_preset_value",
+          "kind": "err",
+          "line": 479
+        },
+        {
+          "in": "parse_human_seats_csv",
+          "kind": "err",
+          "line": 494
+        },
+        {
+          "in": "parse_human_seats_csv",
+          "kind": "err",
+          "line": 504
+        },
+        {
+          "in": "take_flag_value",
+          "kind": "err",
+          "line": 530
+        },
+        {
+          "in": "parse_cli_args",
+          "kind": "err",
+          "line": 555
+        },
+        {
+          "in": "parse_cli_args",
+          "kind": "err",
+          "line": 583
+        },
+        {
+          "in": "parse_serve_args",
+          "kind": "err",
+          "line": 662
+        },
+        {
+          "in": "parse_serve_args",
+          "kind": "err",
+          "line": 696
+        },
+        {
+          "in": "parse_serve_args",
+          "kind": "err",
+          "line": 703
+        },
+        {
+          "in": "parse_serve_args",
+          "kind": "err",
+          "line": 724
+        },
+        {
+          "in": "parse_serve_args",
+          "kind": "err",
+          "line": 737
+        },
+        {
+          "in": "parse_serve_args",
+          "kind": "err",
+          "line": 765
+        },
+        {
+          "in": "parse_serve_args",
+          "kind": "err",
+          "line": 812
+        },
+        {
+          "in": "parse_preflight_args",
+          "kind": "err",
+          "line": 865
+        },
+        {
+          "in": "parse_preflight_args",
+          "kind": "err",
+          "line": 877
+        },
+        {
+          "in": "parse_preflight_args",
+          "kind": "err",
+          "line": 882
+        },
+        {
+          "in": "parse_status_args",
+          "kind": "err",
+          "line": 909
+        },
+        {
+          "in": "parse_cleanup_args",
+          "kind": "err",
+          "line": 946
+        },
+        {
+          "in": "parse_cleanup_args",
+          "kind": "err",
+          "line": 973
+        },
+        {
+          "in": "parse_cleanup_args",
+          "kind": "err",
+          "line": 979
+        },
+        {
+          "in": "parse_healthcheck_args",
+          "kind": "err",
+          "line": 1036
+        },
+        {
+          "in": "parse_healthcheck_args",
+          "kind": "err",
+          "line": 1045
+        },
+        {
+          "in": "parse_healthcheck_args",
+          "kind": "err",
+          "line": 1048
+        },
+        {
+          "in": "atomic_write_bytes",
+          "kind": "match-err",
+          "line": 1110
+        },
+        {
+          "in": "atomic_write_bytes",
+          "kind": "err",
+          "line": 1112
+        },
+        {
+          "in": "atomic_write_bytes",
+          "kind": "match-err",
+          "line": 1122
+        },
+        {
+          "in": "atomic_write_bytes",
+          "kind": "err",
+          "line": 1124
+        },
+        {
+          "in": "atomic_write_public_json_bytes",
+          "kind": "err",
+          "line": 1135
+        },
+        {
+          "in": "load_steward_keyring",
+          "kind": "err",
+          "line": 1213
+        },
+        {
+          "in": "load_steward_keyring",
+          "kind": "err",
+          "line": 1222
+        },
+        {
+          "in": "load_steward_keyring",
+          "kind": "err",
+          "line": 1229
+        },
+        {
+          "in": "load_steward_keyring",
+          "kind": "err",
+          "line": 1242
+        },
+        {
+          "in": "load_steward_keyring",
+          "kind": "err",
+          "line": 1259
+        },
+        {
+          "in": "load_steward_keyring",
+          "kind": "err",
+          "line": 1267
+        },
+        {
+          "in": "run_serve_with_client",
+          "kind": "err",
+          "line": 1344
+        },
+        {
+          "in": "run_serve_with_client",
+          "kind": "err",
+          "line": 1390
+        },
+        {
+          "in": "run_serve_with_client",
+          "kind": "err",
+          "line": 1505
+        },
+        {
+          "in": "run_serve_with_client",
+          "kind": "err",
+          "line": 1516
+        },
+        {
+          "in": "run_serve_with_client",
+          "kind": "err",
+          "line": 1530
+        },
+        {
+          "in": "run_preflight_with_clients",
+          "kind": "err",
+          "line": 1726
+        },
+        {
+          "in": "run_preflight_with_clients",
+          "kind": "match-err",
+          "line": 1776
+        },
+        {
+          "in": "run_preflight_with_clients",
+          "kind": "err",
+          "line": 1788
+        },
+        {
+          "in": "query_account_xrp_drops_best_effort",
+          "kind": "match-err",
+          "line": 1858
+        },
+        {
+          "in": "query_account_xrp_drops_best_effort",
+          "kind": "match-err",
+          "line": 1861
+        },
+        {
+          "in": "query_account_xrp_drops_best_effort",
+          "kind": "err",
+          "line": 1861
+        },
+        {
+          "in": "run_status",
+          "kind": "err",
+          "line": 1869
+        },
+        {
+          "in": "run_healthcheck",
+          "kind": "match-err",
+          "line": 2199
+        },
+        {
+          "in": "run_healthcheck",
+          "kind": "match-err",
+          "line": 2207
+        },
+        {
+          "in": "run_healthcheck",
+          "kind": "err",
+          "line": 2215
+        },
+        {
+          "in": "execute_cli",
+          "kind": "match-err",
+          "line": 2386
+        },
+        {
+          "in": "execute_cli",
+          "kind": "match-err",
+          "line": 2394
+        }
+      ],
+      "hash": "24035164b34c302b5eaee26a7bb111df4869931cbee0c963b47416f489c6cac9",
+      "importsFiles": [
+        "crates/league-core/src/lib.rs",
+        "crates/league-error/src/lib.rs",
+        "crates/league-ledger/src/client.rs",
+        "crates/league-ledger/src/lib.rs",
+        "crates/league-relay/src/lib.rs",
+        "crates/league-seat-types/src/lib.rs",
+        "crates/league-standalone/src/client.rs",
+        "crates/league-standalone/src/lib.rs",
+        "crates/league-steward/src/cleanup.rs",
+        "crates/league-steward/src/drand.rs",
+        "crates/league-steward/src/error.rs",
+        "crates/league-steward/src/ledger_client.rs",
+        "crates/league-steward/src/reconcile.rs",
+        "crates/league-steward/src/reserve.rs",
+        "crates/league-steward/src/steward.rs",
+        "crates/league-steward/src/store.rs",
+        "crates/league-steward/src/table_server.rs",
+        "crates/league-steward/src/testnet_submit.rs"
+      ],
+      "path": "crates/league-steward/src/daemon.rs",
+      "sequences": [
+        {
+          "calls": [
+            {
+              "branch": "trimmed.is_empty()",
+              "line": 399,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 412,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "!ip.is_loopback()",
+              "line": 417,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": true,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "validate_loopback_bind_host"
+        },
+        {
+          "calls": [
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": true,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "validate_secret_file_path"
+        },
+        {
+          "calls": [
+            {
+              "line": 479,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "parse_preset_value"
+        },
+        {
+          "calls": [
+            {
+              "branch": "tok.is_empty()",
+              "line": 494,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 499,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "seat >= seat_count",
+              "line": 504,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "parse_human_seats_csv"
+        },
+        {
+          "calls": [
+            {
+              "line": 530,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "take_flag_value"
+        },
+        {
+          "calls": [
+            {
+              "branch": "args.is_empty()",
+              "line": 555,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 530,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "take_flag_value"
+            },
+            {
+              "branch": "trimmed.is_empty()",
+              "line": 399,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "line": 412,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "branch": "!ip.is_loopback()",
+              "line": 417,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "line": 679,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 708,
+              "name": "require_loopback_http_url",
+              "target": {
+                "file": "crates/league-standalone/src/lib.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 709,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "table_id == 0",
+              "line": 724,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 731,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "!(4..=6).contains(&seats)",
+              "line": 737,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "tok.is_empty()",
+              "line": 494,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "line": 499,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "branch": "seat >= seat_count",
+              "line": 504,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "line": 759,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "clock_scale == 0",
+              "line": 765,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 774,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "let Some(0) = max_turns",
+              "line": 812,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "branch": "target < 50",
+              "line": 877,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_preflight_args"
+            },
+            {
+              "branch": "treasury_file.is_none()",
+              "line": 882,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_preflight_args"
+            }
+          ],
+          "exported": true,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "parse_cli_args",
+          "truncated": true
+        },
+        {
+          "calls": [
+            {
+              "line": 530,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "take_flag_value"
+            },
+            {
+              "branch": "trimmed.is_empty()",
+              "line": 399,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "line": 412,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "branch": "!ip.is_loopback()",
+              "line": 417,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "line": 679,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 708,
+              "name": "require_loopback_http_url",
+              "target": {
+                "file": "crates/league-standalone/src/lib.rs"
+              }
+            },
+            {
+              "line": 709,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "table_id == 0",
+              "line": 724,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 731,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "!(4..=6).contains(&seats)",
+              "line": 737,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "tok.is_empty()",
+              "line": 494,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "line": 499,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "branch": "seat >= seat_count",
+              "line": 504,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "line": 759,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "clock_scale == 0",
+              "line": 765,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 774,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "let Some(0) = max_turns",
+              "line": 812,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "parse_serve_args"
+        },
+        {
+          "calls": [
+            {
+              "line": 530,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "take_flag_value"
+            },
+            {
+              "branch": "target < 50",
+              "line": 877,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "treasury_file.is_none()",
+              "line": 882,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "parse_preflight_args"
+        },
+        {
+          "calls": [
+            {
+              "line": 530,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "take_flag_value"
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "parse_status_args"
+        },
+        {
+          "calls": [
+            {
+              "line": 530,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "take_flag_value"
+            },
+            {
+              "line": 984,
+              "name": "require_loopback_http_url",
+              "target": {
+                "file": "crates/league-standalone/src/lib.rs"
+              }
+            },
+            {
+              "line": 985,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "parse_cleanup_args"
+        },
+        {
+          "calls": [
+            {
+              "line": 530,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "take_flag_value"
+            },
+            {
+              "branch": "retries == 0",
+              "line": 1045,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "timeout_secs == 0",
+              "line": 1048,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 1062,
+              "name": "require_loopback_http_url",
+              "target": {
+                "file": "crates/league-standalone/src/lib.rs"
+              }
+            },
+            {
+              "line": 1063,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "parse_healthcheck_args"
+        },
+        {
+          "calls": [
+            {
+              "line": 1080,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "let Err(err) = file.write_all(bytes).and_then(|()| file.syn…",
+              "line": 1112,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "let Err(err) = fs::rename(&tmp_path, dest)",
+              "line": 1124,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "atomic_write_bytes"
+        },
+        {
+          "calls": [
+            {
+              "branch": "text.contains(\"\\\"sEd\") || text.contains(\": \\\"sEd\")",
+              "line": 1135,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 1080,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "atomic_write_bytes"
+            },
+            {
+              "branch": "let Err(err) = file.write_all(bytes).and_then(|()| file.syn…",
+              "line": 1112,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "atomic_write_bytes"
+            },
+            {
+              "branch": "let Err(err) = fs::rename(&tmp_path, dest)",
+              "line": 1124,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "atomic_write_bytes"
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "atomic_write_public_json_bytes"
+        },
+        {
+          "calls": [
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 1154,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              }
+            },
+            {
+              "line": 1193,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "let Err(err) = file.write_all(bytes).and_then(|()| file.syn…",
+              "line": 1112,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "atomic_write_bytes"
+            },
+            {
+              "branch": "let Err(err) = fs::rename(&tmp_path, dest)",
+              "line": 1124,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "atomic_write_bytes"
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "generate_and_save_steward_keyring"
+        },
+        {
+          "calls": [
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 1209,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "parsed.network_id != expected_network_id",
+              "line": 1213,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "parsed.seat_addresses.len() != parsed.seat_seeds.len() || p…",
+              "line": 1222,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 1227,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              }
+            },
+            {
+              "branch": "steward_account.address() != parsed.steward_address",
+              "line": 1229,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 1240,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              }
+            },
+            {
+              "branch": "acc.address() != addr",
+              "line": 1242,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 1257,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              }
+            },
+            {
+              "branch": "acc.address() != addr",
+              "line": 1259,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 1267,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "load_steward_keyring"
+        },
+        {
+          "calls": [
+            {
+              "line": 1282,
+              "name": "scrub_secret_text",
+              "target": {
+                "file": "crates/league-error/src/lib.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "emit_json_line"
+        },
+        {
+          "calls": [
+            {
+              "branch": "text.contains(\"\\\"sEd\") || text.contains(\": \\\"sEd\")",
+              "line": 1135,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "atomic_write_public_json_bytes"
+            },
+            {
+              "line": 1080,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "atomic_write_bytes"
+            },
+            {
+              "branch": "let Err(err) = file.write_all(bytes).and_then(|()| file.syn…",
+              "line": 1112,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "atomic_write_bytes"
+            },
+            {
+              "branch": "let Err(err) = fs::rename(&tmp_path, dest)",
+              "line": 1124,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "atomic_write_bytes"
+            },
+            {
+              "line": 1298,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "persist_daemon_state"
+        },
+        {
+          "calls": [
+            {
+              "branch": "client.network_id() != network_id",
+              "line": 1344,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 1382,
+              "name": "open",
+              "receiver": "StewardStore",
+              "target": {
+                "file": "crates/league-steward/src/store.rs"
+              }
+            },
+            {
+              "branch": "!pragmas.journal_mode.eq_ignore_ascii_case(\"wal\") || pragma…",
+              "line": 1390,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 1209,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "parsed.network_id != expected_network_id",
+              "line": 1213,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "parsed.seat_addresses.len() != parsed.seat_seeds.len() || p…",
+              "line": 1222,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1227,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "steward_account.address() != parsed.steward_address",
+              "line": 1229,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1240,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "acc.address() != addr",
+              "line": 1242,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1257,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "acc.address() != addr",
+              "line": 1259,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1267,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1409,
+              "name": "default",
+              "receiver": "ReserveParams",
+              "target": {
+                "file": "crates/league-steward/src/reserve.rs"
+              }
+            },
+            {
+              "line": 1408,
+              "name": "new",
+              "receiver": "StewardReservePool",
+              "target": {
+                "file": "crates/league-steward/src/reserve.rs"
+              }
+            },
+            {
+              "line": 1415,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 1440,
+              "name": "reconcile_on_startup",
+              "target": {
+                "file": "crates/league-steward/src/reconcile.rs"
+              }
+            },
+            {
+              "line": 1454,
+              "name": "from_archivist_bytes",
+              "receiver": "GameTableSteward",
+              "target": {
+                "file": "crates/league-steward/src/steward.rs"
+              }
+            },
+            {
+              "line": 1466,
+              "name": "PhoenixRehydrationFailed",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "text.contains(\"\\\"sEd\") || text.contains(\": \\\"sEd\")",
+              "line": 1135,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "atomic_write_public_json_bytes"
+            }
+          ],
+          "exported": true,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "run_serve_with_client",
+          "truncated": true
+        },
+        {
+          "calls": [
+            {
+              "branch": "amendments.verified_enabled.len() < TESTNET_REQUIRED_AMENDM…",
+              "line": 1726,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 1782,
+              "name": "scrub_secret_text",
+              "target": {
+                "file": "crates/league-error/src/lib.rs"
+              }
+            },
+            {
+              "branch": "relays_ok == 0",
+              "line": 1788,
+              "name": "DrandRelayFailed",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 1795,
+              "name": "load_ephemeral_treasury",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            },
+            {
+              "line": 1799,
+              "name": "default",
+              "receiver": "TreasuryPrewarmPolicy",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            },
+            {
+              "line": 1804,
+              "name": "default",
+              "receiver": "SubmitPolicy",
+              "target": {
+                "file": "crates/league-steward/src/testnet_submit.rs"
+              }
+            },
+            {
+              "line": 1801,
+              "name": "prewarm_testnet_treasury",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            },
+            {
+              "line": 1808,
+              "name": "save_ephemeral_treasury",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            }
+          ],
+          "exported": true,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "run_preflight_with_clients"
+        },
+        {
+          "calls": [
+            {
+              "branch": "!db_path.is_file()",
+              "line": 1869,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 1874,
+              "name": "open",
+              "receiver": "StewardStore",
+              "target": {
+                "file": "crates/league-steward/src/store.rs"
+              }
+            },
+            {
+              "line": 1876,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": true,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "run_status"
+        },
+        {
+          "calls": [
+            {
+              "line": 1953,
+              "name": "new",
+              "receiver": "SeasonCleanupPlan",
+              "target": {
+                "file": "crates/league-steward/src/cleanup.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "build_live_cleanup_plan"
+        },
+        {
+          "calls": [
+            {
+              "line": 2104,
+              "name": "compute_sweepable_xrp_drops",
+              "target": {
+                "file": "crates/league-steward/src/cleanup.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "sweep_steward_excess_xrp"
+        },
+        {
+          "calls": [
+            {
+              "line": 1953,
+              "name": "new",
+              "receiver": "SeasonCleanupPlan",
+              "target": {
+                "file": "crates/league-steward/src/cleanup.rs"
+              },
+              "via": "build_live_cleanup_plan"
+            },
+            {
+              "line": 2144,
+              "name": "execute_three_wave_cleanup",
+              "target": {
+                "file": "crates/league-steward/src/cleanup.rs"
+              }
+            },
+            {
+              "line": 2104,
+              "name": "compute_sweepable_xrp_drops",
+              "target": {
+                "file": "crates/league-steward/src/cleanup.rs"
+              },
+              "via": "sweep_steward_excess_xrp"
+            }
+          ],
+          "exported": true,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "run_cleanup_with_client"
+        },
+        {
+          "calls": [
+            {
+              "line": 2171,
+              "name": "require_loopback_http_url",
+              "target": {
+                "file": "crates/league-standalone/src/lib.rs"
+              }
+            },
+            {
+              "line": 2172,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": true,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "run_healthcheck"
+        },
+        {
+          "calls": [
+            {
+              "branch": "!db_path.is_file()",
+              "line": 1869,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "run_status"
+            },
+            {
+              "line": 1874,
+              "name": "open",
+              "receiver": "StewardStore",
+              "target": {
+                "file": "crates/league-steward/src/store.rs"
+              },
+              "via": "run_status"
+            },
+            {
+              "line": 1876,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "run_status"
+            },
+            {
+              "line": 2233,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 2171,
+              "name": "require_loopback_http_url",
+              "target": {
+                "file": "crates/league-standalone/src/lib.rs"
+              },
+              "via": "run_healthcheck"
+            },
+            {
+              "line": 2172,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "run_healthcheck"
+            },
+            {
+              "line": 2289,
+              "name": "connect_loopback",
+              "receiver": "StandAlone",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "run_serve_live"
+            },
+            {
+              "line": 2290,
+              "name": "live",
+              "receiver": "DrandQuicknetClient",
+              "target": {
+                "file": "crates/league-steward/src/drand.rs"
+              },
+              "via": "run_serve_live"
+            },
+            {
+              "branch": "client.network_id() != network_id",
+              "line": 1344,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "run_serve_with_client"
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 1382,
+              "name": "open",
+              "receiver": "StewardStore",
+              "target": {
+                "file": "crates/league-steward/src/store.rs"
+              },
+              "via": "run_serve_with_client"
+            },
+            {
+              "branch": "!pragmas.journal_mode.eq_ignore_ascii_case(\"wal\") || pragma…",
+              "line": 1390,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "run_serve_with_client"
+            },
+            {
+              "line": 1209,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "parsed.network_id != expected_network_id",
+              "line": 1213,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "parsed.seat_addresses.len() != parsed.seat_seeds.len() || p…",
+              "line": 1222,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1227,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "steward_account.address() != parsed.steward_address",
+              "line": 1229,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1240,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "acc.address() != addr",
+              "line": 1242,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1257,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "acc.address() != addr",
+              "line": 1259,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "run_live_command",
+          "truncated": true
+        },
+        {
+          "calls": [
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 2261,
+              "name": "load_ephemeral_treasury",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            },
+            {
+              "line": 2265,
+              "name": "default",
+              "receiver": "TreasuryPrewarmPolicy",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            },
+            {
+              "line": 2268,
+              "name": "default",
+              "receiver": "SubmitPolicy",
+              "target": {
+                "file": "crates/league-steward/src/testnet_submit.rs"
+              }
+            },
+            {
+              "line": 2268,
+              "name": "prewarm_testnet_treasury",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            },
+            {
+              "line": 2269,
+              "name": "save_ephemeral_treasury",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            },
+            {
+              "line": 2274,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "resolve_testnet_treasury_account"
+        },
+        {
+          "calls": [
+            {
+              "line": 2287,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 2289,
+              "name": "connect_loopback",
+              "receiver": "StandAlone",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              }
+            },
+            {
+              "line": 2290,
+              "name": "live",
+              "receiver": "DrandQuicknetClient",
+              "target": {
+                "file": "crates/league-steward/src/drand.rs"
+              }
+            },
+            {
+              "branch": "client.network_id() != network_id",
+              "line": 1344,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "run_serve_with_client"
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 1382,
+              "name": "open",
+              "receiver": "StewardStore",
+              "target": {
+                "file": "crates/league-steward/src/store.rs"
+              },
+              "via": "run_serve_with_client"
+            },
+            {
+              "branch": "!pragmas.journal_mode.eq_ignore_ascii_case(\"wal\") || pragma…",
+              "line": 1390,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "run_serve_with_client"
+            },
+            {
+              "line": 1209,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "parsed.network_id != expected_network_id",
+              "line": 1213,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "parsed.seat_addresses.len() != parsed.seat_seeds.len() || p…",
+              "line": 1222,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1227,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "steward_account.address() != parsed.steward_address",
+              "line": 1229,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1240,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "acc.address() != addr",
+              "line": 1242,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1257,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "acc.address() != addr",
+              "line": 1259,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1267,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1409,
+              "name": "default",
+              "receiver": "ReserveParams",
+              "target": {
+                "file": "crates/league-steward/src/reserve.rs"
+              },
+              "via": "run_serve_with_client"
+            },
+            {
+              "line": 1408,
+              "name": "new",
+              "receiver": "StewardReservePool",
+              "target": {
+                "file": "crates/league-steward/src/reserve.rs"
+              },
+              "via": "run_serve_with_client"
+            },
+            {
+              "line": 1415,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "run_serve_with_client"
+            },
+            {
+              "line": 1440,
+              "name": "reconcile_on_startup",
+              "target": {
+                "file": "crates/league-steward/src/reconcile.rs"
+              },
+              "via": "run_serve_with_client"
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "run_serve_live",
+          "truncated": true
+        },
+        {
+          "calls": [
+            {
+              "line": 2321,
+              "name": "default_drand_quicknet_relays",
+              "target": {
+                "file": "crates/league-steward/src/drand.rs"
+              }
+            },
+            {
+              "line": 2322,
+              "name": "new",
+              "receiver": "UreqDrandTransport",
+              "target": {
+                "file": "crates/league-steward/src/drand.rs"
+              }
+            },
+            {
+              "line": 2323,
+              "name": "new",
+              "receiver": "UreqFaucetTransport",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            },
+            {
+              "branch": "amendments.verified_enabled.len() < TESTNET_REQUIRED_AMENDM…",
+              "line": 1726,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "run_preflight_with_clients"
+            },
+            {
+              "line": 1782,
+              "name": "scrub_secret_text",
+              "target": {
+                "file": "crates/league-error/src/lib.rs"
+              },
+              "via": "run_preflight_with_clients"
+            },
+            {
+              "branch": "relays_ok == 0",
+              "line": 1788,
+              "name": "DrandRelayFailed",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "run_preflight_with_clients"
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 1795,
+              "name": "load_ephemeral_treasury",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "run_preflight_with_clients"
+            },
+            {
+              "line": 1799,
+              "name": "default",
+              "receiver": "TreasuryPrewarmPolicy",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "run_preflight_with_clients"
+            },
+            {
+              "line": 1804,
+              "name": "default",
+              "receiver": "SubmitPolicy",
+              "target": {
+                "file": "crates/league-steward/src/testnet_submit.rs"
+              },
+              "via": "run_preflight_with_clients"
+            },
+            {
+              "line": 1801,
+              "name": "prewarm_testnet_treasury",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "run_preflight_with_clients"
+            },
+            {
+              "line": 1808,
+              "name": "save_ephemeral_treasury",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "run_preflight_with_clients"
+            },
+            {
+              "line": 2327,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 2328,
+              "name": "scrub_secret_text",
+              "target": {
+                "file": "crates/league-error/src/lib.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "run_preflight_live"
+        },
+        {
+          "calls": [
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 1209,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "parsed.network_id != expected_network_id",
+              "line": 1213,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "parsed.seat_addresses.len() != parsed.seat_seeds.len() || p…",
+              "line": 1222,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1227,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "steward_account.address() != parsed.steward_address",
+              "line": 1229,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1240,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "acc.address() != addr",
+              "line": 1242,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1257,
+              "name": "from_ed25519_seed",
+              "receiver": "StandAloneAccount",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "branch": "acc.address() != addr",
+              "line": 1259,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 1267,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "load_steward_keyring"
+            },
+            {
+              "line": 2338,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 2340,
+              "name": "connect_loopback",
+              "receiver": "StandAlone",
+              "target": {
+                "file": "crates/league-standalone/src/client.rs"
+              }
+            },
+            {
+              "line": 2344,
+              "name": "default",
+              "receiver": "SubmitPolicy",
+              "target": {
+                "file": "crates/league-steward/src/testnet_submit.rs"
+              }
+            },
+            {
+              "line": 2341,
+              "name": "new",
+              "receiver": "TestnetSubmitter",
+              "target": {
+                "file": "crates/league-steward/src/testnet_submit.rs"
+              }
+            },
+            {
+              "line": 1953,
+              "name": "new",
+              "receiver": "SeasonCleanupPlan",
+              "target": {
+                "file": "crates/league-steward/src/cleanup.rs"
+              },
+              "via": "build_live_cleanup_plan"
+            },
+            {
+              "line": 2144,
+              "name": "execute_three_wave_cleanup",
+              "target": {
+                "file": "crates/league-steward/src/cleanup.rs"
+              },
+              "via": "run_cleanup_with_client"
+            },
+            {
+              "line": 2104,
+              "name": "compute_sweepable_xrp_drops",
+              "target": {
+                "file": "crates/league-steward/src/cleanup.rs"
+              },
+              "via": "sweep_steward_excess_xrp"
+            },
+            {
+              "line": 2355,
+              "name": "load_ephemeral_treasury",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              }
+            },
+            {
+              "line": 2357,
+              "name": "Storage",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              }
+            },
+            {
+              "line": 2363,
+              "name": "default",
+              "receiver": "SubmitPolicy",
+              "target": {
+                "file": "crates/league-steward/src/testnet_submit.rs"
+              }
+            }
+          ],
+          "exported": false,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "run_cleanup_live",
+          "truncated": true
+        },
+        {
+          "calls": [
+            {
+              "branch": "args.is_empty()",
+              "line": 555,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_cli_args"
+            },
+            {
+              "line": 530,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "take_flag_value"
+            },
+            {
+              "branch": "trimmed.is_empty()",
+              "line": 399,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "line": 412,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "branch": "!ip.is_loopback()",
+              "line": 417,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "line": 679,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 708,
+              "name": "require_loopback_http_url",
+              "target": {
+                "file": "crates/league-standalone/src/lib.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 709,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "table_id == 0",
+              "line": 724,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 731,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "!(4..=6).contains(&seats)",
+              "line": 737,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "tok.is_empty()",
+              "line": 494,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "line": 499,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "branch": "seat >= seat_count",
+              "line": 504,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "line": 759,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "clock_scale == 0",
+              "line": 765,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 774,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "let Some(0) = max_turns",
+              "line": 812,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "branch": "target < 50",
+              "line": 877,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_preflight_args"
+            },
+            {
+              "branch": "treasury_file.is_none()",
+              "line": 882,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_preflight_args"
+            }
+          ],
+          "exported": true,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "execute_cli",
+          "truncated": true
+        },
+        {
+          "calls": [
+            {
+              "branch": "args.is_empty()",
+              "line": 555,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_cli_args"
+            },
+            {
+              "line": 530,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "take_flag_value"
+            },
+            {
+              "branch": "trimmed.is_empty()",
+              "line": 399,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "line": 412,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "branch": "!ip.is_loopback()",
+              "line": 417,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_loopback_bind_host"
+            },
+            {
+              "line": 679,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 708,
+              "name": "require_loopback_http_url",
+              "target": {
+                "file": "crates/league-standalone/src/lib.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 709,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "table_id == 0",
+              "line": 724,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 731,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "!(4..=6).contains(&seats)",
+              "line": 737,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "tok.is_empty()",
+              "line": 494,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "line": 499,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "branch": "seat >= seat_count",
+              "line": 504,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_human_seats_csv"
+            },
+            {
+              "line": 759,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "clock_scale == 0",
+              "line": 765,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "line": 774,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "let Some(0) = max_turns",
+              "line": 812,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_serve_args"
+            },
+            {
+              "branch": "secret_path.as_os_str().is_empty()",
+              "line": 443,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 446,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 468,
+              "name": "validate_treasury_file_outside_dirs",
+              "target": {
+                "file": "crates/league-steward/src/ledger_client.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "line": 469,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "validate_secret_file_path"
+            },
+            {
+              "branch": "target < 50",
+              "line": 877,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_preflight_args"
+            },
+            {
+              "branch": "treasury_file.is_none()",
+              "line": 882,
+              "name": "Protocol",
+              "receiver": "StewardError",
+              "target": {
+                "file": "crates/league-steward/src/error.rs"
+              },
+              "via": "parse_preflight_args"
+            }
+          ],
+          "exported": true,
+          "invokedAtTopLevel": false,
+          "isDefaultExport": false,
+          "name": "run_cli_main",
+          "truncated": true
+        }
+      ],
+      "testsInside": true
+    },
+    {
       "exports": [
         "default_drand_quicknet_relays",
         "fetch_validated_ledger_header_rpc",
@@ -26861,250 +30423,250 @@
         {
           "in": "submit_sequence_batch_reliable",
           "kind": "err",
-          "line": 629
+          "line": 634
         },
         {
           "in": "submit_sequence_batch_reliable",
           "kind": "match-err",
-          "line": 648
+          "line": 653
         },
         {
           "in": "submit_sequence_batch_reliable",
           "kind": "err",
-          "line": 657
+          "line": 662
         },
         {
           "in": "submit_sequence_batch_reliable",
           "kind": "match-err",
-          "line": 663
+          "line": 668
         },
         {
           "in": "submit_sequence_batch_reliable",
           "kind": "err",
-          "line": 663
+          "line": 668
         },
         {
           "in": "submit_sequence_batch_reliable",
           "kind": "err",
-          "line": 670
+          "line": 675
         },
         {
           "in": "submit_sequence_batch_reliable",
           "kind": "err",
-          "line": 682
+          "line": 687
         },
         {
           "in": "submit_sequence_batch_reliable",
           "kind": "err",
-          "line": 688
+          "line": 693
         },
         {
           "in": "wait_until_close_time",
           "kind": "err",
-          "line": 765
+          "line": 770
         },
         {
           "in": "account_lines",
           "kind": "err",
-          "line": 786
+          "line": 791
         },
         {
           "in": "account_lines",
           "kind": "err",
-          "line": 820
+          "line": 825
         },
         {
           "in": "submit_raw_tx_wave",
           "kind": "err",
-          "line": 1147
+          "line": 1152
         },
         {
           "in": "submit_raw_tx_wave",
           "kind": "err",
-          "line": 1168
+          "line": 1173
         },
         {
           "in": "submit_raw_tx_wave",
           "kind": "err",
-          "line": 1198
+          "line": 1203
         },
         {
           "in": "submit_raw_tx_wave",
           "kind": "err",
-          "line": 1222
+          "line": 1227
         },
         {
           "in": "submit_batch_wave",
           "kind": "err",
-          "line": 1375
+          "line": 1393
         },
         {
           "in": "submit_batch_wave",
           "kind": "err",
-          "line": 1396
+          "line": 1414
         },
         {
           "in": "submit_batch_wave",
           "kind": "match-err",
-          "line": 1415
+          "line": 1433
         },
         {
           "in": "submit_batch_wave",
           "kind": "match-err",
-          "line": 1423
+          "line": 1441
         },
         {
           "in": "submit_batch_wave",
           "kind": "err",
-          "line": 1423
+          "line": 1441
         },
         {
           "in": "submit_batch_wave",
           "kind": "err",
-          "line": 1440
+          "line": 1458
         },
         {
           "in": "submit_batch_wave",
           "kind": "match-err",
-          "line": 1461
+          "line": 1479
         },
         {
           "in": "submit_batch_wave",
           "kind": "match-err",
-          "line": 1468
+          "line": 1486
         },
         {
           "in": "submit_batch_wave",
           "kind": "err",
-          "line": 1468
+          "line": 1486
         },
         {
           "in": "submit_batch_wave",
           "kind": "err",
-          "line": 1478
+          "line": 1496
         },
         {
           "in": "validate_treasury_file_outside_dirs",
           "kind": "err",
-          "line": 1619
+          "line": 1676
         },
         {
           "in": "load_ephemeral_treasury",
           "kind": "err",
-          "line": 1672
+          "line": 1729
         },
         {
           "in": "load_ephemeral_treasury",
           "kind": "err",
-          "line": 1679
+          "line": 1736
         },
         {
           "in": "prewarm_testnet_treasury",
-          "kind": "err",
-          "line": 1934
-        },
-        {
-          "in": "request_faucet_grant_with_backoff",
           "kind": "err",
           "line": 1991
         },
         {
           "in": "request_faucet_grant_with_backoff",
           "kind": "err",
-          "line": 2023
-        },
-        {
-          "in": "request_faucet_grant_with_backoff",
-          "kind": "match-err",
-          "line": 2028
+          "line": 2048
         },
         {
           "in": "request_faucet_grant_with_backoff",
           "kind": "err",
-          "line": 2038
+          "line": 2080
         },
         {
-          "in": "ensure_reply_tes_success",
-          "kind": "err",
-          "line": 2058
-        },
-        {
-          "in": "query_account_xrp_drops_if_exists",
+          "in": "request_faucet_grant_with_backoff",
           "kind": "match-err",
           "line": 2085
         },
         {
-          "in": "query_account_xrp_drops_if_exists",
-          "kind": "match-err",
-          "line": 2086
+          "in": "request_faucet_grant_with_backoff",
+          "kind": "err",
+          "line": 2095
+        },
+        {
+          "in": "ensure_reply_tes_success",
+          "kind": "err",
+          "line": 2115
         },
         {
           "in": "query_account_xrp_drops_if_exists",
           "kind": "match-err",
-          "line": 2091
+          "line": 2142
+        },
+        {
+          "in": "query_account_xrp_drops_if_exists",
+          "kind": "match-err",
+          "line": 2143
+        },
+        {
+          "in": "query_account_xrp_drops_if_exists",
+          "kind": "match-err",
+          "line": 2148
         },
         {
           "in": "query_account_xrp_drops_if_exists",
           "kind": "err",
-          "line": 2091
+          "line": 2148
         },
         {
           "in": "wait_for_validated_account",
           "kind": "err",
-          "line": 2136
+          "line": 2193
         },
         {
           "in": "query_validated_head_and_complete",
           "kind": "err",
-          "line": 2167
+          "line": 2224
         },
         {
           "in": "parse_validated_tx_lookup",
           "kind": "match-err",
-          "line": 2210
+          "line": 2267
         },
         {
           "in": "parse_validated_tx_lookup",
           "kind": "match-err",
-          "line": 2211
+          "line": 2268
         },
         {
           "in": "parse_validated_tx_lookup",
           "kind": "match-err",
-          "line": 2216
+          "line": 2273
         },
         {
           "in": "parse_validated_tx_lookup",
-          "kind": "err",
-          "line": 2216
-        },
-        {
-          "in": "poll_hashes_until_final",
           "kind": "err",
           "line": 2273
         },
         {
           "in": "poll_hashes_until_final",
           "kind": "err",
-          "line": 2283
+          "line": 2330
+        },
+        {
+          "in": "poll_hashes_until_final",
+          "kind": "err",
+          "line": 2340
         },
         {
           "in": "verify_batch_inners_at_ledger",
           "kind": "match-err",
-          "line": 2364
+          "line": 2421
         },
         {
           "in": "verify_batch_inners_at_ledger",
           "kind": "err",
-          "line": 2365
+          "line": 2422
         },
         {
           "in": "verify_batch_inners_at_ledger",
           "kind": "err",
-          "line": 2398
+          "line": 2455
         }
       ],
-      "hash": "05438e64696ed49f266096f88f04197f8759135b96beca0473cfee37f8b91099",
+      "hash": "2e9a3baee7b2719152d74170a5945d4f4c097e202c594e8bbc1d3c38240d8ed4",
       "importOrder": [
         "crates/league-ledger/src/client.rs",
         "crates/league-ledger/src/lib.rs",
@@ -27137,12 +30699,13 @@
       "testsInside": true
     },
     {
-      "hash": "353dcad3bcf79dc3a4806aa9b42c1b5663654a283cba0abf8e6503d779cd0608",
+      "hash": "afdd2cc8e085962905c2c044e6a6157a6502851cd102e771fa5be2e33f2f4f16",
       "importOrder": [
         "crates/league-steward/src/amount.rs",
         "crates/league-steward/src/archivist.rs",
         "crates/league-steward/src/cleanup.rs",
         "crates/league-steward/src/codec.rs",
+        "crates/league-steward/src/daemon.rs",
         "crates/league-steward/src/drand.rs",
         "crates/league-steward/src/error.rs",
         "crates/league-steward/src/firewall.rs",
@@ -27166,6 +30729,7 @@
         "crates/league-steward/src/archivist.rs",
         "crates/league-steward/src/cleanup.rs",
         "crates/league-steward/src/codec.rs",
+        "crates/league-steward/src/daemon.rs",
         "crates/league-steward/src/drand.rs",
         "crates/league-steward/src/error.rs",
         "crates/league-steward/src/firewall.rs",
@@ -27214,30 +30778,30 @@
         {
           "in": "execute_three_wave_phoenix_testnet",
           "kind": "err",
-          "line": 1430
+          "line": 1427
         },
         {
           "in": "assign_inner_tickets",
           "kind": "err",
-          "line": 1859
+          "line": 1856
         },
         {
           "in": "verify_steward_flags_after_wave1",
           "kind": "err",
-          "line": 1937
+          "line": 1934
         },
         {
           "in": "verify_steward_flags_after_wave1",
           "kind": "err",
-          "line": 1952
+          "line": 1949
         },
         {
           "in": "verify_steward_flags_after_wave1",
           "kind": "err",
-          "line": 1959
+          "line": 1956
         }
       ],
-      "hash": "ba3b6d27f0bfd0d55239bfb43034d4c5cea068ef541de37108257368ae531dc8",
+      "hash": "4c130cca91e05dd6b62d3b66998ee09824dabb6f78a8ab0fc9b8f82d2b8cb31d",
       "importOrder": [
         "crates/league-core/src/lib.rs",
         "crates/league-season/src/lib.rs",
@@ -27703,7 +31267,7 @@
           "line": 2863
         }
       ],
-      "hash": "b906adf3da68cfbcdb5d6e4cff2c03ee174553513eeb8e0cf3033972ae7ce2e7",
+      "hash": "cf0a6d775b78e1ed159815b23ff4ec91c5e381a49465bc4032e9ee4a19046107",
       "importOrder": [
         "crates/league-core/src/lib.rs",
         "crates/league-ledger/src/client.rs",
@@ -27855,132 +31419,107 @@
         {
           "in": "restore_from_store",
           "kind": "err",
-          "line": 367
+          "line": 391
         },
         {
           "in": "handle_join",
           "kind": "err",
-          "line": 825
+          "line": 876
         },
         {
           "in": "handle_join",
           "kind": "err",
-          "line": 836
+          "line": 887
         },
         {
           "in": "handle_join",
           "kind": "err",
-          "line": 862
+          "line": 913
         },
         {
           "in": "handle_join",
           "kind": "err",
-          "line": 875
+          "line": 926
         },
         {
           "in": "handle_market_action",
           "kind": "match-err",
-          "line": 936
+          "line": 987
         },
         {
           "in": "handle_market_action",
           "kind": "err",
-          "line": 937
+          "line": 988
         },
         {
           "in": "handle_market_action",
           "kind": "err",
-          "line": 940
+          "line": 991
         },
         {
           "in": "handle_market_action",
           "kind": "err",
-          "line": 943
+          "line": 994
         },
         {
           "in": "handle_market_action",
-          "kind": "err",
-          "line": 953
-        },
-        {
-          "in": "handle_market_action",
-          "kind": "err",
-          "line": 956
-        },
-        {
-          "in": "handle_market_action",
-          "kind": "err",
-          "line": 976
-        },
-        {
-          "in": "accept_turn_bundle_without_settling",
-          "kind": "err",
-          "line": 1001
-        },
-        {
-          "in": "accept_turn_bundle_without_settling",
           "kind": "err",
           "line": 1004
         },
         {
-          "in": "accept_turn_bundle_without_settling",
+          "in": "handle_market_action",
           "kind": "err",
-          "line": 1014
+          "line": 1007
+        },
+        {
+          "in": "handle_market_action",
+          "kind": "err",
+          "line": 1027
         },
         {
           "in": "accept_turn_bundle_without_settling",
           "kind": "err",
-          "line": 1029
+          "line": 1052
+        },
+        {
+          "in": "accept_turn_bundle_without_settling",
+          "kind": "err",
+          "line": 1055
+        },
+        {
+          "in": "accept_turn_bundle_without_settling",
+          "kind": "err",
+          "line": 1065
+        },
+        {
+          "in": "accept_turn_bundle_without_settling",
+          "kind": "err",
+          "line": 1080
         },
         {
           "in": "handle_submit_turn",
           "kind": "match-err",
-          "line": 1102
+          "line": 1153
         },
         {
           "in": "handle_submit_turn",
           "kind": "err",
-          "line": 1103
+          "line": 1154
         },
         {
           "in": "handle_whisper_submit",
           "kind": "err",
-          "line": 1127
+          "line": 1178
         },
         {
           "in": "on_validated_ledger_header",
           "kind": "err",
-          "line": 1195
+          "line": 1246
         },
         {
           "in": "verify_read_auth",
           "kind": "err",
-          "line": 1375
-        },
-        {
-          "in": "verify_read_auth",
-          "kind": "err",
-          "line": 1381
-        },
-        {
-          "in": "verify_read_auth",
-          "kind": "err",
-          "line": 1395
-        },
-        {
-          "in": "verify_read_auth",
-          "kind": "err",
-          "line": 1404
-        },
-        {
-          "in": "verify_read_auth",
-          "kind": "err",
-          "line": 1412
-        },
-        {
-          "in": "verify_read_auth",
-          "kind": "err",
-          "line": 1418
+          "line": 1426
         },
         {
           "in": "verify_read_auth",
@@ -27990,142 +31529,127 @@
         {
           "in": "verify_read_auth",
           "kind": "err",
-          "line": 1443
+          "line": 1446
         },
         {
           "in": "verify_read_auth",
           "kind": "err",
-          "line": 1457
+          "line": 1455
         },
         {
           "in": "verify_read_auth",
           "kind": "err",
-          "line": 1487
+          "line": 1463
         },
         {
           "in": "verify_read_auth",
           "kind": "err",
-          "line": 1495
+          "line": 1469
+        },
+        {
+          "in": "verify_read_auth",
+          "kind": "err",
+          "line": 1483
+        },
+        {
+          "in": "verify_read_auth",
+          "kind": "err",
+          "line": 1494
+        },
+        {
+          "in": "verify_read_auth",
+          "kind": "err",
+          "line": 1508
+        },
+        {
+          "in": "verify_read_auth",
+          "kind": "err",
+          "line": 1538
+        },
+        {
+          "in": "verify_read_auth",
+          "kind": "err",
+          "line": 1546
         },
         {
           "in": "snapshot_for_seat",
           "kind": "err",
-          "line": 1529
+          "line": 1580
         },
         {
           "in": "extract_single_header",
           "kind": "err",
-          "line": 1719
+          "line": 1770
         },
         {
           "in": "extract_read_auth_headers",
           "kind": "match-err",
-          "line": 1739
+          "line": 1790
         },
         {
           "in": "parse_canonical_i64",
-          "kind": "err",
-          "line": 1755
-        },
-        {
-          "in": "parse_canonical_i64",
-          "kind": "err",
-          "line": 1759
-        },
-        {
-          "in": "parse_canonical_i64",
-          "kind": "err",
-          "line": 1762
-        },
-        {
-          "in": "parse_canonical_i64",
-          "kind": "err",
-          "line": 1765
-        },
-        {
-          "in": "parse_canonical_route",
-          "kind": "err",
-          "line": 1787
-        },
-        {
-          "in": "parse_canonical_route",
-          "kind": "err",
-          "line": 1793
-        },
-        {
-          "in": "parse_canonical_route",
-          "kind": "err",
-          "line": 1800
-        },
-        {
-          "in": "parse_canonical_route",
           "kind": "err",
           "line": 1806
         },
         {
-          "in": "parse_canonical_route",
+          "in": "parse_canonical_i64",
           "kind": "err",
-          "line": 1815
+          "line": 1810
         },
         {
-          "in": "parse_canonical_route",
+          "in": "parse_canonical_i64",
           "kind": "err",
-          "line": 1825
+          "line": 1813
         },
         {
-          "in": "parse_canonical_route",
+          "in": "parse_canonical_i64",
           "kind": "err",
-          "line": 1835
-        },
-        {
-          "in": "parse_canonical_route",
-          "kind": "err",
-          "line": 1848
+          "line": 1816
         },
         {
           "in": "parse_canonical_route",
           "kind": "err",
-          "line": 1856
+          "line": 1839
         },
         {
-          "in": "dispatch_steward_request_at",
-          "kind": "match-err",
-          "line": 1968
+          "in": "parse_canonical_route",
+          "kind": "err",
+          "line": 1845
         },
         {
-          "in": "dispatch_steward_request_at",
-          "kind": "match-err",
-          "line": 1980
+          "in": "parse_canonical_route",
+          "kind": "err",
+          "line": 1852
         },
         {
-          "in": "dispatch_steward_request_at",
-          "kind": "match-err",
-          "line": 1982
+          "in": "parse_canonical_route",
+          "kind": "err",
+          "line": 1858
         },
         {
-          "in": "dispatch_steward_request_at",
-          "kind": "match-err",
-          "line": 1988
+          "in": "parse_canonical_route",
+          "kind": "err",
+          "line": 1867
         },
         {
-          "in": "dispatch_steward_request_at",
-          "kind": "match-err",
-          "line": 1996
+          "in": "parse_canonical_route",
+          "kind": "err",
+          "line": 1877
         },
         {
-          "in": "dispatch_steward_request_at",
-          "kind": "match-err",
-          "line": 2005
+          "in": "parse_canonical_route",
+          "kind": "err",
+          "line": 1888
         },
         {
-          "in": "dispatch_steward_request_at",
-          "kind": "match-err",
-          "line": 2007
+          "in": "parse_canonical_route",
+          "kind": "err",
+          "line": 1901
         },
         {
-          "in": "dispatch_steward_request_at",
-          "kind": "match-err",
-          "line": 2019
+          "in": "parse_canonical_route",
+          "kind": "err",
+          "line": 1909
         },
         {
           "in": "dispatch_steward_request_at",
@@ -28135,55 +31659,100 @@
         {
           "in": "dispatch_steward_request_at",
           "kind": "match-err",
-          "line": 2030
+          "line": 2036
         },
         {
           "in": "dispatch_steward_request_at",
           "kind": "match-err",
-          "line": 2032
+          "line": 2038
         },
         {
           "in": "dispatch_steward_request_at",
           "kind": "match-err",
-          "line": 2045
+          "line": 2044
+        },
+        {
+          "in": "dispatch_steward_request_at",
+          "kind": "match-err",
+          "line": 2052
+        },
+        {
+          "in": "dispatch_steward_request_at",
+          "kind": "match-err",
+          "line": 2061
+        },
+        {
+          "in": "dispatch_steward_request_at",
+          "kind": "match-err",
+          "line": 2063
+        },
+        {
+          "in": "dispatch_steward_request_at",
+          "kind": "match-err",
+          "line": 2075
+        },
+        {
+          "in": "dispatch_steward_request_at",
+          "kind": "match-err",
+          "line": 2077
+        },
+        {
+          "in": "dispatch_steward_request_at",
+          "kind": "match-err",
+          "line": 2086
+        },
+        {
+          "in": "dispatch_steward_request_at",
+          "kind": "match-err",
+          "line": 2088
+        },
+        {
+          "in": "dispatch_steward_request_at",
+          "kind": "match-err",
+          "line": 2101
         },
         {
           "in": "handle_hyper_request",
           "kind": "match-err",
-          "line": 2135
+          "line": 2191
         },
         {
           "in": "handle_hyper_request",
           "kind": "match-err",
-          "line": 2149
+          "line": 2205
         },
         {
           "in": "handle_hyper_request",
           "kind": "match-err",
-          "line": 2188
+          "line": 2244
         },
         {
-          "in": "bind_loopback_with_config",
+          "in": "bind_loopback_ip_with_config",
+          "kind": "err",
+          "line": 2338
+        },
+        {
+          "in": "bind_loopback_ip_with_config",
           "kind": "match-err",
-          "line": 2297
+          "line": 2392
         },
         {
           "in": "poll_once",
           "kind": "match-err",
-          "line": 2411
+          "line": 2506
         },
         {
           "in": "poll_once",
           "kind": "match-err",
-          "line": 2412
+          "line": 2507
         },
         {
           "in": "poll_once",
           "kind": "err",
-          "line": 2413
+          "line": 2508
         }
       ],
-      "hash": "9d53a68805c50017c47e28078b03c2616b716bbbfb4ee33cf4032a2c1b1bb678",
+      "hash": "0fd8d01727565b9430d08a26c708819c15d7922e71566a93e6698c27a60a03cf",
       "importOrder": [
         "crates/league-steward/src/ledger_client.rs",
         "crates/league-core/src/lib.rs",
@@ -28431,6 +32000,34 @@
       "library": "crates/league-steward/src/lib.rs",
       "path": "crates/league-steward/tests/steward_live.rs",
       "testsInside": true
+    },
+    {
+      "hash": "f1b9429d9952354eebb6e08331664c1c0f86933c5510024ac14c27856e0e929e",
+      "path": "deploy/vps/Caddyfile"
+    },
+    {
+      "hash": "213e9e8c7e85da4fedbbe786c6e512574c6ca34df9007e1c823441787a23dd7a",
+      "path": "deploy/vps/backup-wal.sh"
+    },
+    {
+      "hash": "06daeaf71c1489549079ef34d4fb5773a17f969b99fe3ea78591e805bb53e847",
+      "path": "deploy/vps/league-steward-backup.service"
+    },
+    {
+      "hash": "80ea5074d05056c7084384fc7ae56d1c271fcf0891aaf817b3c5c0a931658d40",
+      "path": "deploy/vps/league-steward-backup.timer"
+    },
+    {
+      "hash": "2fabc48f758db50fc0e78804a8cf0b63850c971669df39bc089fbb6487180f1c",
+      "path": "deploy/vps/league-steward.env.example"
+    },
+    {
+      "hash": "4bb4ff33b2246b646d37950bb7665a5f8b9d1102333232922534cf8868b66855",
+      "path": "deploy/vps/league-steward.service"
+    },
+    {
+      "hash": "7cadc201a055d2746bb23ba441d563b0c5e0a92deb3afc25397f4fd72d187ff4",
+      "path": "deploy/vps/provision-ubuntu.sh"
     },
     {
       "hash": "21dd8cc5ce6c646dea1113a861b26447a9f4785650ac0dae86117948ba30f2e8",
