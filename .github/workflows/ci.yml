@@ -38,7 +38,9 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Full workspace llvm-cov + xrpld Docker harness + container smoke already ran ~59m on #135;
+    # 90m gives headroom for shared-runner CPU variance without weakening any gate.
+    timeout-minutes: 90
     # id-token is for the Codecov upload (OIDC, no stored token), in this job only.
     permissions:
       contents: read
