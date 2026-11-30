@@ -11,11 +11,15 @@ Group=merchant-league
 EnvironmentFile=/etc/merchant-league/league-steward.env
 WorkingDirectory=/var/lib/merchant-league
 
-ExecStart=/usr/local/bin/league-steward serve
-ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://127.0.0.1:8470 --retries 10
+ExecStartPre=/bin/rm -f /var/lib/merchant-league/.shutdown-requested
+ExecStart=/usr/local/bin/league-steward serve --stop-file /var/lib/merchant-league/.shutdown-requested
+ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://${STEWARD_BIND_HOST}:${STEWARD_PORT} --retries 120 --retry-delay-ms 1000
+ExecStop=/bin/sh -c 'touch /var/lib/merchant-league/.shutdown-requested && while kill -0 "$MAINPID" 2>/dev/null; do sleep 0.2; done'
+ExecStopPost=/bin/rm -f /var/lib/merchant-league/.shutdown-requested
 
 Restart=on-failure
 RestartSec=5s
+TimeoutStartSec=180s
 TimeoutStopSec=30s
 UMask=0027
 

@@ -2264,9 +2264,11 @@ fn resolve_testnet_treasury_account<T: Transport, F: FaucetTransport>(
             target_xrp_drops: cfg.auto_prewarm_xrp.saturating_mul(DROPS_PER_XRP),
             ..TreasuryPrewarmPolicy::default()
         };
-        let (key, _report) =
+        let (key, report) =
             prewarm_testnet_treasury(testnet, faucet, SubmitPolicy::default(), existing, &policy)?;
-        save_ephemeral_treasury(&safe_tf, &[cfg.data_dir.as_path()], &key)?;
+        if !report.reused_existing_treasury {
+            save_ephemeral_treasury(&safe_tf, &[cfg.data_dir.as_path()], &key)?;
+        }
         key.clone_account()
     } else {
         existing
@@ -4094,9 +4096,25 @@ mod tests {
         };
         let acc_prewarm = must(
             resolve_testnet_treasury_account(&testnet, &faucet, &resolve_cfg_prewarm),
-            "resolve prewarm",
+            "resolve prewarm existing",
         );
         assert_eq!(acc_prewarm.address(), tr_addr);
+        // Also cover creating a brand-new treasury file when none existed yet (`!report.reused_existing_treasury`).
+        let fresh_tf = tmp
+            .path()
+            .join("secrets")
+            .join("fresh_resolve_treasury.json");
+        let resolve_cfg_fresh = ServeConfig {
+            treasury_file: fresh_tf.clone(),
+            auto_prewarm_xrp: 100,
+            ..resolve_cfg_prewarm.clone()
+        };
+        let acc_fresh = must(
+            resolve_testnet_treasury_account(&testnet, &faucet, &resolve_cfg_fresh),
+            "resolve prewarm fresh",
+        );
+        assert_eq!(acc_fresh.address(), tr_addr);
+        assert!(fresh_tf.is_file());
         let resolve_cfg_reuse = ServeConfig {
             auto_prewarm_xrp: 0,
             ..resolve_cfg_prewarm.clone()
@@ -4253,8 +4271,12 @@ mod tests {
             "Group=merchant-league",
             "EnvironmentFile=/etc/merchant-league/league-steward.env",
             "WorkingDirectory=/var/lib/merchant-league",
-            "ExecStart=/usr/local/bin/league-steward serve",
-            "ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://127.0.0.1:8470 --retries 10",
+            "ExecStartPre=/bin/rm -f /var/lib/merchant-league/.shutdown-requested",
+            "ExecStart=/usr/local/bin/league-steward serve --stop-file /var/lib/merchant-league/.shutdown-requested",
+            "ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://${STEWARD_BIND_HOST}:${STEWARD_PORT} --retries 120 --retry-delay-ms 1000",
+            "ExecStop=/bin/sh -c 'touch /var/lib/merchant-league/.shutdown-requested",
+            "ExecStopPost=/bin/rm -f /var/lib/merchant-league/.shutdown-requested",
+            "TimeoutStartSec=180s",
             "NoNewPrivileges=yes",
             "ProtectSystem=strict",
             "ProtectHome=yes",
@@ -4341,8 +4363,7 @@ mod tests {
             "NoNewPrivileges=yes",
             "ProtectSystem=strict",
             "InaccessiblePaths=/etc/merchant-league",
-            "ReadOnlyPaths=/var/lib/merchant-league",
-            "ReadWritePaths=/var/backups/merchant-league",
+            "ReadWritePaths=/var/lib/merchant-league /var/backups/merchant-league",
         ] {
             assert!(
                 backup_svc.contains(needle),

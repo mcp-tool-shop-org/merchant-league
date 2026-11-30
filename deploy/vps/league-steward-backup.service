@@ -10,8 +10,9 @@ Group=merchant-league
 UMask=0027
 ExecStart=/usr/local/bin/merchant-league-backup-wal.sh
 
-# Sandboxing: backup job only reads /var/lib/merchant-league and writes /var/backups/merchant-league.
-# /etc/merchant-league (XRPL seeds) is completely inaccessible to this unit!
+# Sandboxing: SQLite WAL online `.backup` needs write access to `-shm` lock files in
+# `/var/lib/merchant-league` plus output writes to `/var/backups/merchant-league`.
+# `/etc/merchant-league` (XRPL seeds) is completely inaccessible to this unit!
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -22,8 +23,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
 LockPersonality=yes
-ReadOnlyPaths=/var/lib/merchant-league
-ReadWritePaths=/var/backups/merchant-league
+ReadWritePaths=/var/lib/merchant-league /var/backups/merchant-league
 InaccessiblePaths=/etc/merchant-league
 
 StandardOutput=journal
