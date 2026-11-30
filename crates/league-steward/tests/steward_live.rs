@@ -2102,17 +2102,24 @@ fn run_step7b_remote_join_live_gate<T: Transport>(
         .stderr(Stdio::piped())
         .spawn()?;
 
+    let mut t2_entry_s1_nonces: Option<usize> = None;
     let lc_deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < lc_deadline {
         srv_live.poll_once()?;
-        if srv_live.coordinator().steward().turn() == 2
-            && srv_live.coordinator().submitted_seat_count() == 3
-        {
-            let t2_deadline_unix = srv_live.coordinator().clock_state().t_commit_close_unix;
-            let _ = srv_live
-                .coordinator_mut()
-                .on_validated_ledger(t2_deadline_unix)?;
+        if srv_live.coordinator().steward().turn() == 2 {
+            let s1_nonces = srv_live.coordinator().read_auth_nonce_count(1);
+            let entry = *t2_entry_s1_nonces.get_or_insert(s1_nonces);
+            if srv_live.coordinator().submitted_seat_count() == 3 && s1_nonces > entry {
+                let t2_deadline_unix = srv_live.coordinator().clock_state().t_commit_close_unix;
+                let _ = srv_live
+                    .coordinator_mut()
+                    .on_validated_ledger(t2_deadline_unix)?;
+            }
         }
+        wait_for_child_exit_or_fail(&mut lc0, "lc0")?;
+        wait_for_child_exit_or_fail(&mut lc1, "lc1")?;
+        wait_for_child_exit_or_fail(&mut lc2, "lc2")?;
+        wait_for_child_exit_or_fail(&mut lc3, "lc3")?;
         let l0_done = lc0.try_wait()?.is_some_and(|s| s.success());
         let l1_done = lc1.try_wait()?.is_some_and(|s| s.success());
         if l0_done && l1_done && srv_live.coordinator().steward().turn() >= 3 {
@@ -2128,11 +2135,9 @@ fn run_step7b_remote_join_live_gate<T: Transport>(
     let _ = lc3.wait();
 
     assert!(srv_live.coordinator().early_advanced_turns().contains(&1));
-    assert!(
-        srv_live
-            .coordinator()
-            .regent_timeout_turns()
-            .contains(&RegentTimeoutRecord { turn: 2, seat: 1 })
+    assert_eq!(
+        srv_live.coordinator().regent_timeout_turns(),
+        &[RegentTimeoutRecord { turn: 2, seat: 1 }]
     );
     let rep_live0 = load_tui_script_report(&live_s0_frames)?;
     assert!(rep_live0.frames[0].text.contains("Clock: "));

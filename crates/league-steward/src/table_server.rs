@@ -4737,4 +4737,218 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn real_tui_and_relay_binaries_live_club_early_advance_and_timeout_regent() {
+        let Some(repo_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+        else {
+            panic!("workspace root");
+        };
+        let tui_bin = find_or_build_bin(repo_root, "league-tui", "league-tui");
+        let relay_bin = find_or_build_bin(repo_root, "league-relay", "league-relay");
+
+        let node = ScriptedXrplNode::new();
+        let client = StandAlone::with_transport("http://127.0.0.1:5005", node)
+            .unwrap_or_else(|e| panic!("client: {e}"));
+        let (spec, deal) = setup_game_table(TableId(9710), &[0, 1]);
+        let steward = GameTableSteward::bootstrap(&client, spec, 23, deal)
+            .unwrap_or_else(|e| panic!("bootstrap: {e}"));
+        let coord = StewardTableCoordinator::new(
+            steward,
+            StewardTableConfig {
+                network_id: STANDALONE_NETWORK_ID,
+                preset: TurnPacePreset::LiveClub,
+                clock_scale: 300,
+                commodities: None,
+            },
+            vendored_quicknet_sig,
+        )
+        .unwrap_or_else(|e| panic!("coord: {e}"));
+        let mut srv = StewardLoopbackServer::bind_loopback(coord, 0)
+            .unwrap_or_else(|e| panic!("bind server: {e}"));
+
+        let root =
+            std::env::temp_dir().join(format!("ml_live_club_scripted_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir0 = root.join("s0");
+        let dir1 = root.join("s1");
+        let dir2 = root.join("s2");
+        let dir3 = root.join("s3");
+        for d in [&dir0, &dir1, &dir2, &dir3] {
+            must(std::fs::create_dir_all(d), "mkdir");
+        }
+
+        let live_s0_script = root.join("live_s0.json");
+        let live_s0_frames = root.join("live_s0_frames.json");
+        must(
+            write_tui_script_file(
+                &live_s0_script,
+                &TuiScriptSpec {
+                    steps: vec![
+                        TuiScriptOp::Capture {
+                            tag: "live_club_t1".to_owned(),
+                        },
+                        TuiScriptOp::SubmitTurn,
+                        TuiScriptOp::WaitTurnAdvance { timeout_ms: 10_000 },
+                        TuiScriptOp::SubmitTurn,
+                        TuiScriptOp::WaitTurnAdvance { timeout_ms: 10_000 },
+                    ],
+                },
+            ),
+            "write live_s0",
+        );
+        let live_s1_script = root.join("live_s1.json");
+        let live_s1_frames = root.join("live_s1_frames.json");
+        must(
+            write_tui_script_file(
+                &live_s1_script,
+                &TuiScriptSpec {
+                    steps: vec![
+                        TuiScriptOp::SubmitTurn,
+                        TuiScriptOp::WaitTurnAdvance { timeout_ms: 10_000 },
+                        TuiScriptOp::WaitTurnAdvance { timeout_ms: 10_000 },
+                    ],
+                },
+            ),
+            "write live_s1",
+        );
+
+        let mut lc1 = must(
+            Command::new(&tui_bin)
+                .args([
+                    "--join",
+                    srv.base_url(),
+                    "--seat",
+                    "1",
+                    "--preset",
+                    "live-club",
+                    "--save-dir",
+                ])
+                .arg(&dir1)
+                .arg("--script")
+                .arg(&live_s1_script)
+                .arg("--frames-out")
+                .arg(&live_s1_frames)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn(),
+            "spawn lc1",
+        );
+        let mut lc2 = must(
+            Command::new(&relay_bin)
+                .args([
+                    "--join",
+                    srv.base_url(),
+                    "--seat",
+                    "2",
+                    "--preset",
+                    "live-club",
+                    "--save-dir",
+                ])
+                .arg(&dir2)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn(),
+            "spawn lc2",
+        );
+        let mut lc3 = must(
+            Command::new(&relay_bin)
+                .args([
+                    "--join",
+                    srv.base_url(),
+                    "--seat",
+                    "3",
+                    "--preset",
+                    "live-club",
+                    "--save-dir",
+                ])
+                .arg(&dir3)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn(),
+            "spawn lc3",
+        );
+        // Guarantee lc0 is the 4th seat to submit Turn 1 (triggering early advance inside its
+        // POST /v1/submit-turn response, reproducing the exact SubmitTurn -> WaitTurnAdvance race).
+        let pre_dl = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < pre_dl && srv.coordinator().submitted_seat_count() < 3 {
+            must(srv.poll_once(), "poll until 3 seats submit turn 1");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(srv.coordinator().submitted_seat_count(), 3);
+        let mut lc0 = must(
+            Command::new(&tui_bin)
+                .args([
+                    "--join",
+                    srv.base_url(),
+                    "--seat",
+                    "0",
+                    "--preset",
+                    "live-club",
+                    "--save-dir",
+                ])
+                .arg(&dir0)
+                .arg("--script")
+                .arg(&live_s0_script)
+                .arg("--frames-out")
+                .arg(&live_s0_frames)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn(),
+            "spawn lc0",
+        );
+
+        let mut t2_entry_s1_nonces: Option<usize> = None;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            must(srv.poll_once(), "poll live club");
+            if srv.coordinator().steward().turn() == 2 {
+                let s1_nonces = srv.coordinator().read_auth_nonce_count(1);
+                let entry = *t2_entry_s1_nonces.get_or_insert(s1_nonces);
+                if srv.coordinator().submitted_seat_count() == 3 && s1_nonces > entry {
+                    let t2_deadline_unix = srv.coordinator().clock_state().t_commit_close_unix;
+                    let _ = must(
+                        srv.coordinator_mut().on_validated_ledger(t2_deadline_unix),
+                        "advance live club turn 2 deadline",
+                    );
+                }
+            }
+            if let Some(status) = must(lc0.try_wait(), "try_wait lc0") {
+                assert!(status.success(), "lc0 failed: {status}");
+            }
+            if let Some(status) = must(lc1.try_wait(), "try_wait lc1") {
+                assert!(status.success(), "lc1 failed: {status}");
+            }
+            let l0_done = must(lc0.try_wait(), "l0").is_some_and(|s| s.success());
+            let l1_done = must(lc1.try_wait(), "l1").is_some_and(|s| s.success());
+            if l0_done && l1_done && srv.coordinator().steward().turn() >= 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = lc0.wait();
+        let _ = lc1.wait();
+        let _ = lc2.kill();
+        let _ = lc3.kill();
+        let _ = lc2.wait();
+        let _ = lc3.wait();
+
+        assert_eq!(srv.coordinator().early_advanced_turns(), &[1]);
+        assert_eq!(
+            srv.coordinator().regent_timeout_turns(),
+            &[RegentTimeoutRecord { turn: 2, seat: 1 }]
+        );
+        let rep0 = must(
+            load_tui_script_report(&live_s0_frames),
+            "load live_s0 frames",
+        );
+        assert!(rep0.frames[0].text.contains("Clock: "));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
