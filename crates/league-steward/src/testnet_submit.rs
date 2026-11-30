@@ -982,13 +982,19 @@ impl TestnetSubmitter {
         client: &dyn XrplRpcClient,
         record: &TxSubmissionRecord,
     ) -> Result<PollOutcome, StewardError> {
+        if !client.is_standalone() && !self.policy.poll_interval.is_zero() {
+            std::thread::sleep(Duration::from_millis(1_000));
+        }
         let max_polls = self.policy.max_polls_per_attempt.max(1);
         for poll_idx in 0..max_polls {
-            if let Some((tx_hash, ledger_index, engine_result, meta)) = find_validated_candidate(
-                client,
-                &record.candidate_outer_hashes,
-                &record.reverted_outer_hashes,
-            )? {
+            if let Some((tx_hash, ledger_index, engine_result, meta)) =
+                find_validated_candidate_with_lookup(
+                    client,
+                    &record.candidate_outer_hashes,
+                    &record.reverted_outer_hashes,
+                    false,
+                )?
+            {
                 return Ok(PollOutcome::Validated {
                     tx_hash,
                     ledger_index,
@@ -1000,8 +1006,8 @@ impl TestnetSubmitter {
             let (validated_seq, complete_ledgers) =
                 query_validated_head_and_complete_ledgers(client)?;
             if validated_seq > u64::from(record.last_ledger_seq) {
-                // Re-check every candidate once AFTER observing validated_seq > LLS so a race
-                // at the exact closing ledger is never misclassified as expired.
+                // Re-check every candidate via archival failover once AFTER observing
+                // validated_seq > LLS so a race or pruned node never misclassifies expiry.
                 if let Some((tx_hash, ledger_index, engine_result, meta)) =
                     find_validated_candidate(
                         client,
@@ -1173,11 +1179,25 @@ fn find_validated_candidate(
     candidate_hashes: &[String],
     excluded_reverted_hashes: &[String],
 ) -> Result<Option<(String, u64, String, Value)>, StewardError> {
+    find_validated_candidate_with_lookup(client, candidate_hashes, excluded_reverted_hashes, true)
+}
+
+fn find_validated_candidate_with_lookup(
+    client: &dyn XrplRpcClient,
+    candidate_hashes: &[String],
+    excluded_reverted_hashes: &[String],
+    use_archival_failover: bool,
+) -> Result<Option<(String, u64, String, Value)>, StewardError> {
     for hash in candidate_hashes.iter().rev() {
         if excluded_reverted_hashes.iter().any(|ex| ex == hash) {
             continue;
         }
-        match client.lookup_tx(hash) {
+        let reply = if use_archival_failover {
+            client.lookup_tx(hash)
+        } else {
+            client.rpc_call("tx", json!({ "transaction": hash }))
+        };
+        match reply {
             Ok(tx_reply) => {
                 let validated = tx_reply
                     .get("validated")

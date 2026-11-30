@@ -10,6 +10,7 @@ pub mod codec;
 pub mod drand;
 pub mod error;
 pub mod firewall;
+pub mod ledger_client;
 pub mod phoenix;
 pub mod reconcile;
 pub mod reserve;
@@ -53,7 +54,17 @@ pub use firewall::{
 };
 pub use league_error::{StructuredError, ToStructuredError, scrub_secret_text};
 pub use league_season::{WipeProbeInput, WipeSignal, detect_ledger_wipe, known_reset_spanning};
-pub use phoenix::PhoenixRehydrationOutcome;
+pub use league_standalone::client::TrustLineBalance;
+pub use ledger_client::{
+    DEFAULT_TARGET_TREASURY_DROPS, DEFAULT_TESTNET_REGENT_FUNDING_DROPS,
+    DEFAULT_TESTNET_SEAT_FUNDING_DROPS, DEFAULT_TESTNET_STEWARD_FUNDING_DROPS, FaucetHttpResponse,
+    FaucetTransport, STANDALONE_BOOTSTRAP_FUNDING_DROPS, STANDALONE_PHOENIX_FUNDING_DROPS,
+    StewardAccountRole, StewardLedgerClient, TestnetFundingConfig, TestnetLedgerClient,
+    TestnetTreasuryKey, TreasuryPrewarmPolicy, TreasuryPrewarmReport, UreqFaucetTransport,
+    WaveBatchItem, WaveTxItem, load_ephemeral_treasury, prewarm_testnet_treasury,
+    save_ephemeral_treasury, validate_treasury_file_outside_dirs,
+};
+pub use phoenix::{PhoenixRehydrationOutcome, rehydrate_three_wave_phoenix};
 pub use reconcile::{
     AccountLinesBalanceSnapshot, ReconcileAction, ReconcileOutcome, ReconcileRequest,
     SeatBalanceExpectation, ledger_header_pin_key, post_sweep_snapshot_key, pre_step_snapshot_key,

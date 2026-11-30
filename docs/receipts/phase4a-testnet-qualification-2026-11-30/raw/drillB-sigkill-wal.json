@@ -1,0 +1,79 @@
+{
+  "cleanup": {
+    "report": {
+      "account_deletes_submitted": 0,
+      "checks_canceled": 0,
+      "credentials_deleted": 8,
+      "delegations_cleared": 4,
+      "domains_deleted": 1,
+      "escrows_canceled": 0,
+      "oracles_deleted": 0,
+      "recycled_accounts": [
+        "r3wRYaMxdsN3TuZ9QcTvht22KhwP1uiV7D",
+        "rD8P7tAVKTPYdLHR8zKz7UAxXHCE66SXQ4",
+        "rn56E6oc9LTWjehkfstTgtnsCbB9QXq1LA",
+        "rG1KQHYBadw9tUGhX6YJPFJZ2W1Fy8fYuj",
+        "rEkPR8bL8Pw1eR9YbmnMubQgncNAhg1UYT",
+        "rwWMFfYtoz8kYQWUfkfznZ9NiovyTuPZNS",
+        "rLYFLFJSwSRzCthAanSuXAcNoxszTHcUQ8",
+        "rD1njeXbJkzJyZtrTf62BAXYkh56WgbVCB"
+      ],
+      "trustlines_zeroed": 4,
+      "xrp_swept_drops": 45599056
+    },
+    "steward_xrp_swept_drops": 42997616,
+    "total_xrp_reclaimed_drops": 88596672,
+    "treasury_after_drops": 379795344,
+    "treasury_before_drops": 441198804
+  },
+  "drill": "drillB-sigkill-wal",
+  "elapsed_secs": 453.3916747,
+  "kills": [
+    {
+      "checkpoint": 1,
+      "child_pid": 4732,
+      "exit_code": 1,
+      "label": "after-early-advance-wal-commit-before-sweep",
+      "timers_preserved_zero_reset": true
+    },
+    {
+      "batch_outer_hash": "7D080770023453E70C901718CF515F6F7FEF8F771BECB9EB57CA66EF03BB186B",
+      "checkpoint": 2,
+      "child_pid": 32044,
+      "exit_code": 1,
+      "label": "mid-settlement-live-batch-submitted-in-wal"
+    },
+    {
+      "checkpoint": 3,
+      "child_pid": 23264,
+      "exit_code": 1,
+      "label": "post-sweep-validated-before-step5-turn2-open"
+    }
+  ],
+  "network_id": 1,
+  "recovery_invariants": {
+    "candidate_outer_hashes_count": 1,
+    "double_executions": 0,
+    "idempotent_second_reconcile_idle_ready_turn": 2,
+    "inner_batch_legs_verified": 2,
+    "market_seq_replay_refused_409": true,
+    "post_recovery_parity_milli_divergence": 0,
+    "settled_ledger_index": 113120,
+    "timer_resets": 0,
+    "wal_checkpoint_truncate": {
+      "busy": 0,
+      "checkpointed_frames": 0,
+      "log_frames": 0
+    }
+  },
+  "seat_addresses": [
+    "r3wRYaMxdsN3TuZ9QcTvht22KhwP1uiV7D",
+    "rD8P7tAVKTPYdLHR8zKz7UAxXHCE66SXQ4",
+    "rn56E6oc9LTWjehkfstTgtnsCbB9QXq1LA",
+    "rG1KQHYBadw9tUGhX6YJPFJZ2W1Fy8fYuj"
+  ],
+  "status": "PASS",
+  "steward_address": "rLdKaLhSN9MjQ99UaNi7hctah2DvE5HTH7",
+  "table_id": 4042,
+  "timestamp_unix": 1796031851
+}

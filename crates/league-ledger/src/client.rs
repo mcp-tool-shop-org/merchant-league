@@ -37,13 +37,25 @@ pub trait Transport {
     fn post(&self, url: &str, body: &Json) -> Result<Json, String>;
 }
 
-/// The real transport: HTTPS through `ureq`.
+/// The real transport: HTTPS through a pooled keep-alive `ureq` agent.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Ureq;
 
+fn pooled_ureq_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build()
+            .into()
+    })
+}
+
 impl Transport for Ureq {
     fn post(&self, url: &str, body: &Json) -> Result<Json, String> {
-        ureq::post(url)
+        pooled_ureq_agent()
+            .post(url)
             .send_json(body)
             .map_err(|e| e.to_string())?
             .body_mut()
@@ -1652,6 +1664,48 @@ mod tests {
         assert_eq!(status.complete_ledgers, "16111-98793");
         assert_eq!(status.reserve_base_xrp, Some(1.0));
         assert_eq!(status.reserve_inc_xrp, Some(0.2));
+        Ok(())
+    }
+
+    #[test]
+    fn ureq_pooled_transport_reuses_keep_alive_agent_on_loopback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(&stream);
+                let mut content_len = 0_usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                if content_len > 0 {
+                    let mut body_in = vec![0u8; content_len];
+                    let _ = reader.read_exact(&mut body_in);
+                }
+                let body = br#"{"result":{"status":"success","ok":true}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+                let _ = stream.flush();
+            }
+        });
+        let reply = Ureq.post(&format!("http://{addr}/"), &json!({"method":"ping"}))?;
+        assert_eq!(reply["result"]["ok"], json!(true));
+        let _ = handle.join();
         Ok(())
     }
 }

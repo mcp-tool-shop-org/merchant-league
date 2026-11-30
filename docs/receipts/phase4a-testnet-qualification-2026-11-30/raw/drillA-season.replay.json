@@ -1,0 +1,4317 @@
+{
+  "format_version": 1,
+  "spec": {
+    "table_id": 4041,
+    "mode": "Game",
+    "seat_count": 4,
+    "seats": [
+      {
+        "seat": 0,
+        "identity": "Human",
+        "initial_cred": 100000,
+        "raw_yield_per_turn": 10000,
+        "refined_project_value": 2000,
+        "upkeep_good": 3,
+        "upkeep_amount": 1800,
+        "initial_raw_tariff_bps": 800,
+        "initial_refined_tariff_bps": 600,
+        "perishable_decay_bps": 2000,
+        "regent": {
+          "risk_tolerance_bps": 5000,
+          "min_raw_reserve": 2000,
+          "auto_cash_due_claims": true
+        },
+        "converters": [
+          {
+            "owner": 0,
+            "inputs": [
+              [
+                1,
+                2000
+              ],
+              [
+                2,
+                2000
+              ]
+            ],
+            "output_good": 0,
+            "output_amount": 3500,
+            "max_runs_per_turn": 4,
+            "is_secondary": false
+          }
+        ]
+      },
+      {
+        "seat": 1,
+        "identity": "Human",
+        "initial_cred": 100000,
+        "raw_yield_per_turn": 10000,
+        "refined_project_value": 2000,
+        "upkeep_good": 0,
+        "upkeep_amount": 1800,
+        "initial_raw_tariff_bps": 800,
+        "initial_refined_tariff_bps": 600,
+        "perishable_decay_bps": 2000,
+        "regent": {
+          "risk_tolerance_bps": 5000,
+          "min_raw_reserve": 2000,
+          "auto_cash_due_claims": true
+        },
+        "converters": [
+          {
+            "owner": 1,
+            "inputs": [
+              [
+                2,
+                2000
+              ],
+              [
+                3,
+                2000
+              ]
+            ],
+            "output_good": 1,
+            "output_amount": 3500,
+            "max_runs_per_turn": 4,
+            "is_secondary": false
+          }
+        ]
+      },
+      {
+        "seat": 2,
+        "identity": "AiSyndicate",
+        "initial_cred": 100000,
+        "raw_yield_per_turn": 10000,
+        "refined_project_value": 2000,
+        "upkeep_good": 1,
+        "upkeep_amount": 1800,
+        "initial_raw_tariff_bps": 800,
+        "initial_refined_tariff_bps": 600,
+        "perishable_decay_bps": 2000,
+        "regent": {
+          "risk_tolerance_bps": 5000,
+          "min_raw_reserve": 2000,
+          "auto_cash_due_claims": true
+        },
+        "converters": [
+          {
+            "owner": 2,
+            "inputs": [
+              [
+                3,
+                2000
+              ],
+              [
+                0,
+                2000
+              ]
+            ],
+            "output_good": 2,
+            "output_amount": 3500,
+            "max_runs_per_turn": 4,
+            "is_secondary": false
+          }
+        ]
+      },
+      {
+        "seat": 3,
+        "identity": "AiSyndicate",
+        "initial_cred": 100000,
+        "raw_yield_per_turn": 10000,
+        "refined_project_value": 2000,
+        "upkeep_good": 2,
+        "upkeep_amount": 1800,
+        "initial_raw_tariff_bps": 800,
+        "initial_refined_tariff_bps": 600,
+        "perishable_decay_bps": 2000,
+        "regent": {
+          "risk_tolerance_bps": 5000,
+          "min_raw_reserve": 2000,
+          "auto_cash_due_claims": true
+        },
+        "converters": [
+          {
+            "owner": 3,
+            "inputs": [
+              [
+                0,
+                2000
+              ],
+              [
+                1,
+                2000
+              ]
+            ],
+            "output_good": 3,
+            "output_amount": 3500,
+            "max_runs_per_turn": 4,
+            "is_secondary": false
+          }
+        ]
+      }
+    ],
+    "projects": [
+      {
+        "id": 1,
+        "inputs": [
+          [
+            0,
+            1000
+          ],
+          [
+            1,
+            1000
+          ]
+        ],
+        "equity_points": 4800
+      },
+      {
+        "id": 2,
+        "inputs": [
+          [
+            1,
+            1000
+          ],
+          [
+            2,
+            1000
+          ]
+        ],
+        "equity_points": 4800
+      },
+      {
+        "id": 3,
+        "inputs": [
+          [
+            2,
+            1000
+          ],
+          [
+            3,
+            1000
+          ]
+        ],
+        "equity_points": 4800
+      },
+      {
+        "id": 4,
+        "inputs": [
+          [
+            3,
+            1000
+          ],
+          [
+            0,
+            1000
+          ]
+        ],
+        "equity_points": 4800
+      },
+      {
+        "id": 100,
+        "inputs": [
+          [
+            0,
+            500
+          ],
+          [
+            1,
+            500
+          ],
+          [
+            2,
+            500
+          ],
+          [
+            3,
+            500
+          ]
+        ],
+        "equity_points": 5600
+      }
+    ],
+    "shocks": [],
+    "closing_hazard_bps": [
+      10000,
+      10000,
+      10000,
+      10000,
+      10000,
+      10000,
+      10000,
+      10000
+    ],
+    "mandate_deck": [
+      {
+        "card_id": 1,
+        "kind": {
+          "MaintainCleanCredit": {
+            "min_tier": "Bbb"
+          }
+        },
+        "difficulty_completion_bps": 10000,
+        "bonus_equity": 3000
+      },
+      {
+        "card_id": 2,
+        "kind": {
+          "MinProjectEquity": {
+            "target": 16000
+          }
+        },
+        "difficulty_completion_bps": 8000,
+        "bonus_equity": 4000
+      },
+      {
+        "card_id": 3,
+        "kind": {
+          "MinRefinedVariety": {
+            "distinct_goods": 2,
+            "min_each": 1500
+          }
+        },
+        "difficulty_completion_bps": 7000,
+        "bonus_equity": 4500
+      },
+      {
+        "card_id": 4,
+        "kind": {
+          "MinActivePartners": {
+            "min_partners": 2
+          }
+        },
+        "difficulty_completion_bps": 6000,
+        "bonus_equity": 5000
+      },
+      {
+        "card_id": 5,
+        "kind": {
+          "MaintainCleanCredit": {
+            "min_tier": "Aaa"
+          }
+        },
+        "difficulty_completion_bps": 4000,
+        "bonus_equity": 6000
+      },
+      {
+        "card_id": 6,
+        "kind": {
+          "MinRefinedVariety": {
+            "distinct_goods": 2,
+            "min_each": 3000
+          }
+        },
+        "difficulty_completion_bps": 2500,
+        "bonus_equity": 6750
+      },
+      {
+        "card_id": 7,
+        "kind": {
+          "MinProjectEquity": {
+            "target": 28000
+          }
+        },
+        "difficulty_completion_bps": 1500,
+        "bonus_equity": 7250
+      },
+      {
+        "card_id": 8,
+        "kind": {
+          "MinProjectEquity": {
+            "target": 36000
+          }
+        },
+        "difficulty_completion_bps": 0,
+        "bonus_equity": 8000
+      }
+    ],
+    "dealt_mandate_commits": [
+      "fb443d53e49dcdcf6b86c1744d3ee7a1d22f7bca733c3fddf30f22057ee70c9b",
+      "7112ee97b2ab6ccbb9ce3788a25117fab44ffa036db8968d9be079a824192fa7",
+      "03e370547db337aadc00fb14c5dd0e85e8b4bc4336212b5346ac442494ca437b",
+      "f4e6879ddfe7469680a09364a87cf5c385b961059e3c508dff8138b7b31e2cb8"
+    ],
+    "drand_schedule": {
+      "turn_1_close_unix": 1796035452,
+      "turn_period_secs": 6
+    },
+    "eval_vrf_pubkey": null,
+    "town_import_premium_bps": 22500,
+    "works_stipend_per_unit_cred": 350,
+    "mandate_alpha_bps": 250,
+    "cancel_lock_bps": 2500,
+    "wash_round_trip_min_units": 1000,
+    "wash_freeze_bond_cred": 500,
+    "wash_freeze_bounty_cred": 500
+  },
+  "mode": "Game",
+  "seed": 42,
+  "beacon_mode": "ExternalDrand",
+  "eval_vrf_pubkey": null,
+  "sealed_mandate_deal": {
+    "deal_seed": "914cf60496666bb8958d686256a7d1f3d9153341415565bce8a4c70722c6bb5d",
+    "seat_reveals": [
+      {
+        "mandate": {
+          "kind": {
+            "MinRefinedVariety": {
+              "distinct_goods": 2,
+              "min_each": 3000
+            }
+          },
+          "bonus_equity": 6750
+        },
+        "salt": "852a2958398e8f2db645d1b745e0390afc3e16772bc536de8f57e5cf0e13e2e2"
+      },
+      {
+        "mandate": {
+          "kind": {
+            "MinProjectEquity": {
+              "target": 36000
+            }
+          },
+          "bonus_equity": 8000
+        },
+        "salt": "31963e8c1218f3c94e261e044e1f7ca2121344ad8c427e5093b39387184ac241"
+      },
+      {
+        "mandate": {
+          "kind": {
+            "MaintainCleanCredit": {
+              "min_tier": "Bbb"
+            }
+          },
+          "bonus_equity": 3000
+        },
+        "salt": "e95e4071a46f330de088c92ebc19988978cbed41b9e09b325cb66e49df029b3a"
+      },
+      {
+        "mandate": {
+          "kind": {
+            "MinActivePartners": {
+              "min_partners": 2
+            }
+          },
+          "bonus_equity": 5000
+        },
+        "salt": "07a31db3501f8450c5e5b4d305d7f5c2255c4ef4df8722d21f3597cc7325b371"
+      }
+    ]
+  },
+  "mandate_commits": [
+    "fb443d53e49dcdcf6b86c1744d3ee7a1d22f7bca733c3fddf30f22057ee70c9b",
+    "7112ee97b2ab6ccbb9ce3788a25117fab44ffa036db8968d9be079a824192fa7",
+    "03e370547db337aadc00fb14c5dd0e85e8b4bc4336212b5346ac442494ca437b",
+    "f4e6879ddfe7469680a09364a87cf5c385b961059e3c508dff8138b7b31e2cb8"
+  ],
+  "turns": [
+    {
+      "turn": 1,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035449,
+      "commitments": {
+        "0": "44f8a90866a46347dc8fe4b248b71fa5669b2e2bcfb43cf456bfdda242cde907",
+        "1": "c6105154b27cf76b34dc7bb5d586e293a31a99bfd4ceb5a37e8688809e242632",
+        "2": "ea90c151397c4061ca5cb5eabafaa8ae638671955180c8557c16bb4c5770911f",
+        "3": "cff02504acac4551bbe338b75a8d44f4ac8f6dd91206ac34732f31f93cc2bf1e"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0202020202020202020202020202020202020202020202020202020202020202"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0303030303030303030303030303030303030303030303030303030303030303"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0404040404040404040404040404040404040404040404040404040404040404"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0505050505050505050505050505050505050505050505050505050505050505"
+        }
+      },
+      "turn_beacon": [
+        108,
+        207,
+        141,
+        202,
+        222,
+        143,
+        49,
+        101,
+        60,
+        205,
+        151,
+        205,
+        163,
+        141,
+        31,
+        161,
+        188,
+        124,
+        138,
+        12,
+        47,
+        121,
+        110,
+        168,
+        46,
+        97,
+        4,
+        245,
+        62,
+        246,
+        9,
+        247
+      ],
+      "drand_round": 34410696,
+      "drand_signature": [
+        175,
+        220,
+        50,
+        91,
+        123,
+        132,
+        209,
+        60,
+        120,
+        214,
+        201,
+        97,
+        197,
+        166,
+        215,
+        31,
+        237,
+        39,
+        144,
+        56,
+        236,
+        159,
+        148,
+        109,
+        15,
+        222,
+        98,
+        207,
+        202,
+        81,
+        155,
+        182,
+        148,
+        117,
+        78,
+        60,
+        243,
+        212,
+        5,
+        89,
+        221,
+        8,
+        142,
+        73,
+        122,
+        33,
+        191,
+        158
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 2,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035455,
+      "commitments": {
+        "0": "8a7e77f759adefdfef7932f19385721383c0bb9ca020b7f1a727a6ad26cee62f",
+        "1": "1faa8bbec1a84de474f6c1f2e39273d3f068fc3eba8d44c2584dcc9f0131c926",
+        "2": "ad48068fa44f70f4e919437ffe8ca7ebe0f64fad18e6e65c015ee9dc593e5f8f",
+        "3": "5e107dd5c69c96462601e54e4de4a711ebde9dada1b5f1f55bd7e23e924634ea"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0303030303030303030303030303030303030303030303030303030303030303"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0404040404040404040404040404040404040404040404040404040404040404"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0505050505050505050505050505050505050505050505050505050505050505"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0606060606060606060606060606060606060606060606060606060606060606"
+        }
+      },
+      "turn_beacon": [
+        33,
+        74,
+        211,
+        2,
+        91,
+        68,
+        54,
+        121,
+        127,
+        158,
+        148,
+        161,
+        94,
+        179,
+        113,
+        112,
+        227,
+        215,
+        18,
+        94,
+        17,
+        181,
+        251,
+        175,
+        65,
+        35,
+        45,
+        187,
+        1,
+        95,
+        197,
+        196
+      ],
+      "drand_round": 34410698,
+      "drand_signature": [
+        164,
+        135,
+        35,
+        99,
+        214,
+        152,
+        22,
+        105,
+        125,
+        44,
+        54,
+        55,
+        234,
+        63,
+        29,
+        177,
+        112,
+        154,
+        75,
+        168,
+        55,
+        0,
+        69,
+        190,
+        170,
+        247,
+        156,
+        73,
+        208,
+        220,
+        6,
+        4,
+        159,
+        113,
+        90,
+        144,
+        150,
+        122,
+        12,
+        103,
+        185,
+        108,
+        53,
+        76,
+        99,
+        225,
+        194,
+        168
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": [
+        {
+          "hint_turn": 3,
+          "forecast_turn": 4,
+          "realize_turn": 5,
+          "target_seat": 1,
+          "kind": "TariffHoliday",
+          "magnitude_bps": 9511
+        }
+      ]
+    },
+    {
+      "turn": 3,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035461,
+      "commitments": {
+        "0": "e9d92e3d564bca46e533c03aa191e9951a2b58b389c158fe8667685d8193a1d7",
+        "1": "0c150b4d4d0f95b64e9f1d1b457169f4abc19952c1f791f1f47b51f046e9db39",
+        "2": "7981c217cbb0dba9fa6b38044ef3b96d014209bbd566c5b746561db04227ec24",
+        "3": "14a7430637592204b72211a3acfa71daa186ef4d7aebcfbb7cd402838d6ec19f"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0404040404040404040404040404040404040404040404040404040404040404"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0505050505050505050505050505050505050505050505050505050505050505"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0606060606060606060606060606060606060606060606060606060606060606"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0707070707070707070707070707070707070707070707070707070707070707"
+        }
+      },
+      "turn_beacon": [
+        15,
+        153,
+        176,
+        2,
+        142,
+        26,
+        27,
+        67,
+        49,
+        224,
+        67,
+        173,
+        18,
+        54,
+        219,
+        199,
+        205,
+        29,
+        122,
+        165,
+        135,
+        206,
+        195,
+        125,
+        140,
+        241,
+        235,
+        93,
+        213,
+        120,
+        204,
+        78
+      ],
+      "drand_round": 34410700,
+      "drand_signature": [
+        160,
+        124,
+        145,
+        93,
+        160,
+        165,
+        3,
+        39,
+        0,
+        227,
+        249,
+        16,
+        173,
+        162,
+        151,
+        142,
+        184,
+        221,
+        141,
+        141,
+        229,
+        55,
+        206,
+        74,
+        44,
+        126,
+        175,
+        67,
+        231,
+        180,
+        245,
+        227,
+        34,
+        28,
+        170,
+        181,
+        14,
+        177,
+        39,
+        232,
+        227,
+        34,
+        29,
+        182,
+        177,
+        97,
+        112,
+        179
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 4,
+      "market_actions": [],
+      "cancel_lock_at": 0,
+      "commit_deadline_unix": 1796035467,
+      "commitments": {
+        "0": "f0766f1ff72a8b621b0c2249b09e478e9b1a71490ad109a96af116f389f12e71",
+        "2": "efb127d533a899d0b5dc77c341310b8608ef5b3e5c25dde8d44d4ad39e00ff62",
+        "3": "00c043161bf45862ff03c91e506f373ce6101ce2611b0c80dad91c463a68e25d"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0505050505050505050505050505050505050505050505050505050505050505"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0808080808080808080808080808080808080808080808080808080808080808"
+        }
+      },
+      "turn_beacon": [
+        126,
+        14,
+        115,
+        214,
+        225,
+        119,
+        90,
+        9,
+        66,
+        24,
+        29,
+        78,
+        88,
+        61,
+        114,
+        151,
+        149,
+        221,
+        75,
+        164,
+        61,
+        217,
+        213,
+        28,
+        216,
+        62,
+        211,
+        67,
+        36,
+        111,
+        12,
+        21
+      ],
+      "drand_round": 34410702,
+      "drand_signature": [
+        145,
+        233,
+        81,
+        162,
+        54,
+        137,
+        128,
+        190,
+        3,
+        87,
+        7,
+        242,
+        51,
+        237,
+        153,
+        183,
+        220,
+        125,
+        13,
+        106,
+        154,
+        130,
+        249,
+        129,
+        164,
+        132,
+        25,
+        142,
+        76,
+        239,
+        160,
+        107,
+        24,
+        133,
+        41,
+        23,
+        27,
+        158,
+        69,
+        220,
+        208,
+        209,
+        138,
+        223,
+        179,
+        47,
+        192,
+        207
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 5,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035473,
+      "commitments": {
+        "0": "7d919b1ac620504630ab1ec280e48e1ae355b1976b0a5235fc63e27c52ac8ff9",
+        "1": "69125afa2a19fb18a475bb9bfe9ceaaf439fd97a1cee5f843f781f70f2f25814",
+        "2": "5a092e519f9ae5b78c52aa364d0f389feacb60846b7a6afc3a0259bf3df503f9",
+        "3": "a132a686f205dc0fa504a3e8dcf8ed0653912344a6ef1363117e6b980cb46c3d"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0606060606060606060606060606060606060606060606060606060606060606"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0808080808080808080808080808080808080808080808080808080808080808"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0909090909090909090909090909090909090909090909090909090909090909"
+        }
+      },
+      "turn_beacon": [
+        82,
+        136,
+        171,
+        169,
+        168,
+        48,
+        254,
+        143,
+        18,
+        168,
+        164,
+        135,
+        161,
+        220,
+        166,
+        6,
+        98,
+        146,
+        221,
+        0,
+        36,
+        191,
+        226,
+        161,
+        229,
+        253,
+        82,
+        102,
+        83,
+        152,
+        236,
+        217
+      ],
+      "drand_round": 34410704,
+      "drand_signature": [
+        152,
+        200,
+        182,
+        195,
+        162,
+        91,
+        96,
+        168,
+        156,
+        131,
+        47,
+        154,
+        133,
+        124,
+        115,
+        234,
+        172,
+        224,
+        199,
+        109,
+        172,
+        230,
+        160,
+        23,
+        202,
+        1,
+        97,
+        31,
+        123,
+        214,
+        111,
+        176,
+        106,
+        193,
+        55,
+        12,
+        3,
+        85,
+        118,
+        52,
+        138,
+        183,
+        73,
+        94,
+        61,
+        178,
+        178,
+        122
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 6,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035479,
+      "commitments": {
+        "0": "0aba478024437709d23229d6cc6b083a3b320765b37d984309bbe5d0c0c98a09",
+        "1": "28b20b89c7027836e96db73cd9e2287374cdb0ad95b5f145ef7b6cb77f2a5197",
+        "2": "d4e4ee9105a73daa9b4d0db1b2c5326aa4dbe1e63227292bc8b453091329b8d0",
+        "3": "5b6706cad186cab58ca2f3ad0ceb59afd54d7a7ed86829db538f0b79e33f6d0f"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0808080808080808080808080808080808080808080808080808080808080808"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0909090909090909090909090909090909090909090909090909090909090909"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+        }
+      },
+      "turn_beacon": [
+        224,
+        181,
+        149,
+        35,
+        228,
+        225,
+        255,
+        167,
+        173,
+        245,
+        21,
+        41,
+        135,
+        118,
+        65,
+        105,
+        185,
+        234,
+        217,
+        35,
+        76,
+        227,
+        22,
+        230,
+        95,
+        167,
+        19,
+        154,
+        204,
+        133,
+        62,
+        174
+      ],
+      "drand_round": 34410706,
+      "drand_signature": [
+        184,
+        77,
+        125,
+        34,
+        249,
+        202,
+        82,
+        146,
+        7,
+        142,
+        228,
+        202,
+        84,
+        158,
+        160,
+        64,
+        203,
+        76,
+        127,
+        170,
+        220,
+        182,
+        219,
+        120,
+        228,
+        1,
+        201,
+        161,
+        247,
+        55,
+        128,
+        19,
+        250,
+        167,
+        146,
+        240,
+        42,
+        78,
+        99,
+        238,
+        239,
+        66,
+        175,
+        62,
+        242,
+        8,
+        33,
+        196
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 7,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035485,
+      "commitments": {
+        "0": "be4149939b17c3f1ce8da2dc29a844cc4a09a6965287c76cc8c7088147cdf358",
+        "1": "7066bcd28945b41ae536187c7cc45bf846c93728f4092d18530800d33c349000",
+        "2": "d47bbed891921969410aa12c991b7563a6292c2446298f62a51b09867bc701f1",
+        "3": "450bb43de75455629808e31ce524cb76e926f1168f3a3013016c2553095afee2"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0808080808080808080808080808080808080808080808080808080808080808"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0909090909090909090909090909090909090909090909090909090909090909"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+        }
+      },
+      "turn_beacon": [
+        242,
+        138,
+        49,
+        202,
+        104,
+        48,
+        172,
+        109,
+        226,
+        138,
+        126,
+        5,
+        182,
+        184,
+        224,
+        229,
+        198,
+        105,
+        245,
+        24,
+        248,
+        14,
+        213,
+        140,
+        84,
+        220,
+        179,
+        174,
+        162,
+        123,
+        111,
+        252
+      ],
+      "drand_round": 34410708,
+      "drand_signature": [
+        128,
+        179,
+        235,
+        231,
+        246,
+        205,
+        60,
+        38,
+        44,
+        82,
+        19,
+        37,
+        229,
+        73,
+        27,
+        100,
+        145,
+        127,
+        234,
+        193,
+        90,
+        106,
+        188,
+        66,
+        10,
+        94,
+        206,
+        229,
+        62,
+        113,
+        15,
+        201,
+        157,
+        243,
+        247,
+        79,
+        191,
+        37,
+        224,
+        54,
+        125,
+        214,
+        178,
+        46,
+        104,
+        92,
+        242,
+        28
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": [
+        {
+          "hint_turn": 8,
+          "forecast_turn": 9,
+          "realize_turn": 10,
+          "target_seat": 1,
+          "kind": "TariffHoliday",
+          "magnitude_bps": 6151
+        }
+      ]
+    },
+    {
+      "turn": 8,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035491,
+      "commitments": {
+        "0": "a82c0040dc8aabf222d61c833884a43e684f1c65d278117345810dc221e943e3",
+        "1": "0afdd9acd519787fab0a45408b6bdf15971a5143dc2a5c5ba1077bc5ab05a22f",
+        "2": "fc49d9c39ae4504e14ff73143d1e205941b247fcc5b58c77d7546096b6cd9cfb",
+        "3": "ee41058ca5252ecf1fff9116370dcfc0192fecc3f5498ed9e2e452ee5bcd622e"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0909090909090909090909090909090909090909090909090909090909090909"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      },
+      "turn_beacon": [
+        47,
+        137,
+        83,
+        55,
+        22,
+        138,
+        255,
+        61,
+        173,
+        222,
+        96,
+        128,
+        175,
+        211,
+        94,
+        106,
+        106,
+        130,
+        71,
+        171,
+        251,
+        187,
+        243,
+        53,
+        162,
+        101,
+        42,
+        153,
+        128,
+        194,
+        165,
+        148
+      ],
+      "drand_round": 34410710,
+      "drand_signature": [
+        144,
+        20,
+        129,
+        207,
+        247,
+        176,
+        118,
+        207,
+        55,
+        115,
+        35,
+        222,
+        60,
+        204,
+        113,
+        163,
+        205,
+        174,
+        242,
+        186,
+        186,
+        18,
+        176,
+        4,
+        170,
+        152,
+        243,
+        68,
+        46,
+        51,
+        170,
+        248,
+        2,
+        95,
+        124,
+        225,
+        9,
+        76,
+        184,
+        63,
+        10,
+        72,
+        205,
+        63,
+        153,
+        138,
+        143,
+        3
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 9,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035497,
+      "commitments": {
+        "0": "95474c27c426fbac09d4412491c863d0bf4291be982982624d29986b1a6d1ffd",
+        "1": "d61d62a68fd6dec800160dbae6fbd2f8d7fc08ad79e9da46e9c44d0557fe62e6",
+        "2": "583f711d1ae860bb28331db956361291819fcf6a178a94ad31d7ef58c020181d",
+        "3": "f6d1fd09cd01c70ea85f77dff781f5b5be37dfcccf5612f86c6624c0e30170c3"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+        }
+      },
+      "turn_beacon": [
+        239,
+        120,
+        84,
+        47,
+        190,
+        130,
+        35,
+        50,
+        122,
+        83,
+        219,
+        56,
+        226,
+        96,
+        20,
+        17,
+        216,
+        176,
+        11,
+        26,
+        217,
+        16,
+        118,
+        89,
+        121,
+        184,
+        234,
+        253,
+        9,
+        180,
+        235,
+        10
+      ],
+      "drand_round": 34410712,
+      "drand_signature": [
+        177,
+        171,
+        148,
+        172,
+        26,
+        0,
+        36,
+        170,
+        21,
+        108,
+        192,
+        230,
+        16,
+        54,
+        38,
+        89,
+        203,
+        126,
+        207,
+        179,
+        7,
+        127,
+        130,
+        207,
+        125,
+        140,
+        16,
+        5,
+        147,
+        168,
+        150,
+        52,
+        59,
+        4,
+        210,
+        24,
+        180,
+        235,
+        243,
+        219,
+        176,
+        122,
+        22,
+        103,
+        93,
+        155,
+        33,
+        91
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 10,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035503,
+      "commitments": {
+        "0": "3883e0495235057108d308a7647b79d55ec04056ab6f365f4155ea2989a26c83",
+        "1": "e205688bb9a0cd6da9711d7470ec4c1d715d7bde409f81afbe0e23da2a0c7c68",
+        "2": "188b7db680a837d7c111218eebe53a9751a2de7332df99135a4f41dfeeea1604",
+        "3": "e762b9d61eee7d4986b3625c839bdf2081e2bf338f6957b5eff8cae970178ce2"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
+        }
+      },
+      "turn_beacon": [
+        43,
+        187,
+        89,
+        30,
+        48,
+        0,
+        21,
+        178,
+        180,
+        243,
+        32,
+        128,
+        163,
+        152,
+        93,
+        17,
+        240,
+        46,
+        251,
+        84,
+        7,
+        161,
+        187,
+        105,
+        4,
+        2,
+        123,
+        46,
+        141,
+        5,
+        18,
+        163
+      ],
+      "drand_round": 34410714,
+      "drand_signature": [
+        174,
+        248,
+        215,
+        91,
+        83,
+        225,
+        57,
+        34,
+        106,
+        194,
+        111,
+        42,
+        1,
+        62,
+        79,
+        247,
+        46,
+        182,
+        123,
+        99,
+        93,
+        104,
+        212,
+        146,
+        136,
+        243,
+        33,
+        67,
+        243,
+        15,
+        239,
+        143,
+        145,
+        2,
+        120,
+        84,
+        107,
+        57,
+        169,
+        48,
+        152,
+        127,
+        39,
+        83,
+        168,
+        72,
+        139,
+        23
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 11,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035509,
+      "commitments": {
+        "0": "c0322301c3e10b30385aa20b85b0ba44584e9a9cc5b6d5ab130bef17dccd2c58",
+        "1": "1d926e46f71bdf6e199a905cd22e91f2003ad39f95eb7c8c8f16ad09fcf2bd55",
+        "2": "23a476d67b44e59e9078cf05513a8506a0cc355138a0055cb6d46c41ff830972",
+        "3": "85299be2021b9120f56f16cb1b671a4d7c1bf363fb178f34c277a84b0555f56d"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+        }
+      },
+      "turn_beacon": [
+        230,
+        111,
+        80,
+        56,
+        1,
+        168,
+        144,
+        69,
+        104,
+        162,
+        154,
+        39,
+        124,
+        226,
+        85,
+        17,
+        56,
+        114,
+        230,
+        232,
+        164,
+        247,
+        12,
+        204,
+        116,
+        114,
+        113,
+        184,
+        37,
+        250,
+        23,
+        251
+      ],
+      "drand_round": 34410716,
+      "drand_signature": [
+        163,
+        118,
+        45,
+        17,
+        20,
+        206,
+        152,
+        209,
+        44,
+        109,
+        164,
+        58,
+        29,
+        108,
+        82,
+        127,
+        11,
+        43,
+        210,
+        145,
+        243,
+        40,
+        214,
+        226,
+        146,
+        8,
+        103,
+        0,
+        144,
+        113,
+        130,
+        22,
+        136,
+        103,
+        34,
+        205,
+        29,
+        244,
+        5,
+        179,
+        120,
+        250,
+        26,
+        231,
+        239,
+        155,
+        66,
+        94
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 12,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035515,
+      "commitments": {
+        "0": "f7bcce1209a0cfa1ccc36908d45c0313a7081981bcad9f9412443942ffda0fbb",
+        "1": "b114c6cc18daf5592c0c8db8e52ddfe75aaf4126eaa65000c428409e9a9dcc2f",
+        "2": "cc4cd57b4f0b25183032408454159d851d5ed8e03f6499fdbaaaebc0f6e946fd",
+        "3": "78dd258f312d5cedea31c27d0d3d921078630b584448d9f3726b7a432fa58810"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1010101010101010101010101010101010101010101010101010101010101010"
+        }
+      },
+      "turn_beacon": [
+        181,
+        141,
+        143,
+        7,
+        67,
+        71,
+        229,
+        40,
+        234,
+        161,
+        217,
+        248,
+        130,
+        146,
+        211,
+        67,
+        119,
+        75,
+        54,
+        144,
+        191,
+        190,
+        18,
+        58,
+        209,
+        94,
+        85,
+        22,
+        249,
+        108,
+        8,
+        96
+      ],
+      "drand_round": 34410718,
+      "drand_signature": [
+        145,
+        3,
+        34,
+        6,
+        109,
+        210,
+        36,
+        225,
+        84,
+        147,
+        217,
+        5,
+        118,
+        62,
+        54,
+        152,
+        241,
+        31,
+        18,
+        145,
+        98,
+        91,
+        111,
+        15,
+        9,
+        40,
+        175,
+        53,
+        240,
+        125,
+        137,
+        6,
+        132,
+        183,
+        193,
+        134,
+        211,
+        49,
+        44,
+        19,
+        104,
+        80,
+        195,
+        142,
+        47,
+        192,
+        135,
+        4
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": [
+        {
+          "hint_turn": 13,
+          "forecast_turn": 14,
+          "realize_turn": 15,
+          "target_seat": 1,
+          "kind": "TariffHoliday",
+          "magnitude_bps": 7123
+        }
+      ]
+    },
+    {
+      "turn": 13,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035521,
+      "commitments": {
+        "0": "f6f4a731178ca2cfd2732a74331323f89049195cbfc112758aaf2808fd6fda6f",
+        "1": "436132a9032b80d25e722e39a9db34cb236cfe152f138702e01c333907f56f2e",
+        "2": "705d9c60ad0c600f48dfc8fc9ed787a6d5c44e90c0729d67d08a54191381b99e",
+        "3": "f37d6f13103c87085f6c499f7656f8489bb9420a74d3c0935b264bb0ab0d30c9"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1010101010101010101010101010101010101010101010101010101010101010"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "turn_beacon": [
+        200,
+        188,
+        200,
+        46,
+        197,
+        219,
+        112,
+        50,
+        3,
+        224,
+        114,
+        201,
+        105,
+        114,
+        121,
+        141,
+        30,
+        73,
+        81,
+        206,
+        163,
+        94,
+        17,
+        58,
+        19,
+        243,
+        213,
+        63,
+        216,
+        6,
+        92,
+        27
+      ],
+      "drand_round": 34410720,
+      "drand_signature": [
+        175,
+        165,
+        200,
+        103,
+        167,
+        37,
+        3,
+        244,
+        189,
+        126,
+        157,
+        154,
+        196,
+        193,
+        68,
+        78,
+        86,
+        232,
+        218,
+        243,
+        43,
+        132,
+        22,
+        19,
+        163,
+        188,
+        17,
+        112,
+        181,
+        71,
+        77,
+        78,
+        124,
+        166,
+        45,
+        186,
+        59,
+        220,
+        193,
+        54,
+        193,
+        103,
+        37,
+        13,
+        74,
+        157,
+        142,
+        188
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 14,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035527,
+      "commitments": {
+        "0": "a75297467c9ae9c0aedc8956df47945abc0a8bb54ab9c71496f2692da1c52e8c",
+        "1": "e438b94054b1c0f1ff3689569558ef971d04c2077429775e33312452b21b66f7",
+        "2": "184d99f5cb6575b3f396d737ab916c44008d3ffc61d0baec6eaf2b2ecd0b503f",
+        "3": "5033e445873dd0930976991f6da1d50172b303f3167f835ba634dd50768ef6ca"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1010101010101010101010101010101010101010101010101010101010101010"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1212121212121212121212121212121212121212121212121212121212121212"
+        }
+      },
+      "turn_beacon": [
+        243,
+        71,
+        12,
+        101,
+        180,
+        87,
+        153,
+        6,
+        141,
+        103,
+        228,
+        32,
+        39,
+        191,
+        138,
+        144,
+        133,
+        241,
+        145,
+        254,
+        139,
+        164,
+        52,
+        156,
+        197,
+        67,
+        186,
+        29,
+        73,
+        94,
+        184,
+        46
+      ],
+      "drand_round": 34410722,
+      "drand_signature": [
+        164,
+        45,
+        172,
+        84,
+        7,
+        195,
+        25,
+        82,
+        216,
+        100,
+        108,
+        242,
+        206,
+        243,
+        231,
+        204,
+        124,
+        116,
+        171,
+        8,
+        198,
+        229,
+        84,
+        213,
+        93,
+        146,
+        174,
+        221,
+        232,
+        227,
+        84,
+        46,
+        85,
+        210,
+        243,
+        90,
+        50,
+        13,
+        180,
+        110,
+        221,
+        30,
+        47,
+        158,
+        132,
+        180,
+        13,
+        55
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 15,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035533,
+      "commitments": {
+        "0": "ea448cca18b70a2b513775928f45d88022c5663aa873653baca38fb184251b55",
+        "1": "f72b201aef8576e5f695d23bfbbbf2c29b1e90b2e2313456364ff3354eea5b93",
+        "2": "bee275fd88c80f63770747d1df97cb2fb7ce160ed8bdbe7ed1c0d195b11d147c",
+        "3": "44aafa7bc2e9ca0f0f3f32b6eea50fed09af4fe68f00fba7fa54a689563df247"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1010101010101010101010101010101010101010101010101010101010101010"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1212121212121212121212121212121212121212121212121212121212121212"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1313131313131313131313131313131313131313131313131313131313131313"
+        }
+      },
+      "turn_beacon": [
+        194,
+        99,
+        233,
+        124,
+        97,
+        37,
+        245,
+        113,
+        196,
+        235,
+        136,
+        247,
+        133,
+        76,
+        6,
+        48,
+        187,
+        137,
+        205,
+        144,
+        191,
+        191,
+        141,
+        161,
+        170,
+        6,
+        32,
+        18,
+        118,
+        13,
+        243,
+        162
+      ],
+      "drand_round": 34410724,
+      "drand_signature": [
+        163,
+        17,
+        125,
+        20,
+        87,
+        133,
+        46,
+        133,
+        165,
+        181,
+        91,
+        120,
+        1,
+        188,
+        200,
+        84,
+        3,
+        20,
+        234,
+        209,
+        236,
+        98,
+        135,
+        35,
+        252,
+        174,
+        111,
+        226,
+        238,
+        76,
+        224,
+        88,
+        204,
+        23,
+        168,
+        227,
+        135,
+        127,
+        235,
+        243,
+        43,
+        154,
+        200,
+        245,
+        128,
+        14,
+        183,
+        222
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 16,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035539,
+      "commitments": {
+        "0": "b6a9400b6ae0f510be8dc113b62b23b40c423985a8baee1a178ad7ee9e67a533",
+        "1": "32fb64ed0eb32597fb7b35aab7e1491769195b7c5d95fa188e97d63822a93620",
+        "2": "705befa7e1739f1cbd7a7c4423e9f2aef68faf8d784f183ac3d1b9ca93caf8d4",
+        "3": "0c239f8389f0bf138ce12f263dcdd4ef0eb772f162804f28d94dda8d2419fcd9"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1212121212121212121212121212121212121212121212121212121212121212"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1313131313131313131313131313131313131313131313131313131313131313"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1414141414141414141414141414141414141414141414141414141414141414"
+        }
+      },
+      "turn_beacon": [
+        245,
+        220,
+        193,
+        89,
+        198,
+        43,
+        219,
+        196,
+        28,
+        57,
+        174,
+        255,
+        123,
+        38,
+        40,
+        148,
+        201,
+        162,
+        88,
+        115,
+        14,
+        251,
+        171,
+        155,
+        217,
+        98,
+        151,
+        160,
+        222,
+        157,
+        114,
+        37
+      ],
+      "drand_round": 34410726,
+      "drand_signature": [
+        165,
+        194,
+        136,
+        179,
+        232,
+        119,
+        111,
+        9,
+        112,
+        109,
+        146,
+        92,
+        130,
+        176,
+        201,
+        111,
+        108,
+        186,
+        141,
+        66,
+        165,
+        29,
+        34,
+        238,
+        61,
+        188,
+        32,
+        92,
+        172,
+        20,
+        115,
+        202,
+        46,
+        252,
+        184,
+        77,
+        60,
+        107,
+        154,
+        59,
+        255,
+        84,
+        127,
+        231,
+        180,
+        174,
+        89,
+        72
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 17,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035545,
+      "commitments": {
+        "0": "82535b1dfdc80e3006920a3e243e3f0181414a57cdd9853b165de8240d115a87",
+        "1": "f1a3da1f3ddcf4f033d5f01bdb1f9d432e4e5057d92f28d57590ea2bf6eb074f",
+        "2": "baa3bc6839af25809a32ad7293fb81acad455efc208ddec48379225d3c1db95c",
+        "3": "d316e953eb1f6fb3275c9b6753d6223d15882758e4c7d2c9c233f2cebed2d8b1"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1212121212121212121212121212121212121212121212121212121212121212"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1313131313131313131313131313131313131313131313131313131313131313"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1414141414141414141414141414141414141414141414141414141414141414"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1515151515151515151515151515151515151515151515151515151515151515"
+        }
+      },
+      "turn_beacon": [
+        189,
+        10,
+        71,
+        23,
+        219,
+        234,
+        30,
+        62,
+        91,
+        6,
+        13,
+        159,
+        30,
+        147,
+        120,
+        147,
+        7,
+        157,
+        117,
+        15,
+        49,
+        113,
+        179,
+        135,
+        138,
+        72,
+        75,
+        252,
+        49,
+        245,
+        104,
+        180
+      ],
+      "drand_round": 34410728,
+      "drand_signature": [
+        147,
+        163,
+        159,
+        188,
+        77,
+        131,
+        30,
+        69,
+        76,
+        142,
+        67,
+        65,
+        218,
+        81,
+        29,
+        5,
+        153,
+        24,
+        89,
+        215,
+        251,
+        224,
+        76,
+        106,
+        42,
+        248,
+        234,
+        52,
+        158,
+        138,
+        189,
+        103,
+        160,
+        117,
+        74,
+        216,
+        217,
+        89,
+        43,
+        193,
+        162,
+        180,
+        100,
+        134,
+        156,
+        94,
+        88,
+        30
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": [
+        {
+          "hint_turn": 18,
+          "forecast_turn": 19,
+          "realize_turn": 20,
+          "target_seat": 1,
+          "kind": "SupplyFreeze",
+          "magnitude_bps": 3009
+        }
+      ]
+    },
+    {
+      "turn": 18,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035551,
+      "commitments": {
+        "0": "d3825b1fffbd3b19e2f914459d3f80872ca5e8b80be15a308402e8bee7a010b3",
+        "1": "6ed9a490bfcb27b3153b09dda7b20a4e59d0437865c51f326920ab4257ad48b6",
+        "2": "b5eb6862559009617d102e778c4e0ee9f4a81a68da485f66d3e5bbf88fdccb3d",
+        "3": "0b4c9173cced3183682c808993e5983e15f2b3211c1310f199bd04d6ba8de7a2"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1313131313131313131313131313131313131313131313131313131313131313"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1414141414141414141414141414141414141414141414141414141414141414"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1515151515151515151515151515151515151515151515151515151515151515"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1616161616161616161616161616161616161616161616161616161616161616"
+        }
+      },
+      "turn_beacon": [
+        127,
+        29,
+        215,
+        130,
+        212,
+        186,
+        217,
+        178,
+        167,
+        79,
+        241,
+        151,
+        228,
+        152,
+        149,
+        99,
+        9,
+        131,
+        205,
+        232,
+        6,
+        201,
+        211,
+        20,
+        87,
+        40,
+        17,
+        40,
+        67,
+        61,
+        94,
+        173
+      ],
+      "drand_round": 34410730,
+      "drand_signature": [
+        184,
+        109,
+        149,
+        246,
+        188,
+        21,
+        191,
+        211,
+        29,
+        194,
+        137,
+        239,
+        116,
+        216,
+        163,
+        250,
+        82,
+        40,
+        160,
+        123,
+        84,
+        71,
+        74,
+        112,
+        13,
+        95,
+        242,
+        12,
+        216,
+        61,
+        78,
+        133,
+        143,
+        150,
+        189,
+        153,
+        94,
+        224,
+        128,
+        209,
+        209,
+        30,
+        47,
+        101,
+        72,
+        161,
+        253,
+        180
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 19,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035557,
+      "commitments": {
+        "0": "16380ffd43a535a387aa6b56ea662256d767902c7ca4ec7c3437f57ddc7d5832",
+        "1": "5881e9c49735547ff84a7328b5c8d0bfbbed24b0632324f2e13a20f11bd9f5e0",
+        "2": "842c84818164084d00b70cacc05597add60ae030146f08a96f3633ffb2504f1b",
+        "3": "2492e9d1cfbb55736fd4ffe62f662488089a43e7990d55a1c2d4626917b2f3af"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1414141414141414141414141414141414141414141414141414141414141414"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1515151515151515151515151515151515151515151515151515151515151515"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1616161616161616161616161616161616161616161616161616161616161616"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1717171717171717171717171717171717171717171717171717171717171717"
+        }
+      },
+      "turn_beacon": [
+        245,
+        215,
+        32,
+        151,
+        34,
+        168,
+        218,
+        1,
+        171,
+        3,
+        112,
+        57,
+        97,
+        252,
+        53,
+        214,
+        219,
+        109,
+        168,
+        218,
+        221,
+        170,
+        13,
+        166,
+        126,
+        103,
+        21,
+        120,
+        207,
+        38,
+        251,
+        112
+      ],
+      "drand_round": 34410732,
+      "drand_signature": [
+        132,
+        21,
+        101,
+        244,
+        49,
+        104,
+        135,
+        87,
+        41,
+        72,
+        78,
+        25,
+        168,
+        242,
+        80,
+        31,
+        148,
+        29,
+        212,
+        79,
+        127,
+        23,
+        70,
+        179,
+        136,
+        134,
+        101,
+        249,
+        18,
+        120,
+        29,
+        230,
+        56,
+        228,
+        59,
+        164,
+        132,
+        36,
+        207,
+        21,
+        134,
+        54,
+        159,
+        20,
+        189,
+        138,
+        166,
+        125
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 20,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035563,
+      "commitments": {
+        "0": "83f2cd1e64df3dcc4b28284b4c6651328ea00ebb4a4b616e7e4c39986444d676",
+        "1": "083622217243db6e4c583545201919b2f3a02f8d1e3040c5e86dd3e37ef9745b",
+        "2": "8339110403d6276fab0095a2f4698768d20bc14468f87a967c91c32d504b9645",
+        "3": "b629b69cb9e91174c15dfc9c169857394d263610ce973e28b3d548ca47134927"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1515151515151515151515151515151515151515151515151515151515151515"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1616161616161616161616161616161616161616161616161616161616161616"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1717171717171717171717171717171717171717171717171717171717171717"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1818181818181818181818181818181818181818181818181818181818181818"
+        }
+      },
+      "turn_beacon": [
+        194,
+        120,
+        147,
+        24,
+        73,
+        245,
+        94,
+        148,
+        3,
+        154,
+        97,
+        132,
+        135,
+        88,
+        35,
+        68,
+        214,
+        179,
+        43,
+        190,
+        59,
+        208,
+        157,
+        23,
+        210,
+        20,
+        229,
+        234,
+        170,
+        130,
+        240,
+        103
+      ],
+      "drand_round": 34410734,
+      "drand_signature": [
+        182,
+        123,
+        101,
+        220,
+        229,
+        109,
+        202,
+        247,
+        119,
+        115,
+        228,
+        51,
+        155,
+        110,
+        49,
+        145,
+        238,
+        42,
+        24,
+        232,
+        127,
+        69,
+        108,
+        35,
+        230,
+        87,
+        169,
+        128,
+        200,
+        145,
+        3,
+        246,
+        213,
+        128,
+        153,
+        153,
+        243,
+        205,
+        100,
+        202,
+        59,
+        49,
+        184,
+        16,
+        115,
+        138,
+        181,
+        19
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 21,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035569,
+      "commitments": {
+        "0": "eba8a5887cfc19235f29c19dcaed6672f223554c6593eb647479aa46261f84df",
+        "1": "83733f17ab2c428558a81355f0c009704779c1679257bc3008336a215fde43a4",
+        "2": "051536c353b0ca57a3af3bf33272dbac29b1b688ef1c91be29b8bdd4dec537dc",
+        "3": "5c121c57a1bf0219b92d79c70a73315462d7b3624d23df5de6742ebf059e2bb1"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1616161616161616161616161616161616161616161616161616161616161616"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1717171717171717171717171717171717171717171717171717171717171717"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1818181818181818181818181818181818181818181818181818181818181818"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1919191919191919191919191919191919191919191919191919191919191919"
+        }
+      },
+      "turn_beacon": [
+        146,
+        77,
+        156,
+        239,
+        160,
+        193,
+        11,
+        242,
+        149,
+        126,
+        131,
+        60,
+        157,
+        195,
+        234,
+        191,
+        249,
+        57,
+        241,
+        29,
+        145,
+        59,
+        115,
+        82,
+        179,
+        199,
+        10,
+        193,
+        67,
+        201,
+        226,
+        51
+      ],
+      "drand_round": 34410736,
+      "drand_signature": [
+        151,
+        120,
+        57,
+        125,
+        185,
+        118,
+        77,
+        163,
+        195,
+        69,
+        17,
+        1,
+        207,
+        74,
+        26,
+        1,
+        114,
+        171,
+        180,
+        128,
+        180,
+        18,
+        60,
+        223,
+        251,
+        97,
+        187,
+        154,
+        181,
+        125,
+        161,
+        137,
+        132,
+        142,
+        247,
+        19,
+        182,
+        7,
+        103,
+        71,
+        150,
+        128,
+        79,
+        61,
+        211,
+        137,
+        30,
+        153
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 22,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035575,
+      "commitments": {
+        "0": "307b72d0d4677ef88d3f685e381a1ec6bd8f6b50ae383c503c1784a618e0983c",
+        "1": "33fad1f9c1507e23db54e75873b34b9301d7c54c22438a10a6d467fd17d36524",
+        "2": "5d401cbdbf8af31230aab36aa089b308343a9f9b2c59894b864f1cc685288b57",
+        "3": "4c8a363cbf9522c1d7ad1aa5ee49c22c50428cbc8b7c6b1f0dd17aaae0e48a59"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1717171717171717171717171717171717171717171717171717171717171717"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1818181818181818181818181818181818181818181818181818181818181818"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1919191919191919191919191919191919191919191919191919191919191919"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+        }
+      },
+      "turn_beacon": [
+        186,
+        253,
+        108,
+        55,
+        167,
+        252,
+        223,
+        21,
+        48,
+        209,
+        107,
+        74,
+        49,
+        177,
+        188,
+        104,
+        120,
+        86,
+        86,
+        87,
+        1,
+        231,
+        185,
+        159,
+        121,
+        135,
+        145,
+        250,
+        209,
+        186,
+        5,
+        131
+      ],
+      "drand_round": 34410738,
+      "drand_signature": [
+        137,
+        170,
+        82,
+        65,
+        60,
+        243,
+        203,
+        212,
+        0,
+        105,
+        162,
+        164,
+        18,
+        61,
+        236,
+        55,
+        184,
+        88,
+        67,
+        207,
+        227,
+        26,
+        61,
+        39,
+        186,
+        29,
+        131,
+        156,
+        98,
+        103,
+        109,
+        16,
+        13,
+        138,
+        108,
+        185,
+        111,
+        32,
+        85,
+        140,
+        190,
+        126,
+        202,
+        3,
+        30,
+        161,
+        143,
+        191
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 23,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035581,
+      "commitments": {
+        "0": "85d33a9d7039e56e84e648d9fed00a6dbe28850270cae05746bb24c78c67145f",
+        "1": "5c6b786ee99a1d87785ec7da609d41fed1c1a9cdd7c905668ef42cf4c9af2b30",
+        "2": "7cbe3d02414953408e70762ccfb2b48417a1069afa50086710a52116945f189d",
+        "3": "2e852aaad64308d110c1eb006e069fed9ecd5bcfc74c676ded93e8e164f5a932"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1818181818181818181818181818181818181818181818181818181818181818"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1919191919191919191919191919191919191919191919191919191919191919"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+        }
+      },
+      "turn_beacon": [
+        107,
+        27,
+        242,
+        120,
+        131,
+        101,
+        173,
+        219,
+        60,
+        50,
+        194,
+        137,
+        7,
+        130,
+        242,
+        172,
+        143,
+        5,
+        7,
+        6,
+        68,
+        48,
+        179,
+        224,
+        97,
+        31,
+        242,
+        77,
+        89,
+        188,
+        57,
+        78
+      ],
+      "drand_round": 34410740,
+      "drand_signature": [
+        137,
+        184,
+        64,
+        127,
+        102,
+        12,
+        150,
+        216,
+        220,
+        115,
+        246,
+        94,
+        98,
+        132,
+        159,
+        95,
+        166,
+        184,
+        144,
+        164,
+        231,
+        218,
+        160,
+        210,
+        151,
+        50,
+        172,
+        176,
+        115,
+        52,
+        214,
+        129,
+        163,
+        162,
+        79,
+        127,
+        119,
+        86,
+        204,
+        191,
+        17,
+        144,
+        98,
+        208,
+        145,
+        222,
+        208,
+        211
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    },
+    {
+      "turn": 24,
+      "market_actions": [],
+      "commit_deadline_unix": 1796035587,
+      "commitments": {
+        "0": "a53de422556854532d8671679d89a82d7fc6cd52386d4ecd79132f20005656ad",
+        "1": "2c2c3d69e6e493b89cf182ae7f57684c477eb27801c95fdd360aaa401891ff99",
+        "2": "f7ad61c0a6b3cc310f4a8eb2a7d05ae20242e2f5701974868a7adcf42387b890",
+        "3": "141d03a4f1ed5e32115d57e182814cf2f478dc6b228b210f41908c82e12ad6ee"
+      },
+      "reveals": {
+        "0": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1919191919191919191919191919191919191919191919191919191919191919"
+        },
+        "1": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+        },
+        "2": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+        },
+        "3": {
+          "bundle": {
+            "converter_runs": [],
+            "project_deliveries": [],
+            "atomic_swaps": [],
+            "contract_deliveries": [],
+            "dual_escrows": [],
+            "debt_repayment_cred": 0,
+            "escrow_finishes": [],
+            "check_cashes": [],
+            "council_vote": null,
+            "charter_bids": []
+          },
+          "salt": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
+        }
+      },
+      "turn_beacon": [
+        31,
+        29,
+        97,
+        125,
+        139,
+        98,
+        140,
+        51,
+        108,
+        158,
+        52,
+        126,
+        240,
+        74,
+        44,
+        44,
+        186,
+        2,
+        40,
+        86,
+        178,
+        175,
+        237,
+        187,
+        239,
+        163,
+        123,
+        231,
+        116,
+        63,
+        56,
+        196
+      ],
+      "drand_round": 34410742,
+      "drand_signature": [
+        147,
+        39,
+        134,
+        119,
+        216,
+        48,
+        103,
+        197,
+        104,
+        204,
+        248,
+        189,
+        164,
+        173,
+        199,
+        216,
+        139,
+        26,
+        69,
+        31,
+        226,
+        224,
+        140,
+        92,
+        8,
+        220,
+        91,
+        36,
+        158,
+        217,
+        127,
+        253,
+        232,
+        173,
+        239,
+        235,
+        83,
+        75,
+        133,
+        200,
+        56,
+        83,
+        37,
+        222,
+        233,
+        238,
+        44,
+        223
+      ],
+      "eval_vrf_proof": null,
+      "drawn_shocks": []
+    }
+  ],
+  "mandate_reveals": [
+    {
+      "mandate": {
+        "kind": {
+          "MinRefinedVariety": {
+            "distinct_goods": 2,
+            "min_each": 3000
+          }
+        },
+        "bonus_equity": 6750
+      },
+      "salt": "852a2958398e8f2db645d1b745e0390afc3e16772bc536de8f57e5cf0e13e2e2"
+    },
+    {
+      "mandate": {
+        "kind": {
+          "MinProjectEquity": {
+            "target": 36000
+          }
+        },
+        "bonus_equity": 8000
+      },
+      "salt": "31963e8c1218f3c94e261e044e1f7ca2121344ad8c427e5093b39387184ac241"
+    },
+    {
+      "mandate": {
+        "kind": {
+          "MaintainCleanCredit": {
+            "min_tier": "Bbb"
+          }
+        },
+        "bonus_equity": 3000
+      },
+      "salt": "e95e4071a46f330de088c92ebc19988978cbed41b9e09b325cb66e49df029b3a"
+    },
+    {
+      "mandate": {
+        "kind": {
+          "MinActivePartners": {
+            "min_partners": 2
+          }
+        },
+        "bonus_equity": 5000
+      },
+      "salt": "07a31db3501f8450c5e5b4d305d7f5c2255c4ef4df8722d21f3597cc7325b371"
+    }
+  ]
+}

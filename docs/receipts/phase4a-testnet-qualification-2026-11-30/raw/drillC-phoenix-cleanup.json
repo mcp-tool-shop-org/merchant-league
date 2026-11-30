@@ -1,0 +1,107 @@
+{
+  "cleanup": {
+    "old_steward_xrp_swept_drops": 46797256,
+    "old_table_cleanup": {
+      "account_deletes_submitted": 0,
+      "checks_canceled": 1,
+      "credentials_deleted": 8,
+      "delegations_cleared": 4,
+      "domains_deleted": 1,
+      "escrows_canceled": 0,
+      "oracles_deleted": 1,
+      "recycled_accounts": [
+        "rsSha7iXb9rQmAY6599KZgR3EtwBkxdU4V",
+        "rJaiXrvxSV3AXZeHDPrhhKtAcAmEErht4a",
+        "r9ahESAK1C12P84Rh1cacJP25mru4J4VHS",
+        "rpg3ikjQFV9RLgxeLR9AdfLQ9UGowRQaCM",
+        "rJPx81WyCd8EjrmEv2S6dLySAm5Uctnz1M",
+        "rL76ebuoRF885QXYt6YHf4Mrrm5PMVLyx9",
+        "rpQ9weHdpM1PHnxnBE9MNos24Q6g7KXFUT",
+        "raUxGuWgb37gtpVUwSAcuu8xpwskFqKJjG"
+      ],
+      "trustlines_zeroed": 9,
+      "xrp_swept_drops": 50591040
+    },
+    "rehydrated_steward_xrp_swept_drops": 37997292,
+    "rehydrated_table_cleanup": {
+      "account_deletes_submitted": 0,
+      "checks_canceled": 0,
+      "credentials_deleted": 8,
+      "delegations_cleared": 4,
+      "domains_deleted": 1,
+      "escrows_canceled": 0,
+      "oracles_deleted": 1,
+      "recycled_accounts": [
+        "r3Y8u485GKn3RnqurYBTJZDN91iSh6oNNH",
+        "r9MDh7LqhmvCgCouZXoPMR2DLu6MkdQYJK",
+        "rJsBeWbABsGQhiukuMmF6uu1uccagiZGuG",
+        "rfyLHMAHfNWdawDdFLykoVqhrgG3bgxAJA",
+        "rJiLPCaEg8DuzVU1pou6PVSXnXNqrEyPoC",
+        "r4ZcypvuY1HEdf9GfNKujt46XNyPgKHPo2",
+        "rEeZeE3vs2trQTNL2h7ztfW7vgJhX8yLEV",
+        "rULVkPecof5zd8yT2TV1yYhnhoXwja2kqR"
+      ],
+      "trustlines_zeroed": 9,
+      "xrp_swept_drops": 55996580
+    },
+    "total_account_deletes_submitted": 0,
+    "total_xrp_reclaimed_drops": 191382168,
+    "treasury_after_drops": 339076180,
+    "treasury_before_drops": 447694276
+  },
+  "drill": "drillC-phoenix-cleanup",
+  "elapsed_secs": 838.0445808,
+  "network_id": 1,
+  "old_table": {
+    "seat_addresses": [
+      "rsSha7iXb9rQmAY6599KZgR3EtwBkxdU4V",
+      "rJaiXrvxSV3AXZeHDPrhhKtAcAmEErht4a",
+      "r9ahESAK1C12P84Rh1cacJP25mru4J4VHS",
+      "rpg3ikjQFV9RLgxeLR9AdfLQ9UGowRQaCM"
+    ],
+    "snapshot_ledger_index": 114736,
+    "state_digest_hex": "a03ad775bc344d49899b3dd2c38647b6d8bd0e55a20c466b56be268ccf7f2a9e",
+    "steward_address": "rpo6boBFYYuMKzk91hQdiSs21gLJjp9K8A"
+  },
+  "phoenix_rehydration": {
+    "balances_identical_pre_vs_post": true,
+    "digest_identical_pre_vs_post": true,
+    "ledger_closes_used": 3,
+    "new_table_domain_id": "436497B87D4A4E752D13640C110F93E0258D77092C818F60B60A781BB627DF36",
+    "parity_milli_divergence": 0,
+    "rehydrated_ledger": 114763,
+    "rehydrated_turn": 4,
+    "remapped_cartel_domains_count": 0,
+    "remapped_checks_count": 1,
+    "remapped_commit_escrows_count": 0,
+    "remapped_escrows_count": 1,
+    "target_max_secs": 90.0,
+    "total_batches_verified": 15,
+    "total_inner_legs_verified": 105,
+    "wall_clock_secs": 92.0796577,
+    "wave1_batches": 1,
+    "wave2_batches": 1,
+    "wave3_batches": 13,
+    "wipe_code": "WIPE_AUTHORITY_MISSING",
+    "within_target_sla": false
+  },
+  "rehydrated_table": {
+    "post_rehydration_turn4_settled": true,
+    "post_turn4_ledger_index": 114786,
+    "seat_addresses": [
+      "r3Y8u485GKn3RnqurYBTJZDN91iSh6oNNH",
+      "r9MDh7LqhmvCgCouZXoPMR2DLu6MkdQYJK",
+      "rJsBeWbABsGQhiukuMmF6uu1uccagiZGuG",
+      "rfyLHMAHfNWdawDdFLykoVqhrgG3bgxAJA"
+    ],
+    "state_digest_hex": "a03ad775bc344d49899b3dd2c38647b6d8bd0e55a20c466b56be268ccf7f2a9e",
+    "steward_address": "rnDhGDMmmJVeQakAKR2ZJeRrNnKzLDdM3G"
+  },
+  "status": "PASS_WITH_LATENCY_NOTE",
+  "table_id": 4043,
+  "timestamp_unix": 1796037752,
+  "wipe_detection": {
+    "ledger_rewind_detected": true,
+    "live_act_not_found_detected": true
+  }
+}

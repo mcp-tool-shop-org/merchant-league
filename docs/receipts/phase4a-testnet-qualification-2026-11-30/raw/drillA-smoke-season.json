@@ -1,0 +1,367 @@
+{
+  "bootstrap_secs": 99.7529567,
+  "cleanup": {
+    "report": {
+      "account_deletes_submitted": 0,
+      "checks_canceled": 0,
+      "credentials_deleted": 8,
+      "delegations_cleared": 4,
+      "domains_deleted": 1,
+      "escrows_canceled": 0,
+      "oracles_deleted": 1,
+      "recycled_accounts": [
+        "rsTaAeJJfKKNQVzSqfS5a56yAtQrb49d8K",
+        "rwXfVt4DV4BJ2rKFNCZvoVxPTUDJUympcm",
+        "rpqXAgQntj4v5Fz92ata2qgRK27YLbDrMN",
+        "ra1RWdRphiDqm9pE9pevfKvLXAYA1iqWxX",
+        "rh2ahunbgKiqTjTnFKvpg1wygpv4rxNdNf",
+        "rpjc1dJHJtZunpY3nSDXpHK9e9bLBvVwgZ",
+        "r9sN2SRMod2A4J4S99EVkcGW8C8bB4Z6M4",
+        "rw37ZBFrumgnGhnzUH7grQwKp5xs39yoRx"
+      ],
+      "trustlines_zeroed": 8,
+      "xrp_swept_drops": 51540828
+    },
+    "steward_xrp_swept_drops": 42195636,
+    "total_xrp_reclaimed_drops": 93736464,
+    "treasury_after_drops": 348794376,
+    "treasury_before_drops": 405058044
+  },
+  "drand_ledger_anchor": {
+    "api_version": "v2",
+    "authenticated": true,
+    "header_chain_len": 2,
+    "l_anchor_index": 114358,
+    "l_last_index": 114357,
+    "source_relay": "https://api.drand.sh",
+    "target_drand_round": 34410846
+  },
+  "drand_turn_beacons": [
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410696,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "6ccf8dcade8f31653ccd97cda38d1fa1bc7c8a0c2f796ea82e6104f53ef609f7"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410698,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "214ad3025b4436797f9e94a15eb37170e3d7125e11b5fbaf41232dbb015fc5c4"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410700,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "0f99b0028e1a1b4331e043ad1236dbc7cd1d7aa587cec37d8cf1eb5dd578cc4e"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410702,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "7e0e73d6e1775a0942181d4e583d729795dd4ba43dd9d51cd83ed343246f0c15"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410704,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "5288aba9a830fe8f12a8a487a1dca6066292dd0024bfe2a1e5fd52665398ecd9"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410706,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "e0b59523e4e1ffa7adf5152987764169b9ead9234ce316e65fa7139acc853eae"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410708,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "f28a31ca6830ac6de28a7e05b6b8e0e5c669f518f80ed58c54dcb3aea27b6ffc"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410710,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "2f895337168aff3dadde6080afd35e6a6a8247abfbbbf335a2652a9980c2a594"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410712,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "ef78542fbe8223327a53db38e2601411d8b00b1ad910765979b8eafd09b4eb0a"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410714,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "2bbb591e300015b2b4f32080a3985d11f02efb5407a1bb6904027b2e8d0512a3"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410716,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "e66f503801a8904568a29a277ce255113872e6e8a4f70ccc747271b825fa17fb"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410718,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "b58d8f074347e528eaa1d9f88292d343774b3690bfbe123ad15e5516f96c0860"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410720,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "c8bcc82ec5db703203e072c96972798d1e4951cea35e113a13f3d53fd8065c1b"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410722,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "f3470c65b45799068d67e42027bf8a9085f191fe8ba4349cc543ba1d495eb82e"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410724,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "c263e97c6125f571c4eb88f7854c0630bb89cd90bfbf8da1aa062012760df3a2"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410726,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "f5dcc159c62bdbc41c39aeff7b262894c9a258730efbab9bd96297a0de9d7225"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410728,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "bd0a4717dbea1e3e5b060d9f1e937893079d750f3171b3878a484bfc31f568b4"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410730,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "7f1dd782d4bad9b2a74ff197e49895630983cde806c9d31457281128433d5ead"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410732,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "f5d7209722a8da01ab03703961fc35d6db6da8daddaa0da67e671578cf26fb70"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410734,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "c278931849f55e94039a618487582344d6b32bbe3bd09d17d214e5eaaa82f067"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410736,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "924d9cefa0c10bf2957e833c9dc3eabff939f11d913b7352b3c70ac143c9e233"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410738,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "bafd6c37a7fcdf1530d16b4a31b1bc687856565701e7b99f798791fad1ba0583"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410740,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "6b1bf2788365addb3c32c2890782f2ac8f0507064430b3e0611ff24d59bc394e"
+    },
+    {
+      "api_version": "v2",
+      "attempts": 1,
+      "round": 34410742,
+      "source_relay": "https://api.drand.sh",
+      "turn_beacon_hex": "1f1d617d8b628c336c9e347ef04a2c2cba022856b2afedbbefa37be7743f38c4"
+    }
+  ],
+  "drand_turn_beacons_count": 24,
+  "drill": "drillA-smoke-season",
+  "early_advanced_turns": [
+    1,
+    2,
+    3,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24
+  ],
+  "elapsed_secs": 1043.9684306,
+  "network_id": 1,
+  "offline_replay": {
+    "auth_status": "Authenticated",
+    "replay_filename": "drillA-season.replay.json",
+    "scoreboard_matches_live": true,
+    "winner_seat": 2
+  },
+  "per_turn_parity_checks": [
+    {
+      "parity_milli_divergence": 0,
+      "turn": 1
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 2
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 3
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 4
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 5
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 6
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 7
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 8
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 9
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 10
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 11
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 12
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 13
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 14
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 15
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 16
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 17
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 18
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 19
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 20
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 21
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 22
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 23
+    },
+    {
+      "parity_milli_divergence": 0,
+      "turn": 24
+    }
+  ],
+  "regent_addresses": [
+    "rh2ahunbgKiqTjTnFKvpg1wygpv4rxNdNf",
+    "rpjc1dJHJtZunpY3nSDXpHK9e9bLBvVwgZ",
+    "r9sN2SRMod2A4J4S99EVkcGW8C8bB4Z6M4",
+    "rw37ZBFrumgnGhnzUH7grQwKp5xs39yoRx"
+  ],
+  "regent_timeout_turns": [
+    {
+      "seat": 1,
+      "turn": 4
+    }
+  ],
+  "seat_addresses": [
+    "rsTaAeJJfKKNQVzSqfS5a56yAtQrb49d8K",
+    "rwXfVt4DV4BJ2rKFNCZvoVxPTUDJUympcm",
+    "rpqXAgQntj4v5Fz92ata2qgRK27YLbDrMN",
+    "ra1RWdRphiDqm9pE9pevfKvLXAYA1iqWxX"
+  ],
+  "status": "PASS",
+  "steward_address": "rfXtg8HoXBxwHPVgePxWEKE89xt7dpRQvE",
+  "table_id": 4041,
+  "timestamp_unix": 1796036837,
+  "total_batches_verified": 36,
+  "total_inner_legs_verified": 188,
+  "turns_settled": 24
+}

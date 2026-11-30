@@ -15,6 +15,8 @@
 //!    `base_reserve + owner_count * owner_reserve + recycle_buffer_drops + tx_fee` back to
 //!    the Steward Master Treasury.
 
+use std::collections::BTreeMap;
+
 use league_standalone::client::StandAloneAccount;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -65,6 +67,11 @@ pub struct SeasonCleanupPlan {
     pub escrows: Vec<CleanupEscrowTarget>,
     /// Wave 1: open 64-hex `CheckID`s to cancel (`CheckCancel`).
     pub check_ids: Vec<String>,
+    /// Optional per-`CheckID` signer index into `seat_accounts` for unexpired seat-created Checks
+    /// (XRPL requires an unexpired Check to be canceled by its `Account` or `Destination`, not the
+    /// IOU issuer). Unlisted checks default to signing with `steward`.
+    #[serde(default)]
+    pub check_signers: BTreeMap<String, usize>,
     /// Wave 2: active table/tier/charter credentials to revoke (`CredentialDelete`).
     pub credentials: Vec<CleanupCredentialTarget>,
     /// Wave 2: `OracleDocumentID`s published by Steward to delete (`OracleDelete`).
@@ -90,6 +97,7 @@ impl SeasonCleanupPlan {
             treasury_address: treasury_address.into(),
             escrows: Vec::new(),
             check_ids: Vec::new(),
+            check_signers: BTreeMap::new(),
             credentials: Vec::new(),
             oracle_document_ids: Vec::new(),
             domain_ids: Vec::new(),
@@ -189,12 +197,17 @@ pub fn execute_three_wave_cleanup(
         }
     }
     for check_id in &plan.check_ids {
+        let signer = plan
+            .check_signers
+            .get(check_id)
+            .and_then(|&idx| seat_accounts.get(idx))
+            .unwrap_or(steward);
         let tx = json!({
             "TransactionType": "CheckCancel",
-            "Account": steward.address(),
+            "Account": signer.address(),
             "CheckID": check_id
         });
-        let receipt = submitter.submit_raw_json_reliable(client, steward, tx, None, None, false)?;
+        let receipt = submitter.submit_raw_json_reliable(client, signer, tx, None, None, false)?;
         if receipt.engine_result == "tesSUCCESS" {
             report.checks_canceled += 1;
         }
@@ -487,6 +500,7 @@ mod tests {
             offer_sequence: 19,
         });
         plan.check_ids.push("AA".repeat(32));
+        plan.check_signers.insert("AA".repeat(32), 0);
         plan.credentials.push(CleanupCredentialTarget {
             subject_address: seat0.address().to_string(),
             credential_type_ascii: "CREDIT_AAA".to_string(),

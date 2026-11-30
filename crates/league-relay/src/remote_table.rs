@@ -1420,7 +1420,8 @@ fn build_guarded_agent(mode: JoinNetworkMode) -> ureq::Agent {
         .http_status_as_error(false)
         .max_redirects(0)
         .proxy(None)
-        .timeout_global(Some(Duration::from_secs(10)));
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(180)));
     let config = match mode {
         JoinNetworkMode::RemoteHttps => builder.https_only(true).build(),
         JoinNetworkMode::LoopbackHttp => builder.build(),
