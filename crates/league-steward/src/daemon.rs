@@ -3196,20 +3196,24 @@ mod tests {
             )
         });
 
-        // Wait for live `healthcheck` via real CLI!
+        // Wait for live `healthcheck` via real CLI (generous 30s budget for instrumented CI runners).
         let (hc_code, hc_out, hc_err) = run_cli_capture(
             &[
                 "healthcheck",
                 "--url",
                 &base_url,
                 "--retries",
-                "40",
+                "300",
                 "--retry-delay-ms",
-                "50",
+                "100",
             ],
             &BTreeMap::new(),
         );
-        assert_eq!(hc_code, EXIT_OK, "healthcheck stderr: {hc_err}");
+        if hc_code != EXIT_OK {
+            let _ = fs::write(&stop_file, b"abort\n");
+            let serve1_res = h1.join();
+            panic!("healthcheck failed (code={hc_code}): {hc_err}; serve1={serve1_res:?}");
+        }
         let health1: TableHealthStatus = must(serde_json::from_str(&hc_out), "parse health1");
         assert_eq!(health1.status, "ok");
         assert_eq!(health1.table_id, 4041);
@@ -3313,13 +3317,17 @@ mod tests {
                 "--url",
                 &base_url,
                 "--retries",
-                "40",
+                "300",
                 "--retry-delay-ms",
-                "50",
+                "100",
             ],
             &BTreeMap::new(),
         );
-        assert_eq!(hc2_code, EXIT_OK, "healthcheck2 stderr: {hc2_err}");
+        if hc2_code != EXIT_OK {
+            let _ = fs::write(&stop_file, b"abort\n");
+            let serve2_res = h2.join();
+            panic!("healthcheck2 failed (code={hc2_code}): {hc2_err}; serve2={serve2_res:?}");
+        }
         let health2: TableHealthStatus = must(serde_json::from_str(&hc2_out), "parse health2");
         assert_eq!(health2.seats_joined, 1);
         assert_eq!(health2.turn, 1);
@@ -3471,8 +3479,8 @@ mod tests {
         let turn1_stop_bg = Arc::clone(&turn1_stop);
         let driver = std::thread::spawn(move || {
             let _guard = StopOnDrop(turn1_stop_bg);
-            // Wait for healthz
-            let dl = Instant::now() + Duration::from_secs(10);
+            // Wait for healthz (generous 30s budget for instrumented CI runners)
+            let dl = Instant::now() + Duration::from_secs(30);
             while Instant::now() < dl {
                 if run_healthcheck(&HealthcheckConfig {
                     url: base_url.clone(),
