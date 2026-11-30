@@ -76,7 +76,7 @@ fn quicknet_sig_for_round(round: u64) -> Result<Vec<u8>, Box<dyn std::error::Err
 }
 
 fn submit_commit_bundle<T: Transport>(
-    steward: &mut GameTableSteward<'_, T>,
+    steward: &mut GameTableSteward<'_, StandAlone<T>>,
     table_id: TableId,
     seat: u8,
     bundle: SealedOrderBundle,
@@ -688,7 +688,7 @@ fn steward_xrpld_live_harness() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn drive_phoenix_live_turn<T: Transport>(
-    steward: &mut GameTableSteward<'_, T>,
+    steward: &mut GameTableSteward<'_, StandAlone<T>>,
     table_id: TableId,
     t: u8,
 ) -> Result<bool, Box<dyn std::error::Error>> {
@@ -865,7 +865,7 @@ fn drive_phoenix_live_turn<T: Transport>(
 }
 
 fn snapshot_seat_lines<T: Transport>(
-    steward: &GameTableSteward<'_, T>,
+    steward: &GameTableSteward<'_, StandAlone<T>>,
     seat_count: u8,
 ) -> Result<Vec<std::collections::BTreeMap<String, league_core::Units>>, Box<dyn std::error::Error>>
 {

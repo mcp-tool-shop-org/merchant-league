@@ -2282,7 +2282,7 @@ fn run_remote_ai_join(
 
     let mut sent_intro_whisper = false;
     let mut seq_by_pair: BTreeMap<(u8, u8), u64> = BTreeMap::new();
-    let deadline = Instant::now() + Duration::from_secs(180);
+    let deadline = Instant::now() + Duration::from_secs(1_800);
 
     while snap.end_of_season.is_none() {
         if Instant::now() > deadline {

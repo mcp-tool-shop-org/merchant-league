@@ -10,9 +10,8 @@
 use std::collections::BTreeMap;
 
 use league_core::{AssetId, CharterRole, CreditTier, SeatIdentity, Units};
-use league_ledger::client::Transport;
 use league_season::WipeSignal;
-use league_standalone::client::{StandAlone, StandAloneAccount};
+use league_standalone::client::StandAloneAccount;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -29,6 +28,7 @@ use crate::codec::{
     verify_queued_tx,
 };
 use crate::error::StewardError;
+use crate::ledger_client::{StewardAccountRole, StewardLedgerClient, WaveBatchItem, WaveTxItem};
 use crate::reserve::StewardReservePool;
 
 const PHOENIX_ACCOUNT_XRP_DROPS: u64 = 5_000_000_000;
@@ -84,10 +84,35 @@ pub(crate) struct PhoenixExecutionResult {
     pub(crate) seat_tickets: Vec<TicketPool>,
 }
 
+/// Execute the 3-wave `BatchV1_1` + `TicketCreate` Phoenix State Rehydrator over any
+/// [`StewardLedgerClient`] (`StandAlone` or `TestnetLedgerClient`), returning the
+/// [`PhoenixRehydrationOutcome`].
+pub fn rehydrate_three_wave_phoenix<C: StewardLedgerClient>(
+    client: &C,
+    wipe_signal: &WipeSignal,
+    materialized: &MaterializedArchivistState,
+    steward_account: &StandAloneAccount,
+    seat_accounts: &[StandAloneAccount],
+    regent_accounts: &[Option<StandAloneAccount>],
+    reserve_pool: &mut StewardReservePool,
+) -> Result<PhoenixRehydrationOutcome, StewardError> {
+    Ok(execute_three_wave_phoenix(
+        client,
+        wipe_signal,
+        materialized,
+        steward_account,
+        seat_accounts,
+        regent_accounts,
+        reserve_pool,
+    )?
+    .outcome)
+}
+
 /// Execute the 3-wave `BatchV1_1` + `TicketCreate` Phoenix rehydrator against `client`,
-/// consuming `<= 3` `ledger_accept` closes and verifying every outer and inner transaction.
-pub(crate) fn execute_three_wave_phoenix<T: Transport>(
-    client: &StandAlone<T>,
+/// consuming `<= 3` `ledger_accept` closes in stand-alone mode (or 3 reliable consensus waves on
+/// live Testnet) and verifying every outer and inner transaction.
+pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
+    client: &C,
     wipe_signal: &WipeSignal,
     materialized: &MaterializedArchivistState,
     steward_account: &StandAloneAccount,
@@ -115,12 +140,24 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
         }
     }
 
-    let _amendments = client.verify_v2_amendments()?;
+    if !client.is_standalone() {
+        return execute_three_wave_phoenix_testnet(
+            client,
+            wipe_signal,
+            materialized,
+            steward_account,
+            seat_accounts,
+            regent_accounts,
+            reserve_pool,
+        );
+    }
+
+    let _amendments = client.verify_boot_amendments()?;
     let (fresh_boot_ledger, boot_ripple_close) = client.validated_close_time()?;
     let base_fee = client.fee_drops().unwrap_or(10).max(10);
     let last_ledger = u32::try_from(fresh_boot_ledger.saturating_add(50))
         .map_err(|_| StewardError::PhoenixRehydrationFailed("ledger index exceeds u32".into()))?;
-    let genesis = StandAloneAccount::genesis()?;
+    let genesis = client.funding_source_account()?;
     let current_turn = state.turn;
 
     let mut total_batches_verified = 0_usize;
@@ -172,7 +209,7 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
     )?);
 
     // Close Wave 1 ledger (#1) so Steward, seat, and regent accounts exist on validated ledger.
-    let _ = client.ledger_accept()?;
+    client.advance_ledger_if_standalone()?;
     let mut closes_used = 1_u64;
 
     for (idx, qtx) in wave1_txs.iter().enumerate() {
@@ -381,7 +418,7 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
     }
 
     // Close Wave 2 ledger (#2).
-    let _ = client.ledger_accept()?;
+    client.advance_ledger_if_standalone()?;
     closes_used += 1;
 
     let wave2_batch_count = wave2_batches.len();
@@ -866,7 +903,7 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
     }
 
     // Close Wave 3 ledger (#3).
-    let _ = client.ledger_accept()?;
+    client.advance_ledger_if_standalone()?;
     closes_used += 1;
 
     let wave3_batch_count = wave3_batches.len();
@@ -943,6 +980,764 @@ pub(crate) fn execute_three_wave_phoenix<T: Transport>(
     })
 }
 
+fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
+    client: &C,
+    wipe_signal: &WipeSignal,
+    materialized: &MaterializedArchivistState,
+    steward_account: &StandAloneAccount,
+    seat_accounts: &[StandAloneAccount],
+    regent_accounts: &[Option<StandAloneAccount>],
+    reserve_pool: &mut StewardReservePool,
+) -> Result<PhoenixExecutionResult, StewardError> {
+    let state = materialized.engine.state();
+    let n = usize::from(state.spec.seat_count);
+    let current_turn = state.turn;
+    let _amendments = client.verify_boot_amendments()?;
+    let (fresh_boot_ledger, boot_ripple_close) = client.validated_close_time()?;
+    let funder = client.funding_source_account()?;
+
+    let steward_drops = client.phoenix_funding_drops(StewardAccountRole::Steward);
+    let seat_drops = client.phoenix_funding_drops(StewardAccountRole::Seat);
+    let regent_drops = client.phoenix_funding_drops(StewardAccountRole::Regent);
+
+    let mut total_batches_verified = 0_usize;
+    let mut total_inner_legs_verified = 0_usize;
+
+    // =========================================================================
+    // WAVE 1 (Testnet): Fund Steward + all seats atomically via BatchV1_1 and
+    // fund any Standing Regents via Master Treasury Payments.
+    // =========================================================================
+    let mut regent_funding_items = Vec::new();
+    for acc in regent_accounts.iter().flatten() {
+        regent_funding_items.push(WaveTxItem {
+            signer: &funder,
+            tx_json: xrp_payment_json(funder.address(), acc.address(), regent_drops),
+            fee_floor_drops: None,
+            ticket_sequence: None,
+            require_tes_success: true,
+        });
+    }
+    let regent_count = regent_funding_items.len() as u64;
+    if !regent_funding_items.is_empty() {
+        let _ = client.submit_raw_tx_wave(regent_funding_items)?;
+    }
+
+    let mut core_funding_legs = Vec::with_capacity(1 + n);
+    core_funding_legs.push(xrp_payment_json(
+        funder.address(),
+        steward_account.address(),
+        steward_drops,
+    ));
+    for acc in seat_accounts {
+        core_funding_legs.push(xrp_payment_json(
+            funder.address(),
+            acc.address(),
+            seat_drops,
+        ));
+    }
+    let funded_total_drops = steward_drops
+        .saturating_add((n as u64).saturating_mul(seat_drops))
+        .saturating_add(regent_count.saturating_mul(regent_drops));
+    reserve_pool.record_phoenix_rehydration_funding(funded_total_drops)?;
+
+    let wave1_batch =
+        client.submit_batch_all_or_nothing(&funder, core_funding_legs, &[], None, None, None)?;
+    let wave1_batch_count = 1_usize;
+    total_batches_verified += 1;
+    total_inner_legs_verified += wave1_batch.inners.len();
+
+    // =========================================================================
+    // WAVE 2 (Testnet):
+    // - 2a: Steward 5 Authority flags (OwnerCount == 0) + Seat TicketCreate + Seat DelegateSet
+    // - 2b: Steward TicketCreate + Table/Cartel PermissionedDomains
+    // - 2c: CredentialCreate batches using freshly validated Steward tickets
+    // =========================================================================
+    let seat_ticket_count = u32::try_from((1 + 2 * n + 20).clamp(28, 80))
+        .map_err(|_| StewardError::PhoenixRehydrationFailed("seat ticket count overflow".into()))?;
+    let steward_ticket_count =
+        u32::try_from((n * (1 + 2 * n) * 2 + 48).clamp(80, 240)).map_err(|_| {
+            StewardError::PhoenixRehydrationFailed("steward ticket count overflow".into())
+        })?;
+
+    let mut wave2a_items = Vec::new();
+    for flag in [
+        ASF_REQUIRE_AUTH,
+        ASF_ALLOW_TRUSTLINE_CLAWBACK,
+        ASF_ALLOW_TRUSTLINE_LOCKING,
+        ASF_DEFAULT_RIPPLE,
+        ASF_DISALLOW_XRP,
+    ] {
+        wave2a_items.push(WaveTxItem {
+            signer: steward_account,
+            tx_json: json!({
+                "TransactionType": "AccountSet",
+                "Account": steward_account.address(),
+                "SetFlag": flag
+            }),
+            fee_floor_drops: None,
+            ticket_sequence: None,
+            require_tes_success: true,
+        });
+    }
+    for (s_idx, acc) in seat_accounts.iter().enumerate().take(n) {
+        wave2a_items.push(WaveTxItem {
+            signer: acc,
+            tx_json: json!({
+                "TransactionType": "TicketCreate",
+                "Account": acc.address(),
+                "TicketCount": seat_ticket_count
+            }),
+            fee_floor_drops: None,
+            ticket_sequence: None,
+            require_tes_success: true,
+        });
+        if let Some(regent_acc) = &regent_accounts[s_idx] {
+            let perms: Vec<Value> = REGENT_DELEGATE_PERMISSIONS
+                .iter()
+                .map(|p| json!({ "Permission": { "PermissionValue": p } }))
+                .collect();
+            wave2a_items.push(WaveTxItem {
+                signer: acc,
+                tx_json: json!({
+                    "TransactionType": "DelegateSet",
+                    "Account": acc.address(),
+                    "Authorize": regent_acc.address(),
+                    "Permissions": perms
+                }),
+                fee_floor_drops: None,
+                ticket_sequence: None,
+                require_tes_success: true,
+            });
+        }
+    }
+    let _ = client.submit_raw_tx_wave(wave2a_items)?;
+    verify_steward_flags_after_wave1(client, steward_account.address())?;
+
+    let mut wave2b_items = Vec::new();
+    wave2b_items.push(WaveTxItem {
+        signer: steward_account,
+        tx_json: json!({
+            "TransactionType": "TicketCreate",
+            "Account": steward_account.address(),
+            "TicketCount": steward_ticket_count
+        }),
+        fee_floor_drops: None,
+        ticket_sequence: None,
+        require_tes_success: true,
+    });
+    wave2b_items.push(WaveTxItem {
+        signer: steward_account,
+        tx_json: permissioned_domain_set_json(
+            steward_account.address(),
+            &["SEAT_HUMAN", "SEAT_AI_SYNDICATE"],
+        ),
+        fee_floor_drops: None,
+        ticket_sequence: None,
+        require_tes_success: true,
+    });
+    let mut cartel_dom_ids_order = Vec::<u8>::new();
+    for dom in &state.domains {
+        let label = format!("CARTEL_{}", dom.domain_id);
+        cartel_dom_ids_order.push(dom.domain_id);
+        wave2b_items.push(WaveTxItem {
+            signer: steward_account,
+            tx_json: permissioned_domain_set_json(steward_account.address(), &[label.as_str()]),
+            fee_floor_drops: None,
+            ticket_sequence: None,
+            require_tes_success: true,
+        });
+    }
+    let wave2b_replies = client.submit_raw_tx_wave(wave2b_items)?;
+    let new_table_domain_id = extract_created_ledger_index(
+        wave2b_replies[1].1.get("meta").unwrap_or(&Value::Null),
+        "PermissionedDomain",
+    )?;
+    let mut remapped_cartel_domains = BTreeMap::<u8, String>::new();
+    for (offset, dom_id) in cartel_dom_ids_order.into_iter().enumerate() {
+        let meta = wave2b_replies[2 + offset]
+            .1
+            .get("meta")
+            .unwrap_or(&Value::Null);
+        let dom_hex = extract_created_ledger_index(meta, "PermissionedDomain")?;
+        remapped_cartel_domains.insert(dom_id, dom_hex);
+    }
+
+    let mut steward_tickets = TicketPool::default();
+    steward_tickets.refresh_from_ledger(client, steward_account.address())?;
+    let mut seat_ticket_map = BTreeMap::<String, TicketPool>::new();
+    for acc in seat_accounts {
+        let mut pool = TicketPool::default();
+        pool.refresh_from_ledger(client, acc.address())?;
+        seat_ticket_map.insert(acc.address().to_string(), pool);
+    }
+
+    let mut cred_create_legs = Vec::<Value>::new();
+    let mut seat_expected_creds = vec![Vec::<String>::new(); n];
+    for (s_idx, seat_state) in state.seats.iter().enumerate().take(n) {
+        let subj = seat_accounts[s_idx].address();
+        let id_cred = seat_identity_credential(seat_state.identity);
+        cred_create_legs.push(credential_create_json(
+            steward_account.address(),
+            subj,
+            id_cred,
+            None,
+            None,
+        ));
+        seat_expected_creds[s_idx].push(id_cred.to_string());
+
+        let tier_cred = credit_tier_credential(seat_state.credit_tier);
+        cred_create_legs.push(credential_create_json(
+            steward_account.address(),
+            subj,
+            tier_cred,
+            None,
+            None,
+        ));
+        seat_expected_creds[s_idx].push(tier_cred.to_string());
+    }
+    for dom in &state.domains {
+        let label = format!("CARTEL_{}", dom.domain_id);
+        for &member in &dom.members {
+            let m_idx = usize::from(member);
+            if let Some(acc) = seat_accounts.get(m_idx) {
+                cred_create_legs.push(credential_create_json(
+                    steward_account.address(),
+                    acc.address(),
+                    &label,
+                    None,
+                    None,
+                ));
+                seat_expected_creds[m_idx].push(label.clone());
+            }
+        }
+    }
+    for ch in &materialized.active_charters {
+        if ch.expires_turn > current_turn
+            && let Some(acc) = seat_accounts.get(usize::from(ch.holder))
+        {
+            let name = charter_role_credential(ch.role);
+            let exp = u32::try_from(
+                boot_ripple_close + u64::from(ch.expires_turn - current_turn).saturating_mul(600),
+            )
+            .map_err(|_| {
+                StewardError::PhoenixRehydrationFailed("charter expiry overflow".into())
+            })?;
+            cred_create_legs.push(credential_create_json(
+                steward_account.address(),
+                acc.address(),
+                name,
+                Some(exp),
+                Some(&ch.uri_hex),
+            ));
+            seat_expected_creds[usize::from(ch.holder)].push(name.to_string());
+        }
+    }
+
+    let mut wave2_batch_count = 0_usize;
+    match cred_create_legs.len() {
+        0 => {}
+        1 => {
+            let t = pop_ticket_or_err(&mut steward_tickets, "wave2 CredentialCreate")?;
+            let _ = client.submit_raw_signed_tx(
+                steward_account,
+                cred_create_legs.remove(0),
+                None,
+                Some(t),
+                true,
+            )?;
+        }
+        _ => {
+            let cred_batches: Vec<WaveBatchItem<'_>> = split_batch_chunks(&cred_create_legs)
+                .into_iter()
+                .map(|legs| WaveBatchItem {
+                    outer_signer: steward_account,
+                    inner_templates: legs,
+                    extra_signers: Vec::new(),
+                })
+                .collect();
+            let verified = client.submit_batch_wave(
+                cred_batches,
+                &mut steward_tickets,
+                &mut seat_ticket_map,
+            )?;
+            wave2_batch_count = verified.len();
+            total_batches_verified += verified.len();
+            total_inner_legs_verified += verified.iter().map(|b| b.inners.len()).sum::<usize>();
+        }
+    }
+
+    // =========================================================================
+    // WAVE 3 (Testnet):
+    // - 3A (barrier before mint/escrow): CredentialAccept + paired TrustSet batches
+    // - 3B (after trust lines exist): Escrow mint+create, IOU mints, CheckCreate, Oracle, commits
+    // =========================================================================
+    let (_, wave2_ripple_close) = client.validated_close_time()?;
+    let cred_currency = asset_currency_code(AssetId::Cred)?;
+    let mut all_currencies = Vec::with_capacity(1 + 2 * n);
+    all_currencies.push(cred_currency.clone());
+    for g in 0..state.spec.seat_count {
+        all_currencies.push(asset_currency_code(AssetId::Raw(g))?);
+        all_currencies.push(asset_currency_code(AssetId::Refined(g))?);
+    }
+
+    let mut wave3a_batches = Vec::<WaveBatchItem<'_>>::new();
+    let mut accept_entries = Vec::<(usize, Value)>::new();
+    for (s_idx, seat_acc) in seat_accounts.iter().enumerate().take(n) {
+        for cred_ascii in &seat_expected_creds[s_idx] {
+            accept_entries.push((
+                s_idx,
+                json!({
+                    "TransactionType": "CredentialAccept",
+                    "Account": seat_acc.address(),
+                    "Issuer": steward_account.address(),
+                    "CredentialType": hex::encode_upper(cred_ascii.as_bytes())
+                }),
+            ));
+        }
+    }
+    if !accept_entries.is_empty() {
+        for chunk in split_batch_chunks(&accept_entries) {
+            let mut inner_legs = Vec::with_capacity(chunk.len());
+            let mut signer_indices = std::collections::BTreeSet::<usize>::new();
+            for (s_idx, leg) in chunk {
+                signer_indices.insert(s_idx);
+                inner_legs.push(leg);
+            }
+            let extra_signers: Vec<&StandAloneAccount> = signer_indices
+                .into_iter()
+                .map(|i| &seat_accounts[i])
+                .collect();
+            wave3a_batches.push(WaveBatchItem {
+                outer_signer: steward_account,
+                inner_templates: inner_legs,
+                extra_signers,
+            });
+        }
+    }
+
+    let mut pair_entries = Vec::<(usize, [Value; 2])>::with_capacity(n * all_currencies.len());
+    for (s_idx, seat_acc) in seat_accounts.iter().enumerate().take(n) {
+        for cur in &all_currencies {
+            let seat_leg = json!({
+                "TransactionType": "TrustSet",
+                "Account": seat_acc.address(),
+                "Flags": TF_SET_NO_RIPPLE,
+                "LimitAmount": {
+                    "currency": cur,
+                    "issuer": steward_account.address(),
+                    "value": PHOENIX_TRUST_LINE_LIMIT
+                }
+            });
+            let auth_leg = json!({
+                "TransactionType": "TrustSet",
+                "Account": steward_account.address(),
+                "Flags": TF_SET_AUTH,
+                "LimitAmount": {
+                    "currency": cur,
+                    "issuer": seat_acc.address(),
+                    "value": "0"
+                }
+            });
+            pair_entries.push((s_idx, [seat_leg, auth_leg]));
+        }
+    }
+    for pair_chunk in pair_entries.chunks(4) {
+        let mut flat_legs = Vec::with_capacity(pair_chunk.len() * 2);
+        let mut signer_indices = std::collections::BTreeSet::<usize>::new();
+        for (s_idx, [seat_leg, auth_leg]) in pair_chunk {
+            signer_indices.insert(*s_idx);
+            flat_legs.push(seat_leg.clone());
+            flat_legs.push(auth_leg.clone());
+        }
+        let extra_signers: Vec<&StandAloneAccount> = signer_indices
+            .into_iter()
+            .map(|i| &seat_accounts[i])
+            .collect();
+        wave3a_batches.push(WaveBatchItem {
+            outer_signer: steward_account,
+            inner_templates: flat_legs,
+            extra_signers,
+        });
+    }
+
+    let verified_3a =
+        client.submit_batch_wave(wave3a_batches, &mut steward_tickets, &mut seat_ticket_map)?;
+    let mut wave3_batch_count = verified_3a.len();
+    total_batches_verified += verified_3a.len();
+    total_inner_legs_verified += verified_3a.iter().map(|b| b.inners.len()).sum::<usize>();
+
+    // Wave 3B: Mints, Native Escrows, Checks, OracleSet, Commit Escrows.
+    let mut escrows_by_owner = BTreeMap::<u8, Vec<&crate::archivist::MirroredNativeEscrow>>::new();
+    for esc in materialized.native_escrows.values() {
+        escrows_by_owner
+            .entry(esc.owner_seat)
+            .or_default()
+            .push(esc);
+    }
+
+    let mut wave3b_batches = Vec::<WaveBatchItem<'_>>::new();
+    let mut remapped_escrow_batches = Vec::<(usize, Vec<u64>)>::new();
+    let mut mint_legs = Vec::<Value>::new();
+
+    for (s_idx, seat_state) in state.seats.iter().enumerate().take(n) {
+        let seat_u8 = s_idx as u8;
+        let seat_acc = &seat_accounts[s_idx];
+
+        if let Some(owned_escrows) = escrows_by_owner.get(&seat_u8) {
+            let locked_cred: Units = owned_escrows.iter().map(|e| e.amount_milli).sum();
+            let gross_cred = seat_state.cred + locked_cred;
+            let mut atomic_legs = Vec::with_capacity(1 + owned_escrows.len());
+            let mut leg_escrow_ids = Vec::with_capacity(owned_escrows.len());
+            atomic_legs.push(payment_iou_json(
+                steward_account.address(),
+                seat_acc.address(),
+                steward_account.address(),
+                &cred_currency,
+                gross_cred,
+            )?);
+            for esc in owned_escrows {
+                let dest_addr = seat_accounts[usize::from(esc.dest_seat)].address();
+                let val = format_milli_units(esc.amount_milli)?;
+                let finish_after_ripple = esc
+                    .finish_after_turn
+                    .filter(|&ft| ft > current_turn)
+                    .map(|ft| wave2_ripple_close + u64::from(ft - current_turn) * 15);
+                let cancel_after_ripple = wave2_ripple_close
+                    + u64::from(esc.cancel_after_turn.saturating_sub(current_turn).max(1)) * 60;
+                let mut escrow_leg = json!({
+                    "TransactionType": "EscrowCreate",
+                    "Account": seat_acc.address(),
+                    "Destination": dest_addr,
+                    "Amount": {
+                        "currency": cred_currency,
+                        "issuer": steward_account.address(),
+                        "value": val
+                    },
+                    "Condition": esc.condition_hex,
+                    "CancelAfter": u32::try_from(cancel_after_ripple).map_err(|_| {
+                        StewardError::PhoenixRehydrationFailed("Escrow CancelAfter overflow".into())
+                    })?
+                });
+                if let Some(fa) = finish_after_ripple {
+                    escrow_leg["FinishAfter"] = Value::from(u32::try_from(fa).map_err(|_| {
+                        StewardError::PhoenixRehydrationFailed("Escrow FinishAfter overflow".into())
+                    })?);
+                }
+                atomic_legs.push(escrow_leg);
+                leg_escrow_ids.push(esc.escrow_id);
+            }
+            if atomic_legs.len() > MAX_BATCH_INNER_TXS {
+                return Err(StewardError::PhoenixRehydrationFailed(
+                    "seat owns > 7 concurrent native escrows".into(),
+                ));
+            }
+            let batch_idx = wave3b_batches.len();
+            wave3b_batches.push(WaveBatchItem {
+                outer_signer: steward_account,
+                inner_templates: atomic_legs,
+                extra_signers: vec![seat_acc],
+            });
+            remapped_escrow_batches.push((batch_idx, leg_escrow_ids));
+        } else if seat_state.cred > 0 {
+            mint_legs.push(payment_iou_json(
+                steward_account.address(),
+                seat_acc.address(),
+                steward_account.address(),
+                &cred_currency,
+                seat_state.cred,
+            )?);
+        }
+
+        for g in 0..n {
+            if seat_state.raw[g] > 0 {
+                let cur = asset_currency_code(AssetId::Raw(g as u8))?;
+                mint_legs.push(payment_iou_json(
+                    steward_account.address(),
+                    seat_acc.address(),
+                    steward_account.address(),
+                    &cur,
+                    seat_state.raw[g],
+                )?);
+            }
+            if seat_state.refined[g] > 0 {
+                let cur = asset_currency_code(AssetId::Refined(g as u8))?;
+                mint_legs.push(payment_iou_json(
+                    steward_account.address(),
+                    seat_acc.address(),
+                    steward_account.address(),
+                    &cur,
+                    seat_state.refined[g],
+                )?);
+            }
+        }
+    }
+
+    let mut wave3b_txs = Vec::<WaveTxItem<'_>>::new();
+    match mint_legs.len() {
+        0 => {}
+        1 => {
+            let t = pop_ticket_or_err(&mut steward_tickets, "wave3 single mint")?;
+            wave3b_txs.push(WaveTxItem {
+                signer: steward_account,
+                tx_json: mint_legs.remove(0),
+                fee_floor_drops: None,
+                ticket_sequence: Some(t),
+                require_tes_success: true,
+            });
+        }
+        _ => {
+            for chunk in split_batch_chunks(&mint_legs) {
+                wave3b_batches.push(WaveBatchItem {
+                    outer_signer: steward_account,
+                    inner_templates: chunk,
+                    extra_signers: Vec::new(),
+                });
+            }
+        }
+    }
+
+    let mut check_legs =
+        Vec::<(u64, usize, Value)>::with_capacity(materialized.native_checks.len());
+    for (&cid, chk) in &materialized.native_checks {
+        let d_idx = usize::from(chk.drawer_seat);
+        let drawer_acc = &seat_accounts[d_idx];
+        let payee_addr = seat_accounts[usize::from(chk.payee_seat)].address();
+        let val = format_milli_units(chk.amount_milli)?;
+        let exp_ripple = u32::try_from(
+            wave2_ripple_close
+                + u64::from(chk.expiration_turn.saturating_sub(current_turn).max(1))
+                    .saturating_mul(120),
+        )
+        .map_err(|_| StewardError::PhoenixRehydrationFailed("Check Expiration overflow".into()))?;
+        check_legs.push((
+            cid,
+            d_idx,
+            json!({
+                "TransactionType": "CheckCreate",
+                "Account": drawer_acc.address(),
+                "Destination": payee_addr,
+                "SendMax": {
+                    "currency": chk.currency,
+                    "issuer": steward_account.address(),
+                    "value": val
+                },
+                "Expiration": exp_ripple
+            }),
+        ));
+    }
+
+    let mut remapped_check_batch_positions = Vec::<(usize, Vec<(usize, u64)>)>::new();
+    match check_legs.len() {
+        0 => {}
+        1 => {
+            let (cid0, d_idx0, check0) = check_legs.remove(0);
+            let noop_leg = json!({
+                "TransactionType": "AccountSet",
+                "Account": steward_account.address()
+            });
+            let batch_idx = wave3b_batches.len();
+            wave3b_batches.push(WaveBatchItem {
+                outer_signer: steward_account,
+                inner_templates: vec![check0, noop_leg],
+                extra_signers: vec![&seat_accounts[d_idx0]],
+            });
+            remapped_check_batch_positions.push((batch_idx, vec![(0, cid0)]));
+        }
+        _ => {
+            for chunk in split_batch_chunks(&check_legs) {
+                let mut inner_legs = Vec::with_capacity(chunk.len());
+                let mut signer_indices = std::collections::BTreeSet::<usize>::new();
+                let mut positions = Vec::with_capacity(chunk.len());
+                for (pos, (cid, d_idx, leg)) in chunk.into_iter().enumerate() {
+                    signer_indices.insert(d_idx);
+                    positions.push((pos, cid));
+                    inner_legs.push(leg);
+                }
+                let extra_signers: Vec<&StandAloneAccount> = signer_indices
+                    .into_iter()
+                    .map(|i| &seat_accounts[i])
+                    .collect();
+                let batch_idx = wave3b_batches.len();
+                wave3b_batches.push(WaveBatchItem {
+                    outer_signer: steward_account,
+                    inner_templates: inner_legs,
+                    extra_signers,
+                });
+                remapped_check_batch_positions.push((batch_idx, positions));
+            }
+        }
+    }
+
+    // Ensure Steward has enough tickets for wave3b_batches + oracle txs.
+    let est_steward_needed = wave3b_batches
+        .iter()
+        .map(|b| 1 + b.inner_templates.len())
+        .sum::<usize>()
+        + 4;
+    if steward_tickets.remaining() < est_steward_needed {
+        steward_tickets.allocate(client, steward_account, 60)?;
+    }
+
+    let verified_3b =
+        client.submit_batch_wave(wave3b_batches, &mut steward_tickets, &mut seat_ticket_map)?;
+    wave3_batch_count += verified_3b.len();
+    total_batches_verified += verified_3b.len();
+    total_inner_legs_verified += verified_3b.iter().map(|b| b.inners.len()).sum::<usize>();
+
+    let oracle_update_time = u32::try_from(wave2_ripple_close + RIPPLE_TO_UNIX_EPOCH_SECS)
+        .map_err(|_| StewardError::PhoenixRehydrationFailed("OracleSet time overflow".into()))?;
+    let mut prices = Vec::with_capacity(2 * n);
+    for g in 0..n {
+        let raw_code = asset_currency_code(AssetId::Raw(g as u8))?;
+        let ref_code = asset_currency_code(AssetId::Refined(g as u8))?;
+        prices.push((raw_code, state.parities.raw_per_unit[g]));
+        prices.push((ref_code, state.parities.refined_per_unit[g]));
+    }
+    let provider_hex = hex::encode_upper(b"merchant-league");
+    let asset_class_hex = hex::encode_upper(b"commodity");
+    let uri_digest = Sha256::digest(
+        format!(
+            "phoenix:turn:{current_turn}:beacon:{}:shocks:{}",
+            hex::encode(state.last_turn_beacon),
+            state.active_shocks.len()
+        )
+        .as_bytes(),
+    );
+    let uri_hex = hex::encode_upper(uri_digest);
+    for (chunk_idx, chunk) in prices.chunks(10).enumerate() {
+        let doc_id = u32::try_from(chunk_idx + 1).map_err(|_| {
+            StewardError::PhoenixRehydrationFailed("OracleDocumentID overflow".into())
+        })?;
+        let series: Vec<Value> = chunk
+            .iter()
+            .map(|(base, price)| {
+                let abs_price = (*price).max(1) as u64;
+                json!({
+                    "PriceData": {
+                        "BaseAsset": base,
+                        "QuoteAsset": cred_currency,
+                        "AssetPrice": format!("{abs_price:X}"),
+                        "Scale": 3_u8
+                    }
+                })
+            })
+            .collect();
+        let t = pop_ticket_or_err(&mut steward_tickets, "wave3 OracleSet")?;
+        wave3b_txs.push(WaveTxItem {
+            signer: steward_account,
+            tx_json: json!({
+                "TransactionType": "OracleSet",
+                "Account": steward_account.address(),
+                "OracleDocumentID": doc_id,
+                "Provider": provider_hex,
+                "URI": uri_hex,
+                "AssetClass": asset_class_hex,
+                "LastUpdateTime": oracle_update_time,
+                "PriceDataSeries": series
+            }),
+            fee_floor_drops: None,
+            ticket_sequence: Some(t),
+            require_tes_success: true,
+        });
+    }
+
+    let mut remapped_commit_sequences = BTreeMap::<u8, u32>::new();
+    for (&seat, ce) in &materialized.active_commit_escrows {
+        let s_idx = usize::from(seat);
+        let seat_acc = &seat_accounts[s_idx];
+        let cancel_after = u32::try_from(wave2_ripple_close + 3_600)
+            .map_err(|_| StewardError::PhoenixRehydrationFailed("commit Escrow overflow".into()))?;
+        let seat_pool = seat_ticket_map
+            .get_mut(seat_acc.address())
+            .ok_or_else(|| StewardError::TicketPoolExhausted("missing seat ticket pool".into()))?;
+        let t = pop_ticket_or_err(seat_pool, "commit EscrowCreate")?;
+        remapped_commit_sequences.insert(seat, t);
+        wave3b_txs.push(WaveTxItem {
+            signer: seat_acc,
+            tx_json: json!({
+                "TransactionType": "EscrowCreate",
+                "Account": seat_acc.address(),
+                "Amount": "1",
+                "Destination": seat_acc.address(),
+                "Condition": ce.condition_hex,
+                "CancelAfter": cancel_after
+            }),
+            fee_floor_drops: None,
+            ticket_sequence: Some(t),
+            require_tes_success: true,
+        });
+    }
+    if !wave3b_txs.is_empty() {
+        let _ = client.submit_raw_tx_wave(wave3b_txs)?;
+    }
+
+    let mut remapped_escrow_sequences = BTreeMap::<u64, u32>::new();
+    for (batch_idx, escrow_ids) in remapped_escrow_batches {
+        let verified = &verified_3b[batch_idx];
+        for (pos, eid) in escrow_ids.into_iter().enumerate() {
+            let inner_tx = client.lookup_tx(&verified.inners[pos + 1].inner_hash)?;
+            let tx_obj = inner_tx
+                .get("tx_json")
+                .or_else(|| inner_tx.get("tx"))
+                .unwrap_or(&inner_tx);
+            let seq = tx_obj
+                .get("TicketSequence")
+                .or_else(|| tx_obj.get("Sequence"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| {
+                    StewardError::PhoenixRehydrationFailed(
+                        "missing remapped native escrow TicketSequence".into(),
+                    )
+                })?;
+            remapped_escrow_sequences.insert(eid, seq);
+        }
+    }
+
+    let mut remapped_check_ids = BTreeMap::<u64, String>::new();
+    for (batch_idx, cid_positions) in remapped_check_batch_positions {
+        let verified = &verified_3b[batch_idx];
+        for (pos, engine_cid) in cid_positions {
+            let new_cid = extract_created_ledger_index(&verified.inners[pos].meta, "Check")?;
+            remapped_check_ids.insert(engine_cid, new_cid);
+        }
+    }
+
+    steward_tickets.refresh_from_ledger(client, steward_account.address())?;
+    let mut seat_tickets = Vec::with_capacity(n);
+    for acc in seat_accounts {
+        let mut pool = TicketPool::default();
+        pool.refresh_from_ledger(client, acc.address())?;
+        seat_tickets.push(pool);
+    }
+
+    let (rehydrated_ledger, rehydrated_ripple_close) = client.validated_close_time()?;
+
+    Ok(PhoenixExecutionResult {
+        outcome: PhoenixRehydrationOutcome {
+            wipe_code: wipe_signal.code().to_string(),
+            previous_ledger: materialized.last_observed_ledger,
+            fresh_boot_ledger,
+            rehydrated_ledger,
+            ledger_closes_used: 3,
+            rehydrated_ripple_close,
+            wave1_batches: wave1_batch_count,
+            wave2_batches: wave2_batch_count,
+            wave3_batches: wave3_batch_count,
+            total_batches_verified,
+            total_inner_legs_verified,
+            new_table_domain_id,
+            remapped_cartel_domains,
+            remapped_escrow_sequences,
+            remapped_check_ids,
+            remapped_commit_sequences,
+            wave3_oracle_update_time: oracle_update_time,
+        },
+        steward_tickets,
+        seat_tickets,
+    })
+}
+
 fn pop_ticket_or_err(pool: &mut TicketPool, label: &str) -> Result<u32, StewardError> {
     pool.pop().ok_or_else(|| {
         StewardError::TicketPoolExhausted(format!("phoenix ticket pool exhausted for {label}"))
@@ -999,8 +1794,8 @@ fn credential_create_json(
     tx
 }
 
-fn queue_seq_tx<T: Transport>(
-    client: &StandAlone<T>,
+fn queue_seq_tx<C: StewardLedgerClient>(
+    client: &C,
     signer: &StandAloneAccount,
     tx_json: Value,
     last_ledger: u32,
@@ -1017,8 +1812,8 @@ fn queue_seq_tx<T: Transport>(
     )
 }
 
-fn queue_seq_batch<T: Transport>(
-    client: &StandAlone<T>,
+fn queue_seq_batch<C: StewardLedgerClient>(
+    client: &C,
     outer_signer: &StandAloneAccount,
     legs: Vec<Value>,
     extra_signers: &[&StandAloneAccount],
@@ -1074,8 +1869,8 @@ fn assign_inner_tickets(
     Ok(())
 }
 
-fn queue_steward_ticket_tx<T: Transport>(
-    client: &StandAlone<T>,
+fn queue_steward_ticket_tx<C: StewardLedgerClient>(
+    client: &C,
     steward_account: &StandAloneAccount,
     tx_json: Value,
     steward_tickets: &mut TicketPool,
@@ -1094,8 +1889,8 @@ fn queue_steward_ticket_tx<T: Transport>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn queue_steward_ticket_batch<T: Transport>(
-    client: &StandAlone<T>,
+fn queue_steward_ticket_batch<C: StewardLedgerClient>(
+    client: &C,
     steward_account: &StandAloneAccount,
     mut legs: Vec<Value>,
     extra_signers: &[&StandAloneAccount],
@@ -1127,11 +1922,11 @@ fn queue_steward_ticket_batch<T: Transport>(
     )
 }
 
-fn verify_steward_flags_after_wave1<T: Transport>(
-    client: &StandAlone<T>,
+fn verify_steward_flags_after_wave1<C: StewardLedgerClient>(
+    client: &C,
     steward_address: &str,
 ) -> Result<(), StewardError> {
-    let info = client.call(
+    let info = client.rpc_call(
         "account_info",
         json!({
             "account": steward_address,
@@ -1201,7 +1996,9 @@ mod tests {
         DRAND_QUICKNET_GENESIS_UNIX, DrandSchedule, SealedMandateDeal, Seat, TableId, TableSpec,
         TurnEngine, UNIT_SCALE, compute_mandate_commitment,
     };
+    use league_ledger::client::Transport;
     use league_standalone::STANDALONE_NETWORK_ID;
+    use league_standalone::client::StandAlone;
 
     use super::*;
     use crate::archivist::{MirroredCharter, MirroredNativeEscrow};

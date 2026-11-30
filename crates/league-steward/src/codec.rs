@@ -8,29 +8,14 @@ use league_ledger::canonical_tx_network_id;
 use league_ledger::client::{Transport, decode_hex, transaction_hash};
 use league_standalone::STANDALONE_NETWORK_ID;
 use league_standalone::client::{StandAlone, StandAloneAccount, StandAloneError};
-use league_standalone::conformance::build_tx;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use xrpl::core::addresscodec::decode_classic_address;
 use xrpl::core::binarycodec::encode;
-use xrpl::models::transactions::Credential;
-use xrpl::models::transactions::account_set::AccountSet;
-use xrpl::models::transactions::check_cancel::CheckCancel;
-use xrpl::models::transactions::check_cash::CheckCash;
-use xrpl::models::transactions::check_create::CheckCreate;
-use xrpl::models::transactions::clawback::Clawback;
-use xrpl::models::transactions::credential_accept::CredentialAccept;
-use xrpl::models::transactions::credential_create::CredentialCreate;
-use xrpl::models::transactions::credential_delete::CredentialDelete;
-use xrpl::models::transactions::escrow_cancel::EscrowCancel;
-use xrpl::models::transactions::escrow_finish::EscrowFinish;
-use xrpl::models::transactions::payment::Payment;
-use xrpl::models::transactions::permissioned_domain_set::PermissionedDomainSet;
-use xrpl::models::transactions::ticket_create::TicketCreate;
-use xrpl::models::transactions::trust_set::TrustSet;
 
 use crate::amount::format_milli_units;
 use crate::error::StewardError;
+use crate::ledger_client::{StewardLedgerClient, WaveTxItem};
 
 /// `AccountSet` flag enabling `RequireAuth` (`lsfRequireAuth`).
 pub const ASF_REQUIRE_AUTH: u32 = 2;
@@ -111,9 +96,9 @@ impl TicketPool {
 
     /// Allocate `count` new tickets via `TicketCreate` (`1..=250`) and synchronize from
     /// `account_objects` (`type = "ticket"`).
-    pub fn allocate<T: Transport>(
+    pub fn allocate<C: StewardLedgerClient>(
         &mut self,
-        client: &StandAlone<T>,
+        client: &C,
         account: &StandAloneAccount,
         count: u32,
     ) -> Result<(), StewardError> {
@@ -122,17 +107,20 @@ impl TicketPool {
                 "TicketCount {count} must be in 1..=250"
             )));
         }
-        let mut tx: TicketCreate<'static> =
-            build_tx("TicketCreate", account, json!({ "TicketCount": count }))?;
-        let _ = client.submit_and_accept_ok(&mut tx, account, None)?;
+        let tx = json!({
+            "TransactionType": "TicketCreate",
+            "Account": account.address(),
+            "TicketCount": count
+        });
+        let _ = client.submit_raw_signed_tx(account, tx, None, None, true)?;
         self.refresh_from_ledger(client, account.address())
     }
 
     /// Reload live unused ticket sequences from validated `account_objects`, following `marker`
     /// pagination.
-    pub fn refresh_from_ledger<T: Transport>(
+    pub fn refresh_from_ledger<C: StewardLedgerClient>(
         &mut self,
-        client: &StandAlone<T>,
+        client: &C,
         address: &str,
     ) -> Result<(), StewardError> {
         let mut seqs = Vec::new();
@@ -149,7 +137,7 @@ impl TicketPool {
             {
                 obj.insert("marker".to_string(), m);
             }
-            let reply = client.call("account_objects", req)?;
+            let reply = client.rpc_call("account_objects", req)?;
             let Some(objs) = reply.get("account_objects").and_then(Value::as_array) else {
                 return Err(StewardError::TicketPoolExhausted(
                     "account_objects reply missing account_objects array".into(),
@@ -178,9 +166,9 @@ impl TicketPool {
     }
 
     /// Ensure at least `min_remaining` tickets exist, replenishing `replenish_count` if low.
-    pub fn ensure_headroom<T: Transport>(
+    pub fn ensure_headroom<C: StewardLedgerClient>(
         &mut self,
-        client: &StandAlone<T>,
+        client: &C,
         account: &StandAloneAccount,
         min_remaining: usize,
         replenish_count: u32,
@@ -745,13 +733,13 @@ pub fn prepare_batch_all_or_nothing_for_network(
     })
 }
 
-pub(crate) fn open_ledger_unit_fee_drops<T: Transport>(
-    client: &StandAlone<T>,
+pub(crate) fn open_ledger_unit_fee_drops<C: StewardLedgerClient>(
+    client: &C,
     fallback_base_fee: u64,
 ) -> u64 {
     let fallback = fallback_base_fee.max(12);
     client
-        .call("fee", json!({}))
+        .rpc_call("fee", json!({}))
         .ok()
         .and_then(|v| {
             v.get("drops")
@@ -766,8 +754,8 @@ pub(crate) fn open_ledger_unit_fee_drops<T: Transport>(
 /// Sign and submit an arbitrary JSON transaction into the open ledger **without** calling
 /// `ledger_accept`, failing immediately if the node refuses immediate `openLedger` admission
 /// (`accepted == false` or non-`tes*` preliminary result such as `terQUEUED`/`tem*`/`tef*`).
-pub fn queue_raw_json_tx<T: Transport>(
-    client: &StandAlone<T>,
+pub fn queue_raw_json_tx<C: StewardLedgerClient>(
+    client: &C,
     signer: &StandAloneAccount,
     mut tx_json: Value,
     fee_drops: Option<&str>,
@@ -791,7 +779,7 @@ pub fn queue_raw_json_tx<T: Transport>(
     let obj = tx_json
         .as_object_mut()
         .ok_or_else(|| StewardError::Protocol("raw transaction must be JSON object".into()))?;
-    apply_canonical_network_id(obj, STANDALONE_NETWORK_ID);
+    apply_canonical_network_id(obj, client.network_id());
     obj.entry("Flags").or_insert_with(|| Value::from(0_u32));
     obj.insert("Fee".to_string(), Value::String(resolved_fee));
     obj.insert("LastLedgerSequence".to_string(), Value::from(last_ledger));
@@ -809,7 +797,7 @@ pub fn queue_raw_json_tx<T: Transport>(
     };
 
     let (blob_hex, local_hash) = signer.sign_tx_json(&mut tx_json)?;
-    let submit_reply = client.call("submit", json!({ "tx_blob": blob_hex }))?;
+    let submit_reply = client.rpc_call("submit", json!({ "tx_blob": blob_hex }))?;
     let preliminary = submit_reply
         .get("engine_result")
         .and_then(Value::as_str)
@@ -842,8 +830,8 @@ pub fn queue_raw_json_tx<T: Transport>(
 /// **without** calling `ledger_accept`, advancing `seq_cursor` across multiple batches in the same
 /// wave.
 #[allow(clippy::too_many_arguments)]
-pub fn queue_batch_all_or_nothing<T: Transport>(
-    client: &StandAlone<T>,
+pub fn queue_batch_all_or_nothing<C: StewardLedgerClient>(
+    client: &C,
     outer_signer: &StandAloneAccount,
     inner_templates: Vec<Value>,
     extra_signers: &[&StandAloneAccount],
@@ -888,7 +876,7 @@ pub fn queue_batch_all_or_nothing<T: Transport>(
         );
         obj.insert("Fee".to_string(), Value::String("0".to_string()));
         obj.insert("SigningPubKey".to_string(), Value::String(String::new()));
-        apply_canonical_network_id(obj, STANDALONE_NETWORK_ID);
+        apply_canonical_network_id(obj, client.network_id());
         obj.remove("TxnSignature");
         obj.remove("LastLedgerSequence");
 
@@ -959,7 +947,7 @@ pub fn queue_batch_all_or_nothing<T: Transport>(
         "RawTransactions": raw_transactions
     });
     if let Some(obj) = batch_tx.as_object_mut() {
-        apply_canonical_network_id(obj, STANDALONE_NETWORK_ID);
+        apply_canonical_network_id(obj, client.network_id());
     }
     match outer_seq_or_ticket {
         SeqOrTicket::Sequence(seq) => {
@@ -979,7 +967,7 @@ pub fn queue_batch_all_or_nothing<T: Transport>(
     }
 
     let (outer_blob, outer_hash) = outer_signer.sign_tx_json(&mut batch_tx)?;
-    let submit_reply = client.call("submit", json!({ "tx_blob": outer_blob }))?;
+    let submit_reply = client.rpc_call("submit", json!({ "tx_blob": outer_blob }))?;
     let accepted = submit_reply
         .get("accepted")
         .and_then(Value::as_bool)
@@ -1013,11 +1001,11 @@ pub fn queue_batch_all_or_nothing<T: Transport>(
 }
 
 /// Verify a previously queued standalone transaction after `ledger_accept`, returning its `meta`.
-pub fn verify_queued_tx<T: Transport>(
-    client: &StandAlone<T>,
+pub fn verify_queued_tx<C: StewardLedgerClient>(
+    client: &C,
     queued: &QueuedTx,
 ) -> Result<Value, StewardError> {
-    let tx_reply = client.call("tx", json!({ "transaction": queued.hash }))?;
+    let tx_reply = client.lookup_tx(&queued.hash)?;
     let validated = tx_reply
         .get("validated")
         .and_then(Value::as_bool)
@@ -1043,11 +1031,11 @@ pub fn verify_queued_tx<T: Transport>(
 
 /// Verify a previously queued `BatchV1_1` (`tfAllOrNothing`) outer envelope and every inner hash
 /// after `ledger_accept`.
-pub fn verify_queued_batch<T: Transport>(
-    client: &StandAlone<T>,
+pub fn verify_queued_batch<C: StewardLedgerClient>(
+    client: &C,
     queued: &QueuedBatch,
 ) -> Result<VerifiedBatchResult, StewardError> {
-    let outer_tx = client.call("tx", json!({ "transaction": queued.outer_hash }))?;
+    let outer_tx = client.lookup_tx(&queued.outer_hash)?;
     let outer_validated = outer_tx
         .get("validated")
         .and_then(Value::as_bool)
@@ -1079,7 +1067,7 @@ pub fn verify_queued_batch<T: Transport>(
 
     let mut inners = Vec::with_capacity(queued.inner_hashes.len());
     for inner_hash in &queued.inner_hashes {
-        let inner_tx = match client.call("tx", json!({ "transaction": inner_hash })) {
+        let inner_tx = match client.lookup_tx(inner_hash) {
             Ok(v) => v,
             Err(err) => {
                 return Err(StewardError::BatchInnerFailed {
@@ -1138,9 +1126,8 @@ pub fn verify_queued_batch<T: Transport>(
     })
 }
 
-/// Submit an arbitrary JSON transaction (such as `DelegateSet` or delegated execution), using
-/// `signer` to sign (`Account` may differ from `signer` when `Delegate` is set).
-pub fn submit_raw_json_tx<T: Transport>(
+/// Stand-alone implementation backing [`StewardLedgerClient::submit_raw_signed_tx`] for [`StandAlone`].
+pub(crate) fn submit_raw_json_tx_standalone<T: Transport>(
     client: &StandAlone<T>,
     signer: &StandAloneAccount,
     mut tx_json: Value,
@@ -1213,10 +1200,21 @@ pub fn submit_raw_json_tx<T: Transport>(
     }
 }
 
-/// Submit an atomic `BatchV1_1` (`tfAllOrNothing`) envelope over `2..=8` inner transactions and
-/// verify **both** the outer `Batch` and **every pre-computed inner transaction hash** (`validated`,
-/// `ParentBatchID == outer_hash`, `meta.TransactionResult == "tesSUCCESS"`).
-pub fn submit_batch_all_or_nothing<T: Transport>(
+/// Submit an arbitrary JSON transaction (such as `DelegateSet` or delegated execution), using
+/// `signer` to sign (`Account` may differ from `signer` when `Delegate` is set).
+pub fn submit_raw_json_tx<C: StewardLedgerClient>(
+    client: &C,
+    signer: &StandAloneAccount,
+    tx_json: Value,
+    fee_drops: Option<&str>,
+    ticket_sequence: Option<u32>,
+) -> Result<(String, Value), StewardError> {
+    let fee_u64 = fee_drops.and_then(|s| s.parse::<u64>().ok());
+    client.submit_raw_signed_tx(signer, tx_json, fee_u64, ticket_sequence, false)
+}
+
+/// Stand-alone implementation backing [`StewardLedgerClient::submit_batch_all_or_nothing`] for [`StandAlone`].
+pub(crate) fn submit_batch_all_or_nothing_standalone<T: Transport>(
     client: &StandAlone<T>,
     outer_signer: &StandAloneAccount,
     inner_templates: Vec<Value>,
@@ -1468,6 +1466,26 @@ pub fn submit_batch_all_or_nothing<T: Transport>(
     })
 }
 
+/// Submit an atomic `BatchV1_1` (`tfAllOrNothing`) envelope over `2..=8` inner transactions and
+/// verify **both** the outer `Batch` and **every pre-computed inner transaction hash** (`validated`,
+/// `ParentBatchID == outer_hash`, `meta.TransactionResult == "tesSUCCESS"`).
+pub fn submit_batch_all_or_nothing<C: StewardLedgerClient>(
+    client: &C,
+    outer_signer: &StandAloneAccount,
+    inner_templates: Vec<Value>,
+    extra_signers: &[&StandAloneAccount],
+    outer_ticket: Option<u32>,
+) -> Result<VerifiedBatchResult, StewardError> {
+    client.submit_batch_all_or_nothing(
+        outer_signer,
+        inner_templates,
+        extra_signers,
+        outer_ticket,
+        None,
+        None,
+    )
+}
+
 /// Construct an unsigned inner/standalone `Payment` JSON object for an issued currency.
 pub fn payment_iou_json(
     sender: &str,
@@ -1509,8 +1527,8 @@ pub fn clawback_iou_json(
 }
 
 /// Submit a single `Payment` (used when a single transfer leg does not require `Batch`).
-pub fn submit_single_payment<T: Transport>(
-    client: &StandAlone<T>,
+pub fn submit_single_payment<C: StewardLedgerClient>(
+    client: &C,
     sender: &StandAloneAccount,
     destination: &str,
     issuer: &str,
@@ -1518,75 +1536,61 @@ pub fn submit_single_payment<T: Transport>(
     amount_milli: Units,
     ticket: Option<u32>,
 ) -> Result<(), StewardError> {
-    let value = format_milli_units(amount_milli)?;
-    let mut tx: Payment<'static> = build_tx(
-        "Payment",
-        sender,
-        json!({
-            "Destination": destination,
-            "Amount": {
-                "currency": currency,
-                "issuer": issuer,
-                "value": value
-            }
-        }),
+    let tx = payment_iou_json(
+        sender.address(),
+        destination,
+        issuer,
+        currency,
+        amount_milli,
     )?;
-    if let Some(t) = ticket {
-        tx.common_fields.sequence = Some(0);
-        tx.common_fields.ticket_sequence = Some(t);
-    }
-    let _ = client.submit_and_accept_ok(&mut tx, sender, None)?;
+    let _ = client.submit_raw_signed_tx(sender, tx, None, ticket, true)?;
     Ok(())
 }
 
 /// Submit a single `Clawback` (used when locking a single Phase-1 `PostOffer` / bond).
-pub fn submit_single_clawback<T: Transport>(
-    client: &StandAlone<T>,
+pub fn submit_single_clawback<C: StewardLedgerClient>(
+    client: &C,
     issuer: &StandAloneAccount,
     holder: &str,
     currency: &str,
     amount_milli: Units,
     ticket: Option<u32>,
 ) -> Result<(), StewardError> {
-    let value = format_milli_units(amount_milli)?;
-    let mut tx: Clawback<'static> = build_tx(
-        "Clawback",
-        issuer,
-        json!({
-            "Amount": {
-                "currency": currency,
-                "issuer": holder,
-                "value": value
-            }
-        }),
-    )?;
-    if let Some(t) = ticket {
-        tx.common_fields.sequence = Some(0);
-        tx.common_fields.ticket_sequence = Some(t);
-    }
-    let _ = client.submit_and_accept_ok(&mut tx, issuer, None)?;
+    let tx = clawback_iou_json(issuer.address(), holder, currency, amount_milli)?;
+    let _ = client.submit_raw_signed_tx(issuer, tx, None, ticket, true)?;
     Ok(())
 }
 
 /// Configure Authority genesis flags in exact order (`RequireAuth` -> `Clawback` -> `Locking` ->
 /// `DefaultRipple` -> `DisallowXRP`) before any trust line exists, and verify on `account_info`.
-pub fn configure_steward_authority<T: Transport>(
-    client: &StandAlone<T>,
+pub fn configure_steward_authority<C: StewardLedgerClient>(
+    client: &C,
     steward: &StandAloneAccount,
 ) -> Result<u32, StewardError> {
-    for flag in [
+    let flags_to_set = [
         ASF_REQUIRE_AUTH,
         ASF_ALLOW_TRUSTLINE_CLAWBACK,
         ASF_ALLOW_TRUSTLINE_LOCKING,
         ASF_DEFAULT_RIPPLE,
         ASF_DISALLOW_XRP,
-    ] {
-        let mut tx: AccountSet<'static> =
-            build_tx("AccountSet", steward, json!({ "SetFlag": flag }))?;
-        let _ = client.submit_and_accept_ok(&mut tx, steward, None)?;
-    }
+    ];
+    let items: Vec<WaveTxItem<'_>> = flags_to_set
+        .into_iter()
+        .map(|flag| WaveTxItem {
+            signer: steward,
+            tx_json: json!({
+                "TransactionType": "AccountSet",
+                "Account": steward.address(),
+                "SetFlag": flag
+            }),
+            fee_floor_drops: None,
+            ticket_sequence: None,
+            require_tes_success: true,
+        })
+        .collect();
+    let _ = client.submit_raw_tx_wave(items)?;
 
-    let info = client.call(
+    let info = client.rpc_call(
         "account_info",
         json!({
             "account": steward.address(),
@@ -1624,8 +1628,8 @@ pub fn configure_steward_authority<T: Transport>(
 }
 
 /// Open a `tfSetNoRipple` trust line on `holder` and authorize it (`tfSetfAuth`) from `issuer`.
-pub fn open_authorized_trust_line<T: Transport>(
-    client: &StandAlone<T>,
+pub fn open_authorized_trust_line<C: StewardLedgerClient>(
+    client: &C,
     issuer: &StandAloneAccount,
     holder: &StandAloneAccount,
     currency: &str,
@@ -1633,47 +1637,35 @@ pub fn open_authorized_trust_line<T: Transport>(
     issuer_ticket: Option<u32>,
     holder_ticket: Option<u32>,
 ) -> Result<(), StewardError> {
-    let mut trust: TrustSet<'static> = build_tx(
-        "TrustSet",
-        holder,
-        json!({
-            "Flags": TF_SET_NO_RIPPLE,
-            "LimitAmount": {
-                "currency": currency,
-                "issuer": issuer.address(),
-                "value": limit
-            }
-        }),
-    )?;
-    if let Some(t) = holder_ticket {
-        trust.common_fields.sequence = Some(0);
-        trust.common_fields.ticket_sequence = Some(t);
-    }
-    let _ = client.submit_and_accept_ok(&mut trust, holder, None)?;
+    let trust = json!({
+        "TransactionType": "TrustSet",
+        "Account": holder.address(),
+        "Flags": TF_SET_NO_RIPPLE,
+        "LimitAmount": {
+            "currency": currency,
+            "issuer": issuer.address(),
+            "value": limit
+        }
+    });
+    let _ = client.submit_raw_signed_tx(holder, trust, None, holder_ticket, true)?;
 
-    let mut auth: TrustSet<'static> = build_tx(
-        "TrustSet",
-        issuer,
-        json!({
-            "Flags": TF_SET_AUTH,
-            "LimitAmount": {
-                "currency": currency,
-                "issuer": holder.address(),
-                "value": "0"
-            }
-        }),
-    )?;
-    if let Some(t) = issuer_ticket {
-        auth.common_fields.sequence = Some(0);
-        auth.common_fields.ticket_sequence = Some(t);
-    }
-    let _ = client.submit_and_accept_ok(&mut auth, issuer, None)?;
+    let auth = json!({
+        "TransactionType": "TrustSet",
+        "Account": issuer.address(),
+        "Flags": TF_SET_AUTH,
+        "LimitAmount": {
+            "currency": currency,
+            "issuer": holder.address(),
+            "value": "0"
+        }
+    });
+    let _ = client.submit_raw_signed_tx(issuer, auth, None, issuer_ticket, true)?;
     Ok(())
 }
 
 /// Issue and accept an `XLS-70` `Credential` (`CredentialCreate` + `CredentialAccept`).
-pub fn issue_and_accept_credential<T: Transport>(
-    client: &StandAlone<T>,
+pub fn issue_and_accept_credential<C: StewardLedgerClient>(
+    client: &C,
     issuer: &StandAloneAccount,
     subject: &StandAloneAccount,
     credential_type_ascii: &str,
@@ -1681,92 +1673,86 @@ pub fn issue_and_accept_credential<T: Transport>(
     uri_hex: Option<&str>,
 ) -> Result<(), StewardError> {
     let cred_hex = hex::encode_upper(credential_type_ascii.as_bytes());
-    let mut create_fields = json!({
+    let mut create_tx = json!({
+        "TransactionType": "CredentialCreate",
+        "Account": issuer.address(),
         "Subject": subject.address(),
         "CredentialType": cred_hex
     });
     if let Some(exp) = expiration_ripple_secs {
-        create_fields["Expiration"] = Value::from(exp);
+        create_tx["Expiration"] = Value::from(exp);
     }
     if let Some(uri) = uri_hex {
-        create_fields["URI"] = Value::String(uri.to_string());
+        create_tx["URI"] = Value::String(uri.to_string());
     }
-    let mut create_tx: CredentialCreate<'static> =
-        build_tx("CredentialCreate", issuer, create_fields)?;
-    let _ = client.submit_and_accept_ok(&mut create_tx, issuer, None)?;
+    let _ = client.submit_raw_signed_tx(issuer, create_tx, None, None, true)?;
 
-    let mut accept_tx: CredentialAccept<'static> = build_tx(
-        "CredentialAccept",
-        subject,
-        json!({
-            "Issuer": issuer.address(),
-            "CredentialType": cred_hex
-        }),
-    )?;
-    let _ = client.submit_and_accept_ok(&mut accept_tx, subject, None)?;
+    let accept_tx = json!({
+        "TransactionType": "CredentialAccept",
+        "Account": subject.address(),
+        "Issuer": issuer.address(),
+        "CredentialType": cred_hex
+    });
+    let _ = client.submit_raw_signed_tx(subject, accept_tx, None, None, true)?;
     Ok(())
 }
 
 /// Revoke an `XLS-70` `Credential` via `CredentialDelete`.
-pub fn delete_credential<T: Transport>(
-    client: &StandAlone<T>,
+pub fn delete_credential<C: StewardLedgerClient>(
+    client: &C,
     issuer: &StandAloneAccount,
     subject_address: &str,
     credential_type_ascii: &str,
 ) -> Result<(), StewardError> {
     let cred_hex = hex::encode_upper(credential_type_ascii.as_bytes());
-    let mut tx: CredentialDelete<'static> = build_tx(
-        "CredentialDelete",
-        issuer,
-        json!({
-            "Subject": subject_address,
-            "Issuer": issuer.address(),
-            "CredentialType": cred_hex
-        }),
-    )?;
-    let _ = client.submit_and_accept_ok(&mut tx, issuer, None)?;
+    let tx = json!({
+        "TransactionType": "CredentialDelete",
+        "Account": issuer.address(),
+        "Subject": subject_address,
+        "Issuer": issuer.address(),
+        "CredentialType": cred_hex
+    });
+    let _ = client.submit_raw_signed_tx(issuer, tx, None, None, true)?;
     Ok(())
 }
 
 /// Create or update an `XLS-80` `PermissionedDomain` and return its 64-hex `DomainID`.
-pub fn set_permissioned_domain<T: Transport>(
-    client: &StandAlone<T>,
+pub fn set_permissioned_domain<C: StewardLedgerClient>(
+    client: &C,
     owner: &StandAloneAccount,
     existing_domain_id: Option<&str>,
     accepted_credential_types_ascii: &[&str],
 ) -> Result<String, StewardError> {
-    let credentials: Vec<Credential> = accepted_credential_types_ascii
+    let accepted: Vec<Value> = accepted_credential_types_ascii
         .iter()
         .map(|ty| {
-            Credential::new(
-                owner.address().to_string(),
-                hex::encode_upper(ty.as_bytes()),
-            )
+            json!({
+                "Credential": {
+                    "Issuer": owner.address(),
+                    "CredentialType": hex::encode_upper(ty.as_bytes())
+                }
+            })
         })
         .collect();
-    let mut tx = PermissionedDomainSet::new(
-        owner.address().to_string().into(),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        existing_domain_id.map(|s| s.to_string().into()),
-        credentials,
-    );
-    let validated = client.submit_and_accept_ok(&mut tx, owner, None)?;
+    let mut tx = json!({
+        "TransactionType": "PermissionedDomainSet",
+        "Account": owner.address(),
+        "AcceptedCredentials": accepted
+    });
+    if let Some(id) = existing_domain_id {
+        tx["DomainID"] = Value::String(id.to_string());
+    }
+    let (_, reply) = client.submit_raw_signed_tx(owner, tx, None, None, true)?;
     if let Some(id) = existing_domain_id {
         return Ok(id.to_string());
     }
-    extract_created_ledger_index(&validated.meta, "PermissionedDomain")
+    let meta = reply.get("meta").unwrap_or(&Value::Null);
+    extract_created_ledger_index(meta, "PermissionedDomain")
 }
 
 /// Authorize a Standing Regent via `DelegateSet` (`XLS-75`, `PermissionDelegationV1_1`).
-pub fn submit_delegate_set<T: Transport>(
-    client: &StandAlone<T>,
+pub fn submit_delegate_set<C: StewardLedgerClient>(
+    client: &C,
     seat: &StandAloneAccount,
     regent: &StandAloneAccount,
     permissions: &[&str],
@@ -1786,30 +1772,20 @@ pub fn submit_delegate_set<T: Transport>(
 }
 
 /// Submit a delegated transaction on behalf of `seat` signed strictly by `regent`.
-pub fn submit_delegated_tx<T: Transport>(
-    client: &StandAlone<T>,
+pub fn submit_delegated_tx<C: StewardLedgerClient>(
+    client: &C,
     seat_address: &str,
     regent: &StandAloneAccount,
-    mut tx_json: Value,
+    tx_json: Value,
     fee_drops: Option<&str>,
 ) -> Result<(String, Value), StewardError> {
-    let obj = tx_json
-        .as_object_mut()
-        .ok_or_else(|| StewardError::Protocol("delegated tx must be JSON object".into()))?;
-    obj.insert(
-        "Account".to_string(),
-        Value::String(seat_address.to_string()),
-    );
-    obj.insert(
-        "Delegate".to_string(),
-        Value::String(regent.address().to_string()),
-    );
-    submit_raw_json_tx(client, regent, tx_json, fee_drops, None)
+    let fee_u64 = fee_drops.and_then(|s| s.parse::<u64>().ok());
+    client.submit_regent_delegated_tx(seat_address, regent, tx_json, fee_u64, None, false)
 }
 
 /// Submit an `EscrowCreate` for a `CRED` IOU or 1-drop XRP commit lock and return `(sequence, tx_hash, meta)`.
-pub fn submit_escrow_create<T: Transport>(
-    client: &StandAlone<T>,
+pub fn submit_escrow_create<C: StewardLedgerClient>(
+    client: &C,
     owner: &StandAloneAccount,
     mut fields: Value,
     ticket: Option<u32>,
@@ -1832,71 +1808,56 @@ pub fn submit_escrow_create<T: Transport>(
     } else {
         0
     };
-    let (tx_hash, reply) = submit_raw_json_tx(client, owner, fields, None, ticket)?;
-    let validated = reply
-        .get("validated")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let result = reply
-        .get("meta")
-        .and_then(|m| m.get("TransactionResult"))
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    if !validated || result != "tesSUCCESS" {
-        return Err(StewardError::StandAlone(StandAloneError::TxFailed {
-            tx_type: "EscrowCreate".to_string(),
-            result: result.to_string(),
-        }));
-    }
+    let (tx_hash, reply) = client.submit_raw_signed_tx(owner, fields, None, ticket, true)?;
     let meta = reply.get("meta").cloned().unwrap_or(Value::Null);
     Ok((ticket.unwrap_or(seq), tx_hash, meta))
 }
 
 /// Submit an `EscrowFinish` with preimage condition/fulfillment and explicit drop fee floor.
-pub fn submit_escrow_finish<T: Transport>(
-    client: &StandAlone<T>,
+pub fn submit_escrow_finish<C: StewardLedgerClient>(
+    client: &C,
     signer: &StandAloneAccount,
-    fields: Value,
+    mut fields: Value,
     fee_drops: &str,
     ticket: Option<u32>,
 ) -> Result<String, StewardError> {
-    let mut tx: EscrowFinish<'static> = build_tx("EscrowFinish", signer, fields)?;
-    if let Some(t) = ticket {
-        tx.common_fields.sequence = Some(0);
-        tx.common_fields.ticket_sequence = Some(t);
-    }
+    let obj = fields
+        .as_object_mut()
+        .ok_or_else(|| StewardError::Protocol("EscrowFinish fields must be JSON object".into()))?;
+    obj.insert(
+        "TransactionType".to_string(),
+        Value::String("EscrowFinish".to_string()),
+    );
+    obj.insert(
+        "Account".to_string(),
+        Value::String(signer.address().to_string()),
+    );
     let floor = fee_drops.parse::<u64>().unwrap_or(500).max(500);
-    let scaled_fee = open_ledger_unit_fee_drops(client, floor)
-        .max(floor)
-        .to_string();
-    let receipt = client.submit_and_accept(&mut tx, signer, Some(&scaled_fee))?;
-    Ok(receipt.final_result)
+    let (_hash, reply) = client.submit_raw_signed_tx(signer, fields, Some(floor), ticket, false)?;
+    Ok(reply_transaction_result(&reply))
 }
 
 /// Submit an `EscrowCancel` and return its validated `TransactionResult`.
-pub fn submit_escrow_cancel<T: Transport>(
-    client: &StandAlone<T>,
+pub fn submit_escrow_cancel<C: StewardLedgerClient>(
+    client: &C,
     signer: &StandAloneAccount,
     owner_address: &str,
     offer_sequence: u32,
     ticket_sequence: Option<u32>,
 ) -> Result<String, StewardError> {
-    let fields = json!({
+    let tx = json!({
+        "TransactionType": "EscrowCancel",
+        "Account": signer.address(),
         "Owner": owner_address,
         "OfferSequence": offer_sequence
     });
-    let mut tx: EscrowCancel<'static> = build_tx("EscrowCancel", signer, fields)?;
-    if let Some(t) = ticket_sequence {
-        tx.common_fields.sequence = Some(0);
-        tx.common_fields.ticket_sequence = Some(t);
-    }
-    let receipt = client.submit_and_accept(&mut tx, signer, None)?;
-    Ok(receipt.final_result)
+    let (_hash, reply) = client.submit_raw_signed_tx(signer, tx, None, ticket_sequence, false)?;
+    Ok(reply_transaction_result(&reply))
 }
 
 /// Submit a `CheckCreate` for an issued currency and return the created 64-hex `CheckID`.
-pub fn submit_check_create<T: Transport>(
-    client: &StandAlone<T>,
+pub fn submit_check_create<C: StewardLedgerClient>(
+    client: &C,
     drawer: &StandAloneAccount,
     destination: &str,
     issuer: &str,
@@ -1905,7 +1866,9 @@ pub fn submit_check_create<T: Transport>(
     expiration_ripple: Option<u32>,
 ) -> Result<String, StewardError> {
     let val = format_milli_units(send_max_milli)?;
-    let mut fields = json!({
+    let mut tx = json!({
+        "TransactionType": "CheckCreate",
+        "Account": drawer.address(),
         "Destination": destination,
         "SendMax": {
             "currency": currency,
@@ -1914,17 +1877,17 @@ pub fn submit_check_create<T: Transport>(
         }
     });
     if let Some(exp) = expiration_ripple {
-        fields["Expiration"] = Value::from(exp);
+        tx["Expiration"] = Value::from(exp);
     }
-    let mut tx: CheckCreate<'static> = build_tx("CheckCreate", drawer, fields)?;
-    let receipt = client.submit_and_accept_ok(&mut tx, drawer, None)?;
-    extract_created_ledger_index(&receipt.meta, "Check")
+    let (_, reply) = client.submit_raw_signed_tx(drawer, tx, None, None, true)?;
+    let meta = reply.get("meta").unwrap_or(&Value::Null);
+    extract_created_ledger_index(meta, "Check")
 }
 
 /// Submit a `CheckCash` (`Amount`) and return its validated `TransactionResult` (`tesSUCCESS` or
 /// bounce code such as `tecPATH_PARTIAL`/`tecEXPIRED`/`tecUNFUNDED_PAYMENT`).
-pub fn submit_check_cash<T: Transport>(
-    client: &StandAlone<T>,
+pub fn submit_check_cash<C: StewardLedgerClient>(
+    client: &C,
     payee: &StandAloneAccount,
     check_id: &str,
     issuer: &str,
@@ -1932,37 +1895,38 @@ pub fn submit_check_cash<T: Transport>(
     amount_milli: Units,
 ) -> Result<String, StewardError> {
     let val = format_milli_units(amount_milli)?;
-    let mut tx: CheckCash<'static> = build_tx(
-        "CheckCash",
-        payee,
-        json!({
-            "CheckID": check_id,
-            "Amount": {
-                "currency": currency,
-                "issuer": issuer,
-                "value": val
-            }
-        }),
-    )?;
-    let receipt = client.submit_and_accept(&mut tx, payee, None)?;
-    Ok(receipt.final_result)
+    let tx = json!({
+        "TransactionType": "CheckCash",
+        "Account": payee.address(),
+        "CheckID": check_id,
+        "Amount": {
+            "currency": currency,
+            "issuer": issuer,
+            "value": val
+        }
+    });
+    let (_, reply) = client.submit_raw_signed_tx(payee, tx, None, None, false)?;
+    Ok(reply_transaction_result(&reply))
 }
 
 /// Submit a `CheckCancel` for an open check.
-pub fn submit_check_cancel<T: Transport>(
-    client: &StandAlone<T>,
+pub fn submit_check_cancel<C: StewardLedgerClient>(
+    client: &C,
     signer: &StandAloneAccount,
     check_id: &str,
 ) -> Result<String, StewardError> {
-    let mut tx: CheckCancel<'static> =
-        build_tx("CheckCancel", signer, json!({ "CheckID": check_id }))?;
-    let receipt = client.submit_and_accept(&mut tx, signer, None)?;
-    Ok(receipt.final_result)
+    let tx = json!({
+        "TransactionType": "CheckCancel",
+        "Account": signer.address(),
+        "CheckID": check_id
+    });
+    let (_, reply) = client.submit_raw_signed_tx(signer, tx, None, None, false)?;
+    Ok(reply_transaction_result(&reply))
 }
 
 /// Publish one or more `OracleSet` (`XLS-47`) documents (splitting into `<= 10` entries per tx).
-pub fn publish_oracle_prices<T: Transport>(
-    client: &StandAlone<T>,
+pub fn publish_oracle_prices<C: StewardLedgerClient>(
+    client: &C,
     steward: &StandAloneAccount,
     quote_currency: &str,
     last_update_time: u32,
@@ -2000,25 +1964,20 @@ pub fn publish_oracle_prices<T: Transport>(
             "LastUpdateTime": last_update_time,
             "PriceDataSeries": series
         });
-        let (tx_hash, reply) = submit_raw_json_tx(client, steward, tx_json, None, None)?;
-        let validated = reply
-            .get("validated")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let result = reply
-            .get("meta")
-            .and_then(|m| m.get("TransactionResult"))
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        if !validated || result != "tesSUCCESS" {
-            return Err(StewardError::StandAlone(StandAloneError::TxFailed {
-                tx_type: "OracleSet".to_string(),
-                result: result.to_string(),
-            }));
-        }
+        let (tx_hash, _) = client.submit_raw_signed_tx(steward, tx_json, None, None, true)?;
         tx_hashes.push(tx_hash);
     }
     Ok(tx_hashes)
+}
+
+fn reply_transaction_result(reply: &Value) -> String {
+    reply
+        .get("meta")
+        .and_then(|m| m.get("TransactionResult"))
+        .and_then(Value::as_str)
+        .or_else(|| reply.get("preliminary").and_then(Value::as_str))
+        .unwrap_or("unknown")
+        .to_string()
 }
 
 /// Extract the `LedgerIndex` of a newly created ledger object of `entry_type` from `meta.AffectedNodes`.

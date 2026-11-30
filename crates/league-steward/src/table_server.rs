@@ -14,8 +14,9 @@ use std::convert::Infallible;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::ledger_client::StewardLedgerClient;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri, header};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -27,7 +28,6 @@ use league_core::{
     OrderReveal, RevealSalt, SealedOrderBundle, SeasonReplayLog, Seat, SeatIdentity, TableId, Turn,
     TurnPhase, XRPL_RIPPLE_EPOCH_UNIX, XrplLedgerHeaderRef, compute_order_commitment,
 };
-use league_ledger::client::Transport;
 use league_relay::{
     DeliveredWhisper, HEADER_GAME_NONCE, HEADER_GAME_SEAT, HEADER_GAME_SIGNATURE,
     HEADER_GAME_TABLE, HEADER_GAME_TIMESTAMP, HTTP_READ_AUTH_MAX_NONCES_PER_SEAT,
@@ -226,11 +226,11 @@ pub struct StewardTableConfig {
 }
 
 /// Stateful coordinator multiplexing remote `--join` seats over a live [`GameTableSteward`].
-pub struct StewardTableCoordinator<'a, T: Transport, B>
+pub struct StewardTableCoordinator<'a, C: StewardLedgerClient, B>
 where
     B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
 {
-    steward: GameTableSteward<'a, T>,
+    steward: GameTableSteward<'a, C>,
     config: StewardTableConfig,
     beacon_provider: B,
     whisper_coord: WhisperRelayCoordinator,
@@ -244,6 +244,7 @@ where
     market_seqs: BTreeMap<u8, u64>,
     clock_state: TableClockStateRow,
     last_validated_close_time_unix: u64,
+    last_remote_header_poll: Option<Instant>,
     store: Option<StewardStore>,
     turn_bundles: BTreeMap<u8, SealedOrderBundle>,
     early_advanced_turns: Vec<u8>,
@@ -251,14 +252,14 @@ where
     completed: Option<(SeasonSettlementReport, Vec<u8>, EndOfSeasonData)>,
 }
 
-impl<'a, T: Transport, B> StewardTableCoordinator<'a, T, B>
+impl<'a, C: StewardLedgerClient, B> StewardTableCoordinator<'a, C, B>
 where
     B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
 {
     /// Wraps `steward` and initializes Ed25519 whisper, remote-join coordination, and
     /// ledger-anchored turn clock state (`open_close_time_unix = close_time_ripple + 946_684_800`).
     pub fn new(
-        steward: GameTableSteward<'a, T>,
+        steward: GameTableSteward<'a, C>,
         config: StewardTableConfig,
         beacon_provider: B,
     ) -> Result<Self, StewardError> {
@@ -324,6 +325,7 @@ where
             market_seqs: BTreeMap::new(),
             clock_state,
             last_validated_close_time_unix,
+            last_remote_header_poll: None,
             store: None,
             turn_bundles: BTreeMap::new(),
             early_advanced_turns: Vec::new(),
@@ -335,7 +337,7 @@ where
     /// Wraps `steward` and attaches a durable single-writer SQLite WAL [`StewardStore`],
     /// persisting the initial `table_clock_state` and `seats` registry rows immediately.
     pub fn with_store(
-        steward: GameTableSteward<'a, T>,
+        steward: GameTableSteward<'a, C>,
         config: StewardTableConfig,
         beacon_provider: B,
         store: StewardStore,
@@ -351,7 +353,7 @@ where
     /// `effective_t_commit_close_unix`, registered seat Ed25519 keys, monotonic `seq_watermarks`,
     /// sealed `turn_bundles`, and both `Queued` and `Delivered` `whispers`.
     pub fn restore_from_store(
-        mut steward: GameTableSteward<'a, T>,
+        mut steward: GameTableSteward<'a, C>,
         config: StewardTableConfig,
         beacon_provider: B,
         store: StewardStore,
@@ -563,6 +565,7 @@ where
             market_seqs,
             clock_state,
             last_validated_close_time_unix,
+            last_remote_header_poll: None,
             store: Some(store),
             turn_bundles,
             early_advanced_turns: Vec::new(),
@@ -706,12 +709,12 @@ where
 
     /// Borrows the underlying [`GameTableSteward`].
     #[must_use]
-    pub const fn steward(&self) -> &GameTableSteward<'a, T> {
+    pub const fn steward(&self) -> &GameTableSteward<'a, C> {
         &self.steward
     }
 
     /// Mutably borrows the underlying [`GameTableSteward`].
-    pub fn steward_mut(&mut self) -> &mut GameTableSteward<'a, T> {
+    pub fn steward_mut(&mut self) -> &mut GameTableSteward<'a, C> {
         &mut self.steward
     }
 
@@ -771,19 +774,29 @@ where
         if self.completed.is_some() || self.steward.phase() != TurnPhase::TalkAndMarket {
             return Ok(false);
         }
-        let (ledger_seq, close_ripple) = self.steward.observe_validated_header()?;
-        let close_unix = close_ripple.saturating_add(XRPL_RIPPLE_EPOCH_UNIX);
-        let ledger_advanced = ledger_seq > self.clock_state.last_validated_ledger_index
-            || close_unix > self.last_validated_close_time_unix;
-        if ledger_advanced {
-            self.clock_state.last_validated_ledger_index =
-                self.clock_state.last_validated_ledger_index.max(ledger_seq);
-            self.last_validated_close_time_unix =
-                self.last_validated_close_time_unix.max(close_unix);
-            let _ = self.advance_ledger_barriers_without_settle(
-                self.clock_state.last_validated_ledger_index,
-                None,
-            )?;
+        let should_poll_header = self.steward.client().is_standalone()
+            || self.turn_bundles.len() >= usize::from(self.steward.seat_count())
+            || self
+                .last_remote_header_poll
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+        if should_poll_header {
+            let (ledger_seq, close_ripple) = self.steward.observe_validated_header()?;
+            if !self.steward.client().is_standalone() {
+                self.last_remote_header_poll = Some(Instant::now());
+            }
+            let close_unix = close_ripple.saturating_add(XRPL_RIPPLE_EPOCH_UNIX);
+            let ledger_advanced = ledger_seq > self.clock_state.last_validated_ledger_index
+                || close_unix > self.last_validated_close_time_unix;
+            if ledger_advanced {
+                self.clock_state.last_validated_ledger_index =
+                    self.clock_state.last_validated_ledger_index.max(ledger_seq);
+                self.last_validated_close_time_unix =
+                    self.last_validated_close_time_unix.max(close_unix);
+                let _ = self.advance_ledger_barriers_without_settle(
+                    self.clock_state.last_validated_ledger_index,
+                    None,
+                )?;
+            }
         }
 
         if self.turn_bundles.len() >= usize::from(self.steward.seat_count()) {
@@ -1588,6 +1601,7 @@ where
         let bundles = std::mem::take(&mut self.turn_bundles);
         let mut submitted_seats = BTreeSet::new();
         self.steward.advance_to_commit()?;
+        let mut commit_specs = Vec::with_capacity(bundles.len());
         let mut reveals = Vec::with_capacity(bundles.len());
         for (seat, bundle) in bundles {
             submitted_seats.insert(seat);
@@ -1595,15 +1609,13 @@ where
             let preimage = [seat.wrapping_add(turn).wrapping_add(0x21).max(1); 32];
             let reveal = OrderReveal { bundle, salt };
             let commitment = compute_order_commitment(table_id, Turn(turn), Seat(seat), &reveal)?;
-            self.steward
-                .submit_seat_commit_via_xrpld(seat, commitment, preimage)?;
+            commit_specs.push((seat, commitment, preimage));
             reveals.push((seat, reveal));
         }
+        let _ = self.steward.submit_seat_commits_wave(&commit_specs)?;
 
         self.steward.advance_to_reveal()?;
-        for (seat, reveal) in reveals {
-            self.steward.submit_seat_reveal_via_xrpld(seat, reveal)?;
-        }
+        self.steward.submit_seat_reveals_wave(reveals)?;
 
         if timed_out {
             for seat in 0..seat_count {
@@ -1919,8 +1931,8 @@ struct DispatchedHttpRequest {
     respond_to: oneshot::Sender<HttpDispatchResponse>,
 }
 
-fn dispatch_steward_request<T: Transport, B>(
-    coord: &mut StewardTableCoordinator<'_, T, B>,
+fn dispatch_steward_request<C: StewardLedgerClient, B>(
+    coord: &mut StewardTableCoordinator<'_, C, B>,
     method: &Method,
     uri: &Uri,
     read_auth: &ReadAuthHeaderExtract,
@@ -2164,19 +2176,19 @@ async fn handle_hyper_request(
 
 /// Hardened `hyper 1.12.0` loopback HTTP/1.1 server pumping a [`StewardTableCoordinator`] on
 /// `127.0.0.1:<port>` (intended to sit behind Caddy 2 Auto-TLS on production Linux hosts).
-pub struct StewardLoopbackServer<'a, T: Transport, B>
+pub struct StewardLoopbackServer<'a, C: StewardLedgerClient, B>
 where
     B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
 {
     base_url: String,
     http_config: StewardHttpServerConfig,
-    coordinator: StewardTableCoordinator<'a, T, B>,
+    coordinator: StewardTableCoordinator<'a, C, B>,
     req_rx: mpsc::Receiver<DispatchedHttpRequest>,
     shutdown_tx: Option<watch::Sender<bool>>,
     server_thread: Option<JoinHandle<()>>,
 }
 
-impl<'a, T: Transport, B> Drop for StewardLoopbackServer<'a, T, B>
+impl<'a, C: StewardLedgerClient, B> Drop for StewardLoopbackServer<'a, C, B>
 where
     B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
 {
@@ -2191,14 +2203,14 @@ where
     }
 }
 
-impl<'a, T: Transport, B> StewardLoopbackServer<'a, T, B>
+impl<'a, C: StewardLedgerClient, B> StewardLoopbackServer<'a, C, B>
 where
     B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
 {
     /// Binds a hardened `hyper 1.12.0` HTTP/1.1 server on `127.0.0.1:<port>` (`0` selects an
     /// ephemeral port) with default [`StewardHttpServerConfig`].
     pub fn bind_loopback(
-        coordinator: StewardTableCoordinator<'a, T, B>,
+        coordinator: StewardTableCoordinator<'a, C, B>,
         port: u16,
     ) -> Result<Self, StewardError> {
         Self::bind_loopback_with_config(coordinator, port, StewardHttpServerConfig::default())
@@ -2207,7 +2219,7 @@ where
     /// Binds a hardened `hyper 1.12.0` HTTP/1.1 server on `127.0.0.1:<port>` with explicit
     /// [`StewardHttpServerConfig`] timeouts, body caps, and concurrency limits.
     pub fn bind_loopback_with_config(
-        coordinator: StewardTableCoordinator<'a, T, B>,
+        coordinator: StewardTableCoordinator<'a, C, B>,
         port: u16,
         http_config: StewardHttpServerConfig,
     ) -> Result<Self, StewardError> {
@@ -2346,12 +2358,12 @@ where
 
     /// Borrows the inner [`StewardTableCoordinator`].
     #[must_use]
-    pub const fn coordinator(&self) -> &StewardTableCoordinator<'a, T, B> {
+    pub const fn coordinator(&self) -> &StewardTableCoordinator<'a, C, B> {
         &self.coordinator
     }
 
     /// Mutably borrows the inner [`StewardTableCoordinator`].
-    pub fn coordinator_mut(&mut self) -> &mut StewardTableCoordinator<'a, T, B> {
+    pub fn coordinator_mut(&mut self) -> &mut StewardTableCoordinator<'a, C, B> {
         &mut self.coordinator
     }
 
@@ -2404,7 +2416,6 @@ mod tests {
     use serde::Deserialize;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
-    use std::time::Instant;
 
     #[derive(Deserialize)]
     struct QuicknetVec {
