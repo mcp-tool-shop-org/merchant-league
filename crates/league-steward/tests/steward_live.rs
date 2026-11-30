@@ -1715,6 +1715,15 @@ fn run_step7b_remote_join_live_gate<T: Transport>(
     let season_deadline = Instant::now() + Duration::from_secs(180);
     while Instant::now() < season_deadline {
         srv.poll_once()?;
+        // Seat 1 skips Turn 4: once all 3 active seats submit, deterministically advance validated
+        // ledger close_time to T_commit_close to trigger RegentDoctrine with zero Instant flake.
+        if srv.coordinator().steward().turn() == 4 && srv.coordinator().submitted_seat_count() == 3
+        {
+            let t4_deadline_unix = srv.coordinator().clock_state().t_commit_close_unix;
+            let _ = srv
+                .coordinator_mut()
+                .on_validated_ledger(t4_deadline_unix)?;
+        }
         if !s0_restarted {
             if let Some(status) = c0.try_wait()? {
                 if !status.success() {
@@ -2096,6 +2105,14 @@ fn run_step7b_remote_join_live_gate<T: Transport>(
     let lc_deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < lc_deadline {
         srv_live.poll_once()?;
+        if srv_live.coordinator().steward().turn() == 2
+            && srv_live.coordinator().submitted_seat_count() == 3
+        {
+            let t2_deadline_unix = srv_live.coordinator().clock_state().t_commit_close_unix;
+            let _ = srv_live
+                .coordinator_mut()
+                .on_validated_ledger(t2_deadline_unix)?;
+        }
         let l0_done = lc0.try_wait()?.is_some_and(|s| s.success());
         let l1_done = lc1.try_wait()?.is_some_and(|s| s.success());
         if l0_done && l1_done && srv_live.coordinator().steward().turn() >= 3 {
