@@ -434,7 +434,7 @@
       },
       {
         "commits": 100,
-        "lines": 27765,
+        "lines": 27883,
         "path": "atlas/statistics.json"
       },
       {
@@ -1094,7 +1094,7 @@
       },
       {
         "commits": 3,
-        "lines": 2724,
+        "lines": 2731,
         "path": "crates/league-relay/src/remote_table.rs"
       },
       {
@@ -3958,9 +3958,9 @@
     "level": "low",
     "reason": "fewer than 25 source files reach 10 revisions in the window"
   },
-  "generatedAt": "2026-11-30T02:53:56.702Z",
+  "generatedAt": "2026-11-30T04:34:59.270Z",
   "generatedFrom": {
-    "commit": "f9837b310a464c8cf8b4707ba714e81c9d0c80fb"
+    "commit": "eec2f7d733848da85b22bba30dbd24930a23ffc9"
   },
   "pairs": [
     {
@@ -4996,8 +4996,8 @@
     "floor": "fallen",
     "floorHeld": false,
     "floorTrigger": "revision-depth",
-    "headDate": "2026-11-29T21:51:49-05:00",
-    "inScopeFiles": 723,
+    "headDate": "2026-11-29T23:02:32-05:00",
+    "inScopeFiles": 725,
     "pinnedStart": null,
     "priorFloor": "fallen",
     "qualifyingCommits": 122,
@@ -5005,7 +5005,7 @@
     "revisions": 5,
     "shared": 10,
     "sharedFloorUsed": 3,
-    "since": "2026-06-03T02:51:49.000Z",
+    "since": "2026-06-03T04:02:32.000Z",
     "sourceExtensions": [
       ".js",
       ".mjs",

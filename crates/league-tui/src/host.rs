@@ -5064,6 +5064,7 @@ pub(crate) fn run_remote_scripted_session(
         ),
     );
 
+    let mut last_submitted_turn: Option<u8> = None;
     for step in &spec.steps {
         match step {
             TuiScriptOp::Key { key } => {
@@ -5113,10 +5114,17 @@ pub(crate) fn run_remote_scripted_session(
                 });
             }
             TuiScriptOp::SubmitTurn => {
+                let submitted_turn = session.current_turn();
                 session.submit_turn().map_err(TuiError::SessionHalted)?;
+                last_submitted_turn = Some(submitted_turn);
             }
             TuiScriptOp::WaitTurnAdvance { timeout_ms } => {
-                let start_turn = session.current_turn();
+                let start_turn = last_submitted_turn
+                    .take()
+                    .unwrap_or_else(|| session.current_turn());
+                if session.is_completed() || session.current_turn() != start_turn {
+                    continue;
+                }
                 let deadline =
                     std::time::Instant::now() + Duration::from_millis((*timeout_ms).max(50));
                 loop {
@@ -5139,6 +5147,7 @@ pub(crate) fn run_remote_scripted_session(
                 disconnect_after_submit_turn,
                 timeout_ms,
             } => {
+                last_submitted_turn = None;
                 let deadline =
                     std::time::Instant::now() + Duration::from_millis((*timeout_ms).max(1_000));
                 let mut skipped_seen: Option<u8> = None;
@@ -11359,9 +11368,17 @@ mod tests {
             end_of_season: Some(eos_data.clone()),
             ..base_snap.clone()
         };
+        let mut t2_snap = base_snap.clone();
+        if let Some(ref mut obs_t2) = t2_snap.observation {
+            obs_t2.preview.turn = 2;
+        }
         let snap_bytes = must_ok(
             league_relay::encode_remote_snapshot_json(&base_snap),
             "encode snap",
+        );
+        let t2_snap_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&t2_snap),
+            "encode t2 snap",
         );
         let eos_snap_bytes = must_ok(
             league_relay::encode_remote_snapshot_json(&eos_snap),
@@ -11373,9 +11390,14 @@ mod tests {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let whisper_ok_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let submitted_turn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let early_advance_on_submit =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let submit_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stop_bg = std::sync::Arc::clone(&stop);
         let whisper_bg = std::sync::Arc::clone(&whisper_ok_once);
         let sub_bg = std::sync::Arc::clone(&submitted_turn);
+        let early_bg = std::sync::Arc::clone(&early_advance_on_submit);
+        let submit_count_bg = std::sync::Arc::clone(&submit_count);
         must_ok(listener.set_nonblocking(true), "nonblocking");
         let server_handle = std::thread::spawn(move || {
             while !stop_bg.load(std::sync::atomic::Ordering::SeqCst) {
@@ -11424,7 +11446,12 @@ mod tests {
                             }
                             "/v1/submit-turn" => {
                                 sub_bg.store(true, std::sync::atomic::Ordering::SeqCst);
-                                (200, "OK", &snap_bytes)
+                                submit_count_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                if early_bg.load(std::sync::atomic::Ordering::SeqCst) {
+                                    (200, "OK", &t2_snap_bytes)
+                                } else {
+                                    (200, "OK", &snap_bytes)
+                                }
                             }
                             "/v1/transcript-source/0" => {
                                 if !saw_read_sig {
@@ -11798,6 +11825,35 @@ mod tests {
             "run remote scripted steps",
         );
         assert!(tx_out_p.exists());
+
+        // Exercise early-advance SubmitTurn -> WaitTurnAdvance -> SubmitTurn when POST /v1/submit-turn
+        // returns Turn 2 directly (4th seat settling Turn 1 early): WaitTurnAdvance must complete
+        // immediately for Turn 1 rather than blocking on Turn 2.
+        submitted_turn.store(false, std::sync::atomic::Ordering::SeqCst);
+        early_advance_on_submit.store(true, std::sync::atomic::Ordering::SeqCst);
+        submit_count.store(0, std::sync::atomic::Ordering::SeqCst);
+        let early_p = dir.join("early_advance_wait.json");
+        must_ok(
+            league_relay::write_tui_script_file(
+                &early_p,
+                &league_relay::TuiScriptSpec {
+                    steps: vec![
+                        league_relay::TuiScriptOp::SubmitTurn,
+                        league_relay::TuiScriptOp::WaitTurnAdvance { timeout_ms: 200 },
+                        league_relay::TuiScriptOp::SubmitTurn,
+                    ],
+                },
+            ),
+            "write early advance script",
+        );
+        must_ok(
+            run_remote_scripted_session(
+                &url, false, 0, &save0, None, false, None, &early_p, None, false, false, &mut sink,
+            ),
+            "early-advance SubmitTurn followed by WaitTurnAdvance succeeds immediately",
+        );
+        assert_eq!(submit_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+        early_advance_on_submit.store(false, std::sync::atomic::Ordering::SeqCst);
 
         // Reset stub back to Turn 1 to exercise WaitTurnAdvance timeout and skip_turns / AutoPlay timeout
         submitted_turn.store(false, std::sync::atomic::Ordering::SeqCst);

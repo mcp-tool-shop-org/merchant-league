@@ -1189,6 +1189,16 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
             && self.regent_accounts.get(idx).is_some_and(Option::is_some)
     }
 
+    /// Consecutive missed turns currently tracked by `TurnEngine` for `seat`.
+    #[must_use]
+    pub fn seat_consecutive_misses(&self, seat: u8) -> u8 {
+        self.engine
+            .state()
+            .seats
+            .get(usize::from(seat))
+            .map_or(0, |s| s.consecutive_misses)
+    }
+
     /// Public redacted table specification (`PublicTableSpec`).
     #[must_use]
     pub fn public_spec(&self) -> PublicTableSpec {
@@ -1276,10 +1286,25 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
             });
         }
         self.last_observed_ledger = self.last_observed_ledger.max(ledger_seq);
+        if ripple_close >= self.window.lock_ripple_close {
+            let _ = self.engage_cancel_lock_at_ledger(ledger_seq, ripple_close)?;
+        }
+        Ok((ledger_seq, ripple_close))
+    }
+
+    /// Engages Phase-1 `cancel_lock` on `TurnEngine` and records `ArchivistEvent::CancelLockEngaged`
+    /// when anchored to a validated XRPL ledger header `(ledger_seq, ripple_close)`.
+    ///
+    /// Returns `Ok(true)` if `cancel_lock` transitioned from unlocked to locked, or `Ok(false)` if
+    /// already locked, outside `TalkAndMarket`, or `cancel_lock_bps == 0`.
+    pub fn engage_cancel_lock_at_ledger(
+        &mut self,
+        ledger_seq: u64,
+        ripple_close: u64,
+    ) -> Result<bool, StewardError> {
         if self.engine.state().phase == TurnPhase::TalkAndMarket
             && !self.engine.state().cancel_locked
             && self.engine.state().spec.cancel_lock_bps > 0
-            && ripple_close >= self.window.lock_ripple_close
         {
             self.engine.begin_cancel_lock()?;
             if self.turn_cancel_lock_at.is_none() {
@@ -1292,8 +1317,9 @@ impl<'a, T: Transport> GameTableSteward<'a, T> {
                     ripple_close,
                 })?;
             }
+            return Ok(true);
         }
-        Ok((ledger_seq, ripple_close))
+        Ok(false)
     }
 
     /// Advance the stand-alone ledger via `ledger_accept` until validated `close_time` reaches the

@@ -112,6 +112,8 @@ pub enum StewardError {
     DrandRelayFailed(String),
     /// Consensus-anchored XRPL header resolution (`[L_last ..= L_anchor]`) failed or found an invalid chain.
     DrandAnchorFailed(String),
+    /// Durable SQLite WAL store open, pragma, schema, transaction, or secret-guard error.
+    Storage(String),
     /// Protocol or encoding invariant failure.
     Protocol(String),
 }
@@ -231,6 +233,7 @@ impl fmt::Display for StewardError {
                     "drand L_anchor consensus header resolution failed: {msg}"
                 )
             }
+            Self::Storage(msg) => write!(f, "durable steward storage error: {msg}"),
             Self::Protocol(msg) => write!(f, "steward protocol error: {msg}"),
         }
     }
@@ -262,6 +265,7 @@ impl StewardError {
             Self::RegentPolicyViolation(_) => "STEWARD_REGENT_POLICY",
             Self::DrandRelayFailed(_) => "STEWARD_DRAND_RELAY",
             Self::DrandAnchorFailed(_) => "STEWARD_DRAND_ANCHOR",
+            Self::Storage(_) => "STEWARD_STORAGE",
             Self::Protocol(_) => "STEWARD_PROTOCOL",
         }
     }
@@ -379,6 +383,13 @@ impl ToStructuredError for StewardError {
                 scrub_secret_text(&self.to_string()),
                 "ensure validated XRPL headers cover L_last through the first consensus-time L_anchor (close_flags & 0x01 == 0) with valid parent_hash continuity",
                 true,
+            )
+            .with_cause(msg),
+            Self::Storage(msg) => StructuredError::new(
+                self.code(),
+                scrub_secret_text(&self.to_string()),
+                "verify durable SQLite WAL path permissions, schema version, and ensure no secret seeds are written to SQLite",
+                false,
             )
             .with_cause(msg),
             Self::Protocol(msg) => StructuredError::new(
@@ -535,6 +546,11 @@ mod tests {
                 StewardError::DrandAnchorFailed(format!("anchor gap {secp_seed}")),
                 "STEWARD_DRAND_ANCHOR",
                 true,
+            ),
+            (
+                StewardError::Storage(format!("sqlite wal failure {ed_seed}")),
+                "STEWARD_STORAGE",
+                false,
             ),
             (
                 StewardError::Protocol(format!("OPENROUTER_API_KEY=sk-or-secret999 {ed_seed}")),

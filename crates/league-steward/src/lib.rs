@@ -11,8 +11,10 @@ pub mod drand;
 pub mod error;
 pub mod firewall;
 pub mod phoenix;
+pub mod reconcile;
 pub mod reserve;
 pub mod steward;
+pub mod store;
 pub mod table_server;
 pub mod testnet_submit;
 
@@ -52,6 +54,11 @@ pub use firewall::{
 pub use league_error::{StructuredError, ToStructuredError, scrub_secret_text};
 pub use league_season::{WipeProbeInput, WipeSignal, detect_ledger_wipe, known_reset_spanning};
 pub use phoenix::PhoenixRehydrationOutcome;
+pub use reconcile::{
+    AccountLinesBalanceSnapshot, ReconcileAction, ReconcileOutcome, ReconcileRequest,
+    SeatBalanceExpectation, ledger_header_pin_key, post_sweep_snapshot_key, pre_step_snapshot_key,
+    reconcile_on_startup, verify_account_lines_parity_rpc,
+};
 pub use reserve::{
     DEFAULT_BASE_FEE_DROPS, DEFAULT_BASE_RESERVE_DROPS, DEFAULT_ESCROW_FINISH_FEE_DROPS,
     DEFAULT_OWNER_RESERVE_DROPS, DEFAULT_RESERVE_SAFETY_BPS, DEFAULT_TESTNET_FAUCET_GRANT_DROPS,
@@ -61,6 +68,12 @@ pub use reserve::{
 pub use steward::{
     DisconnectedSteward, GameTableSteward, PhoenixRehydrationReport, SeasonSettlementReport,
     StewardKeyRing, StewardTurnWindow, TurnSettlementSummary,
+};
+pub use store::{
+    PinnedLedgerRecordKind, PinnedLedgerRow, STEWARD_STORE_SCHEMA_VERSION, SeatRow,
+    SeqWatermarkRow, StewardStore, StorePragmaStatus, TableClockPhase, TableClockStateRow,
+    TurnBundleRow, TxIntentStatus, TxIntentTickets, WalCheckpointStats, WhisperPayloadUpdate,
+    WhisperRow, WhisperStatus, XrplTxIntentRow,
 };
 pub use table_server::{
     DEFAULT_BODY_READ_TIMEOUT, DEFAULT_HEADER_READ_TIMEOUT, DEFAULT_MAX_CONCURRENT_HANDLERS,
