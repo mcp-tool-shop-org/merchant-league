@@ -832,6 +832,7 @@ impl EvalHost {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof),
             drawn_shocks: raw_receipt.newly_drawn_shocks,
         });

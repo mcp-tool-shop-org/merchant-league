@@ -161,6 +161,7 @@ fn run_game_season_from_schedule(
             turn_beacon: beacon,
             drand_round: Some(round),
             drand_signature: Some(sig),
+            drand_anchor: None,
             eval_vrf_proof: None,
             drawn_shocks: rec.newly_drawn_shocks,
         });
@@ -324,6 +325,7 @@ fn game_mode_shocks_and_close_follow_logged_drand_beacons_and_refuse_seeded_shoc
         turn_beacon: derive_drand_beacon(&extra_sig).must("sig"),
         drand_round: Some(extra_round),
         drand_signature: Some(extra_sig),
+        drand_anchor: None,
         eval_vrf_proof: None,
         drawn_shocks: Vec::new(),
     });
@@ -373,6 +375,7 @@ fn run_eval_vrf_season(
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: rec.newly_drawn_shocks,
         });

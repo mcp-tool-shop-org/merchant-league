@@ -389,6 +389,7 @@ fn run_scripted_full_season(
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: receipt.newly_drawn_shocks.clone(),
         });
@@ -2775,6 +2776,7 @@ fn phase1_actions_are_atomic_on_error_and_replay_handles_refused_actions() {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: r.newly_drawn_shocks.clone(),
         });
@@ -3297,6 +3299,7 @@ fn replay_verifies_seed_derived_and_external_drand_beacons() {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: r.newly_drawn_shocks.clone(),
         });
@@ -3387,6 +3390,7 @@ fn replay_verifies_seed_derived_and_external_drand_beacons() {
             turn_beacon: beacon,
             drand_round: Some(round),
             drand_signature: Some(sig),
+            drand_anchor: None,
             eval_vrf_proof: None,
             drawn_shocks: r.newly_drawn_shocks.clone(),
         });
@@ -3692,6 +3696,7 @@ fn b1_1_clamps_over_ordered_converters_and_projects_counts_receipt_and_replays_s
         turn_beacon: b1,
         drand_round: None,
         drand_signature: None,
+        drand_anchor: None,
         eval_vrf_proof: Some(prf1.to_vec()),
         drawn_shocks: r1.newly_drawn_shocks.clone(),
     });
@@ -3751,6 +3756,7 @@ fn b1_1_clamps_over_ordered_converters_and_projects_counts_receipt_and_replays_s
         turn_beacon: b2,
         drand_round: None,
         drand_signature: None,
+        drand_anchor: None,
         eval_vrf_proof: Some(prf2.to_vec()),
         drawn_shocks: r2.newly_drawn_shocks.clone(),
     });
@@ -3771,6 +3777,7 @@ fn b1_1_clamps_over_ordered_converters_and_projects_counts_receipt_and_replays_s
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(prf.to_vec()),
             drawn_shocks: rt.newly_drawn_shocks,
         });
@@ -3824,6 +3831,7 @@ fn b1_1_clamps_over_ordered_converters_and_projects_counts_receipt_and_replays_s
         turn_beacon: rb1,
         drand_round: None,
         drand_signature: None,
+        drand_anchor: None,
         eval_vrf_proof: Some(rprf1.to_vec()),
         drawn_shocks: rrc1.newly_drawn_shocks,
     });
@@ -3900,6 +3908,7 @@ fn b1_1_clamps_over_ordered_converters_and_projects_counts_receipt_and_replays_s
         turn_beacon: rb2,
         drand_round: None,
         drand_signature: None,
+        drand_anchor: None,
         eval_vrf_proof: Some(rprf2.to_vec()),
         drawn_shocks: rr2.newly_drawn_shocks.clone(),
     });
@@ -3940,6 +3949,7 @@ fn b1_1_clamps_over_ordered_converters_and_projects_counts_receipt_and_replays_s
         turn_beacon: rb3,
         drand_round: None,
         drand_signature: None,
+        drand_anchor: None,
         eval_vrf_proof: Some(rprf3.to_vec()),
         drawn_shocks: rr3.newly_drawn_shocks.clone(),
     });
@@ -3967,6 +3977,7 @@ fn b1_1_clamps_over_ordered_converters_and_projects_counts_receipt_and_replays_s
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(rprft.to_vec()),
             drawn_shocks: rrt.newly_drawn_shocks,
         });
@@ -4706,6 +4717,7 @@ fn m3_mandates_use_os_csprng_and_resist_seed_bruteforce_probe_p9() {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(prf.to_vec()),
             drawn_shocks: r.newly_drawn_shocks,
         });
@@ -4793,6 +4805,7 @@ fn f1_f2_scoring_refuses_undealt_card_and_reveal_succeeds_without_turn1_echo() {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(prf.to_vec()),
             drawn_shocks: r.newly_drawn_shocks,
         });
@@ -5348,6 +5361,7 @@ fn f7_rich_season_golden_digest_is_exact_and_reproducible() {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(prf.to_vec()),
             drawn_shocks: receipt.newly_drawn_shocks,
         });
@@ -5515,6 +5529,7 @@ fn addendum_game_vs_eval_mode_ties_and_replay_mode_lock() {
                 turn_beacon: beacon,
                 drand_round: None,
                 drand_signature: None,
+                drand_anchor: None,
                 eval_vrf_proof: Some(prf.to_vec()),
                 drawn_shocks: r.newly_drawn_shocks,
             });
@@ -5632,6 +5647,7 @@ fn addendum_game_vs_eval_mode_ties_and_replay_mode_lock() {
             turn_beacon: b,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(prf.to_vec()),
             drawn_shocks: r.newly_drawn_shocks,
         });
@@ -5757,6 +5773,7 @@ fn addendum_game_vs_eval_mode_ties_and_replay_mode_lock() {
                 turn_beacon: beacon,
                 drand_round: Some(round),
                 drand_signature: Some(sig),
+                drand_anchor: None,
                 eval_vrf_proof: None,
                 drawn_shocks: r.newly_drawn_shocks,
             });
@@ -6929,6 +6946,7 @@ fn run_eval_season_parts(
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: receipt.newly_drawn_shocks.clone(),
         });
@@ -7009,6 +7027,7 @@ fn run_game_season_parts(table_id: TableId, layout_seed: u64, sig_tag: u8) -> Se
             turn_beacon: beacon,
             drand_round: Some(round),
             drand_signature: Some(sig),
+            drand_anchor: None,
             eval_vrf_proof: None,
             drawn_shocks: receipt.newly_drawn_shocks.clone(),
         });

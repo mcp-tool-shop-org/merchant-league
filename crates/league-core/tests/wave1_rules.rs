@@ -312,6 +312,7 @@ fn b1_live_and_replay_reject_same_locked_cancels_and_omit_empty_rejections() {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: rec.newly_drawn_shocks,
         });
@@ -403,6 +404,7 @@ fn b1_live_and_replay_reject_same_locked_cancels_and_omit_empty_rejections() {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: rec.newly_drawn_shocks,
         });
@@ -1089,6 +1091,7 @@ fn b3_old_logs_without_part_b_fields_still_replay_identically_and_b4_drand_statu
             turn_beacon: beacon,
             drand_round: Some(round),
             drand_signature: Some(sig),
+            drand_anchor: None,
             eval_vrf_proof: None,
             drawn_shocks: rec.newly_drawn_shocks,
         });
@@ -1204,6 +1207,7 @@ fn b3_bonded_freezes_confirmed_and_clean_replay_bit_for_bit() {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: rec.newly_drawn_shocks.clone(),
         });
@@ -1740,6 +1744,7 @@ fn escrow_breach_refunded_forfeited_and_refunded_fills_and_old_log_compat() {
             turn_beacon: beacon,
             drand_round: None,
             drand_signature: None,
+            drand_anchor: None,
             eval_vrf_proof: Some(proof.to_vec()),
             drawn_shocks: rec.newly_drawn_shocks.clone(),
         });
