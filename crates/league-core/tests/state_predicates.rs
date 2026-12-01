@@ -997,6 +997,9 @@ fn public_balances_and_domain_offers_reach_the_table_wide_fields() {
         assert_eq!(p1(&richer, Seat(0)), p1(&st, Seat(0)));
         assert_eq!(p2(&richer, Seat(0)), p2(&st, Seat(0)));
         assert_eq!(p4(&richer, Seat(0)), p4(&st, Seat(0)));
+        // Predicate 5 (season end and marks) reads only the asking seat's own close stock and the
+        // rules; it does not move just because other seats' free balances changed.
+        assert_eq!(p5(&richer, Seat(0)), p5(&st, Seat(0)));
 
         // A domain-book offer, by a seat outside the asking seat's reach (domain 0 is {1, 2}).
         let mut domain = st.clone();
@@ -1019,8 +1022,34 @@ fn public_balances_and_domain_offers_reach_the_table_wide_fields() {
         assert_eq!(d.domain_book_units_bid, before.domain_book_units_bid + 640);
         assert_eq!(d.open_book_units_bid, before.open_book_units_bid);
 
+        // A non-member domain *sell* offer (domain 0 is {1, 2}; the asking seat 0 is not a member):
+        // it reaches the domain-book field, and (unlike a domain bid) it also contributes to the
+        // table-wide stock the close rule marks, since a resting sell still belongs to its maker.
+        let mut domain_sell = st.clone();
+        domain_sell.offers.insert(
+            78,
+            CredOffer {
+                offer_id: 78,
+                maker: 2,
+                side: OfferSide::Sell,
+                good: AssetId::Raw(1),
+                remaining_units: 500,
+                price_per_unit_cred: 1_100,
+                locked_cred: 0,
+                domain_id: Some(0),
+                is_hybrid: false,
+                created_turn: 8,
+            },
+        );
+        let ds = field(&domain_sell, AssetId::Raw(1));
+        assert_eq!(
+            ds.domain_book_units_offered,
+            before.domain_book_units_offered + 500
+        );
+        assert_eq!(ds.table_units_held, before.table_units_held + 500);
+
         // On top of the public changes, the private set still changes nothing anywhere.
-        for public in [&richer, &domain] {
+        for public in [&richer, &domain, &domain_sell] {
             for other in 1..n {
                 for (vname, variant) in private_variants(public, &deal, other) {
                     assert_eq!(
@@ -1143,6 +1172,9 @@ fn domain_bids_count_in_the_mark_only_when_executable() {
     let (b, w) = (raw0(&base), raw0(&with_bid));
     assert_eq!(w.domain_book_units_bid, b.domain_book_units_bid + 1_000);
     assert_eq!(w.open_book_units_bid, b.open_book_units_bid);
+    // A resting bid never belongs to its maker's close stock (only resting sells do), so the
+    // table-wide stock the close rule marks is unchanged by adding this bid.
+    assert_eq!(w.table_units_held, b.table_units_held);
 
     // Executable, three ways. Mark: 1_000 at 1_500 (> 1_000 * 1_750 / 2_000 = 875) plus 2_500 at
     // the floor (2_500 * 1_750 / 2_000 = 2_187) = 3_687.
@@ -1702,4 +1734,108 @@ fn replay_record_refuses_a_section_for_another_table() {
         panic!("an unknown section version must be refused")
     };
     assert!(err.to_string().contains("version"));
+}
+
+/// A section at a wrong version that is *also* missing a field the current [`StatePredicateSection`]
+/// requires (e.g. an older version, written before a field like `cancel_locked` existed) must still
+/// be refused by the explicit version-mismatch error, never by a generic "does not parse: missing
+/// field" error: the version must be checked before the full section is deserialized.
+#[test]
+fn replay_record_reports_version_mismatch_even_when_the_wrong_version_lacks_current_fields() {
+    let (log, _) = quiet_season_log(4);
+    let record = must(attach_state_predicates(&log), "attach");
+    let mut value: serde_json::Value = must(
+        serde_json::from_slice(&json(&record)),
+        "record parses back to a Value",
+    );
+    let Some(section) = value.get_mut("state_predicates") else {
+        panic!("section present")
+    };
+    // Claim an old, unsupported version.
+    section["version"] = serde_json::json!(league_core::STATE_PREDICATE_SECTION_VERSION - 1);
+    // Strip a field the current `SeatStatePredicates` requires from every per-seat predicate entry,
+    // as a real older-version payload would lack it.
+    let strip_cancel_locked = |entries: &mut Vec<serde_json::Value>| {
+        for entry in entries {
+            let Some(obj) = entry.as_object_mut() else {
+                panic!("predicate entry is an object")
+            };
+            obj.remove("cancel_locked");
+        }
+    };
+    if let Some(turns) = section.get_mut("turns").and_then(|t| t.as_array_mut()) {
+        for turn in turns {
+            if let Some(entries) = turn.get_mut("at_turn_start").and_then(|v| v.as_array_mut()) {
+                let mut owned: Vec<serde_json::Value> = std::mem::take(entries);
+                strip_cancel_locked(&mut owned);
+                *entries = owned;
+            }
+        }
+    }
+    if let Some(entries) = section.get_mut("at_close").and_then(|v| v.as_array_mut()) {
+        let mut owned: Vec<serde_json::Value> = std::mem::take(entries);
+        strip_cancel_locked(&mut owned);
+        *entries = owned;
+    }
+    let section_clone = section.clone();
+    let bytes = must(serde_json::to_vec(&value), "re-serialize");
+
+    // Sanity: with the `cancel_locked` fields stripped, the full `StatePredicateSection` shape
+    // really would fail to parse with a generic "missing field" error if the version were not
+    // checked first.
+    let direct: Result<StatePredicateSection, _> = serde_json::from_value(section_clone);
+    assert!(
+        direct.is_err(),
+        "stripped section must not accidentally still deserialize"
+    );
+
+    let Err(err) = ReplayRecord::from_json_slice(&bytes) else {
+        panic!("a wrong-version section missing current fields must be refused")
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains("version") && msg.contains("is not the version this code reads"),
+        "expected the explicit version-mismatch error, got: {msg}"
+    );
+    assert!(
+        !msg.contains("missing field"),
+        "must not leak the generic parse error, got: {msg}"
+    );
+}
+
+#[test]
+fn replay_record_refuses_malformed_section_shapes_before_and_after_version_check()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (log, _) = quiet_season_log(4);
+    let record = attach_state_predicates(&log)?;
+    let base: serde_json::Value = serde_json::from_slice(&json(&record))?;
+
+    // Malformed `state_predicates` shape fails the pre-parse version probe cleanly.
+    let mut bad_probe = base.clone();
+    bad_probe["state_predicates"] = serde_json::json!("not-a-section");
+    let err_probe = ReplayRecord::from_json_slice(&serde_json::to_vec(&bad_probe)?)
+        .err()
+        .ok_or("malformed state_predicates must fail")?;
+    assert!(
+        err_probe
+            .to_string()
+            .contains("replay record section does not parse")
+    );
+
+    // Current version with a missing required field fails full section deserialization cleanly.
+    let mut missing_field = base;
+    missing_field
+        .get_mut("state_predicates")
+        .and_then(|s| s.as_object_mut())
+        .ok_or("section object")?
+        .remove("table_id");
+    let err_full = ReplayRecord::from_json_slice(&serde_json::to_vec(&missing_field)?)
+        .err()
+        .ok_or("section missing table_id must fail")?;
+    assert!(
+        err_full
+            .to_string()
+            .contains("replay record section does not parse")
+    );
+    Ok(())
 }
