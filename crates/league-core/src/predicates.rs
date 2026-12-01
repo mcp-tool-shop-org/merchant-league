@@ -1,9 +1,11 @@
 //! Deterministic state predicates: plain numbers describing one seat's position at one turn,
 //! for the replay log and the paper-test metrics.
 //!
-//! Every predicate is a pure function of the engine state's public parts plus the asking seat's own
-//! state. Each number comes from the engine's own rule code (the Sweep helpers in
-//! [`crate::engine`] and the close mark in [`crate::scoring`]), never from a second copy of a rule.
+//! Every predicate is a pure function of the engine state's public parts plus which seat is asking
+//! (used only to select that seat's own balances, credit tier, and resting offers out of the public
+//! state, never to unlock any private state). Each number comes from the engine's own rule code (the
+//! Sweep helpers in [`crate::engine`] and the close mark in [`crate::scoring`]), never from a second
+//! copy of a rule.
 //!
 //! **What is public, by rule** (`docs/design-v2.md` §2, "What One Seat May Know About Another"): every seat's free
 //! balances (raw, refined, `CRED`, auto-debt) and credit tier, and every resting offer, cartel-domain

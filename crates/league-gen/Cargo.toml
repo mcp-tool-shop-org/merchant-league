@@ -12,11 +12,11 @@ publish.workspace = true
 league-core = { path = "../league-core" }
 league-seat-types = { path = "../league-seat-types" }
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 sha2 = "0.10.9"
 
 [dev-dependencies]
 proptest = "1.12.0"
-serde_json = "1.0.154"
 
 [lints]
 workspace = true

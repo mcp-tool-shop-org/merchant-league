@@ -994,6 +994,24 @@ struct SectionOnly {
     state_predicates: Option<StatePredicateSection>,
 }
 
+/// Just enough of [`StatePredicateSection`] to read its `version` field, used to check the version
+/// *before* attempting to deserialize the full section. A section written at an older or newer
+/// version may be missing fields the current [`StatePredicateSection`] requires (or have fields of
+/// a different shape), which would otherwise surface as a generic "does not parse" `serde` error
+/// instead of the explicit, actionable version-mismatch error.
+#[derive(Deserialize)]
+struct VersionOnly {
+    version: u32,
+}
+
+/// Just enough of a [`ReplayRecord`] payload to read `state_predicates.version` on its own, read
+/// before the full [`SectionOnly`] is attempted.
+#[derive(Deserialize)]
+struct SectionVersionOnly {
+    #[serde(default)]
+    state_predicates: Option<VersionOnly>,
+}
+
 impl ReplayRecord {
     /// Reads a record written as JSON: checks `format_version` first, then reads the bare log
     /// (unknown keys ignored) plus the optional section. A bare log reads as a record without a
@@ -1007,17 +1025,23 @@ impl ReplayRecord {
         let log: SeasonReplayLog = serde_json::from_slice(bytes).map_err(|err| {
             EngineError::InvalidConfig(format!("replay record log does not parse: {err}"))
         })?;
-        let extra: SectionOnly = serde_json::from_slice(bytes).map_err(|err| {
+        // Check the section's version before deserializing it in full: a section written at a
+        // different version may lack fields the current shape requires, which must surface as the
+        // explicit version-mismatch error below rather than a generic parse failure.
+        let version_only: SectionVersionOnly = serde_json::from_slice(bytes).map_err(|err| {
             EngineError::InvalidConfig(format!("replay record section does not parse: {err}"))
         })?;
-        if let Some(section) = &extra.state_predicates
-            && section.version != STATE_PREDICATE_SECTION_VERSION
+        if let Some(version_only) = &version_only.state_predicates
+            && version_only.version != STATE_PREDICATE_SECTION_VERSION
         {
             return Err(EngineError::InvalidConfig(format!(
                 "replay record section version {} is not the version this code reads ({})",
-                section.version, STATE_PREDICATE_SECTION_VERSION
+                version_only.version, STATE_PREDICATE_SECTION_VERSION
             )));
         }
+        let extra: SectionOnly = serde_json::from_slice(bytes).map_err(|err| {
+            EngineError::InvalidConfig(format!("replay record section does not parse: {err}"))
+        })?;
         if let Some(section) = &extra.state_predicates
             && section.table_id != log.spec.table_id
         {

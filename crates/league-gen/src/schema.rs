@@ -394,20 +394,146 @@ impl RecordedLayoutSeed {
     }
 }
 
-/// Checked game-table setup record emitted only by [`crate::generate_ring_table_for_setup`] and
-/// [`crate::generate_ring_table_for_purpose`].
+/// Checked game-table setup record emitted by [`crate::generate_ring_table_for_setup`] and
+/// [`crate::generate_ring_table_for_purpose`], or re-validated on load via [`GameTableRecord::from_json_slice`].
 ///
-/// Fields are private and `Deserialize` is intentionally omitted so external callers can obtain a
-/// [`GameTableRecord`] solely through the checked table-generation entry point. For
-/// [`SeedPool::Sealed`], `layout_seed` stores the 8-byte big-endian SHA-256 digest rather than the
-/// raw `u64` seed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Fields are private, so the *only* ways to obtain a [`GameTableRecord`] are the checked
+/// table-generation entry points above and the validated deserialization path (`Deserialize`
+/// via `#[serde(try_from = "RawGameTableRecord")]`, which backs both [`Self::from_json_slice`]
+/// and plain `serde_json::from_str`/`from_slice`/`from_value` calls on this type, including when
+/// it is embedded inside another `Deserialize` type). Every invariant [`Self::new_checked`]
+/// enforces at generation time is re-checked on load: `pool != SeedPool::Unassigned`, `layout_seed`
+/// matches `pool` (a sealed digest only for [`SeedPool::Sealed`], a clear seed whose own
+/// [`seed_pool`] agrees with `pool` otherwise), `!training_logged || pool == SeedPool::Train`, and
+/// `generator_version` is non-empty and `"league-gen/vX..."`-shaped. Unchecked construction with a
+/// hand-built invalid combination is impossible either way. For [`SeedPool::Sealed`], `layout_seed`
+/// stores the 8-byte big-endian SHA-256 digest rather than the raw `u64` seed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawGameTableRecord")]
 pub struct GameTableRecord {
     layout_seed: RecordedLayoutSeed,
     seat_count: SeatCount,
     pool: SeedPool,
     generator_version: String,
     training_logged: bool,
+}
+
+/// Required `"league-gen/v"` prefix every `generator_version` must start with (the format
+/// [`GENERATOR_VERSION`] itself follows, e.g. `"league-gen/v2.5.0"`).
+const GENERATOR_VERSION_PREFIX: &str = "league-gen/v";
+
+/// Returns `true` when `version` is non-empty and begins with [`GENERATOR_VERSION_PREFIX`] followed
+/// by at least one more character, matching the shape every real [`GENERATOR_VERSION`] value has had.
+#[must_use]
+fn is_well_formed_generator_version(version: &str) -> bool {
+    version
+        .strip_prefix(GENERATOR_VERSION_PREFIX)
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+/// Un-re-validated wire shape of [`GameTableRecord`], deserialized first and then re-checked in
+/// full by `TryFrom<RawGameTableRecord> for GameTableRecord` before a [`GameTableRecord`] can exist.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RawGameTableRecord {
+    layout_seed: RecordedLayoutSeed,
+    seat_count: SeatCount,
+    pool: SeedPool,
+    generator_version: String,
+    training_logged: bool,
+}
+
+impl From<GameTableRecord> for RawGameTableRecord {
+    fn from(value: GameTableRecord) -> Self {
+        Self {
+            layout_seed: value.layout_seed,
+            seat_count: value.seat_count,
+            pool: value.pool,
+            generator_version: value.generator_version,
+            training_logged: value.training_logged,
+        }
+    }
+}
+
+/// Reason a serialized [`GameTableRecord`] failed re-validation on load (`INVALID_GAME_TABLE_RECORD`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GameTableRecordError {
+    /// `pool == SeedPool::Unassigned`.
+    UnassignedPool,
+    /// `layout_seed` does not match `pool`: either a sealed digest outside [`SeedPool::Sealed`], a
+    /// clear seed inside [`SeedPool::Sealed`], or a clear seed whose own [`seed_pool`] disagrees
+    /// with the recorded `pool`.
+    SeedLayoutPoolMismatch {
+        /// The recorded `pool`.
+        pool: SeedPool,
+    },
+    /// `training_logged == true` while `pool != SeedPool::Train`.
+    TrainingLoggedWithoutTrainPool {
+        /// The recorded `pool`.
+        pool: SeedPool,
+    },
+    /// `generator_version` was empty or not `"league-gen/vX..."`-shaped.
+    InvalidGeneratorVersion {
+        /// The rejected value.
+        generator_version: String,
+    },
+}
+
+impl fmt::Display for GameTableRecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnassignedPool => write!(
+                f,
+                "GameTableRecord.pool is SeedPool::Unassigned, which is never valid"
+            ),
+            Self::SeedLayoutPoolMismatch { pool } => write!(
+                f,
+                "GameTableRecord.layout_seed does not match recorded pool '{pool}'"
+            ),
+            Self::TrainingLoggedWithoutTrainPool { pool } => write!(
+                f,
+                "GameTableRecord.training_logged is true but pool is '{pool}', not 'train'"
+            ),
+            Self::InvalidGeneratorVersion { generator_version } => write!(
+                f,
+                "GameTableRecord.generator_version `{generator_version}` is not a well-formed `{GENERATOR_VERSION_PREFIX}...` value"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GameTableRecordError {}
+
+impl TryFrom<RawGameTableRecord> for GameTableRecord {
+    type Error = GameTableRecordError;
+
+    fn try_from(raw: RawGameTableRecord) -> Result<Self, Self::Error> {
+        if raw.pool == SeedPool::Unassigned {
+            return Err(GameTableRecordError::UnassignedPool);
+        }
+        let layout_matches_pool = if raw.pool == SeedPool::Sealed {
+            raw.layout_seed.is_sealed()
+        } else {
+            matches!(raw.layout_seed.clear_seed(), Some(seed) if seed_pool(seed) == raw.pool)
+        };
+        if !layout_matches_pool {
+            return Err(GameTableRecordError::SeedLayoutPoolMismatch { pool: raw.pool });
+        }
+        if raw.training_logged && raw.pool != SeedPool::Train {
+            return Err(GameTableRecordError::TrainingLoggedWithoutTrainPool { pool: raw.pool });
+        }
+        if !is_well_formed_generator_version(&raw.generator_version) {
+            return Err(GameTableRecordError::InvalidGeneratorVersion {
+                generator_version: raw.generator_version,
+            });
+        }
+        Ok(Self {
+            layout_seed: raw.layout_seed,
+            seat_count: raw.seat_count,
+            pool: raw.pool,
+            generator_version: raw.generator_version,
+            training_logged: raw.training_logged,
+        })
+    }
 }
 
 impl GameTableRecord {
@@ -474,6 +600,20 @@ impl GameTableRecord {
     #[must_use]
     pub const fn training_logged(&self) -> bool {
         self.training_logged
+    }
+
+    /// Parses and fully re-validates a serialized [`GameTableRecord`] (Issue `#59`): deserializes
+    /// the wire shape ([`RawGameTableRecord`]) and then re-checks every invariant
+    /// [`Self::new_checked`] enforces at generation time via `TryFrom<RawGameTableRecord>`,
+    /// returning [`GenError::InvalidRecord`] (`INVALID_GAME_TABLE_RECORD`) for a tampered or
+    /// hand-built payload that violates one, and the crate's generic JSON-parse error
+    /// ([`GenError::InvalidConfig`]) for bytes that are not valid JSON or do not match the wire
+    /// shape at all.
+    pub fn from_json_slice(bytes: &[u8]) -> Result<Self, GenError> {
+        let raw: RawGameTableRecord = serde_json::from_slice(bytes).map_err(|err| {
+            GenError::InvalidConfig(format!("game table record does not parse: {err}"))
+        })?;
+        Self::try_from(raw).map_err(GenError::InvalidRecord)
     }
 }
 
@@ -1652,6 +1792,9 @@ pub enum GenError {
         /// Failure recorded on the final attempt.
         last_error: FeasibilityError,
     },
+    /// A serialized [`GameTableRecord`] failed re-validation on load (`INVALID_GAME_TABLE_RECORD`,
+    /// Issue `#59`): see [`GameTableRecord::from_json_slice`].
+    InvalidRecord(GameTableRecordError),
 }
 
 impl GenError {
@@ -1713,6 +1856,7 @@ impl fmt::Display for GenError {
                 f,
                 "no feasible chiral table found in {attempts} attempts (last: {last_error})"
             ),
+            Self::InvalidRecord(err) => write!(f, "INVALID_GAME_TABLE_RECORD: {err}"),
         }
     }
 }
@@ -1728,6 +1872,7 @@ impl GenError {
             Self::TrainingLoggedMismatch(_) => "TRAINING_LOGGED_MISMATCH",
             Self::InvalidConfig(_) => "INVALID_GENERATOR_CONFIG",
             Self::NoFeasibleTableFound { .. } => "NO_FEASIBLE_TABLE_FOUND",
+            Self::InvalidRecord(_) => "INVALID_GAME_TABLE_RECORD",
         }
     }
 }
@@ -1763,6 +1908,12 @@ impl league_core::ToStructuredError for GenError {
                 false,
             )
             .with_cause(last_error.to_string()),
+            Self::InvalidRecord(_) => league_core::StructuredError::new(
+                self.code(),
+                self.to_string(),
+                "regenerate the GameTableRecord via a checked entry point rather than editing its JSON by hand",
+                false,
+            ),
         }
     }
 }

@@ -78,8 +78,8 @@ pub use rng::SeedStream;
 pub use schema::{
     ALLOWED_COMMODITY_GLOSSARY, BPS_SCALE, CheckedRingTable, ConverterSpec, CreditRatingTier,
     CurrencyCode, DENIED_CURRENCY_CODES, DEV_SEED_MAX, DEV_SEED_MIN, EvMethod, FeasibilityError,
-    GENERATOR_VERSION, GameTableRecord, GenError, GeneratorConfig, HELD_OUT_SEED_MAX,
-    HELD_OUT_SEED_MIN, HorizonShockKind, MAX_ATTEMPTS_CAP, MAX_MANDATE_BONUS_VP,
+    GENERATOR_VERSION, GameTableRecord, GameTableRecordError, GenError, GeneratorConfig,
+    HELD_OUT_SEED_MAX, HELD_OUT_SEED_MIN, HorizonShockKind, MAX_ATTEMPTS_CAP, MAX_MANDATE_BONUS_VP,
     MIN_MANDATE_BONUS_VP, MandateCardSpec, MandateObjective, NUMERAIRE_CODE, PROBE_SEED_MAX,
     PROBE_SEED_MIN, PROJECT_CONCORDAT_ID, ProjectSpec, RESERVED_PROBE_HELD_OUT_TEST_SEEDS,
     RecordedLayoutSeed, RecordedLayoutSeedError, RingTable, SEALED_SEED_MAX, SEALED_SEED_MIN,
