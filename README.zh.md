@@ -13,9 +13,9 @@
   <a href="https://mcp-tool-shop-org.github.io/merchant-league/"><img src="https://img.shields.io/badge/landing-page-2ea44f.svg" alt="Landing Page"></a>
 </p>
 
-一款慢节奏的贸易和政治游戏，适合四到六名玩家，在 XRP Ledger **测试网**上进行。玩家可以是真人，也可以是 AI 玩家，在同一张桌子上，遵循相同的规则。
+这是一款慢节奏的交易和政治游戏，适合四到六名玩家，在 XRP Ledger **测试网**上进行。玩家可以是真人，也可以是 AI 玩家，在同一张桌子上，遵循相同的规则。
 
-**状态：原型，正在积极设计中。** `league-tui` 中的离线 **俱乐部模式**可在单台共享终端上从源代码运行（`4–6` 个真人与 `ClubBot` 席位，从大厅一直到赛季结束积分榜与回放导出，支持 `NO_COLOR` 字形和 `--screen-reader`）。自动化**评估模式**（`league-eval`、`league-scorer`、`league-relay`）运行 `talk` 与 `--communication silent` 分支、脚本化基线、4 席位拉丁方 `seed-block` 清单、盲检检查点验证的决策评分以及按种子聚类的 `report` 推断（CI 仅使用模拟传输，不调用模型）。**游戏模式阶段 0–3** 已在独立的 `xrpld 3.4.1` 与回环 HTTP 上完成端到端构建与验证（`league-steward` `BatchV1_1` + `Clawback` 清算、`MemoData` 防火墙、离线 BLS12-381 `drand quicknet` 验证、带类型化 `IntentHeader` 的 Ed25519 私密传话中继、归档镜像 + 3 波凤凰恢复、外交工作台标签页、链上已验证抽屉，以及支持 `SeasonMode`/`LiveClub` 预设与可选脱敏对话记录导出的远程 `league-tui --join` / `league-relay --join`）。下一阶段为公共测试网游戏模式组网与第 1 次试玩测试（阶段 4）。带标签的发布版本均为仅含源代码的原型（`publish = false`），不发布二进制文件，也不发布容器镜像。仅限测试网：无真实货币，也无通往主网的途径。
+**状态：原型，正在积极设计中。** `league-tui` 中的离线 **俱乐部模式**可以从源代码在单个共享终端上运行（`4–6` 名真人玩家和 `ClubBot` 个 AI 玩家，从大厅开始，到赛季结束时进行计分和回放导出，具有 `NO_COLOR` 个字形和 `--screen-reader` 个功能）。自动化的 **评估模式**（`league-eval`、`league-scorer`、`league-relay`）运行 `talk` 和 `--communication silent` 个测试用例，脚本化的基准测试，4 人拉丁方 `seed-block` 方案，盲点检查验证的决策评分，以及基于种子聚类的 `report` 推理（CI 仅使用模拟传输，不进行模型调用）。**游戏模式阶段 0–4** 在公共 XRPL 测试网上构建和测试（`network_id = 1`、`rippled 3.5.0-rc6`）：`league-steward` 守护进程二进制文件（`serve`、`preflight`、`status`、`cleanup`、`healthcheck`、`GET /v1/healthz`），多端点测试网故障转移，`BatchV1_1` + `Clawback` 清理，`MemoData` 防火墙，实时多中继 BLS12-381 `drand quicknet` 共识锚定，加固的 `hyper 1.12` 服务器，具有 Ed25519 读取权限和安全的远程 `--join`，单写 SQLite WAL + 基于账本的轮次时钟 + 5 步崩溃恢复，存档器镜像 + 3 波凤凰擦除恢复，外交工作台选项卡，基于账本验证的抽屉，可选的已清理的记录导出，以及 `deploy/vps/` Linux VPS + Caddy 2 自动 TLS + `systemd` + 联机 WAL 备份包。下一个是实时 VPS 游戏测试 1 的部署。带有标签的发布版本仅为源代码原型（`publish = false`），不发布二进制文件，也不发布容器镜像。仅限测试网：不涉及真实货币，也没有通往主网的途径。
 
 ## 游戏
 
@@ -32,28 +32,28 @@
 
 | 模式 | 运行环境 | 目标用户 |
 | --- | --- | --- |
-| **Game mode** | 公共 XRPL 测试网，大约每天进行两轮游戏 | 真人玩家（仅真人，或与 AI 座位同桌） |
+| **游戏模式** | 公共 XRPL 测试网，大约每天进行两轮游戏 | 真人玩家（仅真人，或与 AI 座位同桌） |
 | **训练和评估模式** | 一个私有的独立 `xrpld` 节点，在本地 Docker 容器中运行，在几毫秒内关闭账本（ledger）。 | AI 玩家：训练、基准测试和回放 |
 
-两种模式共享一个规则引擎。游戏会根据其种子和日志精确地重播。
+两种模式共享一个规则引擎。游戏会完全按照其种子和日志进行回放。
 
-## 已构建的内容
+## 构建的内容
 
 | 模块 | 功能 |
 | --- | --- |
-| `league-core` | 规则引擎：回合阶段、合约、评分、赛季结束、精确回放、离线 BLS12-381 `drand quicknet` 验证、状态谓词以及隔离的 `ClubHost` / `EvalHost` 会话主机 |
+| `league-core` | 规则引擎：轮次阶段、合约、计分、赛季结束、精确回放、离线 `drand quicknet` BLS12-381 验证、状态谓词和隔离的 `ClubHost` / `EvalHost` 会话主机 |
 | `league-error` | 共享的 `#![no_std]` 结构化错误表示和凭据/密钥文本清理器 |
-| `league-seat-types` | `#![no_std]` 玩家安全的观察结果、预览 DTO、回合意图和终端屏幕视图模型 |
-| `league-seat-ui` | `#![no_std]` 俱乐部模式和远程游戏模式大厅、作曲器、外交工作台、账本抽屉、辅助功能（`NO_COLOR`、`--screen-reader`）、显示、以及赛季结束渲染器 |
+| `league-seat-types` | `#![no_std]` 安全的玩家观察数据、预览 DTO、轮次意图和终端屏幕视图模型 |
+| `league-seat-ui` | `#![no_std]` 俱乐部模式和远程游戏模式大厅、作曲器、外交工作台、账本抽屉、辅助功能（`NO_COLOR`、`--screen-reader`）、显示和赛季结束渲染器 |
 | `league-gen` | 表格生成器，包括其公平性检查、商品词汇表和种子池 |
-| `league-ledger` | XRPL 测试网客户端。它拒绝任何不是测试网的网络 |
-| `league-standalone` | 用于训练模式和游戏模式资格认证的独立 `xrpld` 框架，位于已锁定、资源受限的容器中 |
-| `league-steward` | 游戏模式管家结算（`BatchV1_1` + `Clawback` 清理、`DelegateSet` 常任议长、`MemoData` 防火墙）、存档镜像、3 波凤凰恢复器和回环 `--join` 表格协调器 |
-| `league-season` | 测试网宣布的重置日期，以及用于触发凤凰恢复的擦除检测 |
-| `league-relay` | 自动化的 AI 玩家 HTTP 传输（`local` OpenAI 兼容和 `openrouter`）、带类型化 `IntentHeader` 的 Ed25519 私密传话中继、`--join` 远程 AI 玩家、严格的令牌/清理器过滤器、`eval_mode`，以及 `--preview-tool <off\|control\|on>` 分支 |
-| `league-eval` | 评估模式框架（`play`、`branch`、`select`，跨 `talk` 和 `--communication silent` 条件，以及 `"ClubBot"`、`"random-legal"`、`"always-defect"` 和 `"tit-for-tat"` 基准测试）、4 人拉丁方 `seed-block` 表现形式生成器、已锁定的玩家包装器强制执行、`--serving-manifest` 启动检查以及每个决策的后悔输入记录，以及 `build-blind-inputs`、`verify-checkpoints`、`freeze`、`join` 和基于种子聚类的 `report` |
+| `league-ledger` | XRPL 测试网客户端，具有多端点 RPC 故障转移和 8 项修订验证。它拒绝任何不是测试网（`network_id = 1`）的网络。 |
+| `league-standalone` | 独立的 `xrpld` 框架，用于训练模式和游戏模式资格测试，位于固定的、资源受限的容器中 |
+| `league-steward` | 生产游戏模式管理守护进程（`league-steward` 二进制文件：`serve`、`preflight`、`status`、`cleanup`、`healthcheck`），`BatchV1_1` + `Clawback` 清理，`DelegateSet` 常驻监管者，`MemoData` 防火墙，实时 `drand quicknet` 共识锚定，加固的 `hyper 1.12` + Ed25519 读取权限服务器（`/v1/healthz`），单写 SQLite WAL + 5 步崩溃恢复器，存档器镜像，3 波凤凰复原器和 3 波储备清理 |
+| `league-season` | 测试网宣布的重置日期，以及驱动凤凰恢复的擦除检测 |
+| `league-relay` | 自动化的 AI 玩家 HTTP 中继（`local` OpenAI 兼容和 `openrouter`），Ed25519 悄悄话中继，带有带类型的 `IntentHeader`，安全的 HTTPS/环回 `--join` 远程 AI 玩家，严格的令牌/清理器过滤器，`eval_mode`，以及 `--preview-tool <off\|control\|on>` 测试用例 |
+| `league-eval` | 评估模式框架（`play`、`branch`、`select`，涵盖 `talk` 和 `--communication silent` 种情况，以及 `"ClubBot"`、`"random-legal"`、`"always-defect"` 和 `"tit-for-tat"` 基准测试），4 人拉丁方 `seed-block` 方案生成器，固定的玩家包装强制执行，`--serving-manifest` 启动检查，以及每个决策的后悔输入记录，以及 `build-blind-inputs`、`verify-checkpoints`、`freeze`、`join` 和基于种子聚类的 `report` |
 | `league-scorer` | 用于评估模式的无偏、确定性决策评分器（`candidates`、`score`）；它不依赖于 `league-eval` 或 `league-relay` |
-| `league-tui` | 终端客户端：离线俱乐部模式（大厅、四区轮流游戏、隐私窗帘，带有可选的 PIN 码、计时通行证、回合中保存/恢复、回放导出），以及回环游戏模式（`--join`、外交工作台、经过账本验证的抽屉、`.league/` Ed25519 密钥库、`SeasonMode`/`LiveClub` 预设、可选的已清理的脚本导出） |
+| `league-tui` | 终端客户端：离线俱乐部模式（大厅、四区热座轮次、隐私窗帘，可选的 PIN 码、计时通行证、轮次中途保存/恢复、回放导出）以及远程游戏模式（`--join`、外交工作台、基于账本验证的抽屉、`.league/` Ed25519 密钥库、`SeasonMode`/`LiveClub` 预设、可选的已清理的记录导出） |
 
 ## 进行一个赛季的游戏
 
@@ -73,7 +73,7 @@ cargo run -p league-tui --locked -- --save-dir ./saves
 
 ## 从源代码构建
 
-您需要安装 [Rust](https://rustup.rs/)。在首次构建时，固定的工具链（1.100.0）会从 `rust-toolchain.toml` 自动安装。
+你需要 [Rust](https://rustup.rs/)。固定的工具链（1.100.0）会在第一次构建时从 `rust-toolchain.toml` 安装。
 
 ```bash
 git clone https://github.com/mcp-tool-shop-org/merchant-league.git
@@ -81,20 +81,26 @@ cd merchant-league
 cargo test --workspace --locked
 ```
 
-持续集成系统在 Linux 上进行构建和测试，工作区则在 Windows 上进行开发。其他平台尚未进行测试。
+CI 在 Linux 上构建和测试，工作区在 Windows 上开发。其他平台未经测试。
 
-Docker 用于构建和运行本地 Club Mode 容器镜像，或运行独立的 `xrpld` 测试框架和 Steward 集成套件（除非您明确要求，否则跳过实时 Docker 测试）：
+构建和运行本地俱乐部模式容器镜像或运行独立的 `xrpld` 框架和管理程序集成套件（除非您要求，否则跳过实时 Docker 测试）需要 Docker：
 
 ```bash
 LEAGUE_XRPLD_LIVE=smoke cargo test -p league-standalone --test standalone_live --locked
 LEAGUE_XRPLD_LIVE=full cargo test -p league-standalone -p league-steward --locked -- --test-threads=1
 ```
 
+要验证公共 XRPL 测试网（`network_id = 1`）的准备情况和 `drand quicknet` 中继，然后再在 Caddy 2 自动 TLS 后面托管游戏模式表格（完整的操作手册在 [`docs/vps-deployment.md`](docs/vps-deployment.md) 中）：
+
+```bash
+cargo run -p league-steward --bin league-steward --locked -- preflight
+```
+
 `bash scripts/verify.sh`运行CI运行的检查，除了独立的Docker测试套件和Atlas地图检查。覆盖率、`cargo audit`、站点构建和保留的俱乐部模式容器烟雾测试仅在`cargo-llvm-cov`、`cargo-audit`、`npm`和Linux`docker`（具有POSIX `python3` `pty`/`fcntl`/`termios`）可用时运行，并且脚本会列出它跳过的任何检查。
 
 ## 在 Docker 中运行俱乐部模式（本地构建）
 
-俱乐部模式 (`league-tui`) 容器镜像尚未发布到任何容器注册表；多阶段 `Dockerfile` 在本地构建，并通过离线 CI 快速测试（`scripts/smoke-container.sh`，不推送到注册表）进行验证。
+俱乐部模式（`league-tui`）容器镜像尚未发布到任何容器注册表；多阶段 `Dockerfile` 在本地构建，并通过离线 CI 烟雾测试进行验证（`scripts/smoke-container.sh`，不推送到注册表）。
 
 ```bash
 docker build -t merchant-league:local .
@@ -102,7 +108,7 @@ mkdir -p saves
 docker run --rm -it --network=none --user "$(id -u):$(id -g)" -v "$(pwd)/saves:/saves" merchant-league:local
 ```
 
-在安装了 Docker Desktop 的 Windows 系统上，在 PowerShell 中：
+在 Windows 上使用 Docker Desktop，在 PowerShell 中：
 
 ```powershell
 docker build -t merchant-league:local .
@@ -114,25 +120,26 @@ docker run --rm -it --network=none -v "${PWD}/saves:/saves" merchant-league:loca
 - **需要交互式终端：** 传递 `-it` 以进行交互式操作。 在未附加 TTY 的情况下启动会以状态码 `1` 退出，并给出错误码 `TTY_REQUIRED` 及其 `docker run --rm -it <image>` 提示；`--help` 和 `--version` 在没有 TTY 时以状态码 `0` 退出。
 - **镜像包含的内容：** 从固定哈希值的 `rust:1.100.0-bookworm`（`@sha256:`）构建到固定哈希值的 `gcr.io/distroless/cc-debian12:nonroot`（`@sha256:`），默认情况下在 `WORKDIR /saves` 中为非 root `65532:65532`。 在这个固定的distroless（无发行版）基础镜像之上（该镜像不包含 shell 和包管理器），构建过程仅添加 `/usr/local/bin/league-tui`、`/usr/share/doc/merchant-league/LICENSE` 和一个由 `65532:65532` 拥有的空 `/saves` 目录——没有工具链、没有源代码文件，也没有网络调用（`--network=none`）。
 
-## 安全与数据
+## 安全和数据
 
-- **它会触及哪些方面。** 在离线俱乐部模式（`league-tui`）下，`--save-dir` 会在您自己的机器上写入公共 `club-<id>.save.json`、私有热点 `club-<id>.seal`（在成功导出回放后删除）、已验证的 `club-<id>.replay.json` 以及可选的 `--log-file` 元数据诊断信息（绝不会记录 PIN、保险库笔记、强制要求、暂存订单或提交哈希值，并且会在所有四个日志级别中删除 API/XRPL 凭据和密封的 JSON 密钥），且不会进行任何网络调用。在游戏模式（`league-tui --join` / `league-relay --join`）下，玩家的会话密钥会保留在其自己的机器上，位于 git 忽略的 `.league/` 文件夹下的 `--save-dir` 文件夹中（在 Windows 上，将 `--save-dir` 放置在用户拥有的文件夹中，因为 `.league/` 会继承其父文件夹的权限），并且绝不会记录，除非明确请求，否则不会导出会话记录。纸质测试中继只会从 `OPENROUTER_API_KEY` 环境变量中读取其 OpenRouter 密钥，并且在没有 `--live` 和信用额度限制的情况下，不会进行任何 OpenRouter 调用。它的本地会话会拒绝任何 API 密钥，只能访问循环回地址或您使用 `--allow-vm-host` 允许的虚拟机地址，并且需要 GPU 秒数限制。它会将会话记录保存在您提供的游戏文件夹中。
-- **它不会触及的内容。** 不涉及任何真实货币，也不涉及主网，也不会涉及上述文件夹之外的任何内容。**没有遥测数据**：除了模式所需的调用（测试网、公共随机数信标以及中继所需的 OpenRouter 或您允许的本地模型服务器）之外，不会向任何地方发送任何数据。
-- **权限。** 在游戏模式下，允许访问测试网络。运行本地俱乐部模式容器时，使用带有 `--network=none --user "$(id -u):$(id -g)" -v "$(pwd)/saves:/saves"`（或命名卷 `-v merchant-league-saves:/saves`）的 Docker（仅访问 `/saves`），或者使用端口仅绑定到 `127.0.0.1` 的 Docker，用于独立的测试环境。
-- **安全措施。**每个测试网络连接都必须报告测试网络的网络 ID。如果仓库中（不包括第三方代码）存在任何主网主机名，持续集成（CI）测试就会失败；如果存在将游戏描述为收入来源的内容，则会触发第二次测试失败。审查内容涵盖了词汇表无法涵盖的内容。
+- **它会触及哪些方面。** 在离线俱乐部模式（`league-tui`）下，`--save-dir` 会在您的本地机器上写入公共 `club-<id>.save.json`、私有热点 `club-<id>.seal`（在成功导出回放后删除）、已验证的 `club-<id>.replay.json` 以及可选的 `--log-file` 元数据诊断信息（绝不会记录 PIN、保险库笔记、强制要求、暂存订单或提交哈希值，并且会在所有四个日志级别中删除 API/XRPL 凭据和密封的 JSON 密钥），且不会进行任何网络调用。 在游戏模式（`league-tui --join` / `league-relay --join`）下，玩家的会话密钥会保存在他们自己的机器上，具体位置是位于 `--save-dir` 下的 git 忽略文件夹 `.league/` 中（在 Windows 上，将 `--save-dir` 放在用户拥有的文件夹中，因为 `.league/` 会继承其父文件夹的 NTFS 权限），每个座位私有的 `GET` 和 `POST` 请求都会进行 Ed25519-signed 处理，并进行 `±60s` 时间戳偏差和重放 nonce 检查，`--join` 会固定 DNS 并阻止非环回的私有/链路本地 SSRF 地址，并且除非明确请求，否则不会导出会话记录。 在游戏模式的 VPS 主机上，`league-steward` 仅在 Caddy 2 自动 TLS 的保护下绑定回环地址（`127.0.0.1` / `::1`），并将持久的 SQLite WAL + Archivist 状态存储在 `--data-dir` 中（不使用任何种子节点），拒绝在 `--data-dir` 或任何 Git 仓库内使用 `--keyring-file` 或 `--treasury-file`（严格限制将 `0600` 种子文件写入 `/etc/merchant-league/`），并通过 `InaccessiblePaths=/etc/merchant-league` 隔离每小时运行的 `sqlite3 .backup` 进程。 该纸质测试中继程序仅从 `OPENROUTER_API_KEY` 环境变量读取其 OpenRouter 密钥，并且在没有 `--live` 和信用额度的情况下不会进行 OpenRouter 调用。 它的本地实例会拒绝任何 API 密钥，只能访问回环地址或您通过 `--allow-vm-host` 允许的虚拟机地址，并且需要设置 GPU 使用时长上限。 它会将字幕文件保存在您指定的游戏文件夹中。
+- **它不会触及的内容。** 不涉及任何实际货币，不涉及主网，也不涉及上述文件夹之外的任何内容。 **没有遥测数据**：除了模式所需的调用（测试网络、公共随机数信标以及中继所需的 OpenRouter 或您允许使用的本地模型服务器）之外，不会将任何数据发送到任何地方。
+- **权限。** 允许网络访问公共 XRPL 测试网络和游戏模式下的 `drand quicknet` 中继节点（使用 Caddy 2 在 VPS 上终止公共 `:80`/`:443`，同时 `league-steward` 仅在本地循环）。 在运行本地 Club 模式容器时（仅访问 `/saves`），使用带有 `--network=none --user "$(id -u):$(id -g)" -v "$(pwd)/saves:/saves"`（或命名卷 `-v merchant-league-saves:/saves`）的 Docker；或者，对于独立的运行环境，使用端口仅绑定到 `127.0.0.1` 的 Docker。
+- **守护者。** 每个测试网络连接都必须报告测试网络的网络 ID。 如果仓库中包含的非第三方代码中存在任何与主网主机名相关的代码，那么持续集成（CI）测试就会失败；此外，如果复制的代码将游戏描述为一种收入来源，那么第二次测试也会失败。 综述可以涵盖词汇表无法涵盖的内容。
 
-请参阅 [`SECURITY.md`](SECURITY.md)，了解威胁模型以及如何报告漏洞。
+请参阅 [`SECURITY.md`](SECURITY.md) 以了解威胁模型以及如何报告漏洞。
 
 ## 文档
 
 - [手册](https://mcp-tool-shop-org.github.io/merchant-league/handbook/)
 - [设计 v2](docs/design-v2.md)：规则、经济体系和两种模式
-- [游戏模式协议](docs/game-mode-protocol.md)：管家 `BatchV1_1` + `Clawback` 清理、`MemoData` 防火墙、Ed25519 悄悄话以及远程 `--join` 会话
-- [俱乐部模式设计](docs/club-mode-design.md)：离线热点 TUI 架构、隐私保护、保存/恢复协议
-- [评估测试套件](docs/eval-harness.md) 和 [决策评分器](docs/decision-scorer.md)：固定支架 AI 基准测试、`seed-block`、盲测评分和 `report`
-- [独立的 `xrpld` 测试套件](docs/standalone-xrpld.md)
-- [纸质测试](docs/paper-test.md)：首次进行的游戏测试，在纸上进行，使用 AI 席位
-- [收据](docs/receipts/)：实时测试网检查。测试网会定期清除（例如，2026-11-25 重置），因此较旧的交易哈希值之后将无法解析；它们记录的内容以及测试向量将作为证据保留。
+- [游戏模式协议](docs/game-mode-protocol.md)：管家 `BatchV1_1` + `Clawback` 清理、`MemoData` 防火墙、Ed25519 悄悄话和远程 `--join` 会话
+- [VPS 部署](docs/vps-deployment.md)：在 Caddy 2 Auto-TLS 之后托管 `league-steward`，强化 `systemd`，以及在线 SQLite WAL 备份
+- [俱乐部模式设计](docs/club-mode-design.md)：离线热座 TUI 架构、隐私窗帘以及保存/恢复协议
+- [评估测试套件](docs/eval-harness.md) 和 [决策评分器](docs/decision-scorer.md)：固定支架 AI 基准测试、`seed-block`、盲评分和 `report`
+- [独立 `xrpld` 测试套件](docs/standalone-xrpld.md)
+- [纸质测试](docs/paper-test.md)：第一次测试，在纸上进行，使用 AI 热座
+- [收据](docs/receipts/)：实时测试网检查。测试网会定期擦除（例如，2026-11-25 重置），因此较旧的事务哈希之后将无法解析；它们记录的内容以及测试向量将作为证据保留。
 
 ## 支持
 

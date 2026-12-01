@@ -90,4 +90,15 @@ The harness pulls one pinned image (`xrplf/xrpld:3.4.1`, by its manifest digest)
 cargo run -p league-relay -- --help
 ```
 
-See the [Reference](../reference/) page for its commands.
+## Host a public Testnet table (`league-steward` + Caddy 2)
+
+To check live XRPL Testnet (`network_id = 1`), all 8 required amendments, and League of Entropy `drand quicknet` relays before provisioning a Linux VPS behind Caddy 2 Auto-TLS:
+
+```bash
+cargo build --release -p league-steward --bin league-steward --locked
+./target/release/league-steward preflight
+```
+
+The production runbook ([`docs/vps-deployment.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/vps-deployment.md)) and `deploy/vps/` pack cover idempotent Ubuntu 24.04 / Debian 12 provisioning (`provision-ubuntu.sh`), Caddy 2 Auto-TLS (`Caddyfile`), sandboxed `systemd` units (`league-steward.service`), hourly online SQLite WAL backups (`backup-wal.sh` with `InaccessiblePaths=/etc/merchant-league`), and end-of-season 3-wave cleanup.
+
+See the [Reference](../reference/) page for full CLI commands and options.

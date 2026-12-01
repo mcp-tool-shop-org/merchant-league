@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-This page describes the rules specified in [`docs/design-v2.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/design-v2.md) and [`docs/game-mode-protocol.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/game-mode-protocol.md). `league-core` implements the rules engine, `league-tui` runs offline Club Mode and loopback Game Mode (`--join`), and `league-steward` settles full Game Mode seasons on stand-alone `xrpld 3.4.1`; public-Testnet networking and Playtest 1 (Phase 4) come next. Numbers marked provisional wait on playtests.
+This page describes the rules specified in [`docs/design-v2.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/design-v2.md) and [`docs/game-mode-protocol.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/game-mode-protocol.md). `league-core` implements the rules engine, `league-tui` runs offline Club Mode and remote Game Mode (`--join`), and `league-steward` settles full Game Mode seasons on both stand-alone `xrpld 3.4.1` and live public XRPL Testnet (`network_id = 1`, Phases 0–4 qualified); live VPS Playtest 1 comes next. Numbers marked provisional wait on playtests.
 
 ## The table
 
