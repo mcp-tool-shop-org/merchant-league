@@ -2112,8 +2112,53 @@ mod tests {
         max_fed
     }
 
+    /// Per-bloc LP-weighted upkeep coverage bound (`docs/design-v2.md` §1.3): for EACH individual
+    /// `k`-seat bloc `B`, `coalition_upkeep_coverage(table, B) <= (sum of the bloc's `top` largest
+    /// per-seat upkeeps) / (sum of the bloc's total upkeep) + 1e-6`, where `top == 1` for 3-seat
+    /// blocs and `top == 2` for 4-seat blocs. This is strictly tighter than comparing against the
+    /// *global* largest-upkeep seat(s) across the whole table, which is too loose whenever the
+    /// global max-upkeep seat(s) are not members of a given bloc.
+    fn assert_per_bloc_upkeep_bound(
+        table: &RingTable,
+        n: usize,
+        seed: u64,
+        k: usize,
+        top: usize,
+    ) -> Result<f64, Box<dyn std::error::Error>> {
+        let mut max_cov = 0.0_f64;
+        for mask in 1usize..(1usize << n) {
+            if mask.count_ones() as usize != k {
+                continue;
+            }
+            let bloc: Vec<u8> = (0..n)
+                .filter(|&i| (mask & (1usize << i)) != 0)
+                .map(|i| i as u8)
+                .collect();
+            let cov = coalition_upkeep_coverage(table, &bloc)?;
+            let mut bloc_upkeeps: Vec<f64> = bloc
+                .iter()
+                .map(|&s| table.seats[usize::from(s)].upkeep_amount)
+                .collect();
+            bloc_upkeeps.sort_by(f64::total_cmp);
+            let bloc_sum: f64 = bloc_upkeeps.iter().sum();
+            assert!(
+                bloc_sum > 0.0,
+                "N={n} seed={seed} bloc {bloc:?} had non-positive upkeep sum"
+            );
+            let top_sum: f64 = bloc_upkeeps[bloc_upkeeps.len() - top..].iter().sum();
+            let bound = top_sum / bloc_sum;
+            assert!(
+                cov <= bound + 1e-6,
+                "N={n} seed={seed} {k}-seat bloc {bloc:?} LP coverage {cov:.6} exceeded per-bloc bound {bound:.6} (top-{top}/{bloc_sum:.4})"
+            );
+            max_cov = max_cov.max(cov);
+        }
+        Ok(max_cov)
+    }
+
     #[test]
-    fn generated_tables_enforce_all_design_v2_bloc_bounds() {
+    fn generated_tables_enforce_all_design_v2_bloc_bounds() -> Result<(), Box<dyn std::error::Error>>
+    {
         for sc in SeatCount::ALL {
             let n = sc.as_usize();
             let cfg = GeneratorConfig {
@@ -2128,9 +2173,8 @@ mod tests {
             let mut max_4_unw = 0usize;
 
             for seed in 0u64..600 {
-                let Ok((table, report)) = crate::generator::generate_ring_table(seed, &cfg) else {
-                    panic!("seed {seed} failed for {sc:?}");
-                };
+                let (table, report) = crate::generator::generate_ring_table(seed, &cfg)
+                    .map_err(|e| format!("seed {seed} failed for {sc:?}: {e:?}"))?;
                 let unw1 = structural_max_fed_in_bloc_size(&table, 1);
                 let unw2 = structural_max_fed_in_bloc_size(&table, 2);
                 let unw3 = structural_max_fed_in_bloc_size(&table, 3);
@@ -2143,31 +2187,36 @@ mod tests {
                 assert!(report.max_1seat_upkeep_coverage <= 1e-7);
                 assert!(report.max_2seat_upkeep_coverage <= 1e-7);
 
-                let mut upkeeps: Vec<f64> = table.seats.iter().map(|s| s.upkeep_amount).collect();
-                upkeeps.sort_by(f64::total_cmp);
-                let max_one_of_three = upkeeps[n - 1] / (upkeeps[0] + upkeeps[1] + upkeeps[2]);
+                // Tight per-bloc 3-seat bound: EACH 3-seat bloc `B` is bounded by its own single
+                // largest member's upkeep share, not the table-wide largest upkeep seat.
+                let bloc3_max = assert_per_bloc_upkeep_bound(&table, n, seed, 3, 1)?;
                 assert!(
-                    report.max_3seat_upkeep_coverage <= max_one_of_three + 1e-6
-                        && report.max_3seat_upkeep_coverage <= (1.0 / 3.0) + 0.006,
-                    "N={n} seed={seed} 3-seat LP coverage {:.6} exceeded 1/3 bound",
+                    report.max_3seat_upkeep_coverage <= (1.0 / 3.0) + 0.006,
+                    "N={n} seed={seed} 3-seat LP coverage {:.6} exceeded 1/3 + 0.006 bound",
                     report.max_3seat_upkeep_coverage
                 );
 
                 max_1_lp = max_1_lp.max(report.max_1seat_upkeep_coverage);
                 max_2_lp = max_2_lp.max(report.max_2seat_upkeep_coverage);
-                max_3_lp = max_3_lp.max(report.max_3seat_upkeep_coverage);
+                max_3_lp = max_3_lp.max(bloc3_max);
                 max_3_unw = max_3_unw.max(unw3);
 
                 if n >= 5 {
                     let unw4 = structural_max_fed_in_bloc_size(&table, 4);
-                    let cov4 = report.max_4seat_upkeep_coverage.unwrap_or(1.0);
                     max_4_unw = max_4_unw.max(unw4);
-                    max_4_lp = max_4_lp.max(cov4);
-                    let max_two_of_four = (upkeeps[n - 1] + upkeeps[n - 2])
-                        / (upkeeps[0] + upkeeps[1] + upkeeps[n - 2] + upkeeps[n - 1]);
                     assert!(
-                        unw4 <= 2 && cov4 <= max_two_of_four + 1e-6 && cov4 <= 0.5 + 0.005,
-                        "N={n} seed={seed} 4-seat bloc violated <= 2/4 bound: unweighted_fed={unw4}, lp_coverage={cov4:.4} (bound <= 0.5050)"
+                        unw4 <= 2,
+                        "N={n} seed={seed} 4-seat bloc fed {unw4} > 2 members"
+                    );
+
+                    // Tight per-bloc 4-seat bound: EACH 4-seat bloc `B` is bounded by its own top-2
+                    // members' combined upkeep share, not the table-wide top-2 upkeep seats.
+                    let bloc4_max = assert_per_bloc_upkeep_bound(&table, n, seed, 4, 2)?;
+                    max_4_lp = max_4_lp.max(bloc4_max);
+                    assert!(
+                        report.max_4seat_upkeep_coverage.unwrap_or(1.0) <= 0.5 + 0.005,
+                        "N={n} seed={seed} 4-seat LP coverage {:?} exceeded 0.5 + 0.005 bound",
+                        report.max_4seat_upkeep_coverage
                     );
                 }
             }
@@ -2175,6 +2224,7 @@ mod tests {
                 "BLOC_BOUNDS N={n} (600 seeds): max_1_lp={max_1_lp:.6} max_2_lp={max_2_lp:.6} max_3_unw={max_3_unw}/3 max_3_lp={max_3_lp:.4} max_4_unw={max_4_unw}/4 max_4_lp={max_4_lp:.4}"
             );
         }
+        Ok(())
     }
 
     #[test]
