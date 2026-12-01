@@ -23,8 +23,8 @@
 
 ## B. Error Handling
 
-- [x] `[all]` Errors follow the Structured Error Shape: `code`, `message`, `hint`, `cause?`, `retryable?` (2026-11-19: `league-error::StructuredError` + `ToStructuredError` shared across `league-core`, `league-gen`, `league-ledger`, `league-standalone`, `league-relay`, and `league-tui::host::TuiError` with scrubbed `--error-format text|json`; proven by `league_error::tests::structured_error_debug_scrubs_raw_message_and_cause_like_display`, `league_relay` `cli_error_format_text_and_json_on_usage_and_runtime_errors`, and `league_tui` `tests::tui_error_follows_structured_shape_and_scrubs_secrets_in_text_and_json`)
-- [x] `[cli]` Exit codes: 0 ok · 1 user error · 2 runtime error · 3 partial success (2026-11-19: `league-relay` and `league-tui` both exit `0` ok, `1` user/config error incl. pre-raw-mode `TTY_REQUIRED`, `2` runtime error, `3` partial success, `4` retired; proven by `league_relay` `exit_code_0_on_help_prebook_ok_and_clean_turn` / `exit_code_1_on_every_user_and_config_error_variant` / `exit_code_2_on_turn_locked_unrecorded_charge_io_corrupt_log_prebook_fail_and_zero_clean_turn` / `exit_code_3_only_on_cleanly_recorded_partial_turn` / `exit_code_4_is_never_returned_across_all_outcomes_and_errors` and `league_tui` `tests::cli_exit_codes_cover_0_1_2_3_and_non_tty_exits_1_before_raw_mode`)
+- [x] `[all]` Errors follow the Structured Error Shape: `code`, `message`, `hint`, `cause?`, `retryable?` (2026-11-30: `league-error::StructuredError` + `ToStructuredError` shared across `league-core`, `league-gen`, `league-ledger`, `league-standalone`, `league-steward` daemon, `league-relay`, and `league-tui::host::TuiError` with secret-scrubbed output)
+- [x] `[cli]` Exit codes: 0 ok · 1 user error · 2 runtime error · 3 partial success (2026-11-30: `league-relay` and `league-tui` exit `0`/`1`/`2`/`3` (`4` retired); `league-steward` exits `0` ok, `1` user/guard refusal, `2` runtime/healthcheck failure; all covered by unit tests)
 - [x] `[cli]` No raw stack traces without `--debug` (2026-11-17: the relay has no `--debug` flag; its panic hook prints one redacted line and never a backtrace)
 - [ ] SKIP: not an MCP server — `[mcp]` Tool errors return structured results — server never crashes on bad input
 - [ ] SKIP: not an MCP server — `[mcp]` State/config corruption degrades gracefully (stale data over crash)
@@ -33,10 +33,10 @@
 
 ## C. Operator Docs
 
-- [x] `[all]` README is current: what it does, install, usage, supported platforms + runtime versions (2026-11-29: v0.3.0 source-only prototype, Club Mode + Eval Mode + Game Mode Phases 0–3 loopback, Rust 1.100.0, platforms)
-- [x] `[all]` CHANGELOG.md (Keep a Changelog format) (2026-11-29: v0.3.0 section + Unreleased)
-- [x] `[all]` LICENSE file present and repo states support status (2026-11-29: MIT; README states source-only prototype, no published binaries/containers, no support guarantees)
-- [x] `[cli]` `--help` output accurate for all commands and flags (2026-11-29: `league-tui`, `league-relay`, `league-eval`, `league-scorer` `--help` match handbook reference)
+- [x] `[all]` README is current: what it does, install, usage, supported platforms + runtime versions (2026-11-30: v0.4.0 source-only prototype, Club Mode + Eval Mode + Game Mode Phases 0–4 live public XRPL Testnet qualification & Linux VPS + Caddy 2 pack, Rust 1.100.0, platforms)
+- [x] `[all]` CHANGELOG.md (Keep a Changelog format) (2026-11-30: v0.4.0 section + Unreleased)
+- [x] `[all]` LICENSE file present and repo states support status (2026-11-30: MIT; README states source-only prototype, no published binaries/containers, no support guarantees)
+- [x] `[cli]` `--help` output accurate for all commands and flags (2026-11-30: `league-tui`, `league-relay`, `league-eval`, `league-scorer`, and `league-steward` `--help` match handbook reference)
 - [x] `[cli|mcp|desktop]` Logging levels defined: silent / normal / verbose / debug — secrets redacted at all levels (2026-11-19: `silent`, `normal`, `verbose`, and `debug` via `--log-level`, `-q`, `-v`, `--debug`, and `LEAGUE_LOG_LEVEL` across `league-relay` and `league-tui`; credentials, API keys, XRPL seeds, and sealed JSON keys are redacted at all levels, while `league-tui` suppresses alternate-screen writes, never passes player secrets — PINs, Vault notes, dealt mandates, staged orders, or commit salts — to logger or panic lines, and gates redacted panic backtraces on `--debug`; proven by `league_relay` `log_level_flags_and_env_precedence_and_conflicts` / `planted_secrets_redacted_at_{silent,normal,verbose,debug}_level` / `debug_flag_gates_redacted_panic_backtrace` and `league_tui` `tests::real_session_all_four_log_levels_and_panic_hook_emit_no_private_values_and_suppress_alt_screen` / `tests::panic_hook_restores_terminal_prints_one_redacted_line_and_gates_backtrace_on_debug`)
 - [ ] SKIP: not an MCP server — `[mcp]` All tools documented with description + parameters
 - [ ] SKIP: no service to operate; the Starlight handbook covers build, design and security — `[complex]` HANDBOOK.md: daily ops, warn/critical response, recovery procedures
@@ -44,7 +44,7 @@
 ## D. Shipping Hygiene
 
 - [x] `[all]` `verify` script exists (test + build + smoke in one command) (2026-11-19: scripts/verify.sh: fmt, Clippy, tests, the two tripwires and their controls; coverage, `cargo audit`, the site build, and the held Club Mode container smoke gate on Linux with POSIX `python3` when their tools are installed; the stand-alone `xrpld` Docker harness and the Atlas check run only in CI)
-- [x] `[all]` Version in manifest matches git tag — executed by `npx @mcptoolshop/shipcheck manifest` (D2: manifest version not behind the newest released tag; `--expect <ver>` for a strict release-time match) (2026-11-29: `shipcheck manifest` reads npm/PyPI manifests only, so checked by hand: Cargo workspace `0.3.0`, `publish = false`, matching `v0.3.0` tag on release)
+- [x] `[all]` Version in manifest matches git tag — executed by `npx @mcptoolshop/shipcheck manifest` (D2: manifest version not behind the newest released tag; `--expect <ver>` for a strict release-time match) (2026-11-30: `shipcheck manifest` reads npm/PyPI manifests only, so checked by hand: Cargo workspace `0.4.0`, `publish = false`, matching `v0.4.0` tag on release)
 - [x] `[all]` Dependency scanning runs in CI (ecosystem-appropriate) — executed by `npx @mcptoolshop/shipcheck ci` (D3: a recognized scanner is *configured* in CI, or dependabot is present) (2026-11-17: cargo audit --deny warnings for the Cargo tree and `npm audit --audit-level=high` for the site, both in CI; `shipcheck ci` passes)
 - [x] `[all]` No known high/critical vulnerabilities in any dependency tree, and Dependabot alerts are enabled — executed by `npx @mcptoolshop/shipcheck deps` (the OUTCOME: audits **every** tree incl. subtrees, not just the root; `ci` only proves a scanner is configured) (2026-11-17: cargo audit in CI; site npm audit 0; Dependabot alerts enabled)
 - [ ] SKIP: optional; the org rule restricts the update bot, and Dependabot alerts are on — `[all]` Automated dependency **update** mechanism exists <!-- soft/optional: the org rule restricts the auto-PR bot (CI minutes), NOT alerts. The security outcome is enforced by `shipcheck deps`; the update bot is optional. -->
@@ -58,9 +58,9 @@
 ## E. Identity (soft gate — does not block ship)
 
 - [x] `[all]` Logo in README header (2026-11-17: brand logos/merchant-league/readme.png, brand#118)
-- [x] `[all]` Translations (polyglot-mcp, 8 languages) (2026-11-17: TranslateGemma 27B, local; hand fixes, pinned in .polyglot-pins.json where the pin tool can hold them: 'paper test' in Japanese, Italian, Portuguese and Spanish, the evaluation-mode row in Chinese, Portuguese, Italian, Spanish and French, the league-dice row in Japanese (pinned with the model's rows in six languages), the Guards bullet in Chinese and Hindi, the league-dice and league-season rows translated by hand in all seven, and the product name kept as 'Merchant League' in every title; the bold Game mode table cell is not held by a pin and is fixed by hand after every run; `league-dice` row removed across all eight READMEs on 2026-11-17)
-- [x] `[org]` Landing page (@mcptoolshop/site-theme) (2026-11-17: site/ with the Starlight handbook)
-- [x] `[all]` GitHub repo metadata: description, homepage, topics (2026-11-17: description, homepage and 11 topics set)
+- [x] `[all]` Translations (polyglot-mcp, 8 languages) (2026-11-30: refreshed for v0.4.0 via local TranslateGemma + `.polyglot-pins.json`, keeping `Merchant League` in every title and fixing the bold Game mode cell across all 7 translated READMEs)
+- [x] `[org]` Landing page (@mcptoolshop/site-theme) (2026-11-30: `site/` landing page + 8-page Starlight handbook refreshed for v0.4.0 Phases 0–4 and `league-steward` VPS deployment)
+- [x] `[all]` GitHub repo metadata: description, homepage, topics (2026-11-30: description updated for Phases 0–4 public XRPL Testnet + Caddy 2 VPS, homepage and 11 topics verified)
 
 ---
 

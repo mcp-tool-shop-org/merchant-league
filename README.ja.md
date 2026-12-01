@@ -13,9 +13,9 @@
   <a href="https://mcp-tool-shop-org.github.io/merchant-league/"><img src="https://img.shields.io/badge/landing-page-2ea44f.svg" alt="Landing Page"></a>
 </p>
 
-4～6人のプレイヤーが参加する、ゆっくりとしたペースで進行する取引と政治をテーマにしたゲーム。ゲームはXRP Ledgerの**テストネット**上でプレイされます。プレイヤーは人間またはAIであり、同じテーブルで同じルールに従ってプレイします。
+4～6人のプレイヤーが参加する、ゆっくりとしたペースで進行する取引と政治をテーマにしたゲーム。ゲームはXRP Ledgerの**テストネット**上でプレイされます。プレイヤーは人間でもAIでも構いません。同じテーブルで同じルールに従ってプレイします。
 
-**ステータス：プロトタイプ、現在設計中。** `league-tui`におけるオフライン**クラブモード**は、1つの共有端末（ロビーからシーズン終了時のスコアボードとリプレイのエクスポートまで、`4–6`人のプレイヤーと`ClubBot`席）でソースからプレイ可能であり、`NO_COLOR`のグリフと`--screen-reader`を使用します。自動**評価モード**（`league-eval`、`league-scorer`、`league-relay`）では、`talk`と`--communication silent`のアーム、スクリプト化されたベースライン、4席のラテン方格の`seed-block`マニフェスト、ブラインドチェックポイント検証による意思決定スコアリング、およびシードクラスタリングされた`report`推論を実行します（CIではモックトランスポートのみを使用し、モデルの呼び出しは行いません）。**ゲームモードのフェーズ0〜3**は構築され、スタンドアロンの`xrpld 3.4.1`およびループバックHTTP（`league-steward` `BatchV1_1` + `Clawback`クリアリング、`MemoData`ファイアウォール、オフラインのBLS12-381 `drand quicknet`検証、タイプ付きの`IntentHeader`を使用したEd25519ウィスパーリレー、アーキビストミラー+3ウェーブのフェニックスリカバリ、外交デスクタブ、台帳に検証されたドロワー、およびリモートの`league-tui --join` / `league-relay --join`（`SeasonMode`/`LiveClub`プリセットとオプトインによるスクラブされたトランスクリプトのエクスポート付き）に対してエンドツーエンドで構築および検証されます。次に、パブリックテストネットのゲームモードのネットワークとプレイテスト1（フェーズ4）を実装します。タグ付きのリリースは、ソースのみのプロトタイプ（`publish = false`）であり、公開されたバイナリや公開されたコンテナイメージはありません。テストネットのみ：実際の資金は使用せず、メインネットへの移行もありません。
+**ステータス：設計中のプロトタイプ。** オフラインの**クラブモード**（`league-tui`）は1台の共有ターミナル上でソースからプレイ可能です（ロビーからシーズン終了時のスコアボードおよびリプレイのエクスポートまで、`4–6`人の人間または`ClubBot`席、`NO_COLOR`グリフと`--screen-reader`に対応）。自動化された**評価モード**（`league-eval`、`league-scorer`、`league-relay`）は、`talk`および`--communication silent`条件、スクリプトベースライン、4席ラテン方陣の`seed-block`マニフェスト、チェックポイント検証済みのブラインド意思決定スコアリング、シードクラスタリングされた`report`推論を実行します（CIはモックトランスポートのみを使用し、モデル呼び出しは行いません）。**ゲームモードのフェーズ0–4**はパブリックXRPLテストネット（`network_id = 1`、`rippled 3.5.0-rc6`）上でライブ検証済みです：`league-steward`デーモンバイナリ（`serve`、`preflight`、`status`、`cleanup`、`healthcheck`、`GET /v1/healthz`）、マルチエンドポイントのテストネットフェイルオーバー、`BatchV1_1` + `Clawback`クリアリング、`MemoData`ファイアウォール、ライブのマルチリレーBLS12-381 `drand quicknet`コンセンサスアンカリング、Ed25519読み取り認証とSSRF対策済みリモート`--join`を備えた強化版`hyper 1.12`サーバー、シングルライターSQLite WAL + レジャー固定ターンクロック + 5段階クラッシュリカバリー、アーキビストミラー + 3段階フェニックスワイプ復旧、外交デスクタブ、レジャー検証済みドロワー、オプトインのスクラブ済みトランスクリプトエクスポート、および`deploy/vps/` Linux VPS + Caddy 2 Auto-TLS + `systemd` + オンラインWALバックアップパック。次はライブVPSでのプレイテスト1デプロイです。タグ付きリリースはソースコードのみのプロトタイプ（`publish = false`）であり、公開バイナリや公開コンテナイメージはありません。テストネット専用：実際のお金は一切なく、メインネットへの経路もありません。
 
 ## ゲーム
 
@@ -32,8 +32,8 @@
 
 | モード | 実行場所 | 対象者 |
 | --- | --- | --- |
-| **Game mode** | パブリックXRPLテストネット上で、一日あたり約二ターン進行します | 人間（人間のみ、またはAI席と同卓） |
-| **トレーニングおよび評価モード** | ローカルのDockerコンテナ内のプライベートなスタンドアロンの`xrpld`ノードで、数ミリ秒で台帳を閉じます。 | AIプレイヤー：トレーニング、ベンチマーク、リプレイ |
+| **ゲームモード** | パブリックXRPLテストネット上で、一日あたり約二ターン進行します | 人間（人間のみ、またはAI席と同卓） |
+| **トレーニングおよび評価モード** | ローカルのDockerコンテナ内に配置された、独立した`xrpld`ノード。レジャーのクローズはミリ秒単位で行われます。 | AI席：トレーニング、ベンチマーク、リプレイ |
 
 両方のモードは、1つのルールエンジンを共有します。ゲームは、そのシードとログから正確にリプレイされます。
 
@@ -41,23 +41,23 @@
 
 | クレート | 機能 |
 | --- | --- |
-| `league-core` | ルールエンジン：ターンのフェーズ、契約、スコアリング、シーズンの終了、正確なリプレイ、オフラインのBLS12-381 `drand quicknet`検証、状態述語、および分離された`ClubHost` / `EvalHost`セッションホスト |
-| `league-error` | 共有の`#![no_std]`構造化されたエラー表現と、認証情報/秘密テキストのスクラバー |
-| `league-seat-types` | `#![no_std]`シートセーフな観測、プレビューDTO、ターンの意図、およびターミナル画面のビューモデル |
-| `league-seat-ui` | `#![no_std]`クラブモードとリモートゲームモードのロビー、コンポーザー、外交デスク、台帳ドロワー、アクセシビリティ（`NO_COLOR`、`--screen-reader`）、リビール、およびシーズン終了時のレンダラー |
-| `league-gen` | テーブルジェネレーター。公平性のチェック、商品語彙、およびシードプールが含まれます。 |
-| `league-ledger` | XRPLテストネットクライアント。テストネット以外のネットワークは拒否します。 |
-| `league-standalone` | トレーニングモードおよびゲームモードの資格認定のためのスタンドアロンの`xrpld`ハーネス。ピン留めされ、リソース制限されたコンテナで実行されます。 |
-| `league-steward` | ゲームモードスチュワードの決済（`BatchV1_1` + `Clawback`クリアリング、`DelegateSet`常任摂政、`MemoData`ファイアウォール）、アーキビストミラー、3ウェーブのフェニックスリハイドレーター、およびループバックの`--join`テーブルコーディネーター |
-| `league-season` | テストネットで発表されたリセット日と、フェニックスリカバリをトリガーするワイプ検出 |
-| `league-relay` | 自動化されたAIシートHTTPリレー（`local` OpenAI互換および`openrouter`）、型付き`IntentHeader`を備えたEd25519ウィスパーリレー、`--join`リモートAIシート、厳格なトークン/スクラバーフィルター、`eval_mode`、および`--preview-tool <off\|control\|on>`アーム |
+| `league-core` | ルールエンジン：ターンフェーズ、契約、スコアリング、シーズン終了、正確なリプレイ、オフラインでのBLS12-381 `drand quicknet`検証、状態述語、および分離された`ClubHost` / `EvalHost`セッションホスト |
+| `league-error` | 共有の`#![no_std]`構造化されたエラー表現と、認証/秘密情報のスクラバー |
+| `league-seat-types` | `#![no_std]`席で安全な観測データ、プレビューDTO、ターンインテント、およびターミナル画面ビューモデル |
+| `league-seat-ui` | `#![no_std]`クラブモードとリモートゲームモードのロビー、コンポーザー、外交デスク、レジャードロワー、アクセシビリティ（`NO_COLOR`、`--screen-reader`）、リビール、およびシーズン終了時のレンダラー |
+| `league-gen` | テーブルジェネレーター。公平性チェック、商品語彙、およびシードプールが含まれます。 |
+| `league-ledger` | XRPLテストネットクライアント。マルチエンドポイントRPCフェイルオーバーと8つの修正検証機能を備えています。テストネット以外のネットワークは拒否します（`network_id = 1`）。 |
+| `league-standalone` | トレーニングモードおよびゲームモードの検証に使用される、独立した`xrpld`ハーネス。ピン留めされ、リソース制限されたコンテナ内で実行されます。 |
+| `league-steward` | 本番環境のゲームモードスチュワードデーモン（`league-steward`バイナリ：`serve`、`preflight`、`status`、`cleanup`、`healthcheck`）、`BatchV1_1` + `Clawback`のクリアリング、`DelegateSet`スタンディングリージェント、`MemoData`ファイアウォール、ライブの`drand quicknet`コンセンサスアンカリング、強化された`hyper 1.12` + Ed25519読み取り認証サーバー（`/v1/healthz`）、シングルライターのSQLiteWAL + 5段階のクラッシュリカバリー、アーキビストミラー、3段階のフェニックスリハイドレーター、および3段階のリザーブクリーンアップ |
+| `league-season` | テストネットで発表されたリセット日と、ワイプ検出によるフェニックスリカバリーのトリガー |
+| `league-relay` | 自動化されたAI席HTTPリレー（`local` OpenAI互換および`openrouter`）、Ed25519ウィスパーリレー（型付きの`IntentHeader`を含む）、SSRF対策済みのHTTPS/ループバック`--join`リモートAI席、厳格なトークン/スクラバーフィルター、`eval_mode`、および`--preview-tool <off\|control\|on>`アーム |
 | `league-eval` | 評価モードハーネス（`play`、`branch`、`select`、条件は`talk`と`--communication silent`、さらに`"ClubBot"`、`"random-legal"`、`"always-defect"`、および`"tit-for-tat"`のベースライン）、4人用のラテン方陣の`seed-block`マニフェストジェネレーター、ピン留めされたシートラッパーの強制、`--serving-manifest`起動チェック、および意思決定ごとの後悔入力ロギング、さらに`build-blind-inputs`、`verify-checkpoints`、`freeze`、`join`、およびシードクラスタリングされた`report` |
-| `league-scorer` | 評価モード用のアームブラインド、決定論的な意思決定スコアラー（`candidates`、`score`）。これは、`league-eval`または`league-relay`に依存しません。 |
-| `league-tui` | ターミナルクライアント：オフラインのクラブモード（ロビー、四領域のホットシートターン、オプションのPINを備えたプライバシーカーテン、時間制限付きのパス、ターンの途中で保存/再開、リプレイのエクスポート）と、ループバックのゲームモード（`--join`、外交デスク、台帳に検証されたドロワー、`.league/` Ed25519キーストア、`SeasonMode`/`LiveClub`プリセット、オプトインされたスクラブされたトランスクリプトのエクスポート） |
+| `league-scorer` | 評価モード用の、アームに依存しない決定論的な意思決定スコアラー（`candidates`、`score`）。`league-eval`または`league-relay`には依存しません。 |
+| `league-tui` | ターミナルクライアント：オフラインクラブモード（ロビー、4つのホットシートターン、オプションのPIN付きのプライバシーカーテン、時間制限付きのパス、ターンの途中での保存/再開、リプレイのエクスポート）、およびリモートゲームモード（`--join`、外交デスク、レジャー上に検証されたドロワー、`.league/` Ed25519キーストア、`SeasonMode`/`LiveClub`プリセット、オプトインによるスクラブされたトランスクリプトのエクスポート） |
 
 ## シーズンをプレイする
 
-オフラインの**クラブモード**は、ターミナルで完全な`24..=32`ターンのホットシートシーズンを実行します（`4–6`人の人間または1台のマシンに`ClubBot`のAI）。
+オフライン**クラブモード**は、ターミナル上で完全な`24..=32`ターンのホットシートシーズンを実行します（`4–6`人の人間または1つのマシンで最大`ClubBot`席）。
 
 ```bash
 cargo run -p league-tui --locked -- --save-dir ./saves
@@ -73,7 +73,7 @@ cargo run -p league-tui --locked -- --save-dir ./saves
 
 ## ソースコードからビルドする
 
-[Rust](https://rustup.rs/)が必要です。指定されたツールチェーン（1.100.0）は、最初のビルド時に`rust-toolchain.toml`から自動的にインストールされます。
+[Rust](https://rustup.rs/)が必要です。ピン留めされたツールチェーン（1.100.0）は、最初のビルド時に`rust-toolchain.toml`から自動的にインストールされます。
 
 ```bash
 git clone https://github.com/mcp-tool-shop-org/merchant-league.git
@@ -83,18 +83,24 @@ cargo test --workspace --locked
 
 CIはLinux上でビルドとテストを行い、ワークスペースはWindows上で開発されています。その他のプラットフォームについてはテストされていません。
 
-ローカルの Club Mode コンテナーイメージをビルドおよび実行したり、スタンドアロンの `xrpld` ハーネスと Steward 統合スイートを実行したりするには、Docker が必要です（ライブ Docker テストは、特にリクエストしない限りスキップされます）。
+Dockerは、ローカルのクラブモードコンテナイメージをビルドおよび実行するため、または独立した`xrpld`ハーネスとスチュワード統合スイートを実行するために必要です（ライブDockerテストは、要求しない限りスキップされます）。
 
 ```bash
 LEAGUE_XRPLD_LIVE=smoke cargo test -p league-standalone --test standalone_live --locked
 LEAGUE_XRPLD_LIVE=full cargo test -p league-standalone -p league-steward --locked -- --test-threads=1
 ```
 
-`bash scripts/verify.sh`は、スタンドアロンのDocker環境とAtlasマップチェックを除き、CIが実行するチェックを実行します。カバレッジ、`cargo audit`、サイトのビルド、および保存されたClub Modeコンテナの簡易テストは、`cargo-llvm-cov`、`cargo-audit`、`npm`、およびLinux `docker`（POSIX `python3` `pty`/`fcntl`/`termios`を搭載）が利用可能な場合にのみ実行され、スクリプトはスキップしたチェックの名前を記録します。
+Caddy 2 Auto-TLSを使用してゲームモードテーブルをホストする前に、パブリックXRPLテストネット（`network_id = 1`）の準備状況と`drand quicknet`リレーを検証するには、[`docs/vps-deployment.md`](docs/vps-deployment.md)に記載されている完全な手順を参照してください。
 
-## Docker（ローカルビルド）でClub Modeを実行します
+```bash
+cargo run -p league-steward --bin league-steward --locked -- preflight
+```
 
-Club Mode（`league-tui`）コンテナイメージは、まだどのコンテナレジストリにも公開されていません。マルチステージの`Dockerfile`はローカルでビルドされ、オフラインのCI簡易テスト（`scripts/smoke-container.sh`、レジストリへのプッシュは行いません）によって検証されます。
+`bash scripts/verify.sh`は、CIが実行するチェックをすべて実行しますが、独立したDockerハーネスとアトラスマップチェックは除きます。カバレッジ、`cargo audit`、サイトビルド、および保持されたクラブモードコンテナの簡易ゲートテストは、`cargo-llvm-cov`、`cargo-audit`、`npm`、およびLinux `docker`（POSIX `python3` `pty`/`fcntl`/`termios`を含む）が利用可能な場合にのみ実行され、スクリプトはスキップしたチェックをすべて記録します。
+
+## Dockerでクラブモードを実行する（ローカルビルド）
+
+クラブモード（`league-tui`）コンテナイメージは、まだどのコンテナレジストリにも**公開されていません**。マルチステージの`Dockerfile`はローカルでビルドされ、オフラインのCI簡易ゲートテスト（`scripts/smoke-container.sh`、レジストリへのプッシュは行われません）によって検証されます。
 
 ```bash
 docker build -t merchant-league:local .
@@ -102,7 +108,7 @@ mkdir -p saves
 docker run --rm -it --network=none --user "$(id -u):$(id -g)" -v "$(pwd)/saves:/saves" merchant-league:local
 ```
 
-Docker DesktopがインストールされたWindows環境で、PowerShell：
+Docker DesktopがインストールされたWindows環境では、PowerShellで以下を実行します。
 
 ```powershell
 docker build -t merchant-league:local .
@@ -116,9 +122,9 @@ docker run --rm -it --network=none -v "${PWD}/saves:/saves" merchant-league:loca
 
 ## セキュリティとデータ
 
-- **アクセスする内容。** オフラインのクラブモード（`league-tui`）では、`--save-dir`が、公開されている`club-<id>.save.json`、プライベートなホットシート`club-<id>.seal`（正常なリプレイのエクスポート時に削除される）、検証済みの`club-<id>.replay.json`、およびオプションの`--log-file`メタデータ診断情報を、ネットワークへのアクセスなしで、ユーザー自身のマシンに書き込みます（PIN、Vaultノート、必須項目、保留中の注文、コミットソルトは記録されず、API/XRPLの認証情報と、すべての4つのログレベルで封印されたJSONキーが削除されます）。ゲームモード（`league-tui --join` / `league-relay --join`）では、プレイヤーのセッションキーは、Gitで無視される`.league/`フォルダー内の`--save-dir`に保存され（Windowsの場合、ユーザーが所有するフォルダー内に`--save-dir`を配置します。これは、`.league/`が親フォルダーの権限を継承するためです）、ログに記録されることはなく、明示的に要求されない限り、トランスクリプトのエクスポートは行われません。ペーパーテストリレーは、そのOpenRouterキーを`OPENROUTER_API_KEY`環境変数からのみ読み取り、`--live`とクレジット上限なしでは、いかなるOpenRouterへのアクセスも行いません。ローカルのシートは、APIキーを一切受け付けず、`--allow-vm-host`で許可されたループバックアドレスまたはVMアドレスにのみアクセスし、GPU秒数の上限が必要です。トランスクリプトは、指定されたゲームフォルダーに保存されます。
-- **このシステムがアクセスしないもの。** 実際の資金、メインネット、および上記のフォルダー以外の場所には一切アクセスしません。**テレメトリーは一切行いません。**モードが動作するために必要な通信（テストネット、公開ランダムネスビーコン、およびリレー用のOpenRouterまたは許可したローカルモデルサーバー）以外には、何も送信されません。
-- **権限。**ゲームモードでテストネットにネットワークアクセスできるようにします。ローカルのクラブモードコンテナを実行する場合（`/saves`にのみアクセス）、Dockerに`--network=none --user "$(id -u):$(id -g)" -v "$(pwd)/saves:/saves"`（または名前付きボリューム`-v merchant-league-saves:/saves`）を設定するか、スタンドアロンのハーネス用にポートを`127.0.0.1`にのみバインドしたDockerを使用します。
+- **どのような情報にアクセスするか。** オフラインのクラブモード（`league-tui`）では、`--save-dir`が、公開されている`club-<id>.save.json`、プライベートなホットシートの`club-<id>.seal`（正常なリプレイのエクスポート時に削除される）、検証済みの`club-<id>.replay.json`、およびオプションの`--log-file`メタデータ診断情報を、ネットワークへのアクセスなしで、ユーザー自身のマシンに書き込みます（PIN、Vaultノート、必須項目、保留中の注文、またはコミットソルトは記録せず、API/XRPLの認証情報と、すべての4つのログレベルで封印されたJSONキーを削除します）。ゲームモード（`league-tui --join` / `league-relay --join`）では、プレイヤーのセッションキーは、Gitで無視される`.league/`フォルダー内の`--save-dir`に保存され、ユーザーのマシンに留まります（Windowsでは、`.league/`が親フォルダーのNTFS権限を継承するため、`--save-dir`をユーザーが所有するフォルダー内に配置します）。すべてのシートのプライベートな`GET`および`POST`リクエストは、`±60s`タイムスタンプのずれとリプレイノンスチェックでEd25519-signedされ、`--join`はDNSをピン留めし、非ループバックのプライベート/リンクローカルなSSRFアドレスをブロックし、トランスクリプトのエクスポートは、明示的に要求されない限り行われません。ゲームモードのVPSホストでは、`league-steward`はループバック（`127.0.0.1` / `::1`）のみをCaddy 2 Auto-TLSの背後にバインドし、永続的なSQLiteWAL + アーカイブの状態を`--data-dir`に保存します（シードはゼロ）、`--keyring-file`または`--treasury-file`を`--data-dir`または任意のGitリポジトリ内で拒否し（`0600`のシードファイルを厳密に`/etc/merchant-league/`の下に書き込み）、時間単位の`sqlite3 .backup`の実行を`InaccessiblePaths=/etc/merchant-league`によって分離します。ペーパーテストのリレーは、そのOpenRouterキーを`OPENROUTER_API_KEY`環境変数からのみ読み取り、`--live`とクレジット上限なしでOpenRouter呼び出しを行いません。ローカルのシートは、APIキーを拒否し、ユーザーが`--allow-vm-host`で許可したループバックアドレスまたはVMアドレスにのみアクセスし、GPU秒数の上限が必要です。トランスクリプトは、指定されたゲームフォルダーに保存されます。
+- **このシステムがアクセスしないもの。** 実際の資金、メインネット、および上記のフォルダー以外の外部リソースには一切アクセスしません。**テレメトリーは一切行いません。**モードが動作するために必要な通信（テストネット、公開ランダム性ビーコン、およびリレー用のOpenRouterまたは許可されたローカルモデルサーバー）以外は、どこにもデータを送信しません。
+- **権限。** パブリックな XRPL テストネットへのネットワークアクセスと、ゲームモードにおける`drand quicknet`リレー（Caddy 2を使用して、VPS上でパブリックな`:80`/`:443`を終端し、`league-steward`はループバックのみに制限）が必要です。ローカルのクラブモードコンテナを実行する場合（`/saves`のみにアクセス）、またはスタンドアロンのハーネスの場合、`--network=none --user "$(id -u):$(id -g)" -v "$(pwd)/saves:/saves"`（または名前付きボリューム`-v merchant-league-saves:/saves`）を使用したDockerを使用し、ポートを`127.0.0.1`のみにバインドします。
 - **ガード機能。** すべてのテストネット接続は、テストネットのネットワークIDを報告する必要があります。CIのトリガー機能は、リポジトリ内のベンダーコード以外の場所に記述されたメインネットのホスト名がある場合に失敗し、さらに、ゲームを収入源として表現する記述がある場合にも失敗します。レビューでは、単なる単語リストでは把握できない点について確認します。
 
 脅威モデルと脆弱性の報告方法については、[`SECURITY.md`](SECURITY.md)を参照してください。
@@ -127,12 +133,13 @@ docker run --rm -it --network=none -v "${PWD}/saves:/saves" merchant-league:loca
 
 - [ハンドブック](https://mcp-tool-shop-org.github.io/merchant-league/handbook/)
 - [デザインv2](docs/design-v2.md)：ルール、経済、および2つのモード
-- [ゲームモードプロトコル](docs/game-mode-protocol.md)：スチュワード`BatchV1_1` + `Clawback`のクリアリング、`MemoData`ファイアウォール、Ed25519のウィスパー、およびリモートの`--join`セッション
-- [Club Modeのデザイン](docs/club-mode-design.md)：オフラインのホットシートTUIアーキテクチャ、プライバシーカーテン、および保存/再開契約
-- [評価環境](docs/eval-harness.md)と[決定スコアラー](docs/decision-scorer.md)：固定されたAIベンチマーク、`seed-block`、ブラインドスコアリング、および`report`
-- [スタンドアロンの`xrpld`環境](docs/standalone-xrpld.md)
+- [ゲームモードプロトコル](docs/game-mode-protocol.md)：スチュワード`BatchV1_1` + `Clawback`のクリアリング、`MemoData`ファイアウォール、Ed25519ウィスパー、およびリモート`--join`セッション
+- [VPSデプロイ](docs/vps-deployment.md)：Caddy 2 Auto-TLSの背後に`league-steward`をホストし、強化された`systemd`、およびオンラインのSQLite WALバックアップ
+- [クラブモードデザイン](docs/club-mode-design.md)：オフラインのホットシートTUIアーキテクチャ、プライバシーカーテン、および保存/再開契約
+- [評価ハーネス](docs/eval-harness.md) & [意思決定スコアラー](docs/decision-scorer.md)：固定されたスキャフォールドAIベンチマーク、`seed-block`、ブラインドスコアリング、および`report`
+- [スタンドアロンの`xrpld`ハーネス](docs/standalone-xrpld.md)
 - [ペーパーテスト](docs/paper-test.md)：最初のプレイテスト。AIシートを使用して、紙の上でプレイします。
-- [レシート](docs/receipts/)：ライブのテストネットチェック。テストネットは定期的にワイプされるため（たとえば、2026年11月25日のリセット）、古いトランザクションハッシュはその後、解決されなくなります。記録された内容とテストベクトルは、証拠として残ります。
+- [レシート](docs/receipts/)：ライブのテストネットチェック。テストネットは定期的にワイプされるため（たとえば、2026-11-25のリセット）、古いトランザクションハッシュはその後解決されなくなります。記録された内容とテストベクトルは、証拠として残ります。
 
 ## サポート
 

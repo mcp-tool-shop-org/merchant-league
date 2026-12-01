@@ -11,6 +11,7 @@ sidebar:
 | --- | --- |
 | [`docs/design-v2.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/design-v2.md) | The current design: the economy, the turn engine, contracts and reputation, scoring, politics, shocks and the season, the two modes, and the seed pools |
 | [`docs/game-mode-protocol.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/game-mode-protocol.md) | Normative Game Mode protocol: Steward `BatchV1_1` + `Clawback` clearing, `close_time` cutoffs, `MemoData` firewall, Ed25519 whispers + `IntentHeader`, reserve pool sizing, Two-Track policy, and remote `--join` |
+| [`docs/vps-deployment.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/vps-deployment.md) | Production Linux VPS + Caddy 2 Auto-TLS deployment runbook: `provision-ubuntu.sh`, `league-steward.service`, `Caddyfile`, hourly online SQLite WAL backups, wipe recovery, and 3-wave cleanup |
 | [`docs/club-mode-design.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/club-mode-design.md) | Offline Club Mode specification: host/seat `no_std` boundary, hot-seat Privacy Curtain, timed passes, What-If Sandbox, save/resume security, and `SHIP_GATE` closure |
 | [`docs/eval-harness.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/eval-harness.md) | Evaluation Mode harness: `talk`/`silent` conditions, scripted baselines, `seed-block`, `report`, and serving-manifest verification |
 | [`docs/decision-scorer.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/decision-scorer.md) | Arm-blind decision scorer (`league-scorer`), closed-grammar `talk_rules_v2`, freeze files, and mechanism reporting |
@@ -19,7 +20,7 @@ sidebar:
 | [`docs/standalone-xrpld.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/standalone-xrpld.md) | The stand-alone `xrpld` harness: the pinned image, its limits and its isolation checks |
 | [`docs/paper-test.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/paper-test.md) | How the paper playtests were run |
 | [`docs/paper-test/`](https://github.com/mcp-tool-shop-org/merchant-league/tree/main/docs/paper-test) | The playtests' setups, logs, scores and results |
-| [`docs/receipts/`](https://github.com/mcp-tool-shop-org/merchant-league/tree/main/docs/receipts) | Live checks taken on the Testnet |
+| [`docs/receipts/`](https://github.com/mcp-tool-shop-org/merchant-league/tree/main/docs/receipts) | Live checks taken on the Testnet, including the Phase 4a qualification receipts (`phase4a-testnet-qualification-2026-11-30/`) |
 
 The Testnet is wiped periodically (for example, the `2026-11-25` reset), which deletes every account and transaction on it. After a wipe, older receipts' transaction hashes stop resolving. What they recorded, and the test vectors in `crates/league-ledger/tests/vectors/`, stay the evidence.
 
@@ -36,7 +37,7 @@ league-tui --join <URL> --seat <0..=5> --save-dir <DIR> [--preset <season|live-c
 | --- | --- |
 | `--save-dir <DIR>` | Directory for Club Mode saves (`club-<id>.save.json`, `.seal`, `.replay.json`) or remote `--join` `.league/` Ed25519 keystore and resume state (on Windows, place inside a user-owned folder) |
 | `--resume <PATH>` | Resume from a `club-<id>.save.json` file or directory containing one (in-season resumes always open behind a Curtain; post-season resumes open on the public Session Standby reveal view or Completed End-of-Season tabs) |
-| `--join <URL>` | Join a loopback Game Mode Steward table (`127.0.0.1`, `[::1]`, `localhost`) as a human seat (`SEAT_HUMAN`) with Diplomatic Desk and `[Verified on XRPL Ledger #...]` drawer |
+| `--join <URL>` | Join a remote HTTPS (or plain loopback HTTP `127.0.0.1` / `[::1]` / `localhost`) Game Mode Steward table as a human seat (`SEAT_HUMAN`) with Ed25519 read auth, Diplomatic Desk, and `[Verified on XRPL Ledger #...]` drawer |
 | `--seat <0..=5>` | Seat index to claim when using `--join` or whisper relay integration |
 | `--preset <season\|live-club>` | Turn-pace preset for remote `--join` (`season` = 12h turns, `live-club` = 10m turns) |
 | `--export-transcript[=<FILE>]` | Opt-in PII-scrubbed transcript export at season close (off by default) |
@@ -86,7 +87,7 @@ league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset
 
 - **`turn`** runs one round of one day for every seat in the seats file.
 - **`prebook-check`** runs a whole turn offline, against canned responses in a fresh temporary folder, so a setup can be checked before any paid call.
-- **`--join`** joins a loopback Game Mode Steward table as a disclosed `SEAT_AI_SYNDICATE` seat using `.league/` Ed25519 keys under `--save-dir`, with opt-in scrubbed transcript export (`--export-transcript`, off by default).
+- **`--join`** joins a remote HTTPS (or loopback HTTP) Game Mode Steward table as a disclosed `SEAT_AI_SYNDICATE` seat using `.league/` Ed25519 keys under `--save-dir`, with Ed25519 signed reads, SSRF-safe DNS pinning, and opt-in scrubbed transcript export (`--export-transcript`, off by default).
 
 | Option | Meaning |
 | --- | --- |
@@ -120,6 +121,47 @@ league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset
 An uncaught panic on the main thread exits with Rust's standard code `101` (with secrets redacted on `stderr`, and a stack backtrace emitted only under `--debug`).
 
 **Breaking change (`B7`):** Exit `4` is retired, `TurnLocked` and `UnrecordedCharge` now return `2`, `RelayError::Io` / `CorruptLog` return `2`, `3` now means partial success, and default `--error-format text` `stderr` output changed from `error: <msg>` to `error: [CODE] <msg>; hint: <hint>`. Scripts that matched exit `3` to catch unrecorded spend or scraped `error: <msg>` text must check exit `2` and pass `--error-format json` (`code == "UNRECORDED_CHARGE"`).
+
+## `league-steward`
+
+The production Game Mode Steward daemon hosts a table over loopback HTTP behind Caddy 2 Auto-TLS, backed by single-writer SQLite WAL and automatic 3-wave Phoenix wipe recovery (see [`docs/vps-deployment.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/vps-deployment.md)).
+
+```text
+league-steward serve [options]
+league-steward preflight [--treasury-file <path>] [--prewarm-xrp <u64>]
+league-steward status [--data-dir <path>]
+league-steward cleanup [--data-dir <path>] [--keyring-file <path>] [--treasury-file <path>] [--backend <testnet|standalone>] [--rpc-url <url>]
+league-steward healthcheck [--url <http://127.0.0.1:8470>] [--retries <u32>] [--retry-delay-ms <u64>] [--timeout-secs <u64>]
+league-steward --help | -h
+league-steward --version | -V
+```
+
+| Option (`serve`, CLI overrides `STEWARD_*` env) | Meaning |
+| --- | --- |
+| `--bind-host <addr>` | Loopback bind address only (`127.0.0.1` default, `STEWARD_BIND_HOST`; refuses non-loopback fail-closed) |
+| `--port <u16>` | Loopback HTTP port (`8470` default, `STEWARD_PORT`) |
+| `--backend <testnet\|standalone>` | Target XRPL backend (`testnet` default, `STEWARD_BACKEND`) |
+| `--rpc-url <url>` | Loopback stand-alone `xrpld` HTTP URL (`standalone` backend only, `STEWARD_RPC_URL`) |
+| `--table-id <u64>` | Table identifier `>= 1` (`1` default, `STEWARD_TABLE_ID`) |
+| `--seats <4..=6>` | Total seat count (`4` default, `STEWARD_SEATS`) |
+| `--human-seats <csv>` | Comma-separated human seat indices (`0,1` default, `STEWARD_HUMAN_SEATS`) |
+| `--preset <season\|live-club>` | Turn-pace preset (`season` default, `STEWARD_PRESET`) |
+| `--clock-scale <u32>` | Display clock scale `>= 1` (`1` default, `STEWARD_CLOCK_SCALE`) |
+| `--layout-seed <u64>` | Chiral ring layout seed (`1` default, `STEWARD_LAYOUT_SEED`) |
+| `--data-dir <path>` | Durable SQLite WAL + Archivist directory (`/var/lib/merchant-league` default, `STEWARD_DATA_DIR`) |
+| `--keyring-file <path>` | Table XRPL keyring strictly outside `--data-dir` and git repos (`/etc/merchant-league/keyring.json` default, `STEWARD_KEYRING_FILE`) |
+| `--treasury-file <path>` | Testnet Master Treasury seed strictly outside `--data-dir` and git repos (`/etc/merchant-league/treasury.json` default, `STEWARD_TREASURY_FILE`) |
+| `--auto-prewarm-xrp <u64>` | Minimum Master Treasury Testnet XRP on bootstrap (`400` default, `0` disables auto-faucet top-up, `STEWARD_AUTO_PREWARM_XRP`) |
+| `--max-turns <u8>` | Optional clean exit once turn exceeds `N` (`STEWARD_MAX_TURNS`) |
+| `--stop-file <path>` | Optional sentinel file triggering graceful drain and `PRAGMA wal_checkpoint(TRUNCATE)` (`STEWARD_STOP_FILE`) |
+
+### `league-steward` exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Clean completion (`--help`, `--version`, passing `preflight`/`status`/`cleanup`/`healthcheck`, or graceful `serve` drain) |
+| 1 | User or configuration error (bad flags/env, non-loopback `--bind-host`, or `--keyring-file`/`--treasury-file` inside `--data-dir` or a git repository) |
+| 2 | Runtime error (ledger, `drand`, storage/reconciliation, or `healthcheck` failure; errors are secret-scrubbed) |
 
 ## `league-eval` and `league-scorer`
 

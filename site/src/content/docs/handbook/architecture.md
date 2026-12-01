@@ -16,16 +16,16 @@ Merchant League is a 13-crate Rust workspace (edition 2024, toolchain `1.100.0`)
 | `league-seat-types` | `#![no_std]` seat-safe observations, preview DTOs, turn intents, and terminal screen view models |
 | `league-seat-ui` | `#![no_std]` Club Mode and Game Mode lobby, four-zone composer, Diplomatic Desk, ledger proof drawer, `NO_COLOR` / `--screen-reader` renderers, reveal, and end-of-season state machine |
 | `league-gen` | Table generator: linear program, LP/Shapley fairness checks, commodity glossary, mandate deck, and disjoint seed pools |
-| `league-ledger` | XRPL Testnet client built on vendored `xrpl-rust`. Refuses any network other than Testnet (`network_id = 1`) |
+| `league-ledger` | XRPL Testnet client built on vendored `xrpl-rust` with multi-endpoint RPC failover and 8-amendment verification. Refuses any network other than Testnet (`network_id = 1`) |
 | `league-standalone` | Stand-alone `xrpld 3.4.1` harness: pinned Docker container, resource limits, and conformance suite |
-| `league-steward` | Game Mode Steward settlement (`BatchV1_1` + `Clawback` clearing, `DelegateSet` Standing Regent, `MemoData` ingress firewall), event-sourced Archivist mirror, reserve-pool accounting, 3-wave Phoenix state rehydrator, and loopback `--join` table coordinator |
+| `league-steward` | Production Game Mode Steward daemon binary (`serve`, `preflight`, `status`, `cleanup`, `healthcheck`), `BatchV1_1` + `Clawback` clearing, `DelegateSet` Standing Regent, `MemoData` ingress firewall, live multi-relay `drand quicknet` anchoring, hardened `hyper 1.12` + Ed25519 read-auth server (`/v1/healthz`), single-writer SQLite WAL + 5-step crash reconciler, event-sourced Archivist mirror, reserve-pool accounting, 3-wave Phoenix state rehydrator (per-seat Wave 3A), and 3-wave reserve cleanup |
 | `league-season` | Testnet reset schedule registry and wipe-signal detection driving Phoenix recovery |
-| `league-relay` | AI-seat HTTP relay (`local` OpenAI-compatible and `openrouter`), Ed25519 whisper relay with closed 5-variant `IntentHeader`s and tick-barrier release, `--join` remote AI seats, `--preview-tool` arms, and PII-scrubbed transcript export |
+| `league-relay` | AI-seat HTTP relay (`local` OpenAI-compatible and `openrouter`), Ed25519 whisper relay with closed 5-variant `IntentHeader`s and ledger-anchored tick-barrier release, SSRF-safe HTTPS/loopback `--join` remote AI seats, `--preview-tool` arms, and PII-scrubbed transcript export |
 | `league-eval` | Evaluation Mode harness (`play`, `branch`, `select` across `talk` and `--communication silent`, scripted baselines, 4-seat Latin-square `seed-block`, `build-blind-inputs`, `verify-checkpoints`, `freeze`, `join`, and seed-clustered `report`) |
 | `league-scorer` | Arm-blind, deterministic decision scorer for Evaluation Mode (`candidates`, `score`); depends on neither `league-eval` nor `league-relay` |
-| `league-tui` | Terminal host built on `ratatui`/`crossterm`: offline Club Mode (hot-seat Privacy Curtain, PINs, timed passes, save/resume, replay export) and loopback Game Mode (`--join`, Diplomatic Desk, verified-on-ledger drawer, `.league/` keystore, `SeasonMode`/`LiveClub` presets, opt-in scrubbed transcripts) |
+| `league-tui` | Terminal host built on `ratatui`/`crossterm`: offline Club Mode (hot-seat Privacy Curtain, PINs, timed passes, save/resume, replay export) and remote Game Mode (`--join`, Diplomatic Desk, verified-on-ledger drawer, `.league/` keystore, `SeasonMode`/`LiveClub` presets, opt-in scrubbed transcripts) |
 
-`vendor/xrpl-rust` holds `xrpl-rust` `1.3.0` with four changes listed in `vendor/xrpl-rust/VENDORED.md`: upstream's fix for `RUSTSEC-2026-0387`, token escrows, domain IDs for the permissioned DEX, and removing `chrono` (`RUSTSEC-2026-0543`). It is patched through `[patch.crates-io]` and is not a workspace member.
+`vendor/xrpl-rust` holds `xrpl-rust` `1.3.0` with the changes listed in `vendor/xrpl-rust/VENDORED.md` (`RUSTSEC-2026-0387`, token escrows, permissioned DEX domain IDs, `chrono` removal for `RUSTSEC-2026-0543`, and `ed25519-dalek 3.0.0` for `RUSTSEC-2026-0620`), and `vendor/vrf-r255` patches `vrf-r255 0.1.0` onto `curve25519-dalek 5.1.0` (`vendor/vrf-r255/VENDORED.md`). Both are patched through `[patch.crates-io]` and are not workspace members.
 
 ## Modes, one engine
 
@@ -36,12 +36,12 @@ Merchant League is a 13-crate Rust workspace (edition 2024, toolchain `1.100.0`)
   seats' orders -->  league-core (pure state, deterministic)  -->  .replay.json
                       |                       |                       |
          Club Mode    v           Game Mode   v       Eval Mode       v
-    league-tui (offline)   league-steward (xrpld)   league-eval + league-scorer
-    no network calls        BatchV1_1 + Clawback     fixed-scaffold benchmark
-                           --join (tui & relay)      stand-alone xrpld / pure state
+    league-tui (offline)   league-steward (Testnet/SQLite WAL)  league-eval + league-scorer
+    no network calls        Caddy 2 TLS + BatchV1_1 + Clawback   fixed-scaffold benchmark
+                           --join (HTTPS/loopback tui & relay)    stand-alone xrpld / pure state
 ```
 
-The rules live once in `league-core`. **Game Mode Phases 0–3** wire `league-steward` onto stand-alone `xrpld 3.4.1` and loopback `--join` clients (`league-tui` and `league-relay`), verifying `0` milli-unit divergence against offline `replay_season` across full `24..=32`-turn seasons and mid-season 3-wave Phoenix container wipes. **Phase 4** connects `league-steward` to `league-ledger::Testnet` (`network_id = 1`) and hardens the remote table server for public-Testnet playtests.
+The rules live once in `league-core`. **Game Mode Phases 0–4** qualify `league-steward` on both stand-alone `xrpld 3.4.1` and live public XRPL Testnet (`network_id = 1`, `rippled 3.5.0-rc6`) behind Caddy 2 Auto-TLS, verifying `0` milli-unit divergence against offline `replay_season` across a full 24/24-turn remote season (Drill A), `3x` OS kill WAL crash recoveries (Drill B), and live Testnet wipe + 3-wave Phoenix rehydration (Drill C), with `0` `AccountDelete` calls.
 
 ## A turn through the code
 

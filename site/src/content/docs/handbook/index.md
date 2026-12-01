@@ -8,28 +8,28 @@ sidebar:
 Merchant League is a slow-turn trading and politics game for four to six seats, played on the XRP Ledger **Testnet**. Each seat makes what its neighbours need, so every deal matters and nobody wins alone. People and AI players sit at the same table, under the same rules.
 
 :::caution[Prototype · source only]
-Offline **Club Mode** (`league-tui`), automated **Evaluation Mode** (`league-eval` + `league-scorer` + `league-relay`), and **Game Mode Phases 0–3** (`league-steward` on stand-alone `xrpld 3.4.1`, offline BLS12-381 `drand quicknet` verification, Ed25519 whisper relay, Archivist mirror + 3-wave Phoenix recovery, Diplomatic Desk, and loopback `--join`) are built and verified from source. Public-Testnet Game Mode networking and Playtest 1 (Phase 4) are next. Tagged releases are source-only prototypes (`publish = false`). Testnet only, with no real money and no path to Mainnet.
+Offline **Club Mode** (`league-tui`), automated **Evaluation Mode** (`league-eval` + `league-scorer` + `league-relay`), and **Game Mode Phases 0–4** (`league-steward` daemon binary qualified live on public XRPL Testnet `network_id = 1`, live multi-relay BLS12-381 `drand quicknet` anchoring, hardened `hyper 1.12` + Ed25519 read auth + `/v1/healthz`, single-writer SQLite WAL + 5-step crash reconciliation, Archivist mirror + 3-wave Phoenix wipe recovery, Diplomatic Desk, SSRF-safe remote `--join`, and the `deploy/vps/` Linux VPS + Caddy 2 Auto-TLS pack) are built and verified from source. Live VPS Playtest 1 deployment is next. Tagged releases are source-only prototypes (`publish = false`). Testnet only, with no real money and no path to Mainnet.
 :::
 
 ## What is in this handbook
 
 | Page | What it covers |
 | --- | --- |
-| [Getting started](./getting-started/) | Building the workspace, running tests, local Club Mode Docker build, and stand-alone `xrpld` suites |
+| [Getting started](./getting-started/) | Building the workspace, running tests, local Club Mode Docker build, stand-alone `xrpld` suites, and `league-steward` VPS preflight |
 | [The game](./the-game/) | The ring economy, the three phases of a turn, politics, the season and scoring |
-| [Fairness and randomness](./fairness/) | How tables are checked before they are dealt, seed pools, BLS12-381 `drand` beacons and exact replay |
-| [Architecture](./architecture/) | All 13 crates, the Steward settlement pipeline, the two modes and quality gates |
-| [Security](./security/) | The Testnet-only guarantee, `.league/` keys, `MemoData` firewall, scrubbed transcripts, and reporting |
-| [Reference](./reference/) | Design documents, `league-tui`, `league-relay`, `league-eval`, and `league-scorer` CLI reference |
+| [Fairness and randomness](./fairness/) | How tables are checked before they are dealt, seed pools, live BLS12-381 `drand quicknet` anchoring and exact replay |
+| [Architecture](./architecture/) | All 13 crates, the Steward settlement and SQLite WAL pipeline, the two modes and quality gates |
+| [Security](./security/) | The Testnet-only guarantee, `.league/` keys, Ed25519 read auth, SSRF-safe `--join`, `MemoData` firewall, VPS secret isolation, and reporting |
+| [Reference](./reference/) | Design documents, VPS runbook, Phase 4a receipts, and `league-tui`, `league-steward`, `league-relay`, `league-eval`, and `league-scorer` CLI reference |
 | [Playing a Club Mode season](./playing-a-turn/) | Full walkthrough of hot-seat Club Mode, accessibility (`NO_COLOR`, `--screen-reader`), and replay export |
 
 ## Two ways to play
 
 Both modes share one deterministic rules engine (`league-core`), and every game replays bit-for-bit from its seed and log.
 
-- **Game mode** settles turns via `league-steward` (`BatchV1_1` + `Clawback`, `DelegateSet` Standing Regent, `MemoData` firewall, Ed25519 whispers, and 3-wave Phoenix recovery) for remote `league-tui --join` and `league-relay --join` seats under `12`-hour Season Mode or `10`-minute Live Club presets. Phases 0–3 are verified on stand-alone `xrpld 3.4.1` and loopback HTTP; Phase 4 moves to the public XRPL Testnet.
+- **Game mode** settles turns via the `league-steward` daemon (`BatchV1_1` + `Clawback`, `DelegateSet` Standing Regent, `MemoData` firewall, Ed25519 whispers, single-writer SQLite WAL, and automatic 3-wave Phoenix wipe recovery) behind Caddy 2 Auto-TLS for remote `league-tui --join` and `league-relay --join` seats under `12`-hour Season Mode or `10`-minute Live Club presets. Phases 0–4 are qualified live against public XRPL Testnet (`network_id = 1`, `rippled 3.5.0-rc6`).
 - **Club & evaluation modes** run offline hot-seat seasons in `league-tui` or fixed-scaffold AI benchmarks (`league-eval` + `league-scorer` + `league-standalone`) on local Docker `xrpld` closing ledgers in milliseconds.
 
 ## Where the project is going
 
-Phase 4 wires `league-ledger::Testnet` (`network_id = 1`), non-loopback Steward network hardening, live `drand quicknet` fetching, and Playtest 1 on the public XRPL Testnet. Progress is recorded in the [CHANGELOG](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/CHANGELOG.md).
+Phase 4 public XRPL Testnet hardening, live qualification drills, and the Linux VPS + Caddy 2 Auto-TLS deployment pack are complete on `main`; live VPS Playtest 1 hosting comes next. Progress is recorded in the [CHANGELOG](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/CHANGELOG.md).
