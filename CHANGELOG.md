@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-01
+
+- fix(core,gen): pre-parse replay version check (#64) and validated GameTableRecord load (#59) (#138)
+- fix(league-gen): full-period permutation for PLR fresh train-pool seeds (#57) (#139)
+- chore(tests,docs): rename card<N> and fix2 test names to descriptive behavioral names (#101) (#140)
+- chore(core): exact-pin vrf-r255 =0.1.0, document fallback policy, and add pin guard test (#52) (#141)
+- fix(league-gen): true LP row/column scaling for per-amount unit-scale invariance (#46) (#142)
+- fix(league-gen): tighten per-bloc upkeep bound test and fix N=5 option count doc (#48) (#143)
+- test(league-relay): wait for setup.json persistence alongside turn.lock in P3a test (#49) (#144)
+- fix(league-relay): enforce strict top-level schema keyword allow-list (R4-B1, #35) (#145)
+
 ## [0.4.0] - 2026-11-30
 
 **Game Mode Phase 4 complete: live public XRPL Testnet qualification (`network_id = 1`, `rippled 3.5.0-rc6`), hardened single-writer SQLite WAL + `hyper 1.12` server, and production `league-steward` daemon binary + Linux VPS / Caddy 2 Auto-TLS deployment pack.** Qualifies all four live Testnet drills (`0` preflight, `A` full 24/24-turn 4-seat remote season, `B` `3x` OS crash-recovery WAL resilience, `C` live wipe + 3-Wave Phoenix rehydration) with `0` milli-unit offline replay divergence and `0` `AccountDelete` calls, and ships the hardened `league-steward` daemon binary, `/v1/healthz`, per-seat Wave 3A outer-signing, and `deploy/vps/` Caddy 2 Auto-TLS + `systemd` + online WAL backup pack. Still a source-only prototype (`publish = false`, zero published binaries or container images); live VPS playtest deployment comes next.
