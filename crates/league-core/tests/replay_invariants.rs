@@ -7892,3 +7892,86 @@ fn deal_seed_and_vrf_independence_checked_on_both_clear_and_sealed_paths() {
         ));
     }
 }
+
+/// `#52` regression guard: `vrf-r255` (the `c2sp.org/vrf-r255` ECVRF suite used by
+/// `ReplayBeaconMode::EvalVrf`) stays exact-pinned to `0.1.0` in `crates/league-core/Cargo.toml`,
+/// resolves to exactly `0.1.0` in the workspace `Cargo.lock`, the vendored copy at
+/// `vendor/vrf-r255` is still `0.1.0`, and `vendor/vrf-r255/VENDORED.md` still records the pinned
+/// upstream crates.io checksum plus the yank/fault fallback and replay-compatibility policy. This
+/// fails if the pin is loosened back to a caret range, the resolved or vendored version drifts,
+/// or the checksum/fallback documentation is removed.
+#[test]
+fn vrf_r255_stays_exact_pinned_with_recorded_checksum_and_fallback()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::fs;
+    use std::path::Path;
+
+    const UPSTREAM_SHA256: &str =
+        "ec2e7c083cc7b8fc3f6a4bc68f92af0e4ec0ec83b2d8a912eeced0aafa7a8379";
+
+    let core_manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = core_manifest_dir
+        .parent()
+        .ok_or("crates/league-core has no parent directory (expected crates/)")?
+        .parent()
+        .ok_or("crates/ has no parent directory (expected the workspace root)")?;
+
+    // (a) `crates/league-core/Cargo.toml` pins the exact version, not a caret range.
+    let core_cargo_toml = fs::read_to_string(core_manifest_dir.join("Cargo.toml"))?;
+    assert!(
+        core_cargo_toml.contains("vrf-r255 = \"=0.1.0\""),
+        "crates/league-core/Cargo.toml must pin vrf-r255 = \"=0.1.0\" exactly, got:\n{core_cargo_toml}"
+    );
+    assert!(
+        !core_cargo_toml.contains("vrf-r255 = \"0.1.0\""),
+        "crates/league-core/Cargo.toml must not fall back to the caret range vrf-r255 = \"0.1.0\""
+    );
+
+    // (b) the workspace `Cargo.lock` resolves `vrf-r255` to exactly `0.1.0`.
+    let lock_contents = fs::read_to_string(workspace_root.join("Cargo.lock"))?;
+    let vrf_lock_block = lock_contents
+        .split("[[package]]")
+        .find(|block| block.contains("name = \"vrf-r255\""))
+        .ok_or("Cargo.lock has no [[package]] entry for name = \"vrf-r255\"")?;
+    let locked_version = vrf_lock_block
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("version = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .ok_or("Cargo.lock's vrf-r255 [[package]] entry has no version field")?;
+    assert_eq!(
+        locked_version, "0.1.0",
+        "Cargo.lock must resolve vrf-r255 to exactly version 0.1.0, got {locked_version}"
+    );
+
+    // (c) the vendored crate itself still declares `0.1.0`.
+    let vendor_cargo_toml = fs::read_to_string(workspace_root.join("vendor/vrf-r255/Cargo.toml"))?;
+    assert!(
+        vendor_cargo_toml
+            .lines()
+            .any(|line| line.trim() == "version = \"0.1.0\""),
+        "vendor/vrf-r255/Cargo.toml must declare version = \"0.1.0\", got:\n{vendor_cargo_toml}"
+    );
+
+    // (d) `VENDORED.md` records the exact upstream checksum and the fallback + replay policy.
+    let vendored_md = fs::read_to_string(workspace_root.join("vendor/vrf-r255/VENDORED.md"))?;
+    assert!(
+        vendored_md.contains(UPSTREAM_SHA256),
+        "vendor/vrf-r255/VENDORED.md must record the upstream crates.io checksum {UPSTREAM_SHA256}"
+    );
+    assert!(
+        vendored_md.contains("yanked"),
+        "vendor/vrf-r255/VENDORED.md must document the fallback if vrf-r255 is ever yanked"
+    );
+    assert!(
+        vendored_md.contains("c2sp.org/vrf-r255"),
+        "vendor/vrf-r255/VENDORED.md must tie its replay-compatibility rule to c2sp.org/vrf-r255"
+    );
+    assert!(
+        vendored_md
+            .to_ascii_lowercase()
+            .contains("replay-compatibility"),
+        "vendor/vrf-r255/VENDORED.md must document a replay-compatibility rule for the fallback"
+    );
+
+    Ok(())
+}
