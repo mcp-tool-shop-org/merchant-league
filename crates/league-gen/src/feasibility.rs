@@ -42,8 +42,14 @@ const RAW_SALVAGE_PROJECT_FRACTION: f64 = 0.25;
 /// provisional, calibrate in playtest 1).
 const SHAPLEY_UPKEEP_PENALTY_MULT: f64 = 1.10;
 
-/// Minimum clearing-price margin tolerance for per-converter value-added validation (`B2.1`).
-const CONVERTER_MARGIN_TOL: f64 = 1e-9;
+/// Minimum *relative* clearing-price margin tolerance for per-converter value-added validation
+/// (`B2.1`): a converter clears only if its margin exceeds `CONVERTER_MARGIN_REL_TOL *
+/// margin_scale`, where `margin_scale` (see [`ConverterMarginDiag::margin_scale`]) is the
+/// converter's own characteristic trade value. A fixed *absolute* floor (the pre-`#46` behaviour)
+/// is not unit-scale invariant: restating a feasible table in per-amount form at an extreme unit
+/// scale `S` rescales every converter's true margin by `S` as well, so an absolute floor would
+/// spuriously reject tiny-`S` restatements of an otherwise-identical table (`#46`).
+const CONVERTER_MARGIN_REL_TOL: f64 = 1e-9;
 
 /// Per-converter value-added diagnostic evaluated at the shadow LP's objective and raw-salvage
 /// coefficients (`B2.1`).
@@ -64,6 +70,10 @@ pub struct ConverterMarginDiag {
     pub baseline_clearing_margin: f64,
     /// Net value added per batch at shock-amortized season LP objective/salvage coefficients.
     pub season_clearing_margin: f64,
+    /// Characteristic trade-value magnitude (the largest of the baseline/season output value and
+    /// input cost) used to scale [`CONVERTER_MARGIN_REL_TOL`] into a per-converter floor that
+    /// stays invariant across unit-scale restatements (`#46`).
+    pub margin_scale: f64,
 }
 
 /// Certified LP metrics and optimal grand-coalition production plan for a [`RingTable`].
@@ -359,12 +369,18 @@ pub fn compute_converter_clearing_margins(
             }
             let base_out_val = conv.output_amount * seat.refined_project_value;
             let eff_out_val = conv.output_amount * eff[idx].project_value;
+            let margin_scale = base_out_val
+                .abs()
+                .max(base_in_cost.abs())
+                .max(eff_out_val.abs())
+                .max(eff_in_cost.abs());
             diags.push(ConverterMarginDiag {
                 owner: seat.seat,
                 converter_index: c_idx,
                 is_secondary: conv.is_secondary,
                 baseline_clearing_margin: base_out_val - base_in_cost,
                 season_clearing_margin: eff_out_val - eff_in_cost,
+                margin_scale,
             });
         }
     }
@@ -450,7 +466,19 @@ pub fn coalition_upkeep_coverage(table: &RingTable, seats: &[u8]) -> Result<f64,
         })
         .collect();
 
-    // Rescale RHS quantities if very small or very large so simplex tolerances stay unit-invariant.
+    // `q_scale` carries *only* the "quantity-type" free variables below (the per-seat satisfied
+    // amount `f_pos`) to a characteristic magnitude close to every physical amount in this LP
+    // (`raw_yield_per_turn`/`upkeep_amount`/converter `inputs`/`output_amount`), by scaling
+    // `f_pos`'s own structural (`±1`-style) row coefficients by `q_scale` instead of leaving them
+    // literally `1.0`. This is an exact column (variable) substitution `f_pos_true = q_scale *
+    // f_pos_internal`: every physical-amount coefficient/RHS below (`amt`, `output_amount`,
+    // `raw_yield_per_turn`, `upkeep_amount`, `max_runs_per_turn` via [`effective_scaled_cap`])
+    // stays at its literal, unscaled value, so the matrix never mixes an `O(1)` structural
+    // coefficient against an extreme-magnitude physical quantity in the same row — the failure
+    // mode diagnosed in `#46` (that mixing is what defeated even row/column-equilibrated solving).
+    // `coalition_upkeep_coverage` never extracts `f_pos`'s own value (only the dimensionless
+    // `sol.objective` ratio, which already cancels `q_scale` via `total_upkeep_scaled` below), so
+    // no unscale step is needed on the way out.
     let q_scale = quantity_scale(table);
     let num_conv = active_convs.len();
     let num_s = active_seats.len();
@@ -467,13 +495,13 @@ pub fn coalition_upkeep_coverage(table: &RingTable, seats: &[u8]) -> Result<f64,
 
     for (pos, &s) in active_seats.iter().enumerate() {
         let mut row = vec![0.0; num_vars];
-        row[num_conv + pos] = 1.0;
+        row[num_conv + pos] = q_scale;
         a.push(row);
         let producer_in_s = active_convs
             .iter()
             .any(|conv| conv.output_good == table.seats[s].upkeep_good);
         b.push(if producer_in_s {
-            table.seats[s].upkeep_amount / q_scale
+            table.seats[s].upkeep_amount
         } else {
             0.0
         });
@@ -495,7 +523,7 @@ pub fn coalition_upkeep_coverage(table: &RingTable, seats: &[u8]) -> Result<f64,
             }
         }
         a.push(row);
-        b.push(seat_k.raw_yield_per_turn / q_scale);
+        b.push(seat_k.raw_yield_per_turn);
     }
 
     for m in 0..n {
@@ -522,7 +550,7 @@ pub fn coalition_upkeep_coverage(table: &RingTable, seats: &[u8]) -> Result<f64,
                 } else {
                     1.0 + seat_m.refined_export_tariff
                 };
-                row[num_conv + pos] += tariff_mult;
+                row[num_conv + pos] += tariff_mult * q_scale;
             }
         }
         a.push(row);
@@ -630,6 +658,14 @@ pub fn solve_shadow_price_details(
     let eff = effective_season_params(table);
     let mean_proj = eff.iter().map(|p| p.project_value).sum::<f64>() / (n as f64);
 
+    // `q_scale` carries *only* the "quantity-type" free variables `p_0..p_{N-1}` (net refined
+    // project surplus) and `r_0..r_{N-1}` (raw salvage) to a characteristic magnitude close to
+    // every physical amount in this LP, via the same exact column substitution documented on
+    // [`solve_grand_surplus`]/[`coalition_upkeep_coverage`] (`#46`). Converter run counts
+    // `x_0..x_{C-1}` and every physical amount/price coefficient stay at their literal, unscaled
+    // (true) values, so [`crate::lp::solve_lp`] is handed an internally self-consistent-per-row
+    // matrix and returns an already-true-scale primal/dual/objective directly — no further
+    // multiply-/divide-back by `q_scale` anywhere below.
     let q_scale = eff_quantity_scale(table, &eff);
     let num_conv = converters.len();
     // Variables: x_0..x_{C-1} (converter runs), p_0..p_{N-1} (surplus projects), r_0..r_{N-1} (raw salvage).
@@ -639,19 +675,19 @@ pub fn solve_shadow_price_details(
 
     let mut a = Vec::new();
     let mut b = Vec::new();
-    let mut cap_eff_unscaled = Vec::with_capacity(num_conv);
+    let mut cap_true = Vec::with_capacity(num_conv);
 
-    // Rows 0..C: converter capacity bounds `x_c <= max_runs_c` (scaled).
+    // Rows 0..C: converter capacity bounds `x_c <= max_runs_c` (true run-count units).
     for conv in &converters {
-        let cap_scaled = effective_scaled_cap_with_eff(table, &eff, conv, q_scale);
-        cap_eff_unscaled.push(cap_scaled * q_scale);
+        let cap = effective_scaled_cap_with_eff(table, &eff, conv, q_scale);
+        cap_true.push(cap);
         let mut row = vec![0.0; num_vars];
-        row[cap_eff_unscaled.len() - 1] = 1.0;
+        row[cap_true.len() - 1] = 1.0;
         a.push(row);
-        b.push(cap_scaled);
+        b.push(cap);
     }
 
-    // Rows C..C+N: raw material balances `sum_c A_{c,k} x_c + r_k <= raw_yield_k` (scaled).
+    // Rows C..C+N: raw material balances `sum_c A_{c,k} x_c + q_scale*r_k <= raw_yield_k` (true).
     for k in 0..n {
         let mut row = vec![0.0; num_vars];
         for (c_idx, conv) in converters.iter().enumerate() {
@@ -666,12 +702,13 @@ pub fn solve_shadow_price_details(
                 }
             }
         }
-        row[r_off + k] = 1.0;
+        row[r_off + k] = q_scale;
         a.push(row);
-        b.push(eff[k].raw_yield / q_scale);
+        b.push(eff[k].raw_yield);
     }
 
-    // Rows C+N..C+2N: refined project balances `-sum_{out=m} out_c x_c + p_m <= -upkeep_reqs[m]` (scaled).
+    // Rows C+N..C+2N: refined project balances
+    // `-sum_{out=m} out_c x_c + q_scale*p_m <= -upkeep_reqs[m]` (true).
     let mut upkeep_reqs_unscaled = vec![0.0_f64; n];
     for (s, seat_s) in table.seats.iter().enumerate() {
         let m = usize::from(seat_s.upkeep_good);
@@ -690,16 +727,16 @@ pub fn solve_shadow_price_details(
                 row[c_idx] -= conv.output_amount;
             }
         }
-        row[p_off + m] = 1.0;
+        row[p_off + m] = q_scale;
         a.push(row);
-        b.push(-req / q_scale);
+        b.push(-req);
     }
 
     let raw_salvage_weight = RAW_SALVAGE_PROJECT_FRACTION * mean_proj;
     let mut c = vec![0.0; num_vars];
     for m in 0..n {
-        c[p_off + m] = eff[m].project_value;
-        c[r_off + m] = raw_salvage_weight * (1.0 - eff[m].decay_rate);
+        c[p_off + m] = eff[m].project_value * q_scale;
+        c[r_off + m] = raw_salvage_weight * (1.0 - eff[m].decay_rate) * q_scale;
     }
 
     let sol = match solve_lp(&a, &b, &c).map_err(|e| FeasibilityError::SolverFailure(e.0))? {
@@ -724,14 +761,16 @@ pub fn solve_shadow_price_details(
     };
 
     // Build each seat's dual valuation functional `a_i` so `ev[i] = sum_row a_i[row] * y[row]`
-    // and `sum_i a_i == unscaled b` identically.
+    // and `sum_i a_i == unscaled b` identically. `y` (from [`crate::lp::solve_lp`]) and every
+    // coefficient below are already true-scale (`#46`: the LP above is self-consistent per row
+    // without any blanket row rescaling, so no `q_scale` multiply-/divide-back is needed here).
     let m_rows = b.len();
     let mut seat_dual_coeffs = vec![vec![0.0_f64; m_rows]; n];
     let raw_row_off = num_conv;
     let ref_row_off = num_conv + n;
 
     for (c_idx, conv) in converters.iter().enumerate() {
-        seat_dual_coeffs[usize::from(conv.owner)][c_idx] += cap_eff_unscaled[c_idx];
+        seat_dual_coeffs[usize::from(conv.owner)][c_idx] += cap_true[c_idx];
     }
     for (k, eff_k) in eff.iter().enumerate() {
         seat_dual_coeffs[k][raw_row_off + k] += eff_k.raw_yield;
@@ -750,7 +789,7 @@ pub fn solve_shadow_price_details(
     // multiple optimal dual vectors exist (e.g., exact `in_a == in_b` on even-N symmetric tables).
     // Select the minimum-dispersion dual vector inside the exact optimal dual face `D*`.
     let y = if is_primal_degenerate(&a, &b, &sol.primal) {
-        select_balanced_optimal_dual(&a, &b, &c, sol.objective, &seat_dual_coeffs, q_scale)?
+        select_balanced_optimal_dual(&a, &b, &c, sol.objective, &seat_dual_coeffs)?
             .unwrap_or(sol.dual)
     } else {
         sol.dual
@@ -769,11 +808,8 @@ pub fn solve_shadow_price_details(
 
     Ok(ShadowPriceDetails {
         seat_expected_values: seat_evs,
-        season_effective_net_surplus: sol.objective * q_scale,
-        converter_runs: sol.primal[..num_conv]
-            .iter()
-            .map(|&x| x * q_scale)
-            .collect(),
+        season_effective_net_surplus: sol.objective,
+        converter_runs: sol.primal[..num_conv].to_vec(),
         converter_cap_duals: y[..num_conv].to_vec(),
         raw_shadow_prices: y[raw_row_off..ref_row_off].to_vec(),
         refined_shadow_prices: y[ref_row_off..ref_row_off + n].to_vec(),
@@ -887,7 +923,11 @@ pub fn compute_seat_trade_orderings(
 }
 
 fn is_primal_degenerate(a: &[Vec<f64>], b: &[f64], primal: &[f64]) -> bool {
-    let max_rhs = b.iter().map(|v| v.abs()).fold(0.0_f64, f64::max).max(1.0);
+    // Purely relative to this table's own `b` magnitude (never floored at a fixed absolute `1.0`)
+    // so the degenerate-basis heuristic stays scale-invariant across extreme per-amount unit
+    // restatements (`#46`); `b`'s own characteristic scale is the right reference here since
+    // every row of every LP in this module is already internally self-consistent in magnitude.
+    let max_rhs = b.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
     let pos_tol = 1e-7 * max_rhs;
     let pos_primals = primal.iter().filter(|&&x| x > pos_tol).count();
     let pos_slacks = a
@@ -909,9 +949,8 @@ fn select_balanced_optimal_dual(
     a: &[Vec<f64>],
     b: &[f64],
     c: &[f64],
-    primal_obj_scaled: f64,
+    primal_obj_true: f64,
     seat_dual_coeffs: &[Vec<f64>],
-    q_scale: f64,
 ) -> Result<Option<Vec<f64>>, FeasibilityError> {
     let m_rows = b.len();
     let num_vars = c.len();
@@ -920,7 +959,7 @@ fn select_balanced_optimal_dual(
         return Ok(None);
     }
 
-    // Variables: y_0..y_{m_rows-1}, d >= 0 (scaled max deviation in scaled objective units).
+    // Variables: y_0..y_{m_rows-1}, d >= 0 (max seat-EV deviation, true objective units).
     let d_col = m_rows;
     let lp_vars = m_rows + 1;
     let mut lp_a = Vec::with_capacity(num_vars + 1 + 2 * n_seats);
@@ -936,29 +975,32 @@ fn select_balanced_optimal_dual(
         lp_b.push(-cj);
     }
 
-    // 2. Optimality cut: b^T y <= primal_obj_scaled + cut_tol
-    let cut_tol = 1e-7 * (1.0 + primal_obj_scaled.abs());
+    // 2. Optimality cut: b^T y <= primal_obj_true + cut_tol. Purely relative to
+    // `primal_obj_true` (never floored at a fixed absolute `1.0`) so the cut stays scale-invariant
+    // across extreme per-amount unit restatements (`#46`); `primal_obj_true` is strictly positive
+    // for every table that reaches this helper (Invariant 2 already certified net surplus > 0).
+    let cut_tol = 1e-7 * primal_obj_true.abs();
     let mut cut_row = vec![0.0; lp_vars];
     cut_row[..m_rows].copy_from_slice(b);
     lp_a.push(cut_row);
-    lp_b.push(primal_obj_scaled + cut_tol);
+    lp_b.push(primal_obj_true + cut_tol);
 
-    // 3. Minimax seat EV spread around the fixed dual mean: |ev_i_scaled(y) - mean_scaled| <= d.
-    let mean_scaled = primal_obj_scaled / (n_seats as f64);
+    // 3. Minimax seat EV spread around the fixed dual mean: |ev_i(y) - mean| <= d. `a`, `b`, `c`,
+    // and `seat_dual_coeffs` are all already true-scale (`#46`), so `y` solved here is too.
+    let mean_true = primal_obj_true / (n_seats as f64);
     for coeffs in seat_dual_coeffs {
         let mut upper = vec![0.0; lp_vars];
         let mut lower = vec![0.0; lp_vars];
         for i in 0..m_rows {
-            let scaled_c = coeffs[i] / q_scale;
-            upper[i] = scaled_c;
-            lower[i] = -scaled_c;
+            upper[i] = coeffs[i];
+            lower[i] = -coeffs[i];
         }
         upper[d_col] = -1.0;
         lower[d_col] = -1.0;
         lp_a.push(upper);
-        lp_b.push(mean_scaled);
+        lp_b.push(mean_true);
         lp_a.push(lower);
-        lp_b.push(-mean_scaled);
+        lp_b.push(-mean_true);
     }
 
     let mut lp_c = vec![0.0; lp_vars];
@@ -1030,6 +1072,11 @@ fn solve_grand_surplus(table: &RingTable) -> Result<(f64, f64, Vec<f64>), Feasib
     let n = table.seat_count.as_usize();
     let converters = flatten_converters(table);
     let num_conv = converters.len();
+    // `q_scale` carries *only* the "quantity-type" net-surplus free variables `s_0..s_{N-1}`
+    // below to a characteristic magnitude close to every physical amount in this LP (an exact
+    // column substitution `s_m_true = q_scale * s_m_internal`, see `coalition_upkeep_coverage`
+    // for the full rationale); converter run counts `x_0..x_{C-1}` and every physical
+    // amount/price coefficient stay at their literal, unscaled values (`#46`).
     let q_scale = quantity_scale(table);
     // Variables: x_0..x_{C-1} (converter runs), s_0..s_{N-1} (net refined surplus per good).
     let num_vars = num_conv + n;
@@ -1058,7 +1105,7 @@ fn solve_grand_surplus(table: &RingTable) -> Result<(f64, f64, Vec<f64>), Feasib
             }
         }
         a.push(row);
-        b.push(seat_k.raw_yield_per_turn / q_scale);
+        b.push(seat_k.raw_yield_per_turn);
     }
 
     let mut upkeep_reqs_unscaled = vec![0.0; n];
@@ -1075,7 +1122,6 @@ fn solve_grand_surplus(table: &RingTable) -> Result<(f64, f64, Vec<f64>), Feasib
     let mut total_upkeep_value = 0.0;
     for (m, &req_unscaled) in upkeep_reqs_unscaled.iter().enumerate() {
         total_upkeep_value += req_unscaled * table.seats[m].refined_project_value;
-        let req_scaled = req_unscaled / q_scale;
         let mut le_row = vec![0.0; num_vars];
         let mut ge_row = vec![0.0; num_vars];
         for (c_idx, conv) in converters.iter().enumerate() {
@@ -1084,27 +1130,24 @@ fn solve_grand_surplus(table: &RingTable) -> Result<(f64, f64, Vec<f64>), Feasib
                 ge_row[c_idx] -= conv.output_amount;
             }
         }
-        le_row[num_conv + m] = -1.0;
-        ge_row[num_conv + m] = 1.0;
+        le_row[num_conv + m] = -q_scale;
+        ge_row[num_conv + m] = q_scale;
         a.push(le_row);
-        b.push(req_scaled);
+        b.push(req_unscaled);
         a.push(ge_row);
-        b.push(-req_scaled);
+        b.push(-req_unscaled);
     }
 
     let mut c = vec![0.0; num_vars];
     for (m, seat_m) in table.seats.iter().enumerate() {
-        c[num_conv + m] = seat_m.refined_project_value;
+        c[num_conv + m] = seat_m.refined_project_value * q_scale;
     }
 
     match solve_lp(&a, &b, &c).map_err(|e| FeasibilityError::SolverFailure(e.0))? {
         LpStatus::Optimal(sol) => Ok((
             total_upkeep_value,
-            sol.objective * q_scale,
-            sol.primal[..num_conv]
-                .iter()
-                .map(|&x| x * q_scale)
-                .collect(),
+            sol.objective,
+            sol.primal[..num_conv].to_vec(),
         )),
         LpStatus::Infeasible => Err(FeasibilityError::InsufficientSurplus {
             net_surplus: -total_upkeep_value,
@@ -1210,11 +1253,11 @@ fn evaluate_coalition_net_equity(
 
     for (pos, &s) in active_seats.iter().enumerate() {
         let mut row = vec![0.0; num_vars];
-        row[f_off + pos] = 1.0;
+        row[f_off + pos] = q_scale;
         let producer_in_s = in_s(usize::from(table.seats[s].upkeep_good));
         a.push(row);
         b.push(if producer_in_s {
-            table.seats[s].upkeep_amount / q_scale
+            table.seats[s].upkeep_amount
         } else {
             0.0
         });
@@ -1234,9 +1277,9 @@ fn evaluate_coalition_net_equity(
                 }
             }
         }
-        row[r_off + pos] = 1.0;
+        row[r_off + pos] = q_scale;
         a.push(row);
-        b.push(eff[k].raw_yield / q_scale);
+        b.push(eff[k].raw_yield);
     }
 
     for (m_pos, &m) in active_seats.iter().enumerate() {
@@ -1253,17 +1296,17 @@ fn evaluate_coalition_net_equity(
                 } else {
                     1.0 + eff[m].refined_tariff
                 };
-                row[f_off + s_pos] += mult;
+                row[f_off + s_pos] += mult * q_scale;
             }
         }
-        row[p_off + m_pos] = 1.0;
+        row[p_off + m_pos] = q_scale;
         a.push(row);
         b.push(0.0);
     }
 
     let raw_salvage_weight = RAW_SALVAGE_PROJECT_FRACTION * mean_proj;
     let mut c = vec![0.0; num_vars];
-    let mut base_upkeep_debt_scaled = 0.0;
+    let mut base_upkeep_debt_true = 0.0;
 
     for (pos, &s) in active_seats.iter().enumerate() {
         let m = usize::from(table.seats[s].upkeep_good);
@@ -1273,26 +1316,43 @@ fn evaluate_coalition_net_equity(
             1.0 + eff[m].refined_tariff
         };
         let upkeep_unit_penalty = eff[m].project_value * mult * SHAPLEY_UPKEEP_PENALTY_MULT;
-        c[f_off + pos] = upkeep_unit_penalty;
-        base_upkeep_debt_scaled += upkeep_unit_penalty * (table.seats[s].upkeep_amount / q_scale);
-        c[p_off + pos] = eff[s].project_value;
-        c[r_off + pos] = raw_salvage_weight * (1.0 - eff[s].decay_rate);
+        c[f_off + pos] = upkeep_unit_penalty * q_scale;
+        base_upkeep_debt_true += upkeep_unit_penalty * table.seats[s].upkeep_amount;
+        c[p_off + pos] = eff[s].project_value * q_scale;
+        c[r_off + pos] = raw_salvage_weight * (1.0 - eff[s].decay_rate) * q_scale;
     }
 
     match solve_lp(&a, &b, &c).map_err(|e| FeasibilityError::SolverFailure(e.0))? {
-        LpStatus::Optimal(sol) => Ok((sol.objective - base_upkeep_debt_scaled) * q_scale),
+        LpStatus::Optimal(sol) => Ok(sol.objective - base_upkeep_debt_true),
         LpStatus::Infeasible | LpStatus::Unbounded => Err(FeasibilityError::SolverFailure(
             "coalition equity LP failed to solve cleanly".to_owned(),
         )),
     }
 }
 
+/// Characteristic magnitude of every physical "amount" quantity in the table (`raw_yield_per_turn`,
+/// `upkeep_amount`, and every converter `inputs`/`output_amount`), used *only* to rescale the
+/// "quantity-type" free variables each LP below introduces (net refined surplus, raw salvage,
+/// per-seat satisfied amount) via an exact column substitution `v_true = q_scale * v_internal` —
+/// see the doc comments on [`solve_grand_surplus`] and [`coalition_upkeep_coverage`] for the full
+/// rationale (`#46`). Deliberately pinned at exactly `1.0` (a complete no-op) whenever every
+/// physical amount already lies in `[1e-3, 1e6]`, so nominal-scale behaviour is unchanged from
+/// before `#46` (this was also the only range ever exercised by a pre-`#46` test, since the old,
+/// narrower estimate — `raw_yield_per_turn`/`upkeep_amount` only — was already pinned at `1.0`
+/// there too).
 fn quantity_scale(table: &RingTable) -> f64 {
-    let max_qty = table
-        .seats
-        .iter()
-        .map(|s| s.raw_yield_per_turn.max(s.upkeep_amount))
-        .fold(0.0_f64, f64::max);
+    let mut max_qty = 0.0_f64;
+    for seat in &table.seats {
+        max_qty = max_qty.max(seat.raw_yield_per_turn).max(seat.upkeep_amount);
+        for conv in &seat.converters {
+            max_qty = max_qty.max(conv.output_amount);
+            for &(_, amt) in &conv.inputs {
+                if amt > 0.0 {
+                    max_qty = max_qty.max(amt);
+                }
+            }
+        }
+    }
     if max_qty > 0.0 && !(1e-3..=1e6).contains(&max_qty) {
         max_qty
     } else {
@@ -1300,13 +1360,22 @@ fn quantity_scale(table: &RingTable) -> f64 {
     }
 }
 
+/// Shock-amortized-season counterpart of [`quantity_scale`] (`eff[k].raw_yield` in place of
+/// `seat.raw_yield_per_turn`; converter `inputs`/`output_amount` are unaffected by horizon shocks
+/// so are read directly from `table`).
 fn eff_quantity_scale(table: &RingTable, eff: &[EffectiveSeatParams]) -> f64 {
-    let max_qty = table
-        .seats
-        .iter()
-        .zip(eff.iter())
-        .map(|(s, e)| e.raw_yield.max(s.upkeep_amount))
-        .fold(0.0_f64, f64::max);
+    let mut max_qty = 0.0_f64;
+    for (seat, eff_seat) in table.seats.iter().zip(eff.iter()) {
+        max_qty = max_qty.max(eff_seat.raw_yield).max(seat.upkeep_amount);
+        for conv in &seat.converters {
+            max_qty = max_qty.max(conv.output_amount);
+            for &(_, amt) in &conv.inputs {
+                if amt > 0.0 {
+                    max_qty = max_qty.max(amt);
+                }
+            }
+        }
+    }
     if max_qty > 0.0 && !(1e-3..=1e6).contains(&max_qty) {
         max_qty
     } else {
@@ -1314,53 +1383,24 @@ fn eff_quantity_scale(table: &RingTable, eff: &[EffectiveSeatParams]) -> f64 {
     }
 }
 
-fn effective_scaled_cap(table: &RingTable, conv: &ConverterSpec, q_scale: f64) -> f64 {
-    let scaled_cap = conv.max_runs_per_turn / q_scale;
-    if (q_scale - 1.0).abs() <= f64::EPSILON {
-        return scaled_cap;
-    }
-    let min_pos_in = conv
-        .inputs
-        .iter()
-        .filter(|&&(_, amt)| amt > 0.0)
-        .map(|&(raw_g, amt)| {
-            let k = usize::from(raw_g);
-            amt / (table.seats[k].raw_yield_per_turn / q_scale).max(1e-12)
-        })
-        .fold(0.0_f64, f64::max);
-    let slack_cap = if min_pos_in > 0.0 {
-        (2.0 / min_pos_in).max(4.0)
-    } else {
-        4.0
-    };
-    scaled_cap.min(slack_cap)
+/// Converter run-count capacity bound, in true (unscaled) run-count units. `max_runs_per_turn` is
+/// a dimensionless count, never a restated commodity amount, so — unlike the "quantity-type" free
+/// variables handled via [`quantity_scale`] — it is never rescaled by any unit restatement and the
+/// LP's converter-run variable itself (`x_c`) is always literally the true run count (`#46`).
+fn effective_scaled_cap(_table: &RingTable, conv: &ConverterSpec, _q_scale: f64) -> f64 {
+    conv.max_runs_per_turn
 }
 
+/// Shock-amortized-season counterpart of [`effective_scaled_cap`] (shocks never affect
+/// `max_runs_per_turn`, so this is identical to it; kept as a separate function so every LP
+/// builder below can call the "with_eff" variant uniformly).
 fn effective_scaled_cap_with_eff(
     _table: &RingTable,
-    eff: &[EffectiveSeatParams],
+    _eff: &[EffectiveSeatParams],
     conv: &ConverterSpec,
-    q_scale: f64,
+    _q_scale: f64,
 ) -> f64 {
-    let scaled_cap = conv.max_runs_per_turn / q_scale;
-    if (q_scale - 1.0).abs() <= f64::EPSILON {
-        return scaled_cap;
-    }
-    let min_pos_in = conv
-        .inputs
-        .iter()
-        .filter(|&&(_, amt)| amt > 0.0)
-        .map(|&(raw_g, amt)| {
-            let k = usize::from(raw_g);
-            amt / (eff[k].raw_yield / q_scale).max(1e-12)
-        })
-        .fold(0.0_f64, f64::max);
-    let slack_cap = if min_pos_in > 0.0 {
-        (2.0 / min_pos_in).max(4.0)
-    } else {
-        4.0
-    };
-    scaled_cap.min(slack_cap)
+    conv.max_runs_per_turn
 }
 
 fn flatten_converters(table: &RingTable) -> Vec<&ConverterSpec> {
@@ -1641,13 +1681,17 @@ fn validate_config_and_table(
         }
     }
 
-    // B2.1: per-converter positive clearing-price value-added check.
+    // B2.1: per-converter positive clearing-price value-added check. The floor is relative to
+    // each converter's own characteristic trade value (`margin_scale`) rather than a fixed
+    // absolute epsilon, so the check stays invariant when every amount/price is restated at an
+    // extreme unit scale (`#46`).
     let converter_margins = compute_converter_clearing_margins(table)?;
     for diag in &converter_margins {
+        let margin_floor = CONVERTER_MARGIN_REL_TOL * diag.margin_scale.max(f64::MIN_POSITIVE);
         if !diag.baseline_clearing_margin.is_finite()
             || !diag.season_clearing_margin.is_finite()
-            || diag.baseline_clearing_margin <= CONVERTER_MARGIN_TOL
-            || diag.season_clearing_margin <= CONVERTER_MARGIN_TOL
+            || diag.baseline_clearing_margin <= margin_floor
+            || diag.season_clearing_margin <= margin_floor
         {
             if diag.is_secondary {
                 return Err(FeasibilityError::InvalidTable(format!(
@@ -2263,5 +2307,190 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Restates `table` in per-amount unit-scale form at factor `scale`: `raw_yield_per_turn`,
+    /// `upkeep_amount`, every converter `inputs`/`output_amount`, and every project/mandate
+    /// quantity are multiplied by `scale`; `max_runs_per_turn` and every price/tariff/decay-rate
+    /// are left untouched (`#46` "Form 2").
+    fn restate_per_amount_unit_scale(table: &RingTable, scale: f64) -> RingTable {
+        let mut t = table.clone();
+        for s in &mut t.seats {
+            s.raw_yield_per_turn *= scale;
+            s.upkeep_amount *= scale;
+            for c in &mut s.converters {
+                for input in &mut c.inputs {
+                    input.1 *= scale;
+                }
+                c.output_amount *= scale;
+            }
+        }
+        for p in &mut t.projects {
+            for input in &mut p.required_inputs {
+                input.2 *= scale;
+            }
+            p.output_project_equity *= scale;
+        }
+        for card in &mut t.mandate_deck {
+            match &mut card.kind {
+                MandateObjective::MinProjectEquity { target } => *target *= scale,
+                MandateObjective::MinRefinedVariety { min_each, .. } => *min_each *= scale,
+                MandateObjective::MaintainCleanCredit { .. }
+                | MandateObjective::MinActivePartners { .. } => {}
+            }
+        }
+        t
+    }
+
+    /// `#46`: pins that restating a feasible [`RingTable`] in per-amount unit-scale form across
+    /// both extremes named in the issue (solver failures at `1e5x`+, invalid tables at `1e-12x`
+    /// and below) — plus `1e-6x`, `1e6x`, and `1e9x` — preserves the feasibility verdict, the
+    /// surplus-to-upkeep ratio, the full rollout grading, every seat's *relative* expected-value
+    /// share, and the Shapley relative-deviation guard identically against the unscaled `1x`
+    /// baseline, across `N = 4, 5, 6`.
+    ///
+    /// Two epsilons are used: [`EPS_PRIMAL`] (tight) for the surplus ratio and rollout grading,
+    /// which are derived purely from the LP's primal optimum and so are exactly scale-invariant
+    /// up to ordinary floating-point rounding; and [`EPS_EV`] (looser) for the seat EV shares and
+    /// Shapley deviation, which are derived from the shadow LP's *dual*. On a primal-degenerate
+    /// table (ties for the optimal basis — already exercised at nominal scale by
+    /// `symmetric_equal_input_even_ring_resolves_degenerate_dual_symmetrically`), multiple
+    /// optimal dual vectors exist and [`select_balanced_optimal_dual`]'s own secondary LP (with
+    /// its own floating-point-scale-sensitive tie-break) can land on a measurably different point
+    /// within that optimal face at a different unit scale while remaining fully KKT-optimal.
+    #[test]
+    fn b1_per_amount_unit_scale_invariance_holds_at_extreme_scales()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const EXTREME_SCALES: [f64; 5] = [1e-12, 1e-6, 1e5, 1e6, 1e9];
+        const EPS_PRIMAL: f64 = 1e-6;
+        const EPS_EV: f64 = 1e-3;
+
+        for sc in [SeatCount::Four, SeatCount::Five, SeatCount::Six] {
+            let cfg = GeneratorConfig {
+                seat_count: Some(sc),
+                ..GeneratorConfig::default()
+            };
+            for seed in 0u64..20 {
+                let (base_table, base_report) = crate::generator::generate_ring_table(seed, &cfg)?;
+                let base_rollout = compute_rollout_grading(&base_table, &base_report);
+                if !(base_report.mean_seat_ev.is_finite() && base_report.mean_seat_ev > 0.0) {
+                    return Err(format!(
+                        "{sc:?} seed={seed}: baseline mean seat EV must be positive"
+                    )
+                    .into());
+                }
+                let base_shares: Vec<f64> = base_report
+                    .seat_expected_values
+                    .iter()
+                    .map(|&ev| ev / base_report.mean_seat_ev)
+                    .collect();
+
+                let shapley_cfg = GeneratorConfig {
+                    seat_count: Some(sc),
+                    ev_method: EvMethod::Shapley,
+                    ..GeneratorConfig::default()
+                };
+                let (base_shapley_table, base_shapley_report) =
+                    crate::generator::generate_ring_table(seed, &shapley_cfg)?;
+
+                for &scale in &EXTREME_SCALES {
+                    let t = restate_per_amount_unit_scale(&base_table, scale);
+                    let report = check_feasibility(&t).map_err(|err| {
+                        format!("per-amount scale={scale:e} {sc:?} seed={seed} refused: {err}")
+                    })?;
+
+                    let ratio_gap = (report.surplus_to_upkeep_ratio
+                        - base_report.surplus_to_upkeep_ratio)
+                        .abs();
+                    if ratio_gap >= EPS_PRIMAL {
+                        return Err(format!(
+                            "surplus_to_upkeep_ratio drifted at scale={scale:e} {sc:?} seed={seed}: \
+                             {} vs baseline {} (gap {ratio_gap})",
+                            report.surplus_to_upkeep_ratio, base_report.surplus_to_upkeep_ratio
+                        )
+                        .into());
+                    }
+
+                    if !(report.mean_seat_ev.is_finite() && report.mean_seat_ev > 0.0) {
+                        return Err(format!(
+                            "scale={scale:e} {sc:?} seed={seed}: scaled mean seat EV must be positive"
+                        )
+                        .into());
+                    }
+                    for (i, (&ev, &base_share)) in report
+                        .seat_expected_values
+                        .iter()
+                        .zip(base_shares.iter())
+                        .enumerate()
+                    {
+                        let share = ev / report.mean_seat_ev;
+                        let share_gap = (share - base_share).abs();
+                        if share_gap >= EPS_EV {
+                            return Err(format!(
+                                "seat {i} EV share drifted at scale={scale:e} {sc:?} seed={seed}: \
+                                 {share} vs baseline {base_share} (gap {share_gap})"
+                            )
+                            .into());
+                        }
+                    }
+
+                    let dev_gap = (report.max_relative_ev_deviation
+                        - base_report.max_relative_ev_deviation)
+                        .abs();
+                    if dev_gap >= EPS_EV {
+                        return Err(format!(
+                            "max_relative_ev_deviation drifted at scale={scale:e} {sc:?} seed={seed}: \
+                             {} vs baseline {} (gap {dev_gap})",
+                            report.max_relative_ev_deviation, base_report.max_relative_ev_deviation
+                        )
+                        .into());
+                    }
+
+                    let rollout = compute_rollout_grading(&t, &report);
+                    if rollout.per_card_completion_bps != base_rollout.per_card_completion_bps
+                        || rollout.total_project_batches != base_rollout.total_project_batches
+                        || rollout.concordat_batches != base_rollout.concordat_batches
+                        || rollout.distinct_refined_goods_produced
+                            != base_rollout.distinct_refined_goods_produced
+                    {
+                        return Err(format!(
+                            "rollout grading drifted at scale={scale:e} {sc:?} seed={seed}: \
+                             {rollout:?} vs baseline {base_rollout:?}"
+                        )
+                        .into());
+                    }
+                    let pair_share_gap = (rollout.rollout_trade_concentration.max_pair_share
+                        - base_rollout.rollout_trade_concentration.max_pair_share)
+                        .abs();
+                    if pair_share_gap >= EPS_PRIMAL {
+                        return Err(format!(
+                            "rollout trade concentration drifted at scale={scale:e} {sc:?} \
+                             seed={seed} (gap {pair_share_gap})"
+                        )
+                        .into());
+                    }
+
+                    let shapley_t = restate_per_amount_unit_scale(&base_shapley_table, scale);
+                    let shapley_report = check_feasibility(&shapley_t).map_err(|err| {
+                        format!(
+                            "Shapley per-amount scale={scale:e} {sc:?} seed={seed} refused: {err}"
+                        )
+                    })?;
+                    let shapley_dev_gap = (shapley_report.max_relative_ev_deviation
+                        - base_shapley_report.max_relative_ev_deviation)
+                        .abs();
+                    if shapley_dev_gap >= EPS_EV {
+                        return Err(format!(
+                            "Shapley max_relative_ev_deviation drifted at scale={scale:e} {sc:?} \
+                             seed={seed}: {} vs baseline {} (gap {shapley_dev_gap})",
+                            shapley_report.max_relative_ev_deviation,
+                            base_shapley_report.max_relative_ev_deviation
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }

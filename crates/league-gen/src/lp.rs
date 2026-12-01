@@ -120,27 +120,92 @@ pub fn solve_lp(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<LpStatus, LpErro
         }));
     }
 
-    // Scale small right-hand-side magnitudes so `PIVOT_TOL`/`FEAS_TOL` remain unit-invariant.
-    let max_abs_b = b.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-    if max_abs_b > 0.0 && max_abs_b < 1e-3 {
-        let inv_scale = 1.0 / max_abs_b;
-        let b_scaled: Vec<f64> = b.iter().map(|&bi| bi * inv_scale).collect();
-        return match solve_lp_core(a, &b_scaled, c, m, n)? {
-            LpStatus::Optimal(sol) => {
-                let primal: Vec<f64> = sol.primal.into_iter().map(|xi| xi * max_abs_b).collect();
-                let primal_obj: f64 = c.iter().zip(primal.iter()).map(|(&ci, &xi)| ci * xi).sum();
-                verify_kkt_certificate(a, b, c, &primal, &sol.dual, primal_obj)?;
-                Ok(LpStatus::Optimal(LpSolution {
-                    objective: primal_obj,
-                    primal,
-                    dual: sol.dual,
-                }))
-            }
-            other => Ok(other),
-        };
+    // Row equilibration plus a single global objective scale, via exact (rounding-error-free)
+    // power-of-two factors, so `PIVOT_TOL`/`FEAS_TOL`/`DUAL_TOL` remain unit-invariant across
+    // arbitrarily extreme commodity unit restatements (`#46`).
+    //
+    // Scaling every row `i` of `A x <= b` by its own positive factor `r_i` (`A' = diag(r) A`,
+    // `b' = diag(r) b`) leaves the feasible set — and hence the optimal `x` — *exactly*
+    // unchanged (multiplying both sides of an inequality by the same positive number never
+    // changes its solution set), so **no primal unscaling is ever needed**. Separately scaling
+    // the whole objective by one positive factor `g` (`c' = g c`) leaves `argmax` unchanged too
+    // (maximizing `g * (c^T x)` for `g > 0` has the same optimizer as maximizing `c^T x`), so this
+    // is purely about bringing the *objective row's* magnitude in line with `PIVOT_TOL` as well,
+    // independent of whatever row scaling did for the constraint rows.
+    //
+    // Only the dual needs correcting: by LP duality, scaling row `i` by `r_i` and the objective by
+    // `g` transforms `min b^T y s.t. A^T y >= c, y >= 0` into `min (r.*b)^T y' s.t.
+    // (diag(r) A)^T y' >= g c, y' >= 0` ⟺ `A^T (r .* y') >= g c` ⟺ `A^T ((r .* y') / g) >= c`, so
+    // `y_true = (r .* y_solved) / g`.
+    //
+    // Unlike also scaling columns (one factor per *variable*), this never fights whatever
+    // deliberate per-variable magnitude [`crate::feasibility`] already built into the matrix
+    // (e.g. a converter run-count column that is legitimately `O(1)` in one row's capacity bound
+    // but `O(S)` in another row's extreme-unit-scale material-balance bound): row scaling treats
+    // every row as a self-contained unit (as every row in this crate's LPs already is, by
+    // construction, after `#46`), without ever touching what a column "means".
+    let row_scale: Vec<f64> = (0..m)
+        .map(|i| {
+            let max_abs = a[i].iter().map(|v| v.abs()).fold(b[i].abs(), f64::max);
+            pow2_scale_for_magnitude(max_abs)
+        })
+        .collect();
+    let obj_scale = pow2_scale_for_magnitude(c.iter().map(|v| v.abs()).fold(0.0_f64, f64::max));
+    if row_scale.iter().all(|&r| r == 1.0) && obj_scale == 1.0 {
+        return solve_lp_core(a, b, c, m, n);
     }
 
-    solve_lp_core(a, b, c, m, n)
+    let a_eq: Vec<Vec<f64>> = a
+        .iter()
+        .enumerate()
+        .map(|(i, row)| row.iter().map(|&v| v * row_scale[i]).collect())
+        .collect();
+    let b_eq: Vec<f64> = b
+        .iter()
+        .zip(row_scale.iter())
+        .map(|(&bi, &ri)| bi * ri)
+        .collect();
+    let c_eq: Vec<f64> = c.iter().map(|&ci| ci * obj_scale).collect();
+
+    match solve_lp_core(&a_eq, &b_eq, &c_eq, m, n)? {
+        LpStatus::Optimal(sol) => {
+            let primal = sol.primal;
+            let dual: Vec<f64> = sol
+                .dual
+                .iter()
+                .zip(row_scale.iter())
+                .map(|(&yi, &ri)| (yi * ri) / obj_scale)
+                .collect();
+            let primal_obj: f64 = c.iter().zip(primal.iter()).map(|(&ci, &xi)| ci * xi).sum();
+            verify_kkt_certificate(a, b, c, &primal, &dual, primal_obj)?;
+            Ok(LpStatus::Optimal(LpSolution {
+                objective: primal_obj,
+                primal,
+                dual,
+            }))
+        }
+        other => Ok(other),
+    }
+}
+
+/// Returns exact `2^exp` via direct IEEE-754 bit construction (sign `0`, mantissa `0`), clamping
+/// `exp` to the normal `f64` exponent range so the result is always finite and nonzero; used to
+/// build row/objective scale factors that introduce *zero* additional floating-point rounding
+/// error (unlike an arbitrary-base scale, multiplying by an exact power of two only shifts the
+/// exponent) (`#46`).
+fn exact_pow2(exp: i32) -> f64 {
+    let clamped = exp.clamp(-1022, 1023);
+    f64::from_bits(((1023 + clamped) as u64) << 52)
+}
+
+/// Returns the power-of-two factor nearest to `1.0 / magnitude`, i.e. the exact scale that
+/// brings `|magnitude|` closest to `1.0` on a log2 scale; returns `1.0` for non-finite or
+/// non-positive `magnitude` (nothing to scale).
+fn pow2_scale_for_magnitude(magnitude: f64) -> f64 {
+    if !magnitude.is_finite() || magnitude <= 0.0 {
+        return 1.0;
+    }
+    exact_pow2(-(magnitude.log2().round() as i32))
 }
 
 fn solve_lp_core(
@@ -394,6 +459,22 @@ fn pivot(
     Ok(())
 }
 
+/// Number of floating-point ULPs (relative to the largest term magnitude actually summed) of
+/// slack folded into every [`verify_kkt_certificate`] tolerance on top of the fixed
+/// `FEAS_TOL`/`DUAL_TOL` business tolerances, so that the *rounding-error* budget (which grows
+/// with the magnitude of the terms being summed, not with `FEAS_TOL`/`DUAL_TOL` themselves) stays
+/// unit-invariant across arbitrarily extreme commodity unit restatements (`#46`); negligible
+/// (`< 1e-12`) at the nominal `O(1)`-`O(10)` magnitudes every pre-`#46` test already exercises.
+const ROUNDING_FLOOR_ULPS: f64 = 1024.0;
+
+/// Returns an absolute rounding-error floor of [`ROUNDING_FLOOR_ULPS`] times [`f64::EPSILON`]
+/// relative to `term_scale` (the largest-magnitude individual addend contributing to a KKT sum),
+/// so comparisons against sums of large-magnitude terms are not held to an unconditionally
+/// absolute tolerance that only makes sense at `O(1)` commodity unit scales.
+fn rounding_floor(term_scale: f64) -> f64 {
+    ROUNDING_FLOOR_ULPS * f64::EPSILON * term_scale.abs()
+}
+
 fn verify_kkt_certificate(
     a: &[Vec<f64>],
     b: &[f64],
@@ -403,17 +484,20 @@ fn verify_kkt_certificate(
     primal_obj: f64,
 ) -> Result<(), LpError> {
     for &x in primal {
-        if !x.is_finite() || x < -FEAS_TOL {
+        if !x.is_finite() || x < -FEAS_TOL - rounding_floor(x) {
             return Err(LpError(format!("primal non-negativity violated: {x}")));
         }
     }
     for (i, row) in a.iter().enumerate() {
-        let lhs: f64 = row
-            .iter()
-            .zip(primal.iter())
-            .map(|(&aij, &xj)| aij * xj)
-            .sum();
-        if lhs > b[i] + FEAS_TOL * (1.0 + b[i].abs()) {
+        let mut lhs = 0.0_f64;
+        let mut term_scale = 0.0_f64;
+        for (&aij, &xj) in row.iter().zip(primal.iter()) {
+            let term = aij * xj;
+            lhs += term;
+            term_scale = term_scale.max(term.abs());
+        }
+        let tol = FEAS_TOL * (1.0 + b[i].abs()) + rounding_floor(term_scale.max(b[i].abs()));
+        if lhs > b[i] + tol {
             return Err(LpError(format!(
                 "primal constraint {i} violated: {lhs} > {}",
                 b[i]
@@ -422,17 +506,20 @@ fn verify_kkt_certificate(
     }
 
     for &y in dual {
-        if !y.is_finite() || y < -FEAS_TOL {
+        if !y.is_finite() || y < -FEAS_TOL - rounding_floor(y) {
             return Err(LpError(format!("dual non-negativity violated: {y}")));
         }
     }
     for (j, &cj) in c.iter().enumerate() {
-        let lhs: f64 = a
-            .iter()
-            .zip(dual.iter())
-            .map(|(row, &yi)| row[j] * yi)
-            .sum();
-        if lhs < cj - DUAL_TOL * (1.0 + cj.abs()) {
+        let mut lhs = 0.0_f64;
+        let mut term_scale = 0.0_f64;
+        for (row, &yi) in a.iter().zip(dual.iter()) {
+            let term = row[j] * yi;
+            lhs += term;
+            term_scale = term_scale.max(term.abs());
+        }
+        let tol = DUAL_TOL * (1.0 + cj.abs()) + rounding_floor(term_scale.max(cj.abs()));
+        if lhs < cj - tol {
             return Err(LpError(format!(
                 "dual constraint {j} violated: {lhs} < {cj}"
             )));
@@ -441,7 +528,8 @@ fn verify_kkt_certificate(
 
     let dual_obj: f64 = b.iter().zip(dual.iter()).map(|(&bi, &yi)| bi * yi).sum();
     let gap = (primal_obj - dual_obj).abs();
-    let gap_tol = DUAL_TOL * (1.0 + primal_obj.abs() + dual_obj.abs());
+    let gap_tol = DUAL_TOL * (1.0 + primal_obj.abs() + dual_obj.abs())
+        + rounding_floor(primal_obj.abs().max(dual_obj.abs()));
     if !gap.is_finite() || gap > gap_tol {
         return Err(LpError(format!(
             "strong duality gap {gap} exceeds tolerance {gap_tol} (primal={primal_obj}, dual={dual_obj})"
