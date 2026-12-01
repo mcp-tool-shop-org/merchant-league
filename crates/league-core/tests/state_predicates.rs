@@ -1802,3 +1802,40 @@ fn replay_record_reports_version_mismatch_even_when_the_wrong_version_lacks_curr
         "must not leak the generic parse error, got: {msg}"
     );
 }
+
+#[test]
+fn replay_record_refuses_malformed_section_shapes_before_and_after_version_check()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (log, _) = quiet_season_log(4);
+    let record = attach_state_predicates(&log)?;
+    let base: serde_json::Value = serde_json::from_slice(&json(&record))?;
+
+    // Malformed `state_predicates` shape fails the pre-parse version probe cleanly.
+    let mut bad_probe = base.clone();
+    bad_probe["state_predicates"] = serde_json::json!("not-a-section");
+    let err_probe = ReplayRecord::from_json_slice(&serde_json::to_vec(&bad_probe)?)
+        .err()
+        .ok_or("malformed state_predicates must fail")?;
+    assert!(
+        err_probe
+            .to_string()
+            .contains("replay record section does not parse")
+    );
+
+    // Current version with a missing required field fails full section deserialization cleanly.
+    let mut missing_field = base;
+    missing_field
+        .get_mut("state_predicates")
+        .and_then(|s| s.as_object_mut())
+        .ok_or("section object")?
+        .remove("table_id");
+    let err_full = ReplayRecord::from_json_slice(&serde_json::to_vec(&missing_field)?)
+        .err()
+        .ok_or("section missing table_id must fail")?;
+    assert!(
+        err_full
+            .to_string()
+            .contains("replay record section does not parse")
+    );
+    Ok(())
+}

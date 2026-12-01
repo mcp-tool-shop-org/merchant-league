@@ -433,25 +433,13 @@ fn is_well_formed_generator_version(version: &str) -> bool {
 
 /// Un-re-validated wire shape of [`GameTableRecord`], deserialized first and then re-checked in
 /// full by `TryFrom<RawGameTableRecord> for GameTableRecord` before a [`GameTableRecord`] can exist.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RawGameTableRecord {
     layout_seed: RecordedLayoutSeed,
     seat_count: SeatCount,
     pool: SeedPool,
     generator_version: String,
     training_logged: bool,
-}
-
-impl From<GameTableRecord> for RawGameTableRecord {
-    fn from(value: GameTableRecord) -> Self {
-        Self {
-            layout_seed: value.layout_seed,
-            seat_count: value.seat_count,
-            pool: value.pool,
-            generator_version: value.generator_version,
-            training_logged: value.training_logged,
-        }
-    }
 }
 
 /// Reason a serialized [`GameTableRecord`] failed re-validation on load (`INVALID_GAME_TABLE_RECORD`).

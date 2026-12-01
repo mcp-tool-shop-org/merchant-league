@@ -2325,9 +2325,11 @@ mod tests {
     }
 
     /// Issue `#59`: every pool's freshly generated [`GameTableRecord`] round-trips byte-for-byte
-    /// through [`GameTableRecord::from_json_slice`], the validated load path.
+    /// through [`GameTableRecord::from_json_slice`] and plain `serde_json::from_slice`, the
+    /// validated load paths.
     #[test]
-    fn game_table_record_round_trips_through_from_json_slice_for_every_pool() {
+    fn game_table_record_round_trips_through_from_json_slice_for_every_pool()
+    -> Result<(), Box<dyn std::error::Error>> {
         let cfg = GeneratorConfig::default();
         let made_up_sealed: u64 = (1_u64 << 63) | 42;
         let cases = [
@@ -2338,99 +2340,89 @@ mod tests {
             (TablePurpose::Sealed, made_up_sealed, false),
         ];
         for (purpose, seed, training_logged) in cases {
-            let Ok((_, _, record)) = generate_ring_table_for_setup(
+            let (_, _, record) = generate_ring_table_for_setup(
                 seed,
                 TableSetupOptions {
                     purpose,
                     training_logged,
                 },
                 &cfg,
-            ) else {
-                panic!("{purpose}: setup must succeed for its own pool's seed");
-            };
+            )?;
             assert_eq!(record.pool(), purpose.expected_pool());
-            let Ok(bytes) = serde_json::to_vec(&record) else {
-                panic!("{purpose}: serialize GameTableRecord")
-            };
-            let loaded = match GameTableRecord::from_json_slice(&bytes) {
-                Ok(loaded) => loaded,
-                Err(err) => panic!("{purpose}: a freshly generated record must round-trip: {err}"),
-            };
+            let bytes = serde_json::to_vec(&record)?;
+            let loaded = GameTableRecord::from_json_slice(&bytes)?;
             assert_eq!(loaded, record, "{purpose}: round-tripped record changed");
+            let via_serde: GameTableRecord = serde_json::from_slice(&bytes)?;
+            assert_eq!(via_serde, record, "{purpose}: serde Deserialize changed");
         }
+        Ok(())
     }
 
     /// Issue `#59`: a serialized [`GameTableRecord`] tampered to violate any single invariant that
     /// [`GameTableRecord::new_checked`] enforces at generation time must be refused by
     /// [`GameTableRecord::from_json_slice`] with [`GenError::InvalidRecord`], never silently accepted.
     #[test]
-    fn game_table_record_from_json_slice_refuses_every_tampered_invariant() {
+    fn game_table_record_from_json_slice_refuses_every_tampered_invariant()
+    -> Result<(), Box<dyn std::error::Error>> {
         use crate::schema::{GameTableRecordError, SEALED_SEED_MIN};
+        use league_core::ToStructuredError;
 
         let cfg = GeneratorConfig::default();
-        let Ok((_, _, dev_record)) =
-            generate_ring_table_for_setup(42, TableSetupOptions::default(), &cfg)
-        else {
-            panic!("dev setup must succeed for seed 42")
-        };
-        let Ok(good_dev_value) = serde_json::to_value(&dev_record) else {
-            panic!("dev record to Value")
-        };
+        let (_, _, dev_record) =
+            generate_ring_table_for_setup(42, TableSetupOptions::default(), &cfg)?;
+        let good_dev_value = serde_json::to_value(&dev_record)?;
 
         let made_up_sealed: u64 = SEALED_SEED_MIN | 42;
-        let Ok((_, _, sealed_record)) =
-            generate_ring_table_for_purpose(made_up_sealed, TablePurpose::Sealed, &cfg)
-        else {
-            panic!("sealed purpose must succeed for a made-up sealed-range seed")
-        };
-        let Ok(good_sealed_value) = serde_json::to_value(&sealed_record) else {
-            panic!("sealed record to Value")
-        };
+        let (_, _, sealed_record) =
+            generate_ring_table_for_purpose(made_up_sealed, TablePurpose::Sealed, &cfg)?;
+        let good_sealed_value = serde_json::to_value(&sealed_record)?;
 
-        let Ok((_, _, train_record)) = generate_ring_table_for_setup(
+        let (_, _, train_record) = generate_ring_table_for_setup(
             10_042,
             TableSetupOptions {
                 purpose: TablePurpose::Train,
                 training_logged: true,
             },
             &cfg,
-        ) else {
-            panic!("train setup must succeed for seed 10_042")
-        };
-        let Ok(good_train_value) = serde_json::to_value(&train_record) else {
-            panic!("train record to Value")
-        };
+        )?;
+        let good_train_value = serde_json::to_value(&train_record)?;
 
-        let refuse = |mut value: serde_json::Value, mutate: &dyn Fn(&mut serde_json::Value)| {
+        let refuse = |mut value: serde_json::Value,
+                      mutate: &dyn Fn(&mut serde_json::Value)|
+         -> Result<GenError, Box<dyn std::error::Error>> {
             mutate(&mut value);
-            let Ok(bytes) = serde_json::to_vec(&value) else {
-                panic!("serialize tampered record Value")
-            };
-            match GameTableRecord::from_json_slice(&bytes) {
-                Ok(loaded) => panic!("tampered record must be refused, got {loaded:?}"),
-                Err(err) => {
-                    assert!(matches!(err, GenError::InvalidRecord(_)), "got {err:?}");
-                    assert_eq!(err.code(), "INVALID_GAME_TABLE_RECORD");
-                    err
-                }
-            }
+            let bytes = serde_json::to_vec(&value)?;
+            assert!(serde_json::from_slice::<GameTableRecord>(&bytes).is_err());
+            let err = GameTableRecord::from_json_slice(&bytes)
+                .err()
+                .ok_or("tampered record must be refused")?;
+            assert!(matches!(err, GenError::InvalidRecord(_)), "got {err:?}");
+            assert_eq!(err.code(), "INVALID_GAME_TABLE_RECORD");
+            let msg = err.to_string();
+            assert!(msg.starts_with("INVALID_GAME_TABLE_RECORD: "), "got {msg}");
+            let structured = err.to_structured_error();
+            assert_eq!(structured.code, "INVALID_GAME_TABLE_RECORD");
+            assert_eq!(structured.message, msg);
+            assert!(!structured.retryable);
+            Ok(err)
         };
 
         // Clear seed inside `sealed` (take a sealed record and swap in a `dev`-pool clear seed).
         let err = refuse(good_sealed_value.clone(), &|v| {
             v["layout_seed"] = serde_json::json!({ "clear": 42 });
-        });
+        })?;
         assert!(matches!(
             err,
             GenError::InvalidRecord(GameTableRecordError::SeedLayoutPoolMismatch {
                 pool: SeedPool::Sealed
             })
         ));
+        assert!(err.to_string().contains("layout_seed does not match"));
 
         // Sealed hash inside a non-`sealed` pool (`dev`'s layout_seed replaced by a sealed digest).
         let err = refuse(good_dev_value.clone(), &|v| {
             v["layout_seed"] = good_sealed_value["layout_seed"].clone();
-        });
+        })?;
         assert!(matches!(
             err,
             GenError::InvalidRecord(GameTableRecordError::SeedLayoutPoolMismatch {
@@ -2442,7 +2434,7 @@ mod tests {
         // clear seed is still the `dev`-pool seed 42.
         let err = refuse(good_dev_value.clone(), &|v| {
             v["pool"] = serde_json::json!("train");
-        });
+        })?;
         assert!(matches!(
             err,
             GenError::InvalidRecord(GameTableRecordError::SeedLayoutPoolMismatch {
@@ -2453,50 +2445,62 @@ mod tests {
         // `Unassigned` pool.
         let err = refuse(good_dev_value.clone(), &|v| {
             v["pool"] = serde_json::json!("unassigned");
-        });
+        })?;
         assert!(matches!(
             err,
             GenError::InvalidRecord(GameTableRecordError::UnassignedPool)
         ));
+        assert!(err.to_string().contains("SeedPool::Unassigned"));
 
         // `training_logged: true` on a non-`train` pool (the real `dev` record, flipped).
         let err = refuse(good_dev_value.clone(), &|v| {
             v["training_logged"] = serde_json::json!(true);
-        });
+        })?;
         assert!(matches!(
             err,
             GenError::InvalidRecord(GameTableRecordError::TrainingLoggedWithoutTrainPool {
                 pool: SeedPool::Dev
             })
         ));
+        assert!(err.to_string().contains("training_logged is true"));
 
         // Empty `generator_version`.
         let err = refuse(good_dev_value.clone(), &|v| {
             v["generator_version"] = serde_json::json!("");
-        });
+        })?;
         assert!(matches!(
             err,
             GenError::InvalidRecord(GameTableRecordError::InvalidGeneratorVersion { .. })
         ));
+        assert!(err.to_string().contains("not a well-formed"));
 
         // Malformed (missing required prefix) `generator_version`.
         let err = refuse(good_dev_value.clone(), &|v| {
             v["generator_version"] = serde_json::json!("not-a-generator-version");
-        });
+        })?;
         assert!(matches!(
             err,
             GenError::InvalidRecord(GameTableRecordError::InvalidGeneratorVersion { .. })
         ));
 
+        // Invalid JSON surfaces `GenError::InvalidConfig`.
+        let parse_err = GameTableRecord::from_json_slice(b"{not-valid-json")
+            .err()
+            .ok_or("malformed JSON must be refused")?;
+        assert!(matches!(parse_err, GenError::InvalidConfig(_)));
+        assert!(
+            parse_err
+                .to_string()
+                .contains("game table record does not parse")
+        );
+
         // A genuinely valid `train` record with `training_logged: true` must NOT be refused: the
         // tamper checks above are specific to the field they mutate, not to `training_logged` or
         // `pool` in general.
-        let Ok(bytes) = serde_json::to_vec(&good_train_value) else {
-            panic!("serialize train record Value")
-        };
-        if GameTableRecord::from_json_slice(&bytes).is_err() {
-            panic!("a genuinely valid train record with training_logged=true must be accepted");
-        }
+        let bytes = serde_json::to_vec(&good_train_value)?;
+        let loaded_train = GameTableRecord::from_json_slice(&bytes)?;
+        assert_eq!(loaded_train, train_record);
+        Ok(())
     }
 
     #[test]
