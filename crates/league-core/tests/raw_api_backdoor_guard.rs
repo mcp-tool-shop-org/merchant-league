@@ -11218,7 +11218,7 @@ fn planted_item7_a2_alias_routes_x3_x3b_x3c_y1_y2_y5_x5_x5b_and_c1_y6_all_fail()
 }
 
 #[test]
-fn planted_fix2_item1_seat_ui_bans_type_use_as_and_seat_types_checks_type_rhs_and_c3_fn_ptrs() {
+fn seat_ui_bans_type_use_as_and_seat_types_checks_type_rhs_and_c3_fn_ptrs() {
     let hdr = concat!(
         "#![no_std]\n",
         "#![forbid(unsafe_code)]\n",
@@ -11288,7 +11288,7 @@ fn planted_fix2_item1_seat_ui_bans_type_use_as_and_seat_types_checks_type_rhs_an
     ];
 
     for (label, body, expected_substr) in seat_ui_cases {
-        let root = unique_tmp_dir(&format!("fix2_ui_{label}"));
+        let root = unique_tmp_dir(&format!("seat_ui_banned_type_{label}"));
         if let Err(err) = write_minimal_workspace_tree(&root) {
             panic!("setup workspace: {err}");
         }
@@ -11298,8 +11298,8 @@ fn planted_fix2_item1_seat_ui_bans_type_use_as_and_seat_types_checks_type_rhs_an
         );
         let err = check_workspace_manifests_and_crate_sources(&root)
             .err()
-            .unwrap_or_else(|| panic!("fix2 item1 `{label}` must fail seat-ui guard"));
-        println!("PLANTED_FIX2_ITEM1 seat-ui:{label} => {err}");
+            .unwrap_or_else(|| panic!("seat-ui banned-type `{label}` must fail guard"));
+        println!("SEAT_UI_BANNED_TYPE {label} => {err}");
         assert!(
             err.contains(expected_substr),
             "expected `{expected_substr}` in `{err}` for {label}"
@@ -11308,7 +11308,7 @@ fn planted_fix2_item1_seat_ui_bans_type_use_as_and_seat_types_checks_type_rhs_an
     }
 
     // Positive check in `league-seat-types`: concrete `type` RHS is allowed.
-    let ok_root = unique_tmp_dir("fix2_types_ok_alias");
+    let ok_root = unique_tmp_dir("seat_types_concrete_alias_ok");
     if let Err(err) = write_minimal_workspace_tree(&ok_root) {
         panic!("setup workspace: {err}");
     }
@@ -11352,7 +11352,7 @@ fn planted_fix2_item1_seat_ui_bans_type_use_as_and_seat_types_checks_type_rhs_an
     ];
 
     for (label, body, expected_substr) in seat_types_cases {
-        let root = unique_tmp_dir(&format!("fix2_types_{label}"));
+        let root = unique_tmp_dir(&format!("seat_types_banned_type_{label}"));
         if let Err(err) = write_minimal_workspace_tree(&root) {
             panic!("setup workspace: {err}");
         }
@@ -11362,8 +11362,8 @@ fn planted_fix2_item1_seat_ui_bans_type_use_as_and_seat_types_checks_type_rhs_an
         );
         let err = check_workspace_manifests_and_crate_sources(&root)
             .err()
-            .unwrap_or_else(|| panic!("fix2 item1 `{label}` must fail seat-types guard"));
-        println!("PLANTED_FIX2_ITEM1 seat-types:{label} => {err}");
+            .unwrap_or_else(|| panic!("seat-types banned-type `{label}` must fail guard"));
+        println!("SEAT_TYPES_BANNED_TYPE {label} => {err}");
         assert!(
             err.contains(expected_substr),
             "expected `{expected_substr}` in `{err}` for {label}"
@@ -11373,7 +11373,7 @@ fn planted_fix2_item1_seat_ui_bans_type_use_as_and_seat_types_checks_type_rhs_an
 }
 
 #[test]
-fn planted_fix2_item2_forbid_overrides_and_cfg_attr_path_controls() {
+fn forbid_overrides_and_cfg_attr_path_controls() {
     let forbid_hdr = concat!(
         "#![no_std]\n",
         "#![forbid(unsafe_code)]\n",
@@ -11422,7 +11422,7 @@ fn planted_fix2_item2_forbid_overrides_and_cfg_attr_path_controls() {
 
     for seat_crate in ["league-seat-types", "league-seat-ui"] {
         for (label, use_forbid, body, expected_substr) in cases {
-            let root = unique_tmp_dir(&format!("fix2_io_{seat_crate}_{label}"));
+            let root = unique_tmp_dir(&format!("forbid_override_{seat_crate}_{label}"));
             if let Err(err) = write_minimal_workspace_tree(&root) {
                 panic!("setup workspace: {err}");
             }
@@ -11437,8 +11437,10 @@ fn planted_fix2_item2_forbid_overrides_and_cfg_attr_path_controls() {
             );
             let err = check_workspace_manifests_and_crate_sources(&root)
                 .err()
-                .unwrap_or_else(|| panic!("{seat_crate} `{label}` must fail Item 2 guard"));
-            println!("PLANTED_FIX2_ITEM2 {seat_crate}:{label} => {err}");
+                .unwrap_or_else(|| {
+                    panic!("{seat_crate} `{label}` must fail forbid-override guard")
+                });
+            println!("FORBID_OVERRIDE {seat_crate}:{label} => {err}");
             assert!(
                 err.contains(expected_substr),
                 "expected `{expected_substr}` in `{err}` for {seat_crate}:{label}"
@@ -11449,7 +11451,7 @@ fn planted_fix2_item2_forbid_overrides_and_cfg_attr_path_controls() {
 }
 
 #[test]
-fn planted_fix2_item3_bans_static_nostd_shared_state_and_partb_str_entry() {
+fn bans_static_nostd_shared_state_and_partb_str_entry() {
     let hdr = concat!(
         "#![no_std]\n",
         "#![forbid(unsafe_code)]\n",
@@ -11462,7 +11464,7 @@ fn planted_fix2_item3_bans_static_nostd_shared_state_and_partb_str_entry() {
 
     // Positive check: `&'static str` constant + private string buffer + local UI state struct +
     // `SeatObservation` concrete `pub fn` entry point in `league-seat-ui` must PASS.
-    let ok_root = unique_tmp_dir("fix2_partb_ok");
+    let ok_root = unique_tmp_dir("partb_entry_point_ok");
     if let Err(err) = write_minimal_workspace_tree(&ok_root) {
         panic!("setup workspace: {err}");
     }
@@ -11508,7 +11510,7 @@ fn planted_fix2_item3_bans_static_nostd_shared_state_and_partb_str_entry() {
 
     for seat_crate in ["league-seat-types", "league-seat-ui"] {
         for (label, body) in channel_plants {
-            let root = unique_tmp_dir(&format!("fix2_b1_{seat_crate}_{label}"));
+            let root = unique_tmp_dir(&format!("shared_state_channel_{seat_crate}_{label}"));
             if let Err(err) = write_minimal_workspace_tree(&root) {
                 panic!("setup workspace: {err}");
             }
@@ -11518,8 +11520,10 @@ fn planted_fix2_item3_bans_static_nostd_shared_state_and_partb_str_entry() {
             );
             let err = check_workspace_manifests_and_crate_sources(&root)
                 .err()
-                .unwrap_or_else(|| panic!("{seat_crate} `{label}` must fail B1 channel guard"));
-            println!("PLANTED_FIX2_ITEM3 {seat_crate}:{label} => {err}");
+                .unwrap_or_else(|| {
+                    panic!("{seat_crate} `{label}` must fail shared-state channel guard")
+                });
+            println!("SHARED_STATE_CHANNEL {seat_crate}:{label} => {err}");
             assert!(!err.is_empty());
             let _ = fs::remove_dir_all(&root);
         }
@@ -11537,7 +11541,7 @@ fn planted_fix2_item3_bans_static_nostd_shared_state_and_partb_str_entry() {
             "pub struct BadUiInput { pub raw_text: String }\n",
         ),
     ] {
-        let root = unique_tmp_dir(&format!("fix2_partb_{label}"));
+        let root = unique_tmp_dir(&format!("partb_entry_point_{label}"));
         if let Err(err) = write_minimal_workspace_tree(&root) {
             panic!("setup workspace: {err}");
         }
@@ -11547,15 +11551,15 @@ fn planted_fix2_item3_bans_static_nostd_shared_state_and_partb_str_entry() {
         );
         let err = check_workspace_manifests_and_crate_sources(&root)
             .err()
-            .unwrap_or_else(|| panic!("seat-ui `{label}` must fail Part B rule"));
-        println!("PLANTED_FIX2_ITEM3_PARTB {label} => {err}");
+            .unwrap_or_else(|| panic!("seat-ui `{label}` must fail Part B entry-point rule"));
+        println!("PARTB_ENTRY_POINT {label} => {err}");
         assert!(err.contains("Part B"), "{err}");
         let _ = fs::remove_dir_all(&root);
     }
 }
 
 #[test]
-fn planted_fix2_items4_5_honest_guard_routes_and_host_mandate_isolation() {
+fn honest_guard_routes_and_host_mandate_isolation() {
     let hdr = concat!(
         "#![no_std]\n",
         "#![forbid(unsafe_code)]\n",
@@ -11584,7 +11588,7 @@ fn planted_fix2_items4_5_honest_guard_routes_and_host_mandate_isolation() {
             "forbidden non-concrete/trait/closure type `impl`",
         ),
     ] {
-        let root = unique_tmp_dir(&format!("fix2_b2_{label}"));
+        let root = unique_tmp_dir(&format!("honest_guard_route_{label}"));
         if let Err(err) = write_minimal_workspace_tree(&root) {
             panic!("setup workspace: {err}");
         }
@@ -11594,8 +11598,8 @@ fn planted_fix2_items4_5_honest_guard_routes_and_host_mandate_isolation() {
         );
         let err = check_workspace_manifests_and_crate_sources(&root)
             .err()
-            .unwrap_or_else(|| panic!("item4 `{label}` must fail guard"));
-        println!("PLANTED_FIX2_ITEM4_B2 {label} => {err}");
+            .unwrap_or_else(|| panic!("honest guard route `{label}` must fail guard"));
+        println!("HONEST_GUARD_ROUTE {label} => {err}");
         assert!(err.contains(expected_substr), "{err}");
         let _ = fs::remove_dir_all(&root);
     }
@@ -11630,20 +11634,22 @@ fn planted_fix2_items4_5_honest_guard_routes_and_host_mandate_isolation() {
                 .to_owned(),
         ),
     ] {
-        let root = unique_tmp_dir(&format!("fix2_c2_{crate_name}"));
+        let root = unique_tmp_dir(&format!("host_mandate_isolation_{crate_name}"));
         if let Err(err) = write_minimal_workspace_tree(&root) {
             panic!("setup workspace: {err}");
         }
         let _ = fs::write(root.join("crates").join(crate_name).join(rel_file), body);
         let err = check_workspace_manifests_and_crate_sources(&root)
             .err()
-            .unwrap_or_else(|| panic!("item5 C2 in `{crate_name}/{rel_file}` must fail guard"));
-        println!("PLANTED_FIX2_ITEM5_C2 {crate_name}/{rel_file} => {err}");
+            .unwrap_or_else(|| {
+                panic!("host-mandate isolation in `{crate_name}/{rel_file}` must fail guard")
+            });
+        println!("HOST_MANDATE_ISOLATION {crate_name}/{rel_file} => {err}");
         assert!(err.contains("from_host_parts"), "{err}");
         let _ = fs::remove_dir_all(&root);
     }
 
-    let core_dir = unique_tmp_dir("fix2_c2_core");
+    let core_dir = unique_tmp_dir("host_mandate_isolation_core");
     if let Err(err) = write_minimal_clean_core_tree(&core_dir) {
         panic!("setup core tree: {err}");
     }
@@ -11670,7 +11676,7 @@ fn planted_fix2_items4_5_honest_guard_routes_and_host_mandate_isolation() {
     )
     .err()
     .unwrap_or_else(|| panic!("observe_seat_with_mandate in bot.rs must fail core guard"));
-    println!("PLANTED_FIX2_ITEM5_C2 league-core/bot.rs => {core_err}");
+    println!("HOST_MANDATE_ISOLATION league-core/bot.rs => {core_err}");
     assert!(core_err.contains("observe_seat_with_mandate"), "{core_err}");
     let _ = fs::remove_dir_all(&core_dir);
 }
@@ -12386,10 +12392,10 @@ fn seat_closure_clippy_toml_divergence_is_rejected_by_guard() {
 }
 
 #[test]
-fn card7_guard_controls_relay_allowlist_engine_internals_and_ledger_seat_bans() {
+fn guard_controls_relay_allowlist_engine_internals_and_ledger_seat_bans() {
     // 1. Positive control: `league-relay` depends on `league-core` (no features) and names only
     // allowlisted preview API & minimum plain value types.
-    let ok_root = unique_tmp_dir("card7_relay_allowlist_ok");
+    let ok_root = unique_tmp_dir("relay_allowlist_ok");
     if let Err(err) = write_minimal_workspace_tree(&ok_root) {
         panic!("setup ok_root: {err}");
     }
@@ -12407,9 +12413,9 @@ fn card7_guard_controls_relay_allowlist_engine_internals_and_ledger_seat_bans() 
         "use league_core::{ClubHost, TableSpec, TurnEngine};\nfn helper() { let _ = std::any::type_name::<(ClubHost, TableSpec, TurnEngine)>(); }\n",
     );
     if let Err(err) = check_workspace_manifests_and_crate_sources(&ok_root) {
-        panic!("clean Card 7 league-relay allowlist tree must pass guard: {err}");
+        panic!("clean league-relay allowlist tree must pass guard: {err}");
     }
-    println!("CARD7_CTRL allowlisted_relay_clean => Ok");
+    println!("RELAY_ALLOWLIST_CTRL allowlisted_relay_clean => Ok");
     let _ = fs::remove_dir_all(&ok_root);
 
     // 2. Negative controls: `league-relay/src/` naming non-allowlisted `league_core` items,
@@ -12459,7 +12465,7 @@ fn card7_guard_controls_relay_allowlist_engine_internals_and_ledger_seat_bans() 
     ];
 
     for (label, src) in bad_sources {
-        let root = unique_tmp_dir(&format!("card7_bad_src_{label}"));
+        let root = unique_tmp_dir(&format!("relay_allowlist_bad_src_{label}"));
         if let Err(err) = write_minimal_workspace_tree(&root) {
             panic!("setup {label}: {err}");
         }
@@ -12473,7 +12479,7 @@ fn card7_guard_controls_relay_allowlist_engine_internals_and_ledger_seat_bans() 
             .unwrap_or_else(|| {
                 panic!("planted `{label}` in league-relay/src/lib.rs must fail guard")
             });
-        println!("CARD7_CTRL src:{label} => {err}");
+        println!("RELAY_ALLOWLIST_CTRL src:{label} => {err}");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -12501,7 +12507,7 @@ fn card7_guard_controls_relay_allowlist_engine_internals_and_ledger_seat_bans() 
             "[package]\nname = \"league-relay\"\n[[bin]]\nname = \"league-relay\"\npath = \"tests/it.rs\"\n[dependencies]\nleague-core = { path = \"../league-core\" }\n",
         ),
     ] {
-        let root = unique_tmp_dir(&format!("card7_bad_toml_{label}"));
+        let root = unique_tmp_dir(&format!("relay_allowlist_bad_toml_{label}"));
         if let Err(err) = write_minimal_workspace_tree(&root) {
             panic!("setup {label}: {err}");
         }
@@ -12511,12 +12517,12 @@ fn card7_guard_controls_relay_allowlist_engine_internals_and_ledger_seat_bans() 
             .unwrap_or_else(|| {
                 panic!("planted `{label}` in league-relay/Cargo.toml must fail guard")
             });
-        println!("CARD7_CTRL toml:{label} => {err}");
+        println!("RELAY_ALLOWLIST_CTRL toml:{label} => {err}");
         let _ = fs::remove_dir_all(&root);
     }
 
     {
-        let root = unique_tmp_dir("card7_bad_test_engine_internals");
+        let root = unique_tmp_dir("relay_allowlist_bad_test_engine_internals");
         if let Err(err) = write_minimal_workspace_tree(&root) {
             panic!("setup test_engine_internals: {err}");
         }
@@ -12534,13 +12540,13 @@ fn card7_guard_controls_relay_allowlist_engine_internals_and_ledger_seat_bans() 
             .unwrap_or_else(|| {
                 panic!("planted `engine_internals` in league-relay/tests/it.rs must fail guard")
             });
-        println!("CARD7_CTRL test:engine_internals => {err}");
+        println!("RELAY_ALLOWLIST_CTRL test:engine_internals => {err}");
         let _ = fs::remove_dir_all(&root);
     }
 
     // 4. Negative controls: `league-ledger`, `league-seat-types`, `league-seat-ui` still banned from `league-core`.
     for banned in ["league-ledger", "league-seat-types", "league-seat-ui"] {
-        let root = unique_tmp_dir(&format!("card7_still_banned_{banned}"));
+        let root = unique_tmp_dir(&format!("relay_allowlist_still_banned_{banned}"));
         if let Err(err) = write_minimal_workspace_tree(&root) {
             panic!("setup {banned}: {err}");
         }
@@ -12553,7 +12559,7 @@ fn card7_guard_controls_relay_allowlist_engine_internals_and_ledger_seat_bans() 
         let err = check_workspace_manifests_and_crate_sources(&root)
             .err()
             .unwrap_or_else(|| panic!("{banned} depending on league-core must fail guard"));
-        println!("CARD7_CTRL banned:{banned} => {err}");
+        println!("RELAY_ALLOWLIST_CTRL banned:{banned} => {err}");
         let _ = fs::remove_dir_all(&root);
     }
 }

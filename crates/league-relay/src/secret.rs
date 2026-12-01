@@ -1428,7 +1428,7 @@ mod tests {
     }
 
     #[test]
-    fn card9_should8_redacted_secret_field_paths_tracks_nested_and_escaped_json_without_values() {
+    fn redacted_secret_field_paths_tracks_nested_and_escaped_json_without_values() {
         let key = ApiKey("sk-or-v1-live-secret-key-987654".to_owned());
         let payload = serde_json::json!({
             "choices": [{

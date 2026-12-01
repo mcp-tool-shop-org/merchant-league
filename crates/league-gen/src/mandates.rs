@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn pr40_fix2_generated_table_wash_immunity_and_bid_bounds() {
+    fn generated_table_wash_immunity_and_bid_bounds() {
         use league_core::{
             AssetId, BPS_SCALE, MarketAction, OfferProposal, OfferSide, OrderReveal,
             SealedOrderBundle, Seat, Turn, TurnEngine, compute_order_commitment,
@@ -1109,7 +1109,7 @@ mod tests {
     }
 
     #[test]
-    fn pr40_fix2_generated_tables_mandate_measurement_200_seasons_per_n() {
+    fn generated_tables_mandate_measurement_200_seasons_per_n() {
         use league_core::{DEFAULT_MANDATE_ALPHA_BPS, table_median_net_worth};
 
         const TABLE_SEEDS: [u64; 5] = [42, 1, 7, 2026, 31337];
