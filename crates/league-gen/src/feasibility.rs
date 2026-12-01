@@ -2097,19 +2097,16 @@ mod tests {
                 .collect();
             bloc_upkeeps.sort_by(f64::total_cmp);
             let bloc_sum: f64 = bloc_upkeeps.iter().sum();
+            assert!(
+                bloc_sum > 0.0,
+                "N={n} seed={seed} bloc {bloc:?} had non-positive upkeep sum"
+            );
             let top_sum: f64 = bloc_upkeeps[bloc_upkeeps.len() - top..].iter().sum();
-            let bound = if bloc_sum > 0.0 {
-                top_sum / bloc_sum
-            } else {
-                0.0
-            };
-            if cov > bound + 1e-6 {
-                return Err(format!(
-                    "N={n} seed={seed} {k}-seat bloc {bloc:?} LP coverage {cov:.6} exceeded \
-                     per-bloc bound {bound:.6} (top-{top}/{bloc_sum:.4})"
-                )
-                .into());
-            }
+            let bound = top_sum / bloc_sum;
+            assert!(
+                cov <= bound + 1e-6,
+                "N={n} seed={seed} {k}-seat bloc {bloc:?} LP coverage {cov:.6} exceeded per-bloc bound {bound:.6} (top-{top}/{bloc_sum:.4})"
+            );
             max_cov = max_cov.max(cov);
         }
         Ok(max_cov)
