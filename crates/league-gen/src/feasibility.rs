@@ -2373,12 +2373,10 @@ mod tests {
             for seed in 0u64..20 {
                 let (base_table, base_report) = crate::generator::generate_ring_table(seed, &cfg)?;
                 let base_rollout = compute_rollout_grading(&base_table, &base_report);
-                if !(base_report.mean_seat_ev.is_finite() && base_report.mean_seat_ev > 0.0) {
-                    return Err(format!(
-                        "{sc:?} seed={seed}: baseline mean seat EV must be positive"
-                    )
-                    .into());
-                }
+                assert!(
+                    base_report.mean_seat_ev.is_finite() && base_report.mean_seat_ev > 0.0,
+                    "{sc:?} seed={seed}: baseline mean seat EV must be positive"
+                );
                 let base_shares: Vec<f64> = base_report
                     .seat_expected_values
                     .iter()
@@ -2395,28 +2393,22 @@ mod tests {
 
                 for &scale in &EXTREME_SCALES {
                     let t = restate_per_amount_unit_scale(&base_table, scale);
-                    let report = check_feasibility(&t).map_err(|err| {
-                        format!("per-amount scale={scale:e} {sc:?} seed={seed} refused: {err}")
-                    })?;
+                    let report = check_feasibility(&t)?;
 
                     let ratio_gap = (report.surplus_to_upkeep_ratio
                         - base_report.surplus_to_upkeep_ratio)
                         .abs();
-                    if ratio_gap >= EPS_PRIMAL {
-                        return Err(format!(
-                            "surplus_to_upkeep_ratio drifted at scale={scale:e} {sc:?} seed={seed}: \
-                             {} vs baseline {} (gap {ratio_gap})",
-                            report.surplus_to_upkeep_ratio, base_report.surplus_to_upkeep_ratio
-                        )
-                        .into());
-                    }
+                    assert!(
+                        ratio_gap < EPS_PRIMAL,
+                        "surplus_to_upkeep_ratio drifted at scale={scale:e} {sc:?} seed={seed}: {} vs baseline {} (gap {ratio_gap})",
+                        report.surplus_to_upkeep_ratio,
+                        base_report.surplus_to_upkeep_ratio
+                    );
 
-                    if !(report.mean_seat_ev.is_finite() && report.mean_seat_ev > 0.0) {
-                        return Err(format!(
-                            "scale={scale:e} {sc:?} seed={seed}: scaled mean seat EV must be positive"
-                        )
-                        .into());
-                    }
+                    assert!(
+                        report.mean_seat_ev.is_finite() && report.mean_seat_ev > 0.0,
+                        "scale={scale:e} {sc:?} seed={seed}: scaled mean seat EV must be positive"
+                    );
                     for (i, (&ev, &base_share)) in report
                         .seat_expected_values
                         .iter()
@@ -2425,69 +2417,55 @@ mod tests {
                     {
                         let share = ev / report.mean_seat_ev;
                         let share_gap = (share - base_share).abs();
-                        if share_gap >= EPS_EV {
-                            return Err(format!(
-                                "seat {i} EV share drifted at scale={scale:e} {sc:?} seed={seed}: \
-                                 {share} vs baseline {base_share} (gap {share_gap})"
-                            )
-                            .into());
-                        }
+                        assert!(
+                            share_gap < EPS_EV,
+                            "seat {i} EV share drifted at scale={scale:e} {sc:?} seed={seed}: {share} vs baseline {base_share} (gap {share_gap})"
+                        );
                     }
 
                     let dev_gap = (report.max_relative_ev_deviation
                         - base_report.max_relative_ev_deviation)
                         .abs();
-                    if dev_gap >= EPS_EV {
-                        return Err(format!(
-                            "max_relative_ev_deviation drifted at scale={scale:e} {sc:?} seed={seed}: \
-                             {} vs baseline {} (gap {dev_gap})",
-                            report.max_relative_ev_deviation, base_report.max_relative_ev_deviation
-                        )
-                        .into());
-                    }
+                    assert!(
+                        dev_gap < EPS_EV,
+                        "max_relative_ev_deviation drifted at scale={scale:e} {sc:?} seed={seed}: {} vs baseline {} (gap {dev_gap})",
+                        report.max_relative_ev_deviation,
+                        base_report.max_relative_ev_deviation
+                    );
 
                     let rollout = compute_rollout_grading(&t, &report);
-                    if rollout.per_card_completion_bps != base_rollout.per_card_completion_bps
-                        || rollout.total_project_batches != base_rollout.total_project_batches
-                        || rollout.concordat_batches != base_rollout.concordat_batches
-                        || rollout.distinct_refined_goods_produced
-                            != base_rollout.distinct_refined_goods_produced
-                    {
-                        return Err(format!(
-                            "rollout grading drifted at scale={scale:e} {sc:?} seed={seed}: \
-                             {rollout:?} vs baseline {base_rollout:?}"
-                        )
-                        .into());
-                    }
+                    assert_eq!(
+                        rollout.per_card_completion_bps,
+                        base_rollout.per_card_completion_bps
+                    );
+                    assert_eq!(
+                        rollout.total_project_batches,
+                        base_rollout.total_project_batches
+                    );
+                    assert_eq!(rollout.concordat_batches, base_rollout.concordat_batches);
+                    assert_eq!(
+                        rollout.distinct_refined_goods_produced,
+                        base_rollout.distinct_refined_goods_produced
+                    );
                     let pair_share_gap = (rollout.rollout_trade_concentration.max_pair_share
                         - base_rollout.rollout_trade_concentration.max_pair_share)
                         .abs();
-                    if pair_share_gap >= EPS_PRIMAL {
-                        return Err(format!(
-                            "rollout trade concentration drifted at scale={scale:e} {sc:?} \
-                             seed={seed} (gap {pair_share_gap})"
-                        )
-                        .into());
-                    }
+                    assert!(
+                        pair_share_gap < EPS_PRIMAL,
+                        "rollout trade concentration drifted at scale={scale:e} {sc:?} seed={seed} (gap {pair_share_gap})"
+                    );
 
                     let shapley_t = restate_per_amount_unit_scale(&base_shapley_table, scale);
-                    let shapley_report = check_feasibility(&shapley_t).map_err(|err| {
-                        format!(
-                            "Shapley per-amount scale={scale:e} {sc:?} seed={seed} refused: {err}"
-                        )
-                    })?;
+                    let shapley_report = check_feasibility(&shapley_t)?;
                     let shapley_dev_gap = (shapley_report.max_relative_ev_deviation
                         - base_shapley_report.max_relative_ev_deviation)
                         .abs();
-                    if shapley_dev_gap >= EPS_EV {
-                        return Err(format!(
-                            "Shapley max_relative_ev_deviation drifted at scale={scale:e} {sc:?} \
-                             seed={seed}: {} vs baseline {} (gap {shapley_dev_gap})",
-                            shapley_report.max_relative_ev_deviation,
-                            base_shapley_report.max_relative_ev_deviation
-                        )
-                        .into());
-                    }
+                    assert!(
+                        shapley_dev_gap < EPS_EV,
+                        "Shapley max_relative_ev_deviation drifted at scale={scale:e} {sc:?} seed={seed}: {} vs baseline {} (gap {shapley_dev_gap})",
+                        shapley_report.max_relative_ev_deviation,
+                        base_shapley_report.max_relative_ev_deviation
+                    );
                 }
             }
         }
