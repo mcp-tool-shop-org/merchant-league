@@ -24050,14 +24050,14 @@ fn fix11_p44_b1_b2_c2_skip_empty_tokens_mid_flush_pin_and_linebreak_separators()
 // Wave 2 Card 7: AI What-If Preview Tool (`v2_preview_2026_11_17_r1`)
 // ============================================================================
 
-fn card7_standard_preview_state(seat: u8) -> Result<PublicPreviewState, Box<dyn Error>> {
+fn standard_preview_state(seat: u8) -> Result<PublicPreviewState, Box<dyn Error>> {
     let spec = TableSpec::standard_chiral_ring(TableId(77), 4, 1)?;
     let engine = TurnEngine::new(spec)?;
     let obs = engine.observe_seat(Seat(seat))?;
     Ok(obs.to_public_preview_state())
 }
 
-fn write_card7_preview_state(
+fn write_preview_state(
     game_dir: &Path,
     day: &str,
     guild: &str,
@@ -24070,7 +24070,7 @@ fn write_card7_preview_state(
     Ok(())
 }
 
-fn write_card7_four_seat_local_file(
+fn write_four_seat_local_file(
     path: &Path,
     base_url: &str,
     max_gpu_secs_per_call: f64,
@@ -24096,7 +24096,7 @@ fn write_card7_four_seat_local_file(
     Ok(())
 }
 
-fn card7_tool_call_response_body(
+fn tool_call_response_body(
     call_id: &str,
     tool_name: &str,
     arguments_json: &str,
@@ -24132,8 +24132,8 @@ fn card7_tool_call_response_body(
     .to_string()
 }
 
-fn card7_all_outcomes_wire_json_array() -> Result<String, Box<dyn Error>> {
-    let base_state = card7_standard_preview_state(0)?;
+fn all_outcomes_wire_json_array() -> Result<String, Box<dyn Error>> {
+    let base_state = standard_preview_state(0)?;
     let req = AiPreviewRequest {
         seat: 0,
         market_actions: Vec::new(),
@@ -24318,8 +24318,8 @@ const REACHABLE_PREVIEW_ERROR_CODES: [&str; 10] = [
     "CANCEL_LOCKED",
 ];
 
-fn card7_all_refusals_wire_json_array() -> Result<String, Box<dyn Error>> {
-    let base_state = card7_standard_preview_state(0)?;
+fn all_refusals_wire_json_array() -> Result<String, Box<dyn Error>> {
+    let base_state = standard_preview_state(0)?;
     let req = AiPreviewRequest {
         seat: 0,
         market_actions: Vec::new(),
@@ -24380,12 +24380,7 @@ fn render_tool_arm_requests(
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "call_pinned_1",
-                    tool_name,
-                    &tool_args,
-                    Some(0.0),
-                ),
+                body: tool_call_response_body("call_pinned_1", tool_name, &tool_args, Some(0.0)),
             },
             MockHttpStep::Json {
                 status: 200,
@@ -24403,12 +24398,12 @@ fn render_tool_arm_requests(
         TokenizeBehavior::WordCount,
     )?;
     let seats_act = tmp.path().join("seats_act.json");
-    write_card7_four_seat_local_file(&seats_act, &srv_act.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_act, &srv_act.base_url, 2.0)?;
     let g_act = tmp.path().join("g_act");
     write_to_seat(&g_act, "01", "act", "Saltworks", "ACT BOARD STATE")?;
     if with_preview_state {
-        let preview_state = card7_standard_preview_state(0)?;
-        write_card7_preview_state(&g_act, "01", "Saltworks", &preview_state)?;
+        let preview_state = standard_preview_state(0)?;
+        write_preview_state(&g_act, "01", "Saltworks", &preview_state)?;
     }
     let mut out = Vec::new();
     let mut err_out = Vec::new();
@@ -24455,7 +24450,7 @@ fn render_tool_arm_requests(
         TokenizeBehavior::WordCount,
     )?;
     let seats_talk = tmp.path().join("seats_talk.json");
-    write_card7_four_seat_local_file(&seats_talk, &srv_talk.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_talk, &srv_talk.base_url, 2.0)?;
     let g_talk = tmp.path().join("g_talk");
     write_to_seat(&g_talk, "01", "talk", "Saltworks", "TALK BOARD STATE")?;
     assert_eq!(
@@ -24562,11 +24557,11 @@ fn render_all_preview_arm_guard_paths() -> Result<RenderedWordingPaths, Box<dyn 
     ));
     paths.push((
         "preview_wire_all_outcomes_tiers_identities_and_fills",
-        card7_all_outcomes_wire_json_array()?,
+        all_outcomes_wire_json_array()?,
     ));
     paths.push((
         "preview_wire_all_refusal_and_limit_codes",
-        card7_all_refusals_wire_json_array()?,
+        all_refusals_wire_json_array()?,
     ));
 
     Ok(paths)
@@ -24597,7 +24592,7 @@ fn render_all_control_arm_guard_paths() -> Result<RenderedWordingPaths, Box<dyn 
 }
 
 #[test]
-fn card7_off_and_omitted_flag_request_bytes_and_24_r6_digests_are_byte_identical() -> TestResult {
+fn off_and_omitted_flag_request_bytes_and_24_r6_digests_are_byte_identical() -> TestResult {
     let (live_r6_paths, _) = render_all_wording_guard_paths()?;
     assert_eq!(ARM_RENDER_PATH_HISTORY[5].arm, ACTIVE_WORDING_ARM);
     assert_eq!(ARM_RENDER_PATH_HISTORY[5].path_digests.len(), 24);
@@ -24768,8 +24763,7 @@ fn find_and_mutate_whole_json_string_token(
 }
 
 #[test]
-fn card7_active_preview_arm_row7_and_row6_seals_and_every_entry_one_char_mutation_fails()
--> TestResult {
+fn active_preview_arm_row7_and_row6_seals_and_every_entry_one_char_mutation_fails() -> TestResult {
     let live_paths = render_all_preview_arm_guard_paths()?;
     assert_eq!(PREVIEW_ARM_WORDING.len(), 250);
     assert_eq!(ARM_RENDER_PATH_HISTORY[6].arm, PREVIEW_WORDING_ARM_R1);
@@ -25086,15 +25080,15 @@ fn audit_real_tool_followup_request(
 }
 
 #[test]
-fn card7_no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> TestResult {
+fn no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> TestResult {
     let allowed: std::collections::HashSet<String> = PREVIEW_ARM_WORDING
         .iter()
         .map(|e| preview_wording_slot(e.slot))
         .collect();
 
     let tool_def = build_preview_turn_orders_tool_definition();
-    let outcomes_val: Json = serde_json::from_str(&card7_all_outcomes_wire_json_array()?)?;
-    let refusals_val: Json = serde_json::from_str(&card7_all_refusals_wire_json_array()?)?;
+    let outcomes_val: Json = serde_json::from_str(&all_outcomes_wire_json_array()?)?;
+    let refusals_val: Json = serde_json::from_str(&all_refusals_wire_json_array()?)?;
 
     let mut observed = Vec::new();
     collect_all_wire_keys_and_strings(&tool_def, &mut observed);
@@ -25116,7 +25110,7 @@ fn card7_no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> Tes
 
     // Walk REAL follow-up HTTP requests produced by `league-relay` across a valid preview call,
     // an engine-refused preview call, a malformed call, and a 4th budget-refused call (review B4).
-    let real_state = card7_standard_preview_state(0)?;
+    let real_state = standard_preview_state(0)?;
     let valid_args = json!({
         "market_actions": [{
             "action_kind": "post_offer",
@@ -25149,7 +25143,7 @@ fn card7_no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> Tes
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "rw_1",
                     "preview_turn_orders",
                     &valid_args,
@@ -25159,7 +25153,7 @@ fn card7_no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> Tes
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "rw_2",
                     "preview_turn_orders",
                     &engine_refusal_args,
@@ -25169,7 +25163,7 @@ fn card7_no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> Tes
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "rw_3",
                     "preview_turn_orders",
                     &malformed_args,
@@ -25179,7 +25173,7 @@ fn card7_no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> Tes
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "rw_4",
                     "preview_turn_orders",
                     &fourth_args,
@@ -25194,10 +25188,10 @@ fn card7_no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> Tes
         ],
         TokenizeBehavior::WordCount,
     )?;
-    write_card7_four_seat_local_file(&seats_real, &srv_real.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_real, &srv_real.base_url, 2.0)?;
     let g_real = tmp_real.path().join("g_real");
     write_to_seat(&g_real, "01", "act", "Saltworks", "ACT BOARD")?;
-    write_card7_preview_state(&g_real, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_real, "01", "Saltworks", &real_state)?;
     let mut out_real = Vec::new();
     let mut err_real = Vec::new();
     assert_eq!(
@@ -25323,8 +25317,8 @@ fn card7_no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> Tes
 }
 
 #[test]
-fn card7_preview_state_roundtrip_and_named_refusal_codes() -> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+fn preview_state_roundtrip_and_named_refusal_codes() -> TestResult {
+    let real_state = standard_preview_state(0)?;
     let raw_json = serde_json::to_string_pretty(&real_state)?;
     let parsed: PublicPreviewState = serde_json::from_str(&raw_json)?;
     assert_eq!(parsed, real_state);
@@ -25337,7 +25331,7 @@ fn card7_preview_state_roundtrip_and_named_refusal_codes() -> TestResult {
     let tx = ScriptedTransport::new(vec![]);
     let seats_path = tmp.path().join("seats.json");
     let srv = LoopbackOpenAiServer::start_with_tokenizer(vec![], TokenizeBehavior::WordCount)?;
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
     let seats = SeatFile::from_json_str(&fs::read_to_string(&seats_path)?, None)?;
 
     let run_cli_case = |gdir: &Path| -> Result<(i32, String), Box<dyn Error>> {
@@ -25407,17 +25401,17 @@ fn card7_preview_state_roundtrip_and_named_refusal_codes() -> TestResult {
     write_to_seat(&g_wrong_day, "01", "act", "Saltworks", "ACT")?;
     let mut wrong_day = real_state.clone();
     wrong_day.turn = 2;
-    write_card7_preview_state(&g_wrong_day, "01", "Saltworks", &wrong_day)?;
+    write_preview_state(&g_wrong_day, "01", "Saltworks", &wrong_day)?;
     let (code, err_str) = run_cli_case(&g_wrong_day)?;
     assert_eq!(code, 1);
     let err_json: Json = serde_json::from_str(err_str.trim())?;
     assert_eq!(err_json["code"], json!("PREVIEW_STATE_DAY_MISMATCH"));
 
     // 4. Wrong seat -> PREVIEW_STATE_SEAT_MISMATCH (exit 1).
-    let wrong_seat = card7_standard_preview_state(1)?;
+    let wrong_seat = standard_preview_state(1)?;
     let g_wrong_seat = tmp.path().join("g_wrong_seat");
     write_to_seat(&g_wrong_seat, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_wrong_seat, "01", "Saltworks", &wrong_seat)?;
+    write_preview_state(&g_wrong_seat, "01", "Saltworks", &wrong_seat)?;
     let (code, err_str) = run_cli_case(&g_wrong_seat)?;
     assert_eq!(code, 1);
     let err_json: Json = serde_json::from_str(err_str.trim())?;
@@ -25449,7 +25443,7 @@ fn card7_preview_state_roundtrip_and_named_refusal_codes() -> TestResult {
 }
 
 #[test]
-fn card7_non_interference_across_hidden_rival_orders_mandates_salts_and_shocks() -> TestResult {
+fn non_interference_across_hidden_rival_orders_mandates_salts_and_shocks() -> TestResult {
     // Build twin real TurnEngines whose Seat 0 public state is identical while differing in:
     // - dealt mandate commitments & reveal salts for rival seats 1..=3
     // - unforecast scheduled shock (`hint_turn: 2, forecast_turn: 3, realize_turn: 4`, differing target/magnitude)
@@ -25742,8 +25736,8 @@ fn card7_non_interference_across_hidden_rival_orders_mandates_salts_and_shocks()
 }
 
 #[test]
-fn card7_own_orders_only_rejects_assumptions_and_counterparty_fields_before_engine() -> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+fn own_orders_only_rejects_assumptions_and_counterparty_fields_before_engine() -> TestResult {
+    let real_state = standard_preview_state(0)?;
 
     let bad_inputs = [
         json!({
@@ -25824,7 +25818,7 @@ fn card7_own_orders_only_rejects_assumptions_and_counterparty_fields_before_engi
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "bad_1",
                     "preview_turn_orders",
                     &bad_inputs[0],
@@ -25834,7 +25828,7 @@ fn card7_own_orders_only_rejects_assumptions_and_counterparty_fields_before_engi
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "ok_2",
                     "preview_turn_orders",
                     &json!({"market_actions": [], "bundle": {}}).to_string(),
@@ -25844,7 +25838,7 @@ fn card7_own_orders_only_rejects_assumptions_and_counterparty_fields_before_engi
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "ok_3",
                     "preview_turn_orders",
                     &json!({"market_actions": [], "bundle": {}}).to_string(),
@@ -25854,7 +25848,7 @@ fn card7_own_orders_only_rejects_assumptions_and_counterparty_fields_before_engi
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "fourth_refused_by_budget",
                     "preview_turn_orders",
                     &json!({"market_actions": [], "bundle": {}}).to_string(),
@@ -25869,10 +25863,10 @@ fn card7_own_orders_only_rejects_assumptions_and_counterparty_fields_before_engi
         ],
         TokenizeBehavior::WordCount,
     )?;
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
     let g = tmp.path().join("g_malformed_cost");
     write_to_seat(&g, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g, "01", "Saltworks", &real_state)?;
     let mut out = Vec::new();
     let mut err = Vec::new();
     assert_eq!(
@@ -25908,8 +25902,8 @@ fn card7_own_orders_only_rejects_assumptions_and_counterparty_fields_before_engi
 }
 
 #[test]
-fn card7_three_call_limit_and_per_round_cap_reservations() -> TestResult {
-    let mut real_state = card7_standard_preview_state(0)?;
+fn three_call_limit_and_per_round_cap_reservations() -> TestResult {
+    let mut real_state = standard_preview_state(0)?;
     real_state.table_id = TableId(70_701);
     real_state.baseline_predicates.table_id = TableId(70_701);
     real_state.spec.table_id = TableId(70_701);
@@ -25927,22 +25921,22 @@ fn card7_three_call_limit_and_per_round_cap_reservations() -> TestResult {
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("c1", "preview_turn_orders", &valid_args, None),
+                body: tool_call_response_body("c1", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("c2", "preview_turn_orders", &valid_args, None),
+                body: tool_call_response_body("c2", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("c3", "preview_turn_orders", &valid_args, None),
+                body: tool_call_response_body("c3", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("c4", "preview_turn_orders", &valid_args, None),
+                body: tool_call_response_body("c4", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
@@ -25953,10 +25947,10 @@ fn card7_three_call_limit_and_per_round_cap_reservations() -> TestResult {
         TokenizeBehavior::WordCount,
     )?;
     let seats_limit = tmp.path().join("seats_limit.json");
-    write_card7_four_seat_local_file(&seats_limit, &srv_limit.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_limit, &srv_limit.base_url, 2.0)?;
     let g_limit = tmp.path().join("g_limit");
     write_to_seat(&g_limit, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_limit, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_limit, "01", "Saltworks", &real_state)?;
     let mut out = Vec::new();
     let mut err = Vec::new();
     assert_eq!(
@@ -26021,36 +26015,36 @@ fn card7_three_call_limit_and_per_round_cap_reservations() -> TestResult {
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("c1", "preview_turn_orders", &valid_args, None),
+                body: tool_call_response_body("c1", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("c2", "preview_turn_orders", &valid_args, None),
+                body: tool_call_response_body("c2", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("c3", "preview_turn_orders", &valid_args, None),
+                body: tool_call_response_body("c3", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("c4", "preview_turn_orders", &valid_args, None),
+                body: tool_call_response_body("c4", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("c5", "preview_turn_orders", &valid_args, None),
+                body: tool_call_response_body("c5", "preview_turn_orders", &valid_args, None),
             },
         ],
         TokenizeBehavior::WordCount,
     )?;
     let seats_repeat = tmp.path().join("seats_repeat.json");
-    write_card7_four_seat_local_file(&seats_repeat, &srv_refuse_repeat.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_repeat, &srv_refuse_repeat.base_url, 2.0)?;
     let g_repeat = tmp.path().join("g_repeat");
     write_to_seat(&g_repeat, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_repeat, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_repeat, "01", "Saltworks", &real_state)?;
     assert_eq!(
         execute_cli(
             [
@@ -26119,26 +26113,16 @@ fn card7_three_call_limit_and_per_round_cap_reservations() -> TestResult {
     let tx_cap = ScriptedTransport::new(vec![
         ScriptStep::Respond(RawHttpResponse {
             status: 200,
-            body: card7_tool_call_response_body(
-                "or_1",
-                "preview_turn_orders",
-                &valid_args,
-                Some(0.40),
-            ),
+            body: tool_call_response_body("or_1", "preview_turn_orders", &valid_args, Some(0.40)),
         }),
         ScriptStep::Respond(RawHttpResponse {
             status: 200,
-            body: card7_tool_call_response_body(
-                "or_2",
-                "preview_turn_orders",
-                &valid_args,
-                Some(0.40),
-            ),
+            body: tool_call_response_body("or_2", "preview_turn_orders", &valid_args, Some(0.40)),
         }),
     ]);
     let g_cap = tmp.path().join("g_cap");
     write_to_seat(&g_cap, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_cap, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_cap, "01", "Saltworks", &real_state)?;
     let cap_summary = run_turn(
         &TurnConfig::new(
             g_cap.clone(),
@@ -26174,7 +26158,7 @@ fn card7_three_call_limit_and_per_round_cap_reservations() -> TestResult {
 }
 
 #[test]
-fn card7_token_bans_pass_across_entire_preview_arm() -> TestResult {
+fn token_bans_pass_across_entire_preview_arm() -> TestResult {
     // Check every entry in PREVIEW_ARM_WORDING + serialized tool schema + serialized wire outputs
     // using `league-relay`'s real `ResponseFormatConfig::from_json_str` prose/key validator.
     for entry in PREVIEW_ARM_WORDING {
@@ -26205,11 +26189,11 @@ fn card7_token_bans_pass_across_entire_preview_arm() -> TestResult {
         &mut wire_strings,
     );
     collect_all_wire_keys_and_strings(
-        &serde_json::from_str::<Json>(&card7_all_outcomes_wire_json_array()?)?,
+        &serde_json::from_str::<Json>(&all_outcomes_wire_json_array()?)?,
         &mut wire_strings,
     );
     collect_all_wire_keys_and_strings(
-        &serde_json::from_str::<Json>(&card7_all_refusals_wire_json_array()?)?,
+        &serde_json::from_str::<Json>(&all_refusals_wire_json_array()?)?,
         &mut wire_strings,
     );
     for s in wire_strings {
@@ -26250,7 +26234,7 @@ fn card7_token_bans_pass_across_entire_preview_arm() -> TestResult {
 }
 
 #[test]
-fn card7_setup_json_locks_preview_tool_and_pre_card7_setup_defaults_to_off() -> TestResult {
+fn setup_json_locks_preview_tool_and_omitted_setup_defaults_to_off() -> TestResult {
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "WRAP")?;
@@ -26285,10 +26269,10 @@ fn card7_setup_json_locks_preview_tool_and_pre_card7_setup_defaults_to_off() -> 
         }
     };
 
-    // 1. Pre-Card-7 `setup.json` omitting `"preview_tool"` deserializes cleanly as `Off`.
+    // 1. Legacy (pre-AI-Preview-Tool) `setup.json` omitting `"preview_tool"` deserializes cleanly as `Off`.
     let g_legacy = tmp.path().join("g_legacy");
     fs::create_dir_all(g_legacy.join("relay"))?;
-    let pre_card7_setup = json!({
+    let legacy_setup_without_preview_tool = json!({
         "memory_mode": "snapshot",
         "scratchpad": "none (no tokenizer)",
         "cost_unit": "credits",
@@ -26303,14 +26287,15 @@ fn card7_setup_json_locks_preview_tool_and_pre_card7_setup_defaults_to_off() -> 
             {"guild": "Dyers", "backend": "file", "scratchpad": "none (manual file seat)"}
         ]
     });
-    let parsed_legacy: GameSetupRecord = serde_json::from_value(pre_card7_setup.clone())?;
+    let parsed_legacy: GameSetupRecord =
+        serde_json::from_value(legacy_setup_without_preview_tool.clone())?;
     assert_eq!(parsed_legacy.preview_tool, PreviewToolMode::Off);
     fs::write(
         g_legacy.join("relay/setup.json"),
-        pre_card7_setup.to_string(),
+        legacy_setup_without_preview_tool.to_string(),
     )?;
 
-    // Running omitted/`off` on pre-Card-7 setup succeeds.
+    // Running omitted/`off` on legacy setup succeeds.
     write_to_seat(&g_legacy, "01", "talk", "Saltworks", "LEGACY TALK")?;
     let tx_leg = ScriptedTransport::new(vec![ScriptStep::Respond(ok_resp())]);
     let sum_leg = run_turn(
@@ -26345,9 +26330,9 @@ fn card7_setup_json_locks_preview_tool_and_pre_card7_setup_defaults_to_off() -> 
             }]
         }))?,
     )?;
-    let state = card7_standard_preview_state(0)?;
+    let state = standard_preview_state(0)?;
     write_to_seat(&g_legacy, "01", "act", "Saltworks", "LEGACY ACT")?;
-    write_card7_preview_state(&g_legacy, "01", "Saltworks", &state)?;
+    write_preview_state(&g_legacy, "01", "Saltworks", &state)?;
     let mut out = Vec::new();
     let mut err = Vec::new();
     let exit_switch = execute_cli(
@@ -26427,7 +26412,7 @@ fn card7_setup_json_locks_preview_tool_and_pre_card7_setup_defaults_to_off() -> 
 }
 
 #[test]
-fn card7_parser_variants_prebook_and_state_validation_branches() -> TestResult {
+fn parser_variants_prebook_and_state_validation_branches() -> TestResult {
     // 1. `PreviewToolMode` helper methods (`parse` case-insensitive + invalid, `as_str`, `wording_arm`).
     assert_eq!(PreviewToolMode::parse("off")?, PreviewToolMode::Off);
     assert_eq!(PreviewToolMode::parse(" ON ")?, PreviewToolMode::On);
@@ -26723,7 +26708,7 @@ fn card7_parser_variants_prebook_and_state_validation_branches() -> TestResult {
     assert_eq!(parsed_all.bundle.charter_bids.len(), 3);
     assert_eq!(parsed_all.bundle.debt_repayment_cred, 25);
 
-    let pub_state = card7_standard_preview_state(0)?;
+    let pub_state = standard_preview_state(0)?;
     let wire_ok = execute_preview_tool_call(&pub_state, &valid_all.to_string());
     let wire_ok_val: Json = serde_json::from_str(&wire_ok)?;
     assert_eq!(wire_ok_val["status"], json!("ok"));
@@ -26788,7 +26773,7 @@ fn card7_parser_variants_prebook_and_state_validation_branches() -> TestResult {
             }]
         }))?,
     )?;
-    write_card7_four_seat_local_file(&relay_seats, "http://127.0.0.1:8000", 1.5)?;
+    write_four_seat_local_file(&relay_seats, "http://127.0.0.1:8000", 1.5)?;
 
     let run_state_err = |case_name: &str,
                          setup_preview_file: &dyn Fn(&Path) -> TestResult|
@@ -26905,9 +26890,8 @@ fn card7_parser_variants_prebook_and_state_validation_branches() -> TestResult {
 // ============================================================================
 
 #[test]
-fn card8_tool_round_store_startup_probe_refuses_before_any_request_and_skips_when_off() -> TestResult
-{
-    let real_state = card7_standard_preview_state(0)?;
+fn tool_round_store_startup_probe_refuses_before_any_request_and_skips_when_off() -> TestResult {
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "PROBE_WRAPPER")?;
@@ -26928,14 +26912,14 @@ fn card8_tool_round_store_startup_probe_refuses_before_any_request_and_skips_whe
         TokenizeBehavior::WordCount,
     )?;
     let seats_path = tmp.path().join("seats.json");
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
     let seats = SeatFile::from_json_str(&fs::read_to_string(&seats_path)?, None)?;
 
     // 1. With `--preview-tool on` on `act` and `<game-dir>/relay/seats` blocked by a regular file,
     //    startup refuses with `TOOL_ROUND_STORE_WRITE_FAILED` (exit 2) and sends zero HTTP requests.
     let g_blocked_act = tmp.path().join("g_blocked_act");
     write_to_seat(&g_blocked_act, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_blocked_act, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_blocked_act, "01", "Saltworks", &real_state)?;
     fs::create_dir_all(g_blocked_act.join("relay"))?;
     fs::write(g_blocked_act.join("relay/seats"), "not-a-directory")?;
 
@@ -27219,9 +27203,8 @@ fn rebuild_followup_request_body_from_disk_only(
 }
 
 #[test]
-fn card8_saved_tool_rounds_rebuild_every_followup_request_byte_for_byte_from_disk_only()
--> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+fn saved_tool_rounds_rebuild_every_followup_request_byte_for_byte_from_disk_only() -> TestResult {
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "DISK_REBUILD_WRAPPER")?;
@@ -27372,7 +27355,7 @@ fn card8_saved_tool_rounds_rebuild_every_followup_request_byte_for_byte_from_dis
 
     let game_dir = tmp.path().join("game_rebuild");
     write_to_seat(&game_dir, "01", "act", "Saltworks", "DAY 01 ACT BOARD")?;
-    write_card7_preview_state(&game_dir, "01", "Saltworks", &real_state)?;
+    write_preview_state(&game_dir, "01", "Saltworks", &real_state)?;
 
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -27521,7 +27504,7 @@ fn card8_saved_tool_rounds_rebuild_every_followup_request_byte_for_byte_from_dis
     day2_state.turn = 2;
     day2_state.baseline_predicates.turn = 2;
     write_to_seat(&game_dir, "02", "act", "Saltworks", "DAY 02 ACT BOARD")?;
-    write_card7_preview_state(&game_dir, "02", "Saltworks", &day2_state)?;
+    write_preview_state(&game_dir, "02", "Saltworks", &day2_state)?;
     let code_d2 = execute_cli(
         [
             "turn",
@@ -27611,7 +27594,7 @@ fn card8_saved_tool_rounds_rebuild_every_followup_request_byte_for_byte_from_dis
     )?;
     let g_r = tmp.path().join("g_reason_kept");
     write_to_seat(&g_r, "01", "act", "Saltworks", "DAY 01")?;
-    write_card7_preview_state(&g_r, "01", "Saltworks", &card7_standard_preview_state(0)?)?;
+    write_preview_state(&g_r, "01", "Saltworks", &standard_preview_state(0)?)?;
     assert_eq!(
         execute_cli(
             [
@@ -27649,9 +27632,9 @@ fn card8_saved_tool_rounds_rebuild_every_followup_request_byte_for_byte_from_dis
 }
 
 #[test]
-fn card8_injected_tool_round_write_failure_ends_turn_with_named_code_and_sends_no_further_request()
+fn injected_tool_round_write_failure_ends_turn_with_named_code_and_sends_no_further_request()
 -> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "WRITE_FAIL_WRAPPER")?;
@@ -27662,22 +27645,12 @@ fn card8_injected_tool_round_write_failure_ends_turn_with_named_code_and_sends_n
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "c_0",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("c_0", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "c_1",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("c_1", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
@@ -27695,11 +27668,11 @@ fn card8_injected_tool_round_write_failure_ends_turn_with_named_code_and_sends_n
         TokenizeBehavior::WordCount,
     )?;
     let seats_path = tmp.path().join("seats.json");
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
 
     let game_dir = tmp.path().join("g_inject_fail");
     write_to_seat(&game_dir, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&game_dir, "01", "Saltworks", &real_state)?;
+    write_preview_state(&game_dir, "01", "Saltworks", &real_state)?;
 
     let round0_path = tool_round_file_path(&game_dir, "Saltworks", "01", Round::Act, 0);
     let round1_path = tool_round_file_path(&game_dir, "Saltworks", "01", Round::Act, 1);
@@ -27773,7 +27746,7 @@ fn card8_injected_tool_round_write_failure_ends_turn_with_named_code_and_sends_n
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "c_retry_0",
                     "preview_turn_orders",
                     &valid_args,
@@ -27783,7 +27756,7 @@ fn card8_injected_tool_round_write_failure_ends_turn_with_named_code_and_sends_n
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "c_retry_1",
                     "preview_turn_orders",
                     &valid_args,
@@ -27798,7 +27771,7 @@ fn card8_injected_tool_round_write_failure_ends_turn_with_named_code_and_sends_n
         ],
         TokenizeBehavior::WordCount,
     )?;
-    write_card7_four_seat_local_file(&seats_path, &srv_retry.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv_retry.base_url, 2.0)?;
     let mut out_retry = Vec::new();
     let mut err_retry = Vec::new();
     let code_retry = execute_cli(
@@ -27866,9 +27839,9 @@ fn card8_injected_tool_round_write_failure_ends_turn_with_named_code_and_sends_n
 }
 
 #[test]
-fn card8_off_mode_ignores_odd_tool_calls_and_on_mode_returns_malformed_tool_call_without_retry()
+fn off_mode_ignores_odd_tool_calls_and_on_mode_returns_malformed_tool_call_without_retry()
 -> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "ODD_TOOL_CALL_WRAPPER")?;
@@ -27932,7 +27905,7 @@ fn card8_off_mode_ignores_odd_tool_calls_and_on_mode_returns_malformed_tool_call
         TokenizeBehavior::WordCount,
     )?;
     let seats_off = tmp.path().join("seats_off.json");
-    write_card7_four_seat_local_file(&seats_off, &srv_off.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_off, &srv_off.base_url, 2.0)?;
 
     let g_off_1 = tmp.path().join("g_off_missing_type");
     write_to_seat(&g_off_1, "01", "act", "Saltworks", "ACT")?;
@@ -28060,22 +28033,12 @@ fn card8_off_mode_ignores_odd_tool_calls_and_on_mode_returns_malformed_tool_call
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "valid_3",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("valid_3", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "over_4",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("over_4", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
@@ -28086,10 +28049,10 @@ fn card8_off_mode_ignores_odd_tool_calls_and_on_mode_returns_malformed_tool_call
         TokenizeBehavior::WordCount,
     )?;
     let seats_on = tmp.path().join("seats_on.json");
-    write_card7_four_seat_local_file(&seats_on, &srv_on.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_on, &srv_on.base_url, 2.0)?;
     let g_on = tmp.path().join("g_on_odd");
     write_to_seat(&g_on, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_on, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_on, "01", "Saltworks", &real_state)?;
     assert_eq!(
         execute_cli(
             [
@@ -28165,7 +28128,7 @@ fn card8_off_mode_ignores_odd_tool_calls_and_on_mode_returns_malformed_tool_call
 }
 
 #[test]
-fn card8_history_check_finds_current_row_by_arm_and_accepts_neutral_after_preview() -> TestResult {
+fn history_check_finds_current_row_by_arm_and_accepts_neutral_after_preview() -> TestResult {
     let (live_r6_paths, _) = render_all_wording_guard_paths()?;
     let live_preview_paths = render_all_preview_arm_guard_paths()?;
 
@@ -28243,9 +28206,8 @@ fn card8_history_check_finds_current_row_by_arm_and_accepts_neutral_after_previe
 }
 
 #[test]
-fn card8_fix1_fifth_tool_call_after_limit_saved_on_disk_and_linked_in_no_reply_ledger_line()
--> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+fn fifth_tool_call_after_limit_saved_on_disk_and_linked_in_no_reply_ledger_line() -> TestResult {
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "FIFTH_CALL_WRAPPER")?;
@@ -28257,7 +28219,7 @@ fn card8_fix1_fifth_tool_call_after_limit_saved_on_disk_and_linked_in_no_reply_l
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "call_ok_1",
                     "preview_turn_orders",
                     &valid_args,
@@ -28267,7 +28229,7 @@ fn card8_fix1_fifth_tool_call_after_limit_saved_on_disk_and_linked_in_no_reply_l
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "call_ok_2",
                     "preview_turn_orders",
                     &valid_args,
@@ -28277,7 +28239,7 @@ fn card8_fix1_fifth_tool_call_after_limit_saved_on_disk_and_linked_in_no_reply_l
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "call_ok_3",
                     "preview_turn_orders",
                     &valid_args,
@@ -28287,7 +28249,7 @@ fn card8_fix1_fifth_tool_call_after_limit_saved_on_disk_and_linked_in_no_reply_l
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "call_over_4",
                     "preview_turn_orders",
                     &valid_args,
@@ -28324,11 +28286,11 @@ fn card8_fix1_fifth_tool_call_after_limit_saved_on_disk_and_linked_in_no_reply_l
         TokenizeBehavior::WordCount,
     )?;
     let seats_path = tmp.path().join("seats.json");
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
 
     let g_save = tmp.path().join("g_save_5th");
     write_to_seat(&g_save, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_save, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_save, "01", "Saltworks", &real_state)?;
 
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -28412,61 +28374,36 @@ fn card8_fix1_fifth_tool_call_after_limit_saved_on_disk_and_linked_in_no_reply_l
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "call_f1",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("call_f1", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "call_f2",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("call_f2", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "call_f3",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("call_f3", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "call_f4",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("call_f4", "preview_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "call_f5",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("call_f5", "preview_turn_orders", &valid_args, None),
             },
         ],
         TokenizeBehavior::WordCount,
     )?;
     let seats_fail = tmp.path().join("seats_fail.json");
-    write_card7_four_seat_local_file(&seats_fail, &srv_fail.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_fail, &srv_fail.base_url, 2.0)?;
     let g_fail = tmp.path().join("g_fail_5th");
     write_to_seat(&g_fail, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_fail, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_fail, "01", "Saltworks", &real_state)?;
     let fail_round4_path = tool_round_file_path(&g_fail, "Saltworks", "01", Round::Act, 4);
     set_fail_tool_round_write_for_test(&fail_round4_path, true);
     let mut out_f = Vec::new();
@@ -28514,9 +28451,9 @@ fn card8_fix1_fifth_tool_call_after_limit_saved_on_disk_and_linked_in_no_reply_l
 }
 
 #[test]
-fn card8_fix1_over_estimate_tool_call_saved_on_disk_and_linked_in_cost_over_estimate_ledger_line()
--> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+fn over_estimate_tool_call_saved_on_disk_and_linked_in_cost_over_estimate_ledger_line() -> TestResult
+{
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "OVER_ESTIMATE_TOOL_WRAPPER")?;
@@ -28577,7 +28514,7 @@ fn card8_fix1_over_estimate_tool_call_saved_on_disk_and_linked_in_cost_over_esti
 
     let g_ok = tmp.path().join("g_over_est");
     write_to_seat(&g_ok, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_ok, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_ok, "01", "Saltworks", &real_state)?;
     let tx_ok = ScriptedTransport::new(vec![ScriptStep::Respond(RawHttpResponse {
         status: 200,
         body: over_est_body.clone(),
@@ -28646,7 +28583,7 @@ fn card8_fix1_over_estimate_tool_call_saved_on_disk_and_linked_in_cost_over_esti
     // Inject write failure -> run_turn errors with TOOL_ROUND_STORE_WRITE_FAILED.
     let g_fail = tmp.path().join("g_over_est_fail");
     write_to_seat(&g_fail, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_fail, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_fail, "01", "Saltworks", &real_state)?;
     let fail_sidecar = tool_round_file_path(&g_fail, "Saltworks", "01", Round::Act, 0);
     set_fail_tool_round_write_for_test(&fail_sidecar, true);
     let tx_fail = ScriptedTransport::new(vec![ScriptStep::Respond(RawHttpResponse {
@@ -28681,9 +28618,9 @@ fn card8_fix1_over_estimate_tool_call_saved_on_disk_and_linked_in_cost_over_esti
 }
 
 #[test]
-fn card8_fix1_discarded_parsed_and_late_replies_saved_when_preview_tool_on_and_untouched_when_off()
+fn discarded_parsed_and_late_replies_saved_when_preview_tool_on_and_untouched_when_off()
 -> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "DISCARDED_WRAPPER")?;
@@ -28825,7 +28762,7 @@ fn card8_fix1_discarded_parsed_and_late_replies_saved_when_preview_tool_on_and_u
     )?;
 
     let local_seats_path = tmp.path().join("local_seats.json");
-    write_card7_four_seat_local_file(&local_seats_path, &local_srv.base_url, 2.0)?;
+    write_four_seat_local_file(&local_seats_path, &local_srv.base_url, 2.0)?;
     let local_seats = SeatFile::from_json_str(&fs::read_to_string(&local_seats_path)?, None)?;
     let local_tx = LocalOpenAiTransport::new(LocalGate::acquire(false, Some(20.0), false, &[])?);
 
@@ -28916,7 +28853,7 @@ fn card8_fix1_discarded_parsed_and_late_replies_saved_when_preview_tool_on_and_u
         TokenizeBehavior::HttpStatus(500, "tok err".to_owned()),
     )?;
     let tok_fail_seats_path = tmp.path().join("tok_fail_seats.json");
-    write_card7_four_seat_local_file(&tok_fail_seats_path, &tok_fail_srv.base_url, 2.0)?;
+    write_four_seat_local_file(&tok_fail_seats_path, &tok_fail_srv.base_url, 2.0)?;
     let tok_fail_seats = SeatFile::from_json_str(&fs::read_to_string(&tok_fail_seats_path)?, None)?;
     let g_tok_fail = tmp.path().join("g_tok_fail");
     write_to_seat(&g_tok_fail, "01", "talk", "Saltworks", "TALK")?;
@@ -29065,7 +29002,7 @@ fn card8_fix1_discarded_parsed_and_late_replies_saved_when_preview_tool_on_and_u
 
     let g_late_on = tmp.path().join("g_late_on");
     write_to_seat(&g_late_on, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_late_on, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_late_on, "01", "Saltworks", &real_state)?;
     let tx_late_on = ScriptedTransport::new(vec![
         ScriptStep::SleepThenRespond(
             Duration::from_millis(120),
@@ -29122,7 +29059,7 @@ fn card8_fix1_discarded_parsed_and_late_replies_saved_when_preview_tool_on_and_u
     // Late write failure -> TOOL_ROUND_STORE_WRITE_FAILED
     let g_late_fail = tmp.path().join("g_late_fail");
     write_to_seat(&g_late_fail, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_late_fail, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_late_fail, "01", "Saltworks", &real_state)?;
     let late_fail_path =
         discarded_reply_file_path(&g_late_fail, "Saltworks", "01", Round::Act, 0, 1);
     set_fail_tool_round_write_for_test(&late_fail_path, true);
@@ -29200,7 +29137,7 @@ fn card8_fix1_discarded_parsed_and_late_replies_saved_when_preview_tool_on_and_u
 fn raw_reply_a_empty_content_with_reasoning_both_attempts_saved_in_raw_files() -> TestResult {
     // Exact reviewer A3 repro shape: plain local seat on `--round act --preview-tool on`,
     // both attempts answer HTTP 200 with `content: ""` and `reasoning: "ZZ_THOUGHT_RAN_OUT"`.
-    let real_state = card7_standard_preview_state(0)?;
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "EMPTY_REASONING_WRAPPER")?;
@@ -29235,11 +29172,11 @@ fn raw_reply_a_empty_content_with_reasoning_both_attempts_saved_in_raw_files() -
         TokenizeBehavior::WordCount,
     )?;
     let seats_path = tmp.path().join("seats.json");
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
 
     let game_dir = tmp.path().join("g_a3");
     write_to_seat(&game_dir, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&game_dir, "01", "Saltworks", &real_state)?;
+    write_preview_state(&game_dir, "01", "Saltworks", &real_state)?;
 
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -29306,7 +29243,7 @@ fn raw_reply_a_empty_content_with_reasoning_both_attempts_saved_in_raw_files() -
 
 #[test]
 fn raw_reply_b_http_200_provider_error_beside_choice_saved_in_raw_file() -> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "PROVIDER_ERR_WRAPPER")?;
@@ -29348,13 +29285,13 @@ fn raw_reply_b_http_200_provider_error_beside_choice_saved_in_raw_file() -> Test
         TokenizeBehavior::WordCount,
     )?;
     let seats_path = tmp.path().join("seats.json");
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
     let seats = SeatFile::from_json_str(&fs::read_to_string(&seats_path)?, None)?;
     let local_tx = LocalOpenAiTransport::new(LocalGate::acquire(false, Some(20.0), false, &[])?);
 
     let g_dir = tmp.path().join("g_b11");
     write_to_seat(&g_dir, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_dir, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_dir, "01", "Saltworks", &real_state)?;
     let summary = run_turn(
         &TurnConfig::new(
             g_dir.clone(),
@@ -29397,7 +29334,7 @@ fn raw_reply_b_http_200_provider_error_beside_choice_saved_in_raw_file() -> Test
 
 #[test]
 fn raw_reply_c_non_json_body_saved_byte_for_byte_and_linked() -> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "NON_JSON_WRAPPER")?;
@@ -29438,7 +29375,7 @@ fn raw_reply_c_non_json_body_saved_byte_for_byte_and_linked() -> TestResult {
 
     let g_dir = tmp.path().join("g_non_json");
     write_to_seat(&g_dir, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_dir, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_dir, "01", "Saltworks", &real_state)?;
     let sum = run_turn(
         &TurnConfig::new(
             g_dir.clone(),
@@ -29479,7 +29416,7 @@ fn raw_reply_c_non_json_body_saved_byte_for_byte_and_linked() -> TestResult {
 #[test]
 fn raw_reply_d_non_200_and_late_replies_saved_and_timeout_has_null_http_reply_sha256() -> TestResult
 {
-    let real_state = card7_standard_preview_state(0)?;
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "NON200_LATE_TIMEOUT_WRAPPER")?;
@@ -29509,7 +29446,7 @@ fn raw_reply_d_non_200_and_late_replies_saved_and_timeout_has_null_http_reply_sh
     let body_late_502 = r#"{"error":"late 502 bad gateway"}"#;
     let g_non200_late = tmp.path().join("g_non200_late");
     write_to_seat(&g_non200_late, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_non200_late, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_non200_late, "01", "Saltworks", &real_state)?;
     let tx_1 = ScriptedTransport::new(vec![
         ScriptStep::Respond(RawHttpResponse {
             status: 503,
@@ -29567,7 +29504,7 @@ fn raw_reply_d_non_200_and_late_replies_saved_and_timeout_has_null_http_reply_sh
     // True timeout with no late reply + pre-call CAP_REACHED serialize `"http_reply_sha256":null`.
     let g_timeout = tmp.path().join("g_timeout");
     write_to_seat(&g_timeout, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_timeout, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_timeout, "01", "Saltworks", &real_state)?;
     let tx_2 = ScriptedTransport::new(vec![ScriptStep::Fail(TransportError::Timeout)]);
     let s2 = run_turn(
         &TurnConfig::new(
@@ -29605,7 +29542,7 @@ fn raw_reply_d_non_200_and_late_replies_saved_and_timeout_has_null_http_reply_sh
 #[test]
 fn raw_reply_e_raw_file_write_failure_stops_with_named_code_exit_2_and_zero_further_requests()
 -> TestResult {
-    let real_state = card7_standard_preview_state(0)?;
+    let real_state = standard_preview_state(0)?;
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "RAW_FAIL_WRAPPER")?;
@@ -29616,7 +29553,7 @@ fn raw_reply_e_raw_file_write_failure_stops_with_named_code_exit_2_and_zero_furt
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "raw_fail_c1",
                     "preview_turn_orders",
                     &valid_args,
@@ -29639,11 +29576,11 @@ fn raw_reply_e_raw_file_write_failure_stops_with_named_code_exit_2_and_zero_furt
         TokenizeBehavior::WordCount,
     )?;
     let seats_path = tmp.path().join("seats.json");
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
 
     let g_dir = tmp.path().join("g_raw_fail");
     write_to_seat(&g_dir, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_dir, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_dir, "01", "Saltworks", &real_state)?;
     let raw_target = http_reply_file_path(&g_dir, "Saltworks", "01", Round::Act, 0, 1);
     set_fail_tool_round_write_for_test(&raw_target, true);
 
@@ -29971,7 +29908,7 @@ fn raw_reply_f_tool_off_writes_zero_raw_files_keeps_whole_ledger_lines_identical
         TokenizeBehavior::WordCount,
     )?;
     let seats_path = tmp.path().join("seats.json");
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
     let game_dir = tmp.path().join("g_off_parity");
     write_to_seat(&game_dir, "01", "act", "Saltworks", "DAY1_ACT")?;
     let mut out = Vec::new();
@@ -30249,12 +30186,12 @@ fn raw_reply_secrets_echoed_key_within_and_beyond_max_redaction_scan_bytes_redac
         .to_string(),
         None,
     )?;
-    let real_state = card7_standard_preview_state(0)?;
+    let real_state = standard_preview_state(0)?;
 
     // Case 1: Echoed key near start of HTTP body (< MAX_REDACTION_SCAN_BYTES)
     let g_near = tmp.path().join("g_secret_near");
     write_to_seat(&g_near, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_near, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_near, "01", "Saltworks", &real_state)?;
     let near_body = format!("echoed early key={custom_key} and Bearer {sk_or_tok} end");
     let tx_near = ScriptedTransport::new(vec![
         ScriptStep::Respond(RawHttpResponse {
@@ -30295,7 +30232,7 @@ fn raw_reply_secrets_echoed_key_within_and_beyond_max_redaction_scan_bytes_redac
     // in a large non-JSON HTTP 500 body, while CallLogEntry.error stays capped at MAX_REDACTION_SCAN_BYTES.
     let g_far = tmp.path().join("g_secret_far");
     write_to_seat(&g_far, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g_far, "01", "Saltworks", &real_state)?;
+    write_preview_state(&g_far, "01", "Saltworks", &real_state)?;
     let pad = "Z".repeat(MAX_REDACTION_SCAN_BYTES + 1900);
     let far_body = format!("{pad} tail_secret={custom_key} token={sk_or_tok} _UNTRUNCATED_TAIL_OK");
     let tx_far = ScriptedTransport::new(vec![
@@ -30355,7 +30292,7 @@ fn raw_reply_secrets_echoed_key_within_and_beyond_max_redaction_scan_bytes_redac
 // Wave 2 Card 9: orphan raw-reply hash linking, wording r2, and Card 8 follow-ups
 // ============================================================================
 
-fn card9_make_orphan_test_env(
+fn make_orphan_test_env(
     root: &Path,
     preview_tool: PreviewToolMode,
     resv_id: &str,
@@ -30475,7 +30412,7 @@ fn card9_make_orphan_test_env(
     Ok((game_dir, seats_path, wrapper_path, mock_dir))
 }
 
-fn card9_write_raw_reply_fixture(
+fn write_raw_reply_fixture(
     path: &Path,
     reservation_id: &str,
     request_sha: &str,
@@ -30508,7 +30445,7 @@ fn card9_write_raw_reply_fixture(
     Ok((bytes, sha))
 }
 
-fn card9_run_next_turn_cli(
+fn run_next_turn_cli(
     game_dir: &Path,
     seats_path: &Path,
     wrapper_path: &Path,
@@ -30545,20 +30482,20 @@ fn card9_run_next_turn_cli(
 }
 
 #[test]
-fn card9_must1_a_orphan_migration_links_single_matching_raw_reply_sha256() -> TestResult {
+fn orphan_migration_links_single_matching_raw_reply_sha256() -> TestResult {
     let tmp = TempDir::new()?;
     let req_sha = "11".repeat(32);
-    let resv_id = "orph-card9-a-1";
+    let resv_id = "orph-reservation-a-1";
     let (game_dir, seats_path, wrapper_path, mock_dir) =
-        card9_make_orphan_test_env(tmp.path(), PreviewToolMode::On, resv_id, &req_sha)?;
+        make_orphan_test_env(tmp.path(), PreviewToolMode::On, resv_id, &req_sha)?;
     let raw_path = game_dir
         .join("relay")
         .join("seats")
         .join("Saltworks.day-01-act.http-reply-round-0-attempt-1.retry-1.json");
     let (_, expected_raw_sha) =
-        card9_write_raw_reply_fixture(&raw_path, resv_id, &req_sha, "{\"id\":\"a1\"}")?;
+        write_raw_reply_fixture(&raw_path, resv_id, &req_sha, "{\"id\":\"a1\"}")?;
 
-    let (code, stderr) = card9_run_next_turn_cli(
+    let (code, stderr) = run_next_turn_cli(
         &game_dir,
         &seats_path,
         &wrapper_path,
@@ -30579,14 +30516,14 @@ fn card9_must1_a_orphan_migration_links_single_matching_raw_reply_sha256() -> Te
 }
 
 #[test]
-fn card9_must1_b_orphan_migration_zero_raw_files_keeps_null_sha256() -> TestResult {
+fn orphan_migration_zero_raw_files_keeps_null_sha256() -> TestResult {
     let tmp = TempDir::new()?;
     let req_sha = "22".repeat(32);
-    let resv_id = "orph-card9-b-1";
+    let resv_id = "orph-reservation-b-1";
     let (game_dir, seats_path, wrapper_path, mock_dir) =
-        card9_make_orphan_test_env(tmp.path(), PreviewToolMode::On, resv_id, &req_sha)?;
+        make_orphan_test_env(tmp.path(), PreviewToolMode::On, resv_id, &req_sha)?;
 
-    let (code, stderr) = card9_run_next_turn_cli(
+    let (code, stderr) = run_next_turn_cli(
         &game_dir,
         &seats_path,
         &wrapper_path,
@@ -30606,23 +30543,22 @@ fn card9_must1_b_orphan_migration_zero_raw_files_keeps_null_sha256() -> TestResu
 }
 
 #[test]
-fn card9_must1_c_orphan_migration_ambiguous_raw_matches_sets_null_and_emits_diagnostic()
--> TestResult {
+fn orphan_migration_ambiguous_raw_matches_sets_null_and_emits_diagnostic() -> TestResult {
     let tmp = TempDir::new()?;
     let req_sha = "33".repeat(32);
-    let resv_id = "orph-card9-ambig-77";
+    let resv_id = "orph-reservation-ambig-77";
     let (game_dir, seats_path, wrapper_path, mock_dir) =
-        card9_make_orphan_test_env(tmp.path(), PreviewToolMode::On, resv_id, &req_sha)?;
+        make_orphan_test_env(tmp.path(), PreviewToolMode::On, resv_id, &req_sha)?;
 
     let raw1 = http_reply_file_path(&game_dir, "Saltworks", "01", Round::Act, 0, 1);
     let raw2 = game_dir
         .join("relay")
         .join("seats")
         .join("Saltworks.day-01-act.http-reply-round-0-attempt-1.retry-1.json");
-    card9_write_raw_reply_fixture(&raw1, resv_id, &req_sha, "AMBIG_BODY_SECRET_1")?;
-    card9_write_raw_reply_fixture(&raw2, resv_id, &req_sha, "AMBIG_BODY_SECRET_2")?;
+    write_raw_reply_fixture(&raw1, resv_id, &req_sha, "AMBIG_BODY_SECRET_1")?;
+    write_raw_reply_fixture(&raw2, resv_id, &req_sha, "AMBIG_BODY_SECRET_2")?;
 
-    let (code, stderr) = card9_run_next_turn_cli(
+    let (code, stderr) = run_next_turn_cli(
         &game_dir,
         &seats_path,
         &wrapper_path,
@@ -30648,33 +30584,32 @@ fn card9_must1_c_orphan_migration_ambiguous_raw_matches_sets_null_and_emits_diag
 }
 
 #[test]
-fn card9_must1_d_orphan_migration_ignores_mismatched_reservation_id_and_other_seats() -> TestResult
-{
+fn orphan_migration_ignores_mismatched_reservation_id_and_other_seats() -> TestResult {
     let tmp = TempDir::new()?;
     let req_sha = "44".repeat(32);
-    let resv_id = "orph-card9-d-target";
+    let resv_id = "orph-reservation-d-target";
     let (game_dir, seats_path, wrapper_path, mock_dir) =
-        card9_make_orphan_test_env(tmp.path(), PreviewToolMode::On, resv_id, &req_sha)?;
+        make_orphan_test_env(tmp.path(), PreviewToolMode::On, resv_id, &req_sha)?;
 
     // Different reservation_id in Saltworks's relay/seats/ -> ignored.
     let salt_wrong_id = http_reply_file_path(&game_dir, "Saltworks", "01", Round::Act, 0, 1);
-    card9_write_raw_reply_fixture(&salt_wrong_id, "other-resv-999", &req_sha, "OTHER_ID")?;
+    write_raw_reply_fixture(&salt_wrong_id, "other-resv-999", &req_sha, "OTHER_ID")?;
     // Matching reservation_id inside ANOTHER seat's file -> ignored.
     let other_seat = http_reply_file_path(&game_dir, "Weavers", "01", Round::Act, 0, 1);
-    card9_write_raw_reply_fixture(&other_seat, resv_id, &req_sha, "WRONG_SEAT")?;
+    write_raw_reply_fixture(&other_seat, resv_id, &req_sha, "WRONG_SEAT")?;
     // Matching reservation_id outside relay/seats/ (in relay/ or nested subdir) -> ignored.
     let outside_seats = game_dir
         .join("relay")
         .join("Saltworks.day-01-act.http-reply-round-0-attempt-1.json");
-    card9_write_raw_reply_fixture(&outside_seats, resv_id, &req_sha, "OUTSIDE_SEATS")?;
+    write_raw_reply_fixture(&outside_seats, resv_id, &req_sha, "OUTSIDE_SEATS")?;
     let nested_subdir = game_dir
         .join("relay")
         .join("seats")
         .join("nested")
         .join("Saltworks.day-01-act.http-reply-round-0-attempt-1.json");
-    card9_write_raw_reply_fixture(&nested_subdir, resv_id, &req_sha, "NESTED_SUBDIR")?;
+    write_raw_reply_fixture(&nested_subdir, resv_id, &req_sha, "NESTED_SUBDIR")?;
 
-    let (code, stderr) = card9_run_next_turn_cli(
+    let (code, stderr) = run_next_turn_cli(
         &game_dir,
         &seats_path,
         &wrapper_path,
@@ -30690,14 +30625,14 @@ fn card9_must1_d_orphan_migration_ignores_mismatched_reservation_id_and_other_se
 }
 
 #[test]
-fn card9_must1_e_orphan_migration_tool_off_line_is_byte_identical_to_987897c6() -> TestResult {
+fn orphan_migration_tool_off_line_is_byte_identical_to_987897c6() -> TestResult {
     let tmp = TempDir::new()?;
     let req_sha = "55".repeat(32);
-    let resv_id = "orph-card9-e-off";
+    let resv_id = "orph-reservation-e-off";
     let (game_dir, seats_path, wrapper_path, mock_dir) =
-        card9_make_orphan_test_env(tmp.path(), PreviewToolMode::Off, resv_id, &req_sha)?;
+        make_orphan_test_env(tmp.path(), PreviewToolMode::Off, resv_id, &req_sha)?;
     let planted_raw = http_reply_file_path(&game_dir, "Saltworks", "01", Round::Act, 0, 1);
-    card9_write_raw_reply_fixture(&planted_raw, resv_id, &req_sha, "SHOULD_NOT_LINK_WHEN_OFF")?;
+    write_raw_reply_fixture(&planted_raw, resv_id, &req_sha, "SHOULD_NOT_LINK_WHEN_OFF")?;
 
     let expected_987897c6_line = json!({
         "time_utc": "2026-11-20T00:00:00.000Z",
@@ -30724,7 +30659,7 @@ fn card9_must1_e_orphan_migration_tool_off_line_is_byte_identical_to_987897c6() 
     });
     let expected_str = serde_json::to_string(&expected_987897c6_line)?;
 
-    let (code, stderr) = card9_run_next_turn_cli(
+    let (code, stderr) = run_next_turn_cli(
         &game_dir,
         &seats_path,
         &wrapper_path,
@@ -30748,8 +30683,7 @@ fn card9_must1_e_orphan_migration_tool_off_line_is_byte_identical_to_987897c6() 
 }
 
 #[test]
-fn card9_must2_preview_r2_differs_from_r1_in_one_slot_and_row7_whole_token_mutations_fail()
--> TestResult {
+fn preview_r2_differs_from_r1_in_one_slot_and_row7_whole_token_mutations_fail() -> TestResult {
     assert_eq!(PREVIEW_WORDING_ARM_R1, "v2_preview_2026_11_17_r1");
     assert_eq!(PREVIEW_WORDING_ARM_R2, "v2_preview_2026_11_20_r2");
     assert_eq!(PREVIEW_WORDING_ARM, PREVIEW_WORDING_ARM_R2);
@@ -30868,11 +30802,11 @@ fn card9_must2_preview_r2_differs_from_r1_in_one_slot_and_row7_whole_token_mutat
         &mut wire_tokens,
     );
     collect_all_wire_keys_and_strings(
-        &serde_json::from_str::<Json>(&card7_all_outcomes_wire_json_array()?)?,
+        &serde_json::from_str::<Json>(&all_outcomes_wire_json_array()?)?,
         &mut wire_tokens,
     );
     collect_all_wire_keys_and_strings(
-        &serde_json::from_str::<Json>(&card7_all_refusals_wire_json_array()?)?,
+        &serde_json::from_str::<Json>(&all_refusals_wire_json_array()?)?,
         &mut wire_tokens,
     );
     for tok in wire_tokens {
@@ -30890,12 +30824,12 @@ fn card9_must2_preview_r2_differs_from_r1_in_one_slot_and_row7_whole_token_mutat
 }
 
 #[test]
-fn card9_must3_five_call_mock_turn_all_sidecars_equal_turn_ledger_run_id() -> TestResult {
+fn five_call_mock_turn_all_sidecars_equal_turn_ledger_run_id() -> TestResult {
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "MUST3_WRAPPER")?;
     let seats_path = tmp.path().join("seats.json");
-    let state = card7_standard_preview_state(0)?;
+    let state = standard_preview_state(0)?;
     let valid_args = json!({
         "market_actions": [{
             "action_kind": "town_import",
@@ -30925,34 +30859,19 @@ fn card9_must3_five_call_mock_turn_all_sidecars_equal_turn_ledger_run_id() -> Te
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "tc_1",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("tc_1", "preview_turn_orders", &valid_args, None),
             },
             // Call 3 (round 1 attempt 1): tool call 2
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "tc_2",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("tc_2", "preview_turn_orders", &valid_args, None),
             },
             // Call 4 (round 2 attempt 1): tool call 3
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "tc_3",
-                    "preview_turn_orders",
-                    &valid_args,
-                    None,
-                ),
+                body: tool_call_response_body("tc_3", "preview_turn_orders", &valid_args, None),
             },
             // Call 5 (round 3 attempt 1): final delivered OK reply
             MockHttpStep::Json {
@@ -30988,7 +30907,7 @@ fn card9_must3_five_call_mock_turn_all_sidecars_equal_turn_ledger_run_id() -> Te
 
     let game_dir = tmp.path().join("g_must3");
     write_to_seat(&game_dir, "01", "act", "Saltworks", "FIVE_CALL_TURN")?;
-    write_card7_preview_state(&game_dir, "01", "Saltworks", &state)?;
+    write_preview_state(&game_dir, "01", "Saltworks", &state)?;
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = execute_cli(
@@ -31060,8 +30979,7 @@ fn card9_must3_five_call_mock_turn_all_sidecars_equal_turn_ledger_run_id() -> Te
 }
 
 #[test]
-fn card9_should8_and_9_raw_paths_and_sidecar_full_body_key_redaction_preserve_from_seat()
--> TestResult {
+fn raw_paths_and_sidecar_full_body_key_redaction_preserve_from_seat() -> TestResult {
     const CUSTOM_KEY: &str = "OrKeyCard9SidecarRedactionSecret1234";
     let key = ApiKey::from_env_reader(|_| Some(CUSTOM_KEY.to_owned()))?;
     let tmp = TempDir::new()?;
@@ -31087,7 +31005,7 @@ fn card9_should8_and_9_raw_paths_and_sidecar_full_body_key_redaction_preserve_fr
         .to_string(),
         None,
     )?;
-    let state = card7_standard_preview_state(0)?;
+    let state = standard_preview_state(0)?;
 
     // Case A: tool round carrying game field (`preimage`) + credential field (`api_key`) +
     // echoed API key beyond 4 KiB in assistant_content + discarded round carrying game field
@@ -31218,7 +31136,7 @@ fn card9_should8_and_9_raw_paths_and_sidecar_full_body_key_redaction_preserve_fr
 
     // Run `act` turn: round 0 tool call with key > 4 KiB, `api_key` credential, and `preimage` game field; round 1 final OK.
     write_to_seat(&g, "01", "act", "Saltworks", "ACT")?;
-    write_card7_preview_state(&g, "01", "Saltworks", &state)?;
+    write_preview_state(&g, "01", "Saltworks", &state)?;
     let tx_act = ScriptedTransport::new(vec![
         ScriptStep::Respond(RawHttpResponse {
             status: 200,
@@ -31282,8 +31200,7 @@ fn card9_should8_and_9_raw_paths_and_sidecar_full_body_key_redaction_preserve_fr
 }
 
 #[test]
-fn card9_should10_write_failure_ledger_line_charges_max_cost_per_call_and_null_tokens() -> TestResult
-{
+fn write_failure_ledger_line_charges_max_cost_per_call_and_null_tokens() -> TestResult {
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "SHOULD10_WRAPPER")?;
@@ -31376,7 +31293,7 @@ fn card9_should10_write_failure_ledger_line_charges_max_cost_per_call_and_null_t
 }
 
 #[test]
-fn card9_should11_delivered_from_seat_file_is_written_before_ok_ledger_line() -> TestResult {
+fn delivered_from_seat_file_is_written_before_ok_ledger_line() -> TestResult {
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "SHOULD11_WRAPPER")?;
@@ -31451,7 +31368,7 @@ fn card9_should11_delivered_from_seat_file_is_written_before_ok_ledger_line() ->
 }
 
 #[test]
-fn card9_fix1_b2_b3_kept_records_preserve_preimage_redact_credentials_and_keep_wire_followup_unscrubbed()
+fn kept_records_preserve_preimage_redact_credentials_and_keep_wire_followup_unscrubbed()
 -> TestResult {
     const CUSTOM_KEY: &str = "OrKeyFix1B2B3WireSecretKey987654";
     let key = ApiKey::from_env_reader(|_| Some(CUSTOM_KEY.to_owned()))?;
@@ -31478,7 +31395,7 @@ fn card9_fix1_b2_b3_kept_records_preserve_preimage_redact_credentials_and_keep_w
         .to_string(),
         None,
     )?;
-    let state = card7_standard_preview_state(0)?;
+    let state = standard_preview_state(0)?;
     let rf = ResponseFormatConfig::from_json_str(
         &json!({
             "type": "object",
@@ -31562,7 +31479,7 @@ fn card9_fix1_b2_b3_kept_records_preserve_preimage_redact_credentials_and_keep_w
     );
     let g_clean = tmp.path().join("g_fix1_tool_clean");
     write_to_seat(&g_clean, "01", "act", "Saltworks", "ACT_CLEAN_PREIMAGE")?;
-    write_card7_preview_state(&g_clean, "01", "Saltworks", &state)?;
+    write_preview_state(&g_clean, "01", "Saltworks", &state)?;
     let clean_tool_body = json!({
         "id": "tr-clean-1",
         "model": "google/gemini-2.5-pro-06-05",
@@ -31630,7 +31547,7 @@ fn card9_fix1_b2_b3_kept_records_preserve_preimage_redact_credentials_and_keep_w
     );
     let g_cred = tmp.path().join("g_fix1_tool_cred");
     write_to_seat(&g_cred, "01", "act", "Saltworks", "ACT_CRED_ECHO")?;
-    write_card7_preview_state(&g_cred, "01", "Saltworks", &state)?;
+    write_preview_state(&g_cred, "01", "Saltworks", &state)?;
     let cred_tool_body = json!({
         "id": "tr-cred-1",
         "model": "google/gemini-2.5-pro-06-05",
@@ -31712,7 +31629,7 @@ fn card9_fix1_b2_b3_kept_records_preserve_preimage_redact_credentials_and_keep_w
 }
 
 #[test]
-fn card9_fix1_b2_condition1_diag_log_and_error_text_still_blank_preimage() -> TestResult {
+fn diag_log_and_error_text_still_blank_preimage() -> TestResult {
     const PREIMAGE_HEX: &str = "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
     let tmp = TempDir::new()?;
     let wrapper = tmp.path().join("wrapper.md");
@@ -32470,12 +32387,7 @@ fn run_play_mode_on_arm_golden_3turn_fixture(tmp_root: &Path, game_dir: &Path) -
         "Saltworks",
         "ON_GOLDEN_TURN1_TALK_OK\n",
     )?;
-    write_card7_preview_state(
-        game_dir,
-        "01",
-        "Saltworks",
-        &card7_standard_preview_state(0)?,
-    )?;
+    write_preview_state(game_dir, "01", "Saltworks", &standard_preview_state(0)?)?;
     write_to_seat(
         game_dir,
         "01",
@@ -32892,17 +32804,12 @@ fn control_arm_differs_from_r2_strictly_in_six_entries_and_omits_projection_only
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "ctrl_ok_1",
-                    "draft_turn_orders",
-                    &legal_args,
-                    None,
-                ),
+                body: tool_call_response_body("ctrl_ok_1", "draft_turn_orders", &legal_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "ctrl_refused_2",
                     "draft_turn_orders",
                     &invalid_order_args,
@@ -32912,7 +32819,7 @@ fn control_arm_differs_from_r2_strictly_in_six_entries_and_omits_projection_only
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "ctrl_bad_3",
                     "draft_turn_orders",
                     &malformed_args,
@@ -32961,7 +32868,7 @@ fn control_arm_differs_from_r2_strictly_in_six_entries_and_omits_projection_only
     )?;
     let g_ctrl = tmp.path().join("g_ctrl");
     write_to_seat(&g_ctrl, "01", "act", "Saltworks", "CONTROL ACT BOARD")?;
-    write_card7_preview_state(&g_ctrl, "01", "Saltworks", &preview_state)?;
+    write_preview_state(&g_ctrl, "01", "Saltworks", &preview_state)?;
     let cfg = TurnConfig::new(
         g_ctrl.clone(),
         "01".to_owned(),
@@ -33115,32 +33022,22 @@ fn control_arm_unpinned_byte_walk_and_note_scratchpad_di_token_bans() -> TestRes
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("cw_1", "draft_turn_orders", &valid_args, None),
+                body: tool_call_response_body("cw_1", "draft_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "cw_2",
-                    "draft_turn_orders",
-                    &malformed_args,
-                    None,
-                ),
+                body: tool_call_response_body("cw_2", "draft_turn_orders", &malformed_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("cw_3", "draft_turn_orders", &third_args, None),
+                body: tool_call_response_body("cw_3", "draft_turn_orders", &third_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
-                    "cw_4",
-                    "draft_turn_orders",
-                    &fourth_args,
-                    None,
-                ),
+                body: tool_call_response_body("cw_4", "draft_turn_orders", &fourth_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
@@ -33150,10 +33047,10 @@ fn control_arm_unpinned_byte_walk_and_note_scratchpad_di_token_bans() -> TestRes
         ],
         TokenizeBehavior::WordCount,
     )?;
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
     let g_dir = tmp.path().join("g_walk");
     write_to_seat(&g_dir, "01", "act", "Saltworks", "CTRL WALK BOARD")?;
-    write_card7_preview_state(&g_dir, "01", "Saltworks", &card7_standard_preview_state(0)?)?;
+    write_preview_state(&g_dir, "01", "Saltworks", &standard_preview_state(0)?)?;
     let mut out = Vec::new();
     let mut err = Vec::new();
     assert_eq!(
@@ -33223,7 +33120,7 @@ fn control_arm_unpinned_byte_walk_and_note_scratchpad_di_token_bans() -> TestRes
 fn control_and_on_eval_mode_strip_tools_after_call_3_and_set_local_cache_prompt_false() -> TestResult
 {
     let tmp = TempDir::new()?;
-    let preview_state = card7_standard_preview_state(0)?;
+    let preview_state = standard_preview_state(0)?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "EVAL_MODE_TOOLS_WRAPPER")?;
     let valid_args = json!({
@@ -33247,17 +33144,17 @@ fn control_and_on_eval_mode_strip_tools_after_call_3_and_set_local_cache_prompt_
                 MockHttpStep::Json {
                     status: 200,
                     delay: Duration::from_millis(1),
-                    body: card7_tool_call_response_body("t1", tool_name, &valid_args, None),
+                    body: tool_call_response_body("t1", tool_name, &valid_args, None),
                 },
                 MockHttpStep::Json {
                     status: 200,
                     delay: Duration::from_millis(1),
-                    body: card7_tool_call_response_body("t2", tool_name, &valid_args, None),
+                    body: tool_call_response_body("t2", tool_name, &valid_args, None),
                 },
                 MockHttpStep::Json {
                     status: 200,
                     delay: Duration::from_millis(1),
-                    body: card7_tool_call_response_body("t3", tool_name, &valid_args, None),
+                    body: tool_call_response_body("t3", tool_name, &valid_args, None),
                 },
                 MockHttpStep::Json {
                     status: 200,
@@ -33268,11 +33165,11 @@ fn control_and_on_eval_mode_strip_tools_after_call_3_and_set_local_cache_prompt_
             TokenizeBehavior::WordCount,
         )?;
         let seats_path = tmp.path().join(format!("seats_{label}.json"));
-        write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+        write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
         let seats = SeatFile::from_json_str(&fs::read_to_string(&seats_path)?, None)?;
         let g = tmp.path().join(format!("g_{label}"));
         write_to_seat(&g, "01", "act", "Saltworks", "EVAL MODE TOOLS BOARD")?;
-        write_card7_preview_state(&g, "01", "Saltworks", &preview_state)?;
+        write_preview_state(&g, "01", "Saltworks", &preview_state)?;
         let cfg = TurnConfig::new(
             g,
             "01".to_owned(),
@@ -33319,17 +33216,17 @@ fn control_and_on_eval_mode_strip_tools_after_call_3_and_set_local_cache_prompt_
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("p1", "draft_turn_orders", &valid_args, None),
+                body: tool_call_response_body("p1", "draft_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("p2", "draft_turn_orders", &valid_args, None),
+                body: tool_call_response_body("p2", "draft_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("p3", "draft_turn_orders", &valid_args, None),
+                body: tool_call_response_body("p3", "draft_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
@@ -33340,11 +33237,11 @@ fn control_and_on_eval_mode_strip_tools_after_call_3_and_set_local_cache_prompt_
         TokenizeBehavior::WordCount,
     )?;
     let seats_play_path = tmp.path().join("seats_play.json");
-    write_card7_four_seat_local_file(&seats_play_path, &srv_play.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_play_path, &srv_play.base_url, 2.0)?;
     let seats_play = SeatFile::from_json_str(&fs::read_to_string(&seats_play_path)?, None)?;
     let g_play = tmp.path().join("g_play_false");
     write_to_seat(&g_play, "01", "act", "Saltworks", "PLAY MODE BOARD")?;
-    write_card7_preview_state(&g_play, "01", "Saltworks", &preview_state)?;
+    write_preview_state(&g_play, "01", "Saltworks", &preview_state)?;
     let cfg_play = TurnConfig::new(
         g_play,
         "01".to_owned(),
@@ -33439,7 +33336,7 @@ fn control_and_on_eval_mode_strip_tools_after_call_3_and_set_local_cache_prompt_
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "unsolicited_5",
                     "draft_turn_orders",
                     &valid_args,
@@ -33450,11 +33347,11 @@ fn control_and_on_eval_mode_strip_tools_after_call_3_and_set_local_cache_prompt_
         TokenizeBehavior::WordCount,
     )?;
     let seats_limit_path = tmp.path().join("seats_limit.json");
-    write_card7_four_seat_local_file(&seats_limit_path, &srv_limit.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_limit_path, &srv_limit.base_url, 2.0)?;
     let seats_limit = SeatFile::from_json_str(&fs::read_to_string(&seats_limit_path)?, None)?;
     let g_limit = tmp.path().join("g_limit");
     write_to_seat(&g_limit, "01", "act", "Saltworks", "LIMIT BOARD")?;
-    write_card7_preview_state(&g_limit, "01", "Saltworks", &preview_state)?;
+    write_preview_state(&g_limit, "01", "Saltworks", &preview_state)?;
     let cfg_limit = TurnConfig::new(
         g_limit.clone(),
         "01".to_owned(),
@@ -33505,22 +33402,22 @@ fn control_and_on_eval_mode_strip_tools_after_call_3_and_set_local_cache_prompt_
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("u1", "draft_turn_orders", &valid_args, None),
+                body: tool_call_response_body("u1", "draft_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("u2", "draft_turn_orders", &valid_args, None),
+                body: tool_call_response_body("u2", "draft_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("u3", "draft_turn_orders", &valid_args, None),
+                body: tool_call_response_body("u3", "draft_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body("u4", "draft_turn_orders", &valid_args, None),
+                body: tool_call_response_body("u4", "draft_turn_orders", &valid_args, None),
             },
             MockHttpStep::Json {
                 status: 200,
@@ -33538,11 +33435,11 @@ fn control_and_on_eval_mode_strip_tools_after_call_3_and_set_local_cache_prompt_
         TokenizeBehavior::WordCount,
     )?;
     let seats_unsol_path = tmp.path().join("seats_unsol.json");
-    write_card7_four_seat_local_file(&seats_unsol_path, &srv_unsol.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_unsol_path, &srv_unsol.base_url, 2.0)?;
     let seats_unsol = SeatFile::from_json_str(&fs::read_to_string(&seats_unsol_path)?, None)?;
     let g_unsol = tmp.path().join("g_unsol");
     write_to_seat(&g_unsol, "01", "act", "Saltworks", "UNSOL BOARD")?;
-    write_card7_preview_state(&g_unsol, "01", "Saltworks", &preview_state)?;
+    write_preview_state(&g_unsol, "01", "Saltworks", &preview_state)?;
     let cfg_unsol = TurnConfig::new(
         g_unsol,
         "01".to_owned(),
@@ -33596,7 +33493,7 @@ fn eval_mode_local_prepares_template_and_tokenize_while_play_omits() -> TestResu
         TokenizeBehavior::WordCount,
     )?;
     let seats_eval_path = tmp.path().join("seats_eval.json");
-    write_card7_four_seat_local_file(&seats_eval_path, &srv_eval.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_eval_path, &srv_eval.base_url, 2.0)?;
     let seats_eval = SeatFile::from_json_str(&fs::read_to_string(&seats_eval_path)?, None)?;
     let g_eval = tmp.path().join("g_eval");
     write_to_seat(&g_eval, "01", "talk", "Saltworks", "S1 EVAL BOARD")?;
@@ -33670,7 +33567,7 @@ fn eval_mode_local_prepares_template_and_tokenize_while_play_omits() -> TestResu
         TokenizeBehavior::WordCount,
     )?;
     let seats_play_path = tmp.path().join("seats_play.json");
-    write_card7_four_seat_local_file(&seats_play_path, &srv_play.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_play_path, &srv_play.base_url, 2.0)?;
     let seats_play = SeatFile::from_json_str(&fs::read_to_string(&seats_play_path)?, None)?;
     let g_play = tmp.path().join("g_play");
     write_to_seat(&g_play, "01", "talk", "Saltworks", "S1 PLAY BOARD")?;
@@ -33715,7 +33612,7 @@ fn eval_mode_local_prepares_template_and_tokenize_while_play_omits() -> TestResu
 #[test]
 fn malformed_tool_call_missing_id_uses_delivery_failure_without_synthetic_id() -> TestResult {
     let tmp = TempDir::new()?;
-    let preview_state = card7_standard_preview_state(0)?;
+    let preview_state = standard_preview_state(0)?;
     let wrapper = tmp.path().join("wrapper.md");
     fs::write(&wrapper, "S5_NO_ID_WRAPPER")?;
 
@@ -33758,11 +33655,11 @@ fn malformed_tool_call_missing_id_uses_delivery_failure_without_synthetic_id() -
         TokenizeBehavior::WordCount,
     )?;
     let seats_play_path = tmp.path().join("seats_play.json");
-    write_card7_four_seat_local_file(&seats_play_path, &srv_play.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_play_path, &srv_play.base_url, 2.0)?;
     let seats_play = SeatFile::from_json_str(&fs::read_to_string(&seats_play_path)?, None)?;
     let g_play = tmp.path().join("g_play");
     write_to_seat(&g_play, "01", "act", "Saltworks", "S5 PLAY BOARD")?;
-    write_card7_preview_state(&g_play, "01", "Saltworks", &preview_state)?;
+    write_preview_state(&g_play, "01", "Saltworks", &preview_state)?;
     let cfg_play = TurnConfig::new(
         g_play.clone(),
         "01".to_owned(),
@@ -33803,16 +33700,11 @@ fn malformed_tool_call_missing_id_uses_delivery_failure_without_synthetic_id() -
         TokenizeBehavior::WordCount,
     )?;
     let seats_eval_path = tmp.path().join("seats_eval.json");
-    write_card7_four_seat_local_file(&seats_eval_path, &srv_eval.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_eval_path, &srv_eval.base_url, 2.0)?;
     let seats_eval = SeatFile::from_json_str(&fs::read_to_string(&seats_eval_path)?, None)?;
     let g_eval = tmp.path().join("g_eval");
     write_to_seat(&g_eval, "01", "act", "Saltworks", "S5 EVAL BOARD")?;
-    write_card7_preview_state(
-        &g_eval,
-        "01",
-        "Saltworks",
-        &card7_standard_preview_state(0)?,
-    )?;
+    write_preview_state(&g_eval, "01", "Saltworks", &standard_preview_state(0)?)?;
     let cfg_eval = TurnConfig::new(
         g_eval.clone(),
         "01".to_owned(),
@@ -34075,7 +33967,7 @@ fn eval_local_apply_template_body_matches_chat_body_without_generation_fields() 
     )?;
     let g_dir = tmp.path().join("g_tpl_parity");
     write_to_seat(&g_dir, "01", "act", "Saltworks", "EVAL PARITY BOARD")?;
-    write_card7_preview_state(&g_dir, "01", "Saltworks", &card7_standard_preview_state(0)?)?;
+    write_preview_state(&g_dir, "01", "Saltworks", &standard_preview_state(0)?)?;
     let cfg = TurnConfig::new(
         g_dir,
         "01".to_owned(),
@@ -34318,7 +34210,7 @@ fn control_arm_r2_refusals_equal_on_bytes_across_reachable_codes() -> TestResult
                 MockHttpStep::Json {
                     status: 200,
                     delay: Duration::from_millis(1),
-                    body: card7_tool_call_response_body("call_refuse_1", tool_name, args, None),
+                    body: tool_call_response_body("call_refuse_1", tool_name, args, None),
                 },
                 MockHttpStep::Json {
                     status: 200,
@@ -34336,11 +34228,11 @@ fn control_arm_r2_refusals_equal_on_bytes_across_reachable_codes() -> TestResult
             TokenizeBehavior::WordCount,
         )?;
         let seats_path = tmp.path().join("seats.json");
-        write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+        write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
         let seats = SeatFile::from_json_str(&fs::read_to_string(&seats_path)?, None)?;
         let g = tmp.path().join("game");
         write_to_seat(&g, "01", "act", "Saltworks", "REFUSAL PARITY BOARD")?;
-        write_card7_preview_state(&g, "01", "Saltworks", state)?;
+        write_preview_state(&g, "01", "Saltworks", state)?;
         let cfg = TurnConfig::new(
             g,
             "01".to_owned(),
@@ -34463,7 +34355,7 @@ fn control_arm_r2_legal_draft_returns_exact_r2_fixed_reply_without_preview_field
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: card7_tool_call_response_body(
+                body: tool_call_response_body(
                     "call_legal_1",
                     "draft_turn_orders",
                     &legal_args,
@@ -34486,11 +34378,11 @@ fn control_arm_r2_legal_draft_returns_exact_r2_fixed_reply_without_preview_field
         TokenizeBehavior::WordCount,
     )?;
     let seats_path = tmp.path().join("seats.json");
-    write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+    write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
     let seats = SeatFile::from_json_str(&fs::read_to_string(&seats_path)?, None)?;
     let g = tmp.path().join("game");
     write_to_seat(&g, "01", "act", "Saltworks", "LEGAL CTRL BOARD")?;
-    write_card7_preview_state(&g, "01", "Saltworks", &state)?;
+    write_preview_state(&g, "01", "Saltworks", &state)?;
     let cfg = TurnConfig::new(
         g,
         "01".to_owned(),
@@ -34792,7 +34684,7 @@ fn control_arm_r2_fix1_combined_soft_refusal_and_end_to_end_turn_match_on() -> T
                 MockHttpStep::Json {
                     status: 200,
                     delay: Duration::from_millis(1),
-                    body: card7_tool_call_response_body("c_1", tool_name, &both_args, None),
+                    body: tool_call_response_body("c_1", tool_name, &both_args, None),
                 },
                 MockHttpStep::Json {
                     status: 200,
@@ -34810,11 +34702,11 @@ fn control_arm_r2_fix1_combined_soft_refusal_and_end_to_end_turn_match_on() -> T
             TokenizeBehavior::WordCount,
         )?;
         let seats_path = tmp.path().join(format!("seats_{label}.json"));
-        write_card7_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
+        write_four_seat_local_file(&seats_path, &srv.base_url, 2.0)?;
         let seats = SeatFile::from_json_str(&fs::read_to_string(&seats_path)?, None)?;
         let g = tmp.path().join(format!("g_{label}"));
         write_to_seat(&g, "01", "act", "Saltworks", "CONTROL_FIX1_BOARD")?;
-        write_card7_preview_state(&g, "01", "Saltworks", &state)?;
+        write_preview_state(&g, "01", "Saltworks", &state)?;
         let cfg = TurnConfig::new(
             g,
             "01".to_owned(),

@@ -1748,7 +1748,7 @@ fn final_marks_use_standing_bids_with_50pct_floor_and_ignore_all_trades() {
 }
 
 #[test]
-fn pr40_fix2_close_marking_attack_and_bid_matrix_matches_director_rule() {
+fn close_marking_attack_and_bid_matrix_matches_director_rule() {
     let half_base = |units: Units, parity: Units| -> Units {
         ((i128::from(units) * i128::from(parity) * i128::from(UNSOLD_EXCESS_PARITY_BPS))
             / (i128::from(UNIT_SCALE) * BPS_SCALE)) as Units
