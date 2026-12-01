@@ -14961,6 +14961,140 @@ fn fix4_r4_b1_toplevel_allowlist_and_subschema_notes_refusal() -> TestResult {
         );
     }
 
+    // 3b. R4-B1 is a true top-level allow-list, not a content/confusable-text scan: every
+    //     composition or meta keyword below is refused purely for appearing at the schema root,
+    //     with content that never mentions `notes`/`scratchpad` at all and no top-level `notes`
+    //     property present (proves the fix is structural, not just the pre-existing confusable
+    //     detection exercised by section 2 above):
+    for (label, clean_content_case) in [
+        (
+            "allOf with clean content, no notes anywhere",
+            json!({
+                "type": "object",
+                "properties": {"orders": {"type": "array"}},
+                "allOf": [{"properties": {"orders": {"minItems": 1}}}]
+            }),
+        ),
+        (
+            "anyOf with clean content, no notes anywhere",
+            json!({
+                "type": "object",
+                "properties": {"orders": {"type": "array"}},
+                "anyOf": [{"properties": {"orders": {"maxItems": 5}}}]
+            }),
+        ),
+        (
+            "oneOf with clean content, no notes anywhere",
+            json!({
+                "type": "object",
+                "properties": {"orders": {"type": "array"}},
+                "oneOf": [{"properties": {"orders": {"minItems": 1}}}]
+            }),
+        ),
+        (
+            "not with clean content, no notes anywhere",
+            json!({
+                "type": "object",
+                "properties": {"orders": {"type": "array"}},
+                "not": {"properties": {"orders": {"maxItems": 0}}}
+            }),
+        ),
+        (
+            "if/then/else with clean content, no notes anywhere",
+            json!({
+                "type": "object",
+                "properties": {"orders": {"type": "array"}},
+                "if": {"properties": {"orders": {"type": "array"}}},
+                "then": {"properties": {"orders": {"minItems": 1}}},
+                "else": {"properties": {"orders": {"minItems": 0}}}
+            }),
+        ),
+        (
+            "enum with clean content, no notes anywhere",
+            json!({
+                "type": "object",
+                "properties": {"orders": {"type": "array"}},
+                "enum": [{"orders": []}]
+            }),
+        ),
+        (
+            "const with clean content, no notes anywhere",
+            json!({
+                "type": "object",
+                "properties": {"orders": {"type": "array"}},
+                "const": {"orders": []}
+            }),
+        ),
+        (
+            "default with clean content, no notes anywhere",
+            json!({
+                "type": "object",
+                "properties": {"orders": {"type": "array"}},
+                "default": {"orders": []}
+            }),
+        ),
+        (
+            "$comment with clean content, no notes anywhere",
+            json!({
+                "type": "object",
+                "properties": {"orders": {"type": "array"}},
+                "$comment": "Plain internal note about delivery timing."
+            }),
+        ),
+        (
+            "unknown non-standard keyword",
+            json!({
+                "type": "object",
+                "properties": {"orders": {"type": "array"}},
+                "madeUpKeyword": "harmless"
+            }),
+        ),
+    ] {
+        let res = ResponseFormatConfig::from_json_str(&clean_content_case.to_string(), None);
+        assert!(
+            matches!(res, Err(RelayError::Usage(_))),
+            "R4-B1 allow-list probe '{label}' must be refused even without any 'notes' mention, got: {res:?}"
+        );
+        let err_text = match res {
+            Err(e) => e.to_string(),
+            Ok(_) => unreachable!("checked above"),
+        };
+        assert!(
+            err_text.contains("top-level schema cannot carry keyword"),
+            "R4-B1 allow-list probe '{label}' must report the top-level allow-list refusal, got: {err_text}"
+        );
+    }
+
+    // 3c. Positive control: every keyword that stays on the `R4-B1` top-level allow-list for
+    //     notes-free schemas (`$defs`, `definitions`, `dependentSchemas`, `dependentRequired`,
+    //     `patternProperties`, `propertyNames`, `$ref`) remains accepted together, with content
+    //     that never mentions `notes` (`C-15`):
+    let allow_listed_clean = ResponseFormatConfig::from_json_str(
+        &json!({
+            "type": "object",
+            "properties": {
+                "orders": {"type": "array", "items": {"$ref": "#/$defs/order"}}
+            },
+            "$defs": {
+                "order": {"type": "object", "properties": {"good": {"type": "string"}}}
+            },
+            "definitions": {
+                "unused": {"type": "string"}
+            },
+            "dependentSchemas": {
+                "orders": {"properties": {"tag": {"type": "string"}}}
+            },
+            "dependentRequired": {},
+            "patternProperties": {
+                "^extra_[a-z]+$": {"type": "string"}
+            },
+            "propertyNames": {"pattern": "^[a-z_]+$"}
+        })
+        .to_string(),
+        None,
+    )?;
+    assert!(!allow_listed_clean.schema_has_scratchpad_property());
+
     // 4. Clean schema (including `additionalProperties: false` and `description: null` on `notes`) is accepted:
     let clean = ResponseFormatConfig::from_json_str(
         &json!({
