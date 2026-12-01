@@ -5805,6 +5805,7 @@ fn b1_turn_lock_identity_normal_and_p3a_delete_while_live() -> TestResult {
     )?;
 
     let proc_lock = proc_game.join("relay").join("turn.lock");
+    let proc_setup = proc_game.join("relay").join("setup.json");
     let mut proc_a = Command::new(env!("CARGO_BIN_EXE_league-relay"))
         .args([
             "turn",
@@ -5829,8 +5830,15 @@ fn b1_turn_lock_identity_normal_and_p3a_delete_while_live() -> TestResult {
         .stderr(Stdio::piped())
         .spawn()?;
 
+    // Wait for proc_a to both hold the OS lock AND finish `ensure_game_setup` (persisted
+    // `relay/setup.json`), not just the lock: `TurnLock::acquire` returns before setup.json is
+    // written, so polling the lock alone lets a since-deleted-and-recreated `turn.lock` race
+    // proc_a's own in-flight setup write once the lock is removed below, which can surface as a
+    // spurious "setup.json missing" read in proc_c under CI load. Waiting on the concrete
+    // on-disk state (lock held + setup.json persisted) with a bounded deadline removes that race
+    // without depending on elapsed wall-clock time.
     let wait_t = Instant::now();
-    while !is_os_lock_held(&proc_lock) {
+    while !(is_os_lock_held(&proc_lock) && proc_setup.is_file()) {
         if wait_t.elapsed() > Duration::from_secs(5) {
             let _ = proc_a.kill();
             let _ = proc_a.wait();
