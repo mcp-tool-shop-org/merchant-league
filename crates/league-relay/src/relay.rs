@@ -333,14 +333,26 @@ impl ResponseFormatConfig {
             )?;
             reject_forbidden_ref_or_anchor_keyword(top_key, &format!("schema.{top_key}"))?;
         }
-        for unpinned_top_key in ["description", "title", "examples"] {
-            if let Some(top_v) = schema_obj.get(unpinned_top_key) {
+        // R4-B1: top-level schema keywords are a strict allow-list, not a deny-list, so any
+        // keyword absent from `is_allowed_top_level_schema_keyword` -- including composition
+        // keywords (`allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`), literal-value
+        // keywords (`enum`, `const`, `default`), `$comment`, `description`, `title`, and
+        // `examples` -- is refused outright, even when its content never mentions `notes`
+        // (previously only `description`/`title`/`examples` were denied by name, so e.g. a
+        // notes-free top-level `oneOf` with innocuous content validated clean). `$defs`,
+        // `definitions`, `dependentSchemas`, `dependentRequired`, `patternProperties`,
+        // `propertyNames`, and `$ref` stay allowed because a notes-free schema legitimately
+        // composes shared subschemas via them (`C-15`); each is independently re-validated
+        // below (and further narrowed to just `type`/`properties`/`required`/
+        // `additionalProperties` when top-level `notes` is present).
+        for (top_key, top_v) in schema_obj.iter() {
+            if !is_allowed_top_level_schema_keyword(top_key) {
                 reject_default_ignorable_in_value(
                     top_v,
-                    &format!("response_format 'schema.{unpinned_top_key}'"),
+                    &format!("response_format 'schema.{top_key}'"),
                 )?;
                 return Err(RelayError::Usage(format!(
-                    "response_format top-level schema cannot carry unpinned '{unpinned_top_key}'"
+                    "response_format top-level schema cannot carry keyword '{top_key}' (only {TOP_LEVEL_SCHEMA_ALLOWED_KEYWORDS_DESC} are permitted)"
                 )));
             }
         }
@@ -677,6 +689,38 @@ impl ResponseFormatConfig {
         }
         cloned
     }
+}
+
+/// Human-readable rendering of [`is_allowed_top_level_schema_keyword`]'s allow-list, used in the
+/// `R4-B1` refusal message.
+const TOP_LEVEL_SCHEMA_ALLOWED_KEYWORDS_DESC: &str = "'type', 'properties', 'required', 'additionalProperties', '$defs', 'definitions', 'dependentSchemas', 'dependentRequired', 'patternProperties', 'propertyNames', and '$ref'";
+
+/// Strict allow-list of top-level seat response schema keywords (`R4-B1`).
+///
+/// Deliberately an allow-list rather than a deny-list: any keyword NOT listed here is refused,
+/// including every JSON Schema composition keyword (`allOf`, `anyOf`, `oneOf`, `not`, `if`,
+/// `then`, `else`), literal-value keywords (`enum`, `const`, `default`), and annotation keywords
+/// (`$comment`, `description`, `title`, `examples`) -- regardless of whether their content
+/// mentions `notes`. `$defs`/`definitions`/`dependentSchemas`/`dependentRequired`/
+/// `patternProperties`/`propertyNames`/`$ref` remain listed because a notes-free schema
+/// legitimately composes shared subschemas through them (`C-15`); [`ResponseFormatConfig::from_json_str`]
+/// narrows this further to just `type`/`properties`/`required`/`additionalProperties` once a
+/// top-level `notes` property is present.
+fn is_allowed_top_level_schema_keyword(key: &str) -> bool {
+    matches!(
+        key,
+        "type"
+            | "properties"
+            | "required"
+            | "additionalProperties"
+            | "$defs"
+            | "definitions"
+            | "dependentSchemas"
+            | "dependentRequired"
+            | "patternProperties"
+            | "propertyNames"
+            | "$ref"
+    )
 }
 
 #[derive(Clone, Copy)]
