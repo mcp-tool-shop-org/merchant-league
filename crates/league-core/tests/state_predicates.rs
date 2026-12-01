@@ -1765,10 +1765,7 @@ fn replay_record_reports_version_mismatch_even_when_the_wrong_version_lacks_curr
     };
     if let Some(turns) = section.get_mut("turns").and_then(|t| t.as_array_mut()) {
         for turn in turns {
-            if let Some(entries) = turn
-                .get_mut("at_turn_start")
-                .and_then(|v| v.as_array_mut())
-            {
+            if let Some(entries) = turn.get_mut("at_turn_start").and_then(|v| v.as_array_mut()) {
                 let mut owned: Vec<serde_json::Value> = std::mem::take(entries);
                 strip_cancel_locked(&mut owned);
                 *entries = owned;
