@@ -683,6 +683,45 @@ fn round4(x: f64) -> f64 {
     (x * 10_000.0).round() / 10_000.0
 }
 
+/// Number of distinct `train`-pool seeds ([`TRAIN_SEED_MIN`]..=[`TRAIN_SEED_MAX`]) that
+/// [`PlrSampler::sample_next`] can hand out as [`PlrChoice::Fresh`] before its full-period
+/// permutation wraps back to the start of the pool (`999_999 - 10_000 + 1 = 990_000`).
+const TRAIN_POOL_SPAN: u64 = TRAIN_SEED_MAX - TRAIN_SEED_MIN + 1;
+
+/// Fixed additive stride used by [`PlrSampler::sample_next`] to walk a full-period permutation of
+/// `0..TRAIN_POOL_SPAN` (`990_000`) when minting fresh seeds.
+///
+/// `990_000 == 2^4 * 3^2 * 5^4 * 11`, so any stride sharing a factor of `2`, `3`, `5`, or `11` with
+/// it would only visit a strict subset of residues before repeating (this is exactly the bug in
+/// issue #57, where reducing a 64-bit Weyl sequence modulo `990_000` started repeating seeds after
+/// only `592_240` draws because `2^64 mod 990_000` and the Weyl increment are not coprime with
+/// `990_000`). `611_857` (`~= 990_000 / phi`) is coprime with `990_000` -- see the `const` proof
+/// immediately below and [`fresh_seed_stride_is_coprime_with_train_pool_span`] -- so repeatedly
+/// advancing a counter by this stride modulo `990_000` visits every one of the `990_000` residues
+/// exactly once (a full-period cycle) before it ever repeats.
+const FRESH_SEED_STRIDE: u64 = 611_857;
+
+/// Compile-time proof that [`FRESH_SEED_STRIDE`] is coprime with [`TRAIN_POOL_SPAN`]
+/// (`gcd(611_857, 990_000) == 1`), which is required for the additive-stride sequence in
+/// [`PlrSampler::sample_next`] to be a full bijection over `0..TRAIN_POOL_SPAN` rather than
+/// cycling through a smaller sub-orbit. See also the runtime
+/// [`fresh_seed_stride_is_coprime_with_train_pool_span`] test, which asserts the same fact.
+const _FRESH_SEED_STRIDE_IS_COPRIME_WITH_TRAIN_POOL_SPAN_PROOF: () = {
+    const fn gcd(a: u64, b: u64) -> u64 {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    assert!(gcd(FRESH_SEED_STRIDE, TRAIN_POOL_SPAN) == 1);
+};
+
+/// Deterministic splitmix64 mixing step, used by [`PlrSampler::sample_next`] to derive a
+/// well-mixed starting offset for the fresh-seed permutation from the sampler's RNG seed.
+const fn splitmix64(seed: u64) -> u64 {
+    let x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let z = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 /// Validated `train`-pool entry tracked inside a [`PlrSampler`] level buffer.
 ///
 /// Fields are private and deserialization validates [`seed_pool`] so no seed outside
@@ -869,9 +908,17 @@ impl PlrSampler {
 
     /// Chooses whether to replay an existing `train`-pool seed (weighted by rank priority and
     /// staleness) or propose a fresh unseen seed strictly within [`TRAIN_SEED_MIN`]..=[`TRAIN_SEED_MAX`].
+    ///
+    /// Fresh seeds are minted by walking a full-period permutation of the [`TRAIN_POOL_SPAN`]
+    /// (`990_000`) offsets `0..TRAIN_POOL_SPAN`: a well-mixed `start_offset` derived from the
+    /// sampler's RNG seed via [`splitmix64`] advances by the fixed [`FRESH_SEED_STRIDE`] (coprime
+    /// with `TRAIN_POOL_SPAN`) once per fresh draw, so all `990_000` offsets are visited exactly
+    /// once -- with zero collisions -- before the sequence repeats. Once every `train`-pool seed
+    /// has been drawn fresh at least once, the permutation wraps cleanly into its next full-period
+    /// pass over [`TRAIN_SEED_MIN`]..=[`TRAIN_SEED_MAX`]; the buffer-collision probe below still
+    /// skips any wrapped offset that lands on a seed currently buffered in `self.entries`, so a
+    /// wrapped pass never hands out a seed that is already tracked.
     pub fn sample_next(&mut self) -> PlrChoice {
-        const TRAIN_POOL_SPAN: u64 = TRAIN_SEED_MAX - TRAIN_SEED_MIN + 1;
-
         self.step = self.step.saturating_add(1);
         let fill_fraction = (self.entries.len() as f64) / (self.max_buffer_len as f64);
         let effective_replay_prob = self.replay_prob * fill_fraction;
@@ -895,12 +942,12 @@ impl PlrSampler {
             return PlrChoice::Replay(self.entries[chosen_idx].seed);
         }
 
-        let raw = self
-            .stream
-            .seed
-            .wrapping_add(self.next_fresh_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let seed_base = u128::from(splitmix64(self.stream.seed)) % u128::from(TRAIN_POOL_SPAN);
+        let counter = self.next_fresh_counter;
         self.next_fresh_counter = self.next_fresh_counter.wrapping_add(1);
-        let start_offset = raw % TRAIN_POOL_SPAN;
+        let stride_term = (u128::from(counter % TRAIN_POOL_SPAN) * u128::from(FRESH_SEED_STRIDE))
+            % u128::from(TRAIN_POOL_SPAN);
+        let start_offset = ((seed_base + stride_term) as u64) % TRAIN_POOL_SPAN;
         let mut fresh_seed = TRAIN_SEED_MIN + start_offset;
         if self.entries.iter().any(|e| e.seed == fresh_seed) {
             let mut step = 1_u64;
@@ -2169,6 +2216,113 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Runtime companion to the `const` proof
+    /// `_FRESH_SEED_STRIDE_IS_COPRIME_WITH_TRAIN_POOL_SPAN_PROOF`: re-derives
+    /// `gcd(FRESH_SEED_STRIDE, TRAIN_POOL_SPAN)` independently and asserts it is `1` (issue #57).
+    #[test]
+    fn fresh_seed_stride_is_coprime_with_train_pool_span() {
+        fn gcd(a: u64, b: u64) -> u64 {
+            if b == 0 { a } else { gcd(b, a % b) }
+        }
+        assert_eq!(TRAIN_POOL_SPAN, 990_000);
+        assert_eq!(gcd(FRESH_SEED_STRIDE, TRAIN_POOL_SPAN), 1);
+    }
+
+    /// Exhaustive regression for issue #57 ("fresh seeds start to repeat after about 590,000
+    /// draws"): with `replay_prob = 0.0`, every single one of [`TRAIN_POOL_SPAN`] (`990_000`)
+    /// fresh draws must be distinct and fall strictly inside
+    /// [`TRAIN_SEED_MIN`]..=[`TRAIN_SEED_MAX`]. Distinctness is tracked with a compact bitset
+    /// (`990_000` bits, one `u64` word per `64` seeds) so the full exhaustive sweep stays fast.
+    #[test]
+    fn plr_sampler_fresh_seeds_form_exact_full_period_permutation_of_train_pool()
+    -> Result<(), &'static str> {
+        let expect_fresh = |choice: PlrChoice| match choice {
+            PlrChoice::Fresh(seed) => Ok(seed),
+            PlrChoice::Replay(_) => Err("replay_prob = 0.0 must always yield PlrChoice::Fresh"),
+        };
+        let span = TRAIN_POOL_SPAN as usize;
+        let mut seen_offsets = vec![0u64; span.div_ceil(64)];
+        let mut plr = PlrSampler::new(777, 1, 0.5, 1.0, 0.0);
+        let mut first_draws: Vec<u64> = Vec::with_capacity(8);
+
+        for draw_idx in 0..span {
+            let seed = expect_fresh(plr.sample_next())?;
+            assert!((TRAIN_SEED_MIN..=TRAIN_SEED_MAX).contains(&seed));
+            assert_eq!(seed_pool(seed), SeedPool::Train);
+
+            let offset = (seed - TRAIN_SEED_MIN) as usize;
+            let (word, bit) = (offset / 64, offset % 64);
+            assert_eq!(
+                seen_offsets[word] & (1 << bit),
+                0,
+                "fresh seed {seed} (offset {offset}) repeated at draw {draw_idx}, before a full \
+                 {span}-draw period completed"
+            );
+            seen_offsets[word] |= 1 << bit;
+
+            if draw_idx < first_draws.capacity() {
+                first_draws.push(seed);
+            }
+        }
+
+        let distinct_count: u32 = seen_offsets.iter().map(|word| word.count_ones()).sum();
+        assert_eq!(distinct_count as usize, span);
+
+        // Deterministic across re-instantiation: a fresh sampler built from the same rng_seed
+        // reproduces the exact same leading fresh-seed sequence.
+        let mut same_seed_replay = PlrSampler::new(777, 1, 0.5, 1.0, 0.0);
+        for &expected_seed in &first_draws {
+            let seed = expect_fresh(same_seed_replay.sample_next())?;
+            assert_eq!(seed, expected_seed);
+        }
+
+        // Two different sampler seeds yield different fresh-seed orderings.
+        let mut other_seed_sampler = PlrSampler::new(778, 1, 0.5, 1.0, 0.0);
+        let mut other_draws: Vec<u64> = Vec::with_capacity(first_draws.len());
+        for _ in 0..first_draws.len() {
+            other_draws.push(expect_fresh(other_seed_sampler.sample_next())?);
+        }
+        assert_ne!(first_draws, other_draws);
+        Ok(())
+    }
+
+    /// Regression for issue #57's wrap-around behavior: once a full [`TRAIN_POOL_SPAN`] period of
+    /// fresh draws has been exhausted, the next fresh draw must wrap back to a valid
+    /// [`SeedPool::Train`] seed without panicking, and if the wrapped slot happens to land on a
+    /// seed still tracked in `self.entries`, the buffer-collision probe must advance to the next
+    /// unbuffered train-pool seed instead of handing out a duplicate.
+    #[test]
+    fn plr_sampler_fresh_seed_wrap_around_skips_buffered_entries() -> Result<(), &'static str> {
+        let expect_fresh = |choice: PlrChoice| match choice {
+            PlrChoice::Fresh(seed) => Ok(seed),
+            PlrChoice::Replay(_) => Err("replay_prob = 0.0 must always yield PlrChoice::Fresh"),
+        };
+        let span = TRAIN_POOL_SPAN;
+        let mut plr = PlrSampler::new(555, 4, 0.5, 1.0, 0.0);
+
+        let first_seed = expect_fresh(plr.sample_next())?;
+        assert!(plr.record_score(first_seed, 1.0).is_ok());
+
+        // Burn through the remaining `span - 1` fresh draws to complete exactly one full period;
+        // the permutation guarantees none of them repeat the buffered `first_seed` yet.
+        for _ in 1..span {
+            let seed = expect_fresh(plr.sample_next())?;
+            assert_ne!(
+                seed, first_seed,
+                "full period must not repeat the buffered seed before wrapping"
+            );
+        }
+
+        // The (span + 1)-th fresh draw wraps the permutation back to the same start_offset as the
+        // very first draw, which collides with the now-buffered `first_seed`; the collision probe
+        // must skip past it to the next unbuffered train-pool seed.
+        let wrapped_seed = expect_fresh(plr.sample_next())?;
+        assert_ne!(wrapped_seed, first_seed);
+        assert!((TRAIN_SEED_MIN..=TRAIN_SEED_MAX).contains(&wrapped_seed));
+        assert_eq!(seed_pool(wrapped_seed), SeedPool::Train);
+        Ok(())
     }
 
     #[test]
