@@ -1,5 +1,5 @@
 //! Production `league-steward` CLI daemon (`serve`, `preflight`, `status`, `cleanup`,
-//! `healthcheck`) designed to run behind Caddy 2 Auto-TLS on a hardened Linux VPS.
+//! `reconcile`, `healthcheck`) designed to run behind Caddy 2 Auto-TLS on a hardened Linux VPS.
 //!
 //! All CLI parsing, fail-closed security guards (loopback-only bind host, secret-file
 //! containment outside `--data-dir` and git repositories, `0600` Unix key files, secret-scrubbed
@@ -20,7 +20,7 @@ use std::sync::{
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use league_core::{
-    DRAND_QUICKNET_GENESIS_UNIX, DrandSchedule, SeatIdentity, TableId, TableSpec,
+    DRAND_QUICKNET_GENESIS_UNIX, DrandSchedule, SeatIdentity, TableId, TableSpec, Units,
     XRPL_RIPPLE_EPOCH_UNIX, drand_quicknet_round_timestamp,
 };
 use league_error::{ToStructuredError as _, scrub_secret_text};
@@ -40,7 +40,8 @@ use crate::archivist::ArchivistMirror;
 use crate::cleanup::{
     CleanupCredentialTarget, CleanupDelegationTarget, CleanupEscrowTarget,
     DEFAULT_RECYCLE_BUFFER_DROPS, SeasonCleanupPlan, SeasonCleanupReport,
-    compute_sweepable_xrp_drops, execute_three_wave_cleanup,
+    collect_positive_steward_ious_for_seat, compute_sweepable_xrp_drops,
+    execute_three_wave_cleanup, query_live_reserve_params_best_effort,
 };
 use crate::drand::{
     DRAND_DEFAULT_TIMEOUT_MS, DRAND_QUICKNET_CHAIN_HASH_HEX, DrandHttpTransport,
@@ -53,17 +54,17 @@ use crate::ledger_client::{
     prewarm_testnet_treasury, save_ephemeral_treasury, validate_treasury_file_outside_dirs,
 };
 use crate::reconcile::{
-    ReconcileAction, ReconcileOutcome, ReconcileRequest,
+    AccountLinesBalanceSnapshot, ReconcileAction, ReconcileOutcome, ReconcileRequest,
     expected_account_lines_snapshot_from_archivist, reconcile_on_startup,
 };
 use crate::reserve::{
-    DEFAULT_BASE_RESERVE_DROPS, DEFAULT_OWNER_RESERVE_DROPS, DEFAULT_TESTNET_FAUCET_GRANT_DROPS,
-    DROPS_PER_XRP, ReserveParams, StewardReservePool,
+    DEFAULT_ESCROW_FINISH_FEE_DROPS, DEFAULT_TESTNET_FAUCET_GRANT_DROPS, DROPS_PER_XRP,
+    ReserveParams, StewardReservePool,
 };
 use crate::steward::{GameTableSteward, StewardKeyRing};
 use crate::store::{
     PinnedLedgerRecordKind, STEWARD_STORE_SCHEMA_VERSION, StewardStore, TableClockPhase,
-    is_wal_checkpoint_busy_error,
+    TableClockStateRow, TxIntentTickets, WalCheckpointStats, is_wal_checkpoint_busy_error,
 };
 use crate::table_server::{
     ARCHIVIST_SNAPSHOT_KEY, ArchivistStoreSnapshot, StewardLoopbackServer, StewardTableConfig,
@@ -90,6 +91,8 @@ pub const DEFAULT_KEYRING_FILE: &str = "/etc/merchant-league/keyring.json";
 pub const DEFAULT_TREASURY_FILE: &str = "/etc/merchant-league/treasury.json";
 /// Default Master Treasury pre-warm target on live public XRPL Testnet (`400 XRP`).
 pub const DEFAULT_AUTO_PREWARM_XRP: u64 = DEFAULT_TARGET_TREASURY_DROPS / DROPS_PER_XRP;
+/// Default liquid XRP recycle buffer retained per recycled account (`2 XRP`).
+pub const DEFAULT_RECYCLE_BUFFER_XRP: u64 = DEFAULT_RECYCLE_BUFFER_DROPS / DROPS_PER_XRP;
 /// Default XRPL finality slack added to `turn_period_secs` for Steward turn windows.
 pub const TURN_COMMIT_FINALITY_SLACK_SECS: u64 = 120;
 /// Maximum future wait budget (in seconds) permitted for blocking live `drand quicknet` fetches.
@@ -108,7 +111,10 @@ Usage:
   league-steward status [--data-dir <path>]
   league-steward cleanup [--data-dir <path>] [--keyring-file <path>]
                          [--treasury-file <path>] [--backend <testnet|standalone>]
-                         [--rpc-url <url>]
+                         [--rpc-url <url>] [--dry-run] [--recycle-buffer-xrp <u64>]
+  league-steward reconcile [--data-dir <path>] [--keyring-file <path>]
+                           [--treasury-file <path>] [--backend <testnet|standalone>]
+                           [--rpc-url <url>] [--apply]
   league-steward healthcheck [--url <http://127.0.0.1:8470>] [--retries <u32>]
                              [--retry-delay-ms <u64>] [--timeout-secs <u64>]
   league-steward --help | -h | <subcommand> --help | -h
@@ -171,6 +177,22 @@ Cleanup options (ordered 3-wave reserve reclamation; zero AccountDelete):
                                XRPL backend (default testnet, STEWARD_BACKEND)
   --rpc-url <url>              Plain loopback HTTP xrpld URL (required for standalone, forbidden for
                                testnet, STEWARD_RPC_URL)
+  --dry-run                    Preview cleanup plan, skipped escrows, IOU clawbacks, and XRP
+                               sweeps in JSON without signing or submitting any XRPL transaction
+  --recycle-buffer-xrp <u64>   Extra liquid XRP buffer retained per recycled account (default 2)
+
+Reconcile options (5-step SQLite WAL + XRPL crash audit & recovery):
+  --data-dir <path>            Durable directory containing steward.sqlite3 & archivist.json
+                               (default /var/lib/merchant-league, STEWARD_DATA_DIR)
+  --keyring-file <path>        Table XRPL keyring JSON strictly outside --data-dir & git repos
+                               (default /etc/merchant-league/keyring.json, STEWARD_KEYRING_FILE)
+  --treasury-file <path>       Testnet Master Treasury JSON strictly outside --data-dir & git repos
+                               (default /etc/merchant-league/treasury.json, STEWARD_TREASURY_FILE)
+  --backend <testnet|standalone>
+                               XRPL backend (default testnet, STEWARD_BACKEND)
+  --rpc-url <url>              Plain loopback HTTP xrpld URL (required for standalone, forbidden for
+                               testnet, STEWARD_RPC_URL)
+  --apply                      Execute idempotent in-flight blob resubmit & Step-5 turn completion
 
 Healthcheck options (loopback HTTP GET /v1/healthz probe):
   --url <url>                  Plain loopback http://127.0.0.1:<port> or http://localhost:<port>
@@ -185,7 +207,7 @@ Exit codes:
   2  Runtime, XRPL ledger, SQLite storage, or healthcheck failure
 ";
 
-/// Target XRPL ledger backend for `serve` and `cleanup`.
+/// Target XRPL ledger backend for `serve`, `cleanup`, and `reconcile`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DaemonBackend {
@@ -283,6 +305,29 @@ pub struct CleanupConfig {
     pub backend: DaemonBackend,
     /// Validated loopback HTTP JSON-RPC URL (`Some` iff `backend == Standalone`).
     pub rpc_url: Option<String>,
+    /// When `true`, query live XRPL state and print a secret-free plan preview without signing or
+    /// submitting any XRPL transactions.
+    pub dry_run: bool,
+    /// Extra liquid XRP buffer retained per recycled account in whole XRP (default `2`).
+    pub recycle_buffer_xrp: u64,
+}
+
+/// Configuration for `league-steward reconcile`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconcileConfig {
+    /// Durable state directory holding `steward.sqlite3`, `archivist.json`, `reserve-pool.json`, and `meta.json`.
+    pub data_dir: PathBuf,
+    /// Table XRPL signing keyring file (strictly outside `data_dir` and git repo).
+    pub keyring_file: PathBuf,
+    /// Testnet Master Treasury seed file (strictly outside `data_dir` and git repo).
+    pub treasury_file: PathBuf,
+    /// Target XRPL backend (`Testnet` or `Standalone`).
+    pub backend: DaemonBackend,
+    /// Validated loopback HTTP JSON-RPC URL (`Some` iff `backend == Standalone`).
+    pub rpc_url: Option<String>,
+    /// When `true`, execute idempotent in-flight resubmission (`ResubmitExistingBlob`) and Step-5
+    /// turn completion (`TurnCompleted`); otherwise audit read-only (`auto_resubmit_in_flight = false`).
+    pub apply: bool,
 }
 
 /// Configuration for `league-steward healthcheck`.
@@ -313,6 +358,8 @@ pub enum DaemonCommand {
     Status(StatusConfig),
     /// Run ordered 3-wave between-season reserve reclamation (`0` `AccountDelete`).
     Cleanup(CleanupConfig),
+    /// Run 5-step SQLite WAL and XRPL ledger crash audit or bounded `--apply` recovery.
+    Reconcile(ReconcileConfig),
     /// Probe `GET <loopback-url>/v1/healthz` for readiness.
     Healthcheck(HealthcheckConfig),
 }
@@ -451,6 +498,191 @@ pub struct DaemonCleanupReport {
     pub total_xrp_swept_drops: u64,
     /// Destination Master Treasury classic `r...` address.
     pub treasury_address: String,
+}
+
+/// Unexpired escrow skipped during cleanup planning because `validated_close_time <= CancelAfter`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupSkippedEscrow {
+    /// Account owning the escrow (`Owner`).
+    pub owner_address: String,
+    /// Escrow `CancelAfter` timestamp in Ripple epoch seconds.
+    pub cancel_after_ripple: u64,
+    /// Current validated ledger `close_time` in Ripple epoch seconds.
+    pub validated_close_time_ripple: u64,
+}
+
+/// Positive Steward-issued IOU balance queued for Wave-3 issuer `Clawback` under `--dry-run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupPlannedClawback {
+    /// Seated XRPL classic address holding positive Steward-issued IOUs.
+    pub seat_address: String,
+    /// XRPL currency code (`MKT`, `R00`, ...).
+    pub currency: String,
+    /// Current positive balance in integer milli-units.
+    pub balance_milli: Units,
+}
+
+/// Projected excess liquid XRP sweep for one account under `cleanup --dry-run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupProjectedSweep {
+    /// Classic XRPL `r...` account address.
+    pub account_address: String,
+    /// Account role (`"seat"`, `"regent"`, or `"steward"`).
+    pub role: String,
+    /// Observed validated XRP balance in drops (`0` if unfunded or self-treasury skipped).
+    pub balance_drops: u64,
+    /// Observed `OwnerCount` on ledger.
+    pub owner_count: u64,
+    /// Projected excess liquid drops sweepable above reserve + recycle buffer + fee headroom.
+    pub projected_sweepable_drops: u64,
+}
+
+/// Secret-free JSON preview printed by `league-steward cleanup --dry-run` (zero XRPL mutations).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonCleanupDryRunReport {
+    /// Always `true`: confirms no XRPL transactions were signed or submitted.
+    pub dry_run: bool,
+    /// Destination Master Treasury classic `r...` address.
+    pub treasury_address: String,
+    /// Calibrated live ledger reserve and fee parameters resolved via `server_info`.
+    pub reserve_params: ReserveParams,
+    /// Liquid XRP recycle buffer retained per account in drops.
+    pub recycle_buffer_drops: u64,
+    /// Planned Wave 1 & Wave 2 cleanup targets and reserve parameters.
+    pub plan: SeasonCleanupPlan,
+    /// Unexpired escrows skipped because `CancelAfter` has not yet elapsed.
+    pub skipped_unexpired_escrows: Vec<CleanupSkippedEscrow>,
+    /// Per-seat positive IOU balances slated for Wave-3 `Clawback`.
+    pub positive_iou_clawbacks: Vec<CleanupPlannedClawback>,
+    /// Projected excess liquid XRP sweeps per seat, regent, and Steward account.
+    pub projected_account_sweeps: Vec<CleanupProjectedSweep>,
+    /// Sum of `projected_sweepable_drops` across all inspected accounts.
+    pub projected_total_xrp_swept_drops: u64,
+    /// Always `0`: `--dry-run` never signs or submits XRPL transactions.
+    pub tx_submitted: usize,
+}
+
+/// Secret-free JSON summary of a [`ReconcileAction`] emitted by `league-steward reconcile`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action_kind", rename_all = "snake_case")]
+pub enum DaemonReconcileActionSummary {
+    /// In-flight candidate (`L_val <= last_ledger_seq`) awaiting validation or `--apply` resubmit.
+    ResubmitExistingBlob {
+        /// Byte length of preserved signed tx blob (raw hex blob omitted).
+        signed_blob_bytes: usize,
+        /// Original `LastLedgerSequence` upper bound.
+        last_ledger_seq: u32,
+        /// Latest validated ledger sequence observed (`<= last_ledger_seq`).
+        observed_validated_ledger: u64,
+        /// `true` when `--apply` submitted `signed_blob` idempotently during this run.
+        resubmitted: bool,
+        /// Preliminary XRPL `engine_result` returned by `submit`, if `resubmitted == true`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preliminary_result: Option<String>,
+    },
+    /// Outer `BatchV1_1` reverted inner legs (`tfAllOrNothing`); replace outer ticket preserving inner legs.
+    ReplaceOuterTicket {
+        /// Validated outer `Batch` transaction hash recorded in `reverted_outer_hashes`.
+        reverted_outer_hash: String,
+        /// Consumed outer `TicketSequence`, if ticketed.
+        burned_outer_ticket: Option<u32>,
+        /// Unconsumed inner `TicketSequence` assignments preserved verbatim.
+        preserved_inner_tickets: Vec<u32>,
+        /// Pre-computed inner hashes preserved verbatim.
+        preserved_inner_hashes: Vec<String>,
+    },
+    /// All candidates expired cleanly (`tefMAX_LEDGER`, zero tickets burned); re-sign with identical tickets.
+    ResignSameTickets {
+        /// Recommended next `LastLedgerSequence` (`L_val + 6`).
+        next_lls: u32,
+        /// Preserved outer `TicketSequence` (`None` if sequence-based).
+        outer_ticket: Option<u32>,
+        /// Preserved inner `TicketSequence` assignments.
+        inner_tickets: Vec<u32>,
+        /// Preserved pre-computed inner hashes.
+        inner_hashes: Vec<String>,
+        /// Latest validated ledger sequence `L_val`.
+        observed_validated_ledger: u64,
+    },
+}
+
+/// Secret-free JSON summary of a [`ReconcileOutcome`] emitted by `league-steward reconcile`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum DaemonReconcileOutcomeSummary {
+    /// Detected XRPL ledger wipe, rewind, or missing Steward account (`NeedsPhoenixRehydration`).
+    NeedsPhoenixRehydration {
+        /// Stable wipe code identifier.
+        wipe_code: String,
+        /// Scrubbed diagnostic description of the detected wipe signal.
+        detail: String,
+    },
+    /// Persisted coordinator state is consistent and ready to resume (`IdleReady`).
+    IdleReady {
+        /// Active turn (`1..=32`).
+        turn: u8,
+        /// Persisted coordinator phase.
+        phase: String,
+        /// Validated ledger sequence verified during audit.
+        observed_validated_ledger: u64,
+    },
+    /// First incomplete settlement step requires caller action (`NeedsAction`).
+    NeedsAction {
+        /// Active turn (`1..=32`).
+        turn: u8,
+        /// First incomplete `step_idx`.
+        step_idx: u32,
+        /// XRPL transaction type label.
+        tx_kind: String,
+        /// Persisted intent metadata (`precomputed_outer_hash`, `last_ledger_seq`, `status`), if present.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tx_intent: Option<DaemonTxIntentSummary>,
+        /// Bound outer and inner `TicketSequence` assignments for this intent, if present.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tickets: Option<TxIntentTickets>,
+        /// Candidate outer transaction hashes recorded for this intent.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        candidate_outer_hashes: Vec<String>,
+        /// Exact idempotent action summary.
+        action: DaemonReconcileActionSummary,
+    },
+    /// Step validated permanently with non-`tesSUCCESS` result (`StepRejectedPermanent`).
+    StepRejectedPermanent {
+        /// Active turn (`1..=32`).
+        turn: u8,
+        /// Rejected `step_idx`.
+        step_idx: u32,
+        /// XRPL transaction type label.
+        tx_kind: String,
+        /// Validated outer transaction hash.
+        outer_hash: String,
+        /// Validated `meta.TransactionResult`.
+        engine_result: String,
+    },
+    /// Step 5 parity gate passed, clock transitioned, and WAL checkpoint succeeded (`TurnCompleted`).
+    TurnCompleted {
+        /// Completed turn (`1..=32`).
+        completed_turn: u8,
+        /// Newly opened turn (`None` when season closed).
+        next_turn: Option<u8>,
+        /// Validated ledger index anchoring completion / next turn open.
+        settled_ledger_index: u64,
+        /// SQLite `PRAGMA wal_checkpoint(TRUNCATE)` result.
+        wal_checkpoint: WalCheckpointStats,
+    },
+}
+
+/// Secret-free JSON report printed by `league-steward reconcile`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonReconcileReport {
+    /// Hosted table identifier.
+    pub table_id: u64,
+    /// Active XRPL `network_id`.
+    pub network_id: u32,
+    /// `true` when executed with `--apply`; `false` in default audit mode.
+    pub apply: bool,
+    /// Structured reconciliation outcome.
+    pub result: DaemonReconcileOutcomeSummary,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -624,12 +856,13 @@ fn take_flag_value<'a>(
     }
 }
 
-fn parse_subcommand_flag_token<'a>(
+fn split_subcommand_flag_token<'a>(
     subcommand: &str,
-    known_flags: &[&str],
+    known_value_flags: &[&str],
+    known_bool_flags: &[&str],
     tokens: &'a [String],
     idx: usize,
-) -> Result<(&'a str, &'a str, usize), StewardError> {
+) -> Result<(&'a str, Option<&'a str>, usize), StewardError> {
     let raw = tokens[idx].as_str();
     let (flag, inline) = split_flag_token(raw);
     if !flag.starts_with('-') {
@@ -637,12 +870,32 @@ fn parse_subcommand_flag_token<'a>(
             "unexpected positional argument `{raw}` for `{subcommand}` (options must use `--flag <value>`)"
         )));
     }
-    if !known_flags.contains(&flag) {
+    if known_bool_flags.contains(&flag) {
+        if let Some(v) = inline {
+            return Err(StewardError::cli_usage(format!(
+                "`{flag}` is a boolean flag and does not take a value (`{v}`)"
+            )));
+        }
+        return Ok((flag, None, 1));
+    }
+    if !known_value_flags.contains(&flag) {
         return Err(StewardError::cli_usage(format!(
             "unrecognized {subcommand} flag `{flag}`"
         )));
     }
     let (val, step) = take_flag_value(flag, inline, tokens, idx)?;
+    Ok((flag, Some(val), step))
+}
+
+fn parse_subcommand_flag_token<'a>(
+    subcommand: &str,
+    known_flags: &[&str],
+    tokens: &'a [String],
+    idx: usize,
+) -> Result<(&'a str, &'a str, usize), StewardError> {
+    let (flag, val_opt, step) =
+        split_subcommand_flag_token(subcommand, known_flags, &[], tokens, idx)?;
+    let val = val_opt.unwrap_or_default();
     Ok((flag, val, step))
 }
 
@@ -667,7 +920,7 @@ where
 {
     if args.is_empty() {
         return Err(StewardError::cli_usage(
-            "missing subcommand (expected `serve`, `preflight`, `status`, `cleanup`, `healthcheck`, `--help`, or `--version`)",
+            "missing subcommand (expected `serve`, `preflight`, `status`, `cleanup`, `reconcile`, `healthcheck`, `--help`, or `--version`)",
         ));
     }
     let first = args[0].as_str();
@@ -696,11 +949,14 @@ where
         }
         "status" => parse_status_args(&args[1..], &mut env_reader).map(DaemonCommand::Status),
         "cleanup" => parse_cleanup_args(&args[1..], &mut env_reader).map(DaemonCommand::Cleanup),
+        "reconcile" => {
+            parse_reconcile_args(&args[1..], &mut env_reader).map(DaemonCommand::Reconcile)
+        }
         "healthcheck" => {
             parse_healthcheck_args(&args[1..], &mut env_reader).map(DaemonCommand::Healthcheck)
         }
         other => Err(StewardError::cli_usage(format!(
-            "unknown subcommand `{other}` (expected `serve`, `preflight`, `status`, `cleanup`, or `healthcheck`)"
+            "unknown subcommand `{other}` (expected `serve`, `preflight`, `status`, `cleanup`, `reconcile`, or `healthcheck`)"
         ))),
     }
 }
@@ -1058,39 +1314,30 @@ const CLEANUP_FLAGS: &[&str] = &[
     "--treasury-file",
     "--backend",
     "--rpc-url",
+    "--recycle-buffer-xrp",
 ];
+const CLEANUP_BOOL_FLAGS: &[&str] = &["--dry-run"];
 
-fn parse_cleanup_args<E>(
-    tokens: &[String],
+const RECONCILE_FLAGS: &[&str] = &[
+    "--data-dir",
+    "--keyring-file",
+    "--treasury-file",
+    "--backend",
+    "--rpc-url",
+];
+const RECONCILE_BOOL_FLAGS: &[&str] = &["--apply"];
+
+fn finalize_backend_keyring_dirs<E>(
+    data_dir: Option<PathBuf>,
+    keyring_file: Option<PathBuf>,
+    treasury_file: Option<PathBuf>,
+    backend: Option<DaemonBackend>,
+    rpc_url: Option<String>,
     env_reader: &mut E,
-) -> Result<CleanupConfig, StewardError>
+) -> Result<(PathBuf, PathBuf, PathBuf, DaemonBackend, Option<String>), StewardError>
 where
     E: FnMut(&str) -> Option<String>,
 {
-    let mut data_dir: Option<PathBuf> = None;
-    let mut keyring_file: Option<PathBuf> = None;
-    let mut treasury_file: Option<PathBuf> = None;
-    let mut backend: Option<DaemonBackend> = None;
-    let mut rpc_url: Option<String> = None;
-
-    let mut idx = 0;
-    while idx < tokens.len() {
-        let (flag, val, step) = parse_subcommand_flag_token("cleanup", CLEANUP_FLAGS, tokens, idx)?;
-        match flag {
-            "--data-dir" => data_dir = Some(PathBuf::from(val)),
-            "--keyring-file" => keyring_file = Some(PathBuf::from(val)),
-            "--treasury-file" => treasury_file = Some(PathBuf::from(val)),
-            "--backend" => backend = Some(DaemonBackend::parse(val)?),
-            "--rpc-url" => rpc_url = Some(val.to_owned()),
-            other => {
-                return Err(StewardError::cli_usage(format!(
-                    "unrecognized cleanup flag `{other}`"
-                )));
-            }
-        }
-        idx += step;
-    }
-
     let data_dir = data_dir
         .or_else(|| env_non_empty(env_reader, "STEWARD_DATA_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR));
@@ -1129,6 +1376,64 @@ where
 
     let _ = validate_secret_file_path("--keyring-file", &keyring_file, Some(&data_dir), &[])?;
     let _ = validate_secret_file_path("--treasury-file", &treasury_file, Some(&data_dir), &[])?;
+    Ok((data_dir, keyring_file, treasury_file, backend, rpc_url))
+}
+
+fn parse_cleanup_args<E>(
+    tokens: &[String],
+    env_reader: &mut E,
+) -> Result<CleanupConfig, StewardError>
+where
+    E: FnMut(&str) -> Option<String>,
+{
+    let mut data_dir: Option<PathBuf> = None;
+    let mut keyring_file: Option<PathBuf> = None;
+    let mut treasury_file: Option<PathBuf> = None;
+    let mut backend: Option<DaemonBackend> = None;
+    let mut rpc_url: Option<String> = None;
+    let mut dry_run = false;
+    let mut recycle_buffer_xrp = DEFAULT_RECYCLE_BUFFER_XRP;
+
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let (flag, val_opt, step) =
+            split_subcommand_flag_token("cleanup", CLEANUP_FLAGS, CLEANUP_BOOL_FLAGS, tokens, idx)?;
+        match (flag, val_opt) {
+            ("--data-dir", Some(val)) => data_dir = Some(PathBuf::from(val)),
+            ("--keyring-file", Some(val)) => keyring_file = Some(PathBuf::from(val)),
+            ("--treasury-file", Some(val)) => treasury_file = Some(PathBuf::from(val)),
+            ("--backend", Some(val)) => backend = Some(DaemonBackend::parse(val)?),
+            ("--rpc-url", Some(val)) => rpc_url = Some(val.to_owned()),
+            ("--recycle-buffer-xrp", Some(val)) => {
+                recycle_buffer_xrp = val.parse::<u64>().map_err(|_| {
+                    StewardError::cli_usage(format!(
+                        "invalid --recycle-buffer-xrp `{val}` (expected u64)"
+                    ))
+                })?;
+                if recycle_buffer_xrp.checked_mul(DROPS_PER_XRP).is_none() {
+                    return Err(StewardError::cli_usage(format!(
+                        "--recycle-buffer-xrp {recycle_buffer_xrp} overflows drop conversion"
+                    )));
+                }
+            }
+            ("--dry-run", None) => dry_run = true,
+            (other, _) => {
+                return Err(StewardError::cli_usage(format!(
+                    "unrecognized cleanup flag `{other}`"
+                )));
+            }
+        }
+        idx += step;
+    }
+
+    let (data_dir, keyring_file, treasury_file, backend, rpc_url) = finalize_backend_keyring_dirs(
+        data_dir,
+        keyring_file,
+        treasury_file,
+        backend,
+        rpc_url,
+        env_reader,
+    )?;
 
     Ok(CleanupConfig {
         data_dir,
@@ -1136,6 +1441,66 @@ where
         treasury_file,
         backend,
         rpc_url,
+        dry_run,
+        recycle_buffer_xrp,
+    })
+}
+
+fn parse_reconcile_args<E>(
+    tokens: &[String],
+    env_reader: &mut E,
+) -> Result<ReconcileConfig, StewardError>
+where
+    E: FnMut(&str) -> Option<String>,
+{
+    let mut data_dir: Option<PathBuf> = None;
+    let mut keyring_file: Option<PathBuf> = None;
+    let mut treasury_file: Option<PathBuf> = None;
+    let mut backend: Option<DaemonBackend> = None;
+    let mut rpc_url: Option<String> = None;
+    let mut apply = false;
+
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let (flag, val_opt, step) = split_subcommand_flag_token(
+            "reconcile",
+            RECONCILE_FLAGS,
+            RECONCILE_BOOL_FLAGS,
+            tokens,
+            idx,
+        )?;
+        match (flag, val_opt) {
+            ("--data-dir", Some(val)) => data_dir = Some(PathBuf::from(val)),
+            ("--keyring-file", Some(val)) => keyring_file = Some(PathBuf::from(val)),
+            ("--treasury-file", Some(val)) => treasury_file = Some(PathBuf::from(val)),
+            ("--backend", Some(val)) => backend = Some(DaemonBackend::parse(val)?),
+            ("--rpc-url", Some(val)) => rpc_url = Some(val.to_owned()),
+            ("--apply", None) => apply = true,
+            (other, _) => {
+                return Err(StewardError::cli_usage(format!(
+                    "unrecognized reconcile flag `{other}`"
+                )));
+            }
+        }
+        idx += step;
+    }
+
+    let (data_dir, keyring_file, treasury_file, backend, rpc_url) = finalize_backend_keyring_dirs(
+        data_dir,
+        keyring_file,
+        treasury_file,
+        backend,
+        rpc_url,
+        env_reader,
+    )?;
+
+    Ok(ReconcileConfig {
+        data_dir,
+        keyring_file,
+        treasury_file,
+        backend,
+        rpc_url,
+        apply,
     })
 }
 
@@ -1642,6 +2007,391 @@ fn persist_daemon_state<C: StewardLedgerClient>(
     )
 }
 
+struct ResumedDaemonState {
+    store: StewardStore,
+    keyring: StewardKeyRing,
+    archivist_bytes: Vec<u8>,
+    archivist: ArchivistMirror,
+    reserve_pool: StewardReservePool,
+    meta_opt: Option<DaemonMetaJson>,
+    clock_before: TableClockStateRow,
+    effective_boot_ledger: u64,
+    prev_ledger: u64,
+    effective_genesis: Option<String>,
+    expected_post_sweep_balances: Option<AccountLinesBalanceSnapshot>,
+    season_closes_after_turn: bool,
+    recovered_from_snapshot: bool,
+}
+
+fn load_resumable_daemon_state(
+    data_dir: &Path,
+    keyring_file: &Path,
+    network_id: u32,
+) -> Result<ResumedDaemonState, StewardError> {
+    let db_path = data_dir.join(SQLITE_FILENAME);
+    let archivist_path = data_dir.join(ARCHIVIST_FILENAME);
+    let reserve_path = data_dir.join(RESERVE_POOL_FILENAME);
+    let meta_path = data_dir.join(META_FILENAME);
+
+    let store = StewardStore::open(&db_path)?;
+    let pragmas = store.pragma_status()?;
+    let schema_ver = store.schema_version()?;
+    if !pragmas.journal_mode.eq_ignore_ascii_case("wal")
+        || pragmas.synchronous != 2
+        || pragmas.foreign_keys != 1
+        || schema_ver != STEWARD_STORE_SCHEMA_VERSION
+    {
+        return Err(StewardError::Storage(format!(
+            "SQLite WAL verification failed: mode={} sync={} fk={} schema={schema_ver}",
+            pragmas.journal_mode, pragmas.synchronous, pragmas.foreign_keys
+        )));
+    }
+
+    let keyring = load_steward_keyring(keyring_file, data_dir, network_id)?;
+    let disk_archivist_bytes = fs::read(&archivist_path).map_err(|e| {
+        StewardError::Storage(format!("read {} failed: {e}", archivist_path.display()))
+    })?;
+    let disk_archivist = ArchivistMirror::from_json_slice(&disk_archivist_bytes)?;
+    let mut archivist = disk_archivist.clone();
+    let mut archivist_bytes = disk_archivist_bytes;
+    let mut snapshot_reserve_pool: Option<StewardReservePool> = None;
+    let mut recovered_from_snapshot = false;
+
+    if let Some(pinned) = store.load_pinned_ledger_record(
+        PinnedLedgerRecordKind::ArchivistSnapshot,
+        ARCHIVIST_SNAPSHOT_KEY,
+    )? {
+        let snapshot: ArchivistStoreSnapshot =
+            serde_json::from_str(&pinned.payload_json).map_err(|e| {
+                StewardError::Storage(format!("parse SQLite ArchivistSnapshot record failed: {e}"))
+            })?;
+        snapshot.archivist.verify_hash_chain()?;
+        let disk_len = disk_archivist.events().len();
+        if snapshot.archivist.events().len() > disk_len {
+            if snapshot.archivist.events()[..disk_len] != *disk_archivist.events() {
+                return Err(StewardError::ArchivistIntegrity(
+                    "SQLite ArchivistSnapshot diverges from on-disk archivist.json prefix"
+                        .to_owned(),
+                ));
+            }
+            archivist_bytes = snapshot.archivist.to_json_bytes()?;
+            archivist = snapshot.archivist;
+            snapshot_reserve_pool = Some(snapshot.reserve_pool);
+            recovered_from_snapshot = true;
+        }
+    }
+
+    let reserve_pool: StewardReservePool = if let Some(pool) = snapshot_reserve_pool {
+        pool
+    } else if reserve_path.exists() {
+        let raw = fs::read(&reserve_path).map_err(|e| {
+            StewardError::Storage(format!("read {} failed: {e}", reserve_path.display()))
+        })?;
+        serde_json::from_slice(&raw).map_err(|e| {
+            StewardError::Storage(format!("parse {} failed: {e}", reserve_path.display()))
+        })?
+    } else {
+        StewardReservePool::new(
+            ReserveParams::default(),
+            DEFAULT_TESTNET_FAUCET_GRANT_DROPS * 2,
+        )
+    };
+
+    let meta_opt: Option<DaemonMetaJson> = if meta_path.exists() {
+        let raw = fs::read(&meta_path).map_err(|e| {
+            StewardError::Storage(format!("read {} failed: {e}", meta_path.display()))
+        })?;
+        Some(serde_json::from_slice(&raw).map_err(|e| {
+            StewardError::Storage(format!("parse {} failed: {e}", meta_path.display()))
+        })?)
+    } else {
+        None
+    };
+
+    let clock_before = store.load_table_clock_state()?.ok_or_else(|| {
+        StewardError::Storage(
+            "cannot resume steward: missing table_clock_state row in SQLite WAL".to_owned(),
+        )
+    })?;
+    let effective_boot_ledger = meta_opt
+        .as_ref()
+        .map_or(clock_before.open_ledger_index, |m| m.boot_ledger_index);
+    let prev_ledger = meta_opt
+        .as_ref()
+        .map_or(clock_before.last_validated_ledger_index, |m| {
+            m.last_observed_ledger
+                .max(clock_before.last_validated_ledger_index)
+        });
+    let effective_genesis = meta_opt.as_ref().and_then(|m| m.last_genesis_hash.clone());
+    let (expected_post_sweep_balances, season_closes_after_turn) =
+        if clock_before.phase == TableClockPhase::Settling {
+            match expected_account_lines_snapshot_from_archivist(&archivist, clock_before.turn)? {
+                Some((snapshot, season_closes)) => (Some(snapshot), season_closes),
+                None => (None, false),
+            }
+        } else {
+            (None, false)
+        };
+
+    Ok(ResumedDaemonState {
+        store,
+        keyring,
+        archivist_bytes,
+        archivist,
+        reserve_pool,
+        meta_opt,
+        clock_before,
+        effective_boot_ledger,
+        prev_ledger,
+        effective_genesis,
+        expected_post_sweep_balances,
+        season_closes_after_turn,
+        recovered_from_snapshot,
+    })
+}
+
+fn infer_turn_pace_preset(clock: &TableClockStateRow) -> TurnPacePreset {
+    let span = clock
+        .t_commit_close_unix
+        .saturating_sub(clock.open_close_time_unix);
+    if span <= u64::from(TurnPacePreset::LiveClub.turn_secs()) {
+        TurnPacePreset::LiveClub
+    } else {
+        TurnPacePreset::SeasonMode
+    }
+}
+
+fn summarize_reconcile_action(action: &ReconcileAction) -> DaemonReconcileActionSummary {
+    match action {
+        ReconcileAction::ResubmitExistingBlob {
+            signed_blob,
+            last_ledger_seq,
+            observed_validated_ledger,
+            resubmitted,
+            preliminary_result,
+        } => DaemonReconcileActionSummary::ResubmitExistingBlob {
+            signed_blob_bytes: signed_blob.len() / 2,
+            last_ledger_seq: *last_ledger_seq,
+            observed_validated_ledger: *observed_validated_ledger,
+            resubmitted: *resubmitted,
+            preliminary_result: preliminary_result.as_deref().map(scrub_secret_text),
+        },
+        ReconcileAction::ReplaceOuterTicket {
+            reverted_outer_hash,
+            burned_outer_ticket,
+            preserved_inner_tickets,
+            preserved_inner_hashes,
+        } => DaemonReconcileActionSummary::ReplaceOuterTicket {
+            reverted_outer_hash: reverted_outer_hash.clone(),
+            burned_outer_ticket: *burned_outer_ticket,
+            preserved_inner_tickets: preserved_inner_tickets.clone(),
+            preserved_inner_hashes: preserved_inner_hashes.clone(),
+        },
+        ReconcileAction::ResignSameTickets {
+            next_lls,
+            outer_ticket,
+            inner_tickets,
+            inner_hashes,
+            observed_validated_ledger,
+        } => DaemonReconcileActionSummary::ResignSameTickets {
+            next_lls: *next_lls,
+            outer_ticket: *outer_ticket,
+            inner_tickets: inner_tickets.clone(),
+            inner_hashes: inner_hashes.clone(),
+            observed_validated_ledger: *observed_validated_ledger,
+        },
+    }
+}
+
+/// Runs the 5-step SQLite WAL and XRPL ledger crash reconciler (`league-steward reconcile`)
+/// over any [`XrplRpcClient`].
+///
+/// By default (`cfg.apply == false`), sets `auto_resubmit_in_flight = false` and emits a
+/// secret-free [`DaemonReconcileReport`] without submitting new XRPL transactions. When
+/// `cfg.apply == true`, executes idempotent `ResubmitExistingBlob` submission and Step-5
+/// turn completion.
+pub fn run_reconcile_with_client(
+    client: &dyn XrplRpcClient,
+    cfg: &ReconcileConfig,
+) -> Result<DaemonReconcileReport, StewardError> {
+    let network_id = cfg.backend.expected_network_id();
+    if client.network_id() != network_id {
+        return Err(StewardError::Protocol(format!(
+            "connected XRPL client reports network_id {}, expected {network_id}",
+            client.network_id()
+        )));
+    }
+    let _ = validate_secret_file_path(
+        "--keyring-file",
+        &cfg.keyring_file,
+        Some(&cfg.data_dir),
+        &[],
+    )?;
+    let _ = validate_secret_file_path(
+        "--treasury-file",
+        &cfg.treasury_file,
+        Some(&cfg.data_dir),
+        &[],
+    )?;
+
+    let db_path = cfg.data_dir.join(SQLITE_FILENAME);
+    let archivist_path = cfg.data_dir.join(ARCHIVIST_FILENAME);
+    let has_db = db_path.exists();
+    let has_archivist = archivist_path.exists();
+    let has_keyring = cfg.keyring_file.exists();
+    if !(has_db && has_archivist && has_keyring) {
+        if has_db || has_archivist {
+            return Err(StewardError::storage_with_hint(
+                "incomplete persisted steward state; cannot reconcile",
+                format!(
+                    "data_dir={} steward.sqlite3={has_db} archivist.json={has_archivist} keyring_file={} keyring_exists={has_keyring}",
+                    cfg.data_dir.display(),
+                    cfg.keyring_file.display()
+                ),
+                "verify --data-dir and --keyring-file paths match the existing table before running reconcile",
+            ));
+        }
+        return Err(StewardError::storage_with_hint(
+            "steward state directory is not initialized; cannot reconcile",
+            cfg.data_dir.display().to_string(),
+            "check --data-dir / STEWARD_DATA_DIR or initialize a new table with 'league-steward serve'",
+        ));
+    }
+
+    let state = load_resumable_daemon_state(&cfg.data_dir, &cfg.keyring_file, network_id)?;
+    let preset = state
+        .meta_opt
+        .as_ref()
+        .map_or_else(|| infer_turn_pace_preset(&state.clock_before), |m| m.preset);
+    let outcome = reconcile_on_startup(
+        client,
+        &state.store,
+        &ReconcileRequest {
+            steward_address: state.keyring.steward_account.address().to_owned(),
+            expected_network_id: network_id,
+            previous_genesis_hash: state.effective_genesis.clone(),
+            preset,
+            expected_post_sweep_balances: state.expected_post_sweep_balances.clone(),
+            auto_resubmit_in_flight: cfg.apply,
+            season_closes_after_turn: state.season_closes_after_turn,
+        },
+    )?;
+
+    if cfg.apply
+        && state.recovered_from_snapshot
+        && matches!(
+            outcome,
+            ReconcileOutcome::IdleReady { .. } | ReconcileOutcome::TurnCompleted { .. }
+        )
+        && let Some(ref meta) = state.meta_opt
+    {
+        let static_meta = DaemonStaticMeta {
+            table_id: meta.table_id,
+            network_id: meta.network_id,
+            preset: meta.preset,
+            clock_scale: meta.clock_scale,
+            layout_seed: meta.layout_seed,
+            seat_count: meta.seat_count,
+            human_seats: meta.human_seats.clone(),
+            steward_address: meta.steward_address.clone(),
+            seat_addresses: meta.seat_addresses.clone(),
+        };
+        persist_daemon_state_parts(
+            &cfg.data_dir,
+            &state.archivist,
+            &state.reserve_pool,
+            &static_meta,
+            state.effective_boot_ledger,
+            state.prev_ledger,
+            state.effective_genesis.clone(),
+        )?;
+    }
+
+    let result = match outcome {
+        ReconcileOutcome::NeedsPhoenixRehydration { wipe_signal } => {
+            DaemonReconcileOutcomeSummary::NeedsPhoenixRehydration {
+                wipe_code: wipe_signal.code().to_owned(),
+                detail: scrub_secret_text(&wipe_signal.to_string()),
+            }
+        }
+        ReconcileOutcome::IdleReady {
+            turn,
+            phase,
+            observed_validated_ledger,
+        } => DaemonReconcileOutcomeSummary::IdleReady {
+            turn,
+            phase: phase.as_str().to_owned(),
+            observed_validated_ledger,
+        },
+        ReconcileOutcome::NeedsAction {
+            turn,
+            step_idx,
+            tx_kind,
+            action,
+        } => {
+            let matching_row = state
+                .store
+                .list_tx_intents_for_turn(turn)?
+                .into_iter()
+                .find(|row| row.step_idx == step_idx);
+            let (tx_intent, tickets, candidate_outer_hashes) = match matching_row {
+                Some(row) => (
+                    Some(DaemonTxIntentSummary {
+                        step_idx: row.step_idx,
+                        tx_kind: row.tx_kind,
+                        status: row.status.as_str().to_owned(),
+                        last_ledger_seq: row.last_ledger_seq,
+                        precomputed_outer_hash: row.precomputed_outer_hash,
+                    }),
+                    Some(row.tickets),
+                    row.candidate_outer_hashes,
+                ),
+                None => (None, None, Vec::new()),
+            };
+            DaemonReconcileOutcomeSummary::NeedsAction {
+                turn,
+                step_idx,
+                tx_kind,
+                tx_intent,
+                tickets,
+                candidate_outer_hashes,
+                action: summarize_reconcile_action(&action),
+            }
+        }
+        ReconcileOutcome::StepRejectedPermanent {
+            turn,
+            step_idx,
+            tx_kind,
+            outer_hash,
+            engine_result,
+        } => DaemonReconcileOutcomeSummary::StepRejectedPermanent {
+            turn,
+            step_idx,
+            tx_kind,
+            outer_hash,
+            engine_result: scrub_secret_text(&engine_result),
+        },
+        ReconcileOutcome::TurnCompleted {
+            completed_turn,
+            next_turn,
+            settled_ledger_index,
+            wal_checkpoint,
+        } => DaemonReconcileOutcomeSummary::TurnCompleted {
+            completed_turn,
+            next_turn,
+            settled_ledger_index,
+            wal_checkpoint,
+        },
+    };
+
+    Ok(DaemonReconcileReport {
+        table_id: state.clock_before.table_id.0,
+        network_id,
+        apply: cfg.apply,
+        result,
+    })
+}
+
 /// Runs the `serve` startup, crash-recovery / 3-wave Phoenix rehydration, loopback HTTP server,
 /// atomic Archivist persistence, and graceful WAL checkpoint loop over any [`StewardLedgerClient`].
 pub fn run_serve_with_client<C, B>(
@@ -1677,8 +2427,6 @@ where
 
     let db_path = cfg.data_dir.join(SQLITE_FILENAME);
     let archivist_path = cfg.data_dir.join(ARCHIVIST_FILENAME);
-    let reserve_path = cfg.data_dir.join(RESERVE_POOL_FILENAME);
-    let meta_path = cfg.data_dir.join(META_FILENAME);
 
     let has_db = db_path.exists();
     let has_archivist = archivist_path.exists();
@@ -1695,130 +2443,31 @@ where
         && has_archivist
         && has_keyring
     {
-        let store = StewardStore::open(&db_path)?;
-        let pragmas = store.pragma_status()?;
-        let schema_ver = store.schema_version()?;
-        if !pragmas.journal_mode.eq_ignore_ascii_case("wal")
-            || pragmas.synchronous != 2
-            || pragmas.foreign_keys != 1
-            || schema_ver != STEWARD_STORE_SCHEMA_VERSION
-        {
-            return Err(StewardError::Storage(format!(
-                "SQLite WAL verification failed: mode={} sync={} fk={} schema={schema_ver}",
-                pragmas.journal_mode, pragmas.synchronous, pragmas.foreign_keys
-            )));
-        }
-
-        let keyring = load_steward_keyring(&cfg.keyring_file, &cfg.data_dir, network_id)?;
-        let disk_archivist_bytes = fs::read(&archivist_path).map_err(|e| {
-            StewardError::Storage(format!("read {} failed: {e}", archivist_path.display()))
-        })?;
-        let disk_archivist = ArchivistMirror::from_json_slice(&disk_archivist_bytes)?;
-        let mut effective_archivist = disk_archivist.clone();
-        let mut archivist_bytes = disk_archivist_bytes;
-        let mut snapshot_reserve_pool: Option<StewardReservePool> = None;
-        let mut recovered_from_snapshot = false;
-
-        if let Some(pinned) = store.load_pinned_ledger_record(
-            PinnedLedgerRecordKind::ArchivistSnapshot,
-            ARCHIVIST_SNAPSHOT_KEY,
-        )? {
-            let snapshot: ArchivistStoreSnapshot = serde_json::from_str(&pinned.payload_json)
-                .map_err(|e| {
-                    StewardError::Storage(format!(
-                        "parse SQLite ArchivistSnapshot record failed: {e}"
-                    ))
-                })?;
-            snapshot.archivist.verify_hash_chain()?;
-            let disk_len = disk_archivist.events().len();
-            if snapshot.archivist.events().len() > disk_len {
-                if snapshot.archivist.events()[..disk_len] != *disk_archivist.events() {
-                    return Err(StewardError::ArchivistIntegrity(
-                        "SQLite ArchivistSnapshot diverges from on-disk archivist.json prefix"
-                            .to_owned(),
-                    ));
-                }
-                archivist_bytes = snapshot.archivist.to_json_bytes()?;
-                effective_archivist = snapshot.archivist;
-                snapshot_reserve_pool = Some(snapshot.reserve_pool);
-                recovered_from_snapshot = true;
-            }
-        }
-
-        let reserve_pool: StewardReservePool = if let Some(pool) = snapshot_reserve_pool {
-            pool
-        } else if reserve_path.exists() {
-            let raw = fs::read(&reserve_path).map_err(|e| {
-                StewardError::Storage(format!("read {} failed: {e}", reserve_path.display()))
-            })?;
-            serde_json::from_slice(&raw).map_err(|e| {
-                StewardError::Storage(format!("parse {} failed: {e}", reserve_path.display()))
-            })?
-        } else {
-            StewardReservePool::new(
-                ReserveParams::default(),
-                DEFAULT_TESTNET_FAUCET_GRANT_DROPS * 2,
-            )
-        };
-        let meta_opt: Option<DaemonMetaJson> = if meta_path.exists() {
-            let raw = fs::read(&meta_path).map_err(|e| {
-                StewardError::Storage(format!("read {} failed: {e}", meta_path.display()))
-            })?;
-            Some(serde_json::from_slice(&raw).map_err(|e| {
-                StewardError::Storage(format!("parse {} failed: {e}", meta_path.display()))
-            })?)
-        } else {
-            None
-        };
-        let clock_before = store.load_table_clock_state()?.ok_or_else(|| {
-            StewardError::Storage(
-                "cannot resume steward: missing table_clock_state row in SQLite WAL".to_owned(),
-            )
-        })?;
-        let mut effective_boot_ledger = meta_opt
-            .as_ref()
-            .map_or(clock_before.open_ledger_index, |m| m.boot_ledger_index);
-        let prev_ledger = meta_opt
-            .as_ref()
-            .map_or(clock_before.last_validated_ledger_index, |m| {
-                m.last_observed_ledger
-                    .max(clock_before.last_validated_ledger_index)
-            });
-        let mut effective_genesis = meta_opt.as_ref().and_then(|m| m.last_genesis_hash.clone());
-        let steward_addr = keyring.steward_account.address().to_owned();
-        let (expected_post_sweep_balances, season_closes_after_turn) =
-            if clock_before.phase == TableClockPhase::Settling {
-                match expected_account_lines_snapshot_from_archivist(
-                    &effective_archivist,
-                    clock_before.turn,
-                )? {
-                    Some((snapshot, season_closes)) => (Some(snapshot), season_closes),
-                    None => (None, false),
-                }
-            } else {
-                (None, false)
-            };
+        let state = load_resumable_daemon_state(&cfg.data_dir, &cfg.keyring_file, network_id)?;
+        let mut effective_boot_ledger = state.effective_boot_ledger;
+        let mut effective_genesis = state.effective_genesis;
+        let steward_addr = state.keyring.steward_account.address().to_owned();
 
         let reconcile_outcome = reconcile_on_startup(
             client,
-            &store,
+            &state.store,
             &ReconcileRequest {
                 steward_address: steward_addr,
                 expected_network_id: network_id,
                 previous_genesis_hash: effective_genesis.clone(),
                 preset: cfg.preset,
-                expected_post_sweep_balances,
+                expected_post_sweep_balances: state.expected_post_sweep_balances,
                 auto_resubmit_in_flight: false,
-                season_closes_after_turn,
+                season_closes_after_turn: state.season_closes_after_turn,
             },
         )?;
 
         let mut steward = GameTableSteward::from_archivist_bytes(
             client,
-            &archivist_bytes,
-            keyring,
-            reserve_pool,
-            prev_ledger,
+            &state.archivist_bytes,
+            state.keyring,
+            state.reserve_pool,
+            state.prev_ledger,
         )?;
 
         let mut did_phoenix = false;
@@ -1835,10 +2484,10 @@ where
                 effective_genesis = None;
                 persist_daemon_state(&cfg.data_dir, &steward, cfg, effective_boot_ledger, None)?;
                 // Update the ledger watermark in SQLite while preserving turn deadlines verbatim!
-                let mut updated_clock = clock_before;
+                let mut updated_clock = state.clock_before;
                 updated_clock.last_validated_ledger_index = report.phoenix.rehydrated_ledger;
                 updated_clock.last_validated_ledger_hash.clear();
-                store.save_table_clock_state(&updated_clock)?;
+                state.store.save_table_clock_state(&updated_clock)?;
                 emit_json_line(
                     stdout,
                     &json!({
@@ -1854,7 +2503,7 @@ where
                 );
             }
             ReconcileOutcome::IdleReady { .. } | ReconcileOutcome::TurnCompleted { .. } => {
-                if recovered_from_snapshot {
+                if state.recovered_from_snapshot {
                     persist_daemon_state(
                         &cfg.data_dir,
                         &steward,
@@ -1874,7 +2523,8 @@ where
                 return Err(StewardError::reconciliation_halt(
                     "interrupted mid-settlement step requires operator reconciliation",
                     format!(
-                        "turn={turn} step_idx={step_idx} tx_kind={tx_kind} action={action_desc}; inspect with `league-steward status --data-dir {}`",
+                        "turn={turn} step_idx={step_idx} tx_kind={tx_kind} action={action_desc}; inspect with `league-steward reconcile --data-dir {}` or `league-steward status --data-dir {}`",
+                        cfg.data_dir.display(),
                         cfg.data_dir.display()
                     ),
                 ));
@@ -1889,7 +2539,8 @@ where
                 return Err(StewardError::reconciliation_halt(
                     "permanently rejected settlement step blocks resume",
                     format!(
-                        "turn={turn} step_idx={step_idx} tx_kind={tx_kind} outer_hash={outer_hash} result={engine_result}; inspect with `league-steward status --data-dir {}`",
+                        "turn={turn} step_idx={step_idx} tx_kind={tx_kind} outer_hash={outer_hash} result={engine_result}; inspect with `league-steward reconcile --data-dir {}` or `league-steward status --data-dir {}`",
+                        cfg.data_dir.display(),
                         cfg.data_dir.display()
                     ),
                 ));
@@ -1900,7 +2551,7 @@ where
             steward,
             table_cfg,
             beacon_provider,
-            store,
+            state.store,
         )?;
         attach_daemon_state_persister(
             &mut coord,
@@ -2486,14 +3137,21 @@ fn resolve_escrow_offer_sequence(
         .filter(|&n| n > 0))
 }
 
-fn build_live_cleanup_plan(
+fn build_live_cleanup_plan_with_skipped(
     client: &dyn XrplRpcClient,
     steward_address: &str,
     seat_accounts: &[StandAloneAccount],
     regent_accounts: &[Option<StandAloneAccount>],
     treasury_address: &str,
-) -> Result<SeasonCleanupPlan, StewardError> {
+    recycle_buffer_drops: u64,
+) -> Result<(SeasonCleanupPlan, Vec<CleanupSkippedEscrow>, ReserveParams), StewardError> {
+    let (reserve_params, _, _) = query_live_reserve_params_best_effort(client);
     let mut plan = SeasonCleanupPlan::new(treasury_address);
+    plan.base_reserve_drops = reserve_params.base_reserve_drops;
+    plan.owner_reserve_drops = reserve_params.owner_reserve_drops;
+    plan.recycle_buffer_drops = recycle_buffer_drops;
+
+    let mut skipped_escrows = Vec::new();
     let mut seen_escrows = BTreeSet::<(String, u32)>::new();
     let mut seen_checks = BTreeSet::<String>::new();
     let mut seen_creds = BTreeSet::<(String, String)>::new();
@@ -2540,14 +3198,19 @@ fn build_live_cleanup_plan(
             match entry_type {
                 "Escrow" => {
                     let cancel_after = obj.get("CancelAfter").and_then(Value::as_u64).unwrap_or(0);
-                    if cancel_after > 0 && now_ripple_close <= cancel_after {
-                        continue;
-                    }
                     let owner = obj
                         .get("Account")
                         .and_then(Value::as_str)
                         .unwrap_or(&addr)
                         .to_owned();
+                    if cancel_after > 0 && now_ripple_close <= cancel_after {
+                        skipped_escrows.push(CleanupSkippedEscrow {
+                            owner_address: owner,
+                            cancel_after_ripple: cancel_after,
+                            validated_close_time_ripple: now_ripple_close,
+                        });
+                        continue;
+                    }
                     if let Some(prev_hash) = obj.get("PreviousTxnID").and_then(Value::as_str)
                         && let Some(offer_seq) = resolve_escrow_offer_sequence(client, prev_hash)?
                         && seen_escrows.insert((owner.clone(), offer_seq))
@@ -2622,7 +3285,79 @@ fn build_live_cleanup_plan(
             });
         }
     }
-    Ok(plan)
+    Ok((plan, skipped_escrows, reserve_params))
+}
+
+fn project_account_sweep(
+    client: &dyn XrplRpcClient,
+    account_address: &str,
+    role: &str,
+    treasury_address: &str,
+    reserve_params: &ReserveParams,
+    recycle_buffer_drops: u64,
+    sweep_fee_drops: u64,
+) -> Result<CleanupProjectedSweep, StewardError> {
+    if account_address == treasury_address {
+        return Ok(CleanupProjectedSweep {
+            account_address: account_address.to_owned(),
+            role: role.to_owned(),
+            balance_drops: 0,
+            owner_count: 0,
+            projected_sweepable_drops: 0,
+        });
+    }
+    let info = match client.rpc_call(
+        "account_info",
+        json!({
+            "account": account_address,
+            "ledger_index": "validated"
+        }),
+    ) {
+        Ok(reply) => reply,
+        Err(
+            StewardError::Ledger(LedgerError::Rpc { ref error, .. })
+            | StewardError::StandAlone(StandAloneError::Rpc { ref error, .. }),
+        ) if error == "actNotFound" => {
+            return Ok(CleanupProjectedSweep {
+                account_address: account_address.to_owned(),
+                role: role.to_owned(),
+                balance_drops: 0,
+                owner_count: 0,
+                projected_sweepable_drops: 0,
+            });
+        }
+        Err(err) => return Err(err),
+    };
+    let Some(data) = info.get("account_data") else {
+        return Ok(CleanupProjectedSweep {
+            account_address: account_address.to_owned(),
+            role: role.to_owned(),
+            balance_drops: 0,
+            owner_count: 0,
+            projected_sweepable_drops: 0,
+        });
+    };
+    let balance_drops = data
+        .get("Balance")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let owner_count = data.get("OwnerCount").and_then(Value::as_u64).unwrap_or(0);
+    let projected_sweepable_drops = compute_sweepable_xrp_drops(
+        balance_drops,
+        owner_count,
+        reserve_params.base_reserve_drops,
+        reserve_params.owner_reserve_drops,
+        recycle_buffer_drops,
+        sweep_fee_drops,
+    );
+    Ok(CleanupProjectedSweep {
+        account_address: account_address.to_owned(),
+        role: role.to_owned(),
+        balance_drops,
+        owner_count,
+        projected_sweepable_drops,
+    })
 }
 
 fn sweep_steward_excess_xrp(
@@ -2630,10 +3365,27 @@ fn sweep_steward_excess_xrp(
     submitter: &TestnetSubmitter,
     steward: &StandAloneAccount,
     treasury_address: &str,
+    fallback_reserve: &ReserveParams,
+    recycle_buffer_drops: u64,
 ) -> Result<u64, StewardError> {
     if steward.address() == treasury_address {
         return Ok(0);
     }
+    let (live_params, has_live_base, has_live_inc) = query_live_reserve_params_best_effort(client);
+    let effective_params = ReserveParams {
+        base_reserve_drops: if has_live_base {
+            live_params.base_reserve_drops
+        } else {
+            fallback_reserve.base_reserve_drops
+        },
+        owner_reserve_drops: if has_live_inc {
+            live_params.owner_reserve_drops
+        } else {
+            fallback_reserve.owner_reserve_drops
+        },
+        base_fee_drops: live_params.base_fee_drops,
+        ..*fallback_reserve
+    };
     let info = client.rpc_call(
         "account_info",
         json!({
@@ -2650,13 +3402,15 @@ fn sweep_steward_excess_xrp(
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
     let owner_count = data.get("OwnerCount").and_then(Value::as_u64).unwrap_or(0);
+    let fee_headroom =
+        DEFAULT_ESCROW_FINISH_FEE_DROPS.max(effective_params.base_fee_drops.saturating_mul(2));
     let sweepable = compute_sweepable_xrp_drops(
         balance_drops,
         owner_count,
-        DEFAULT_BASE_RESERVE_DROPS,
-        DEFAULT_OWNER_RESERVE_DROPS,
-        DEFAULT_RECYCLE_BUFFER_DROPS,
-        500,
+        effective_params.base_reserve_drops,
+        effective_params.owner_reserve_drops,
+        recycle_buffer_drops,
+        fee_headroom,
     );
     if sweepable == 0 {
         return Ok(0);
@@ -2678,19 +3432,39 @@ fn sweep_steward_excess_xrp(
 }
 
 /// Executes ordered 3-wave between-season cleanup (`0` `AccountDelete`, seat-signed `CheckCancel`,
-/// expired `EscrowCancel`, and Steward excess XRP reclaim) back to `treasury_address`.
+/// expired `EscrowCancel`, and Steward excess XRP reclaim) back to `treasury_address` using the
+/// default `2 XRP` recycle buffer (`DEFAULT_RECYCLE_BUFFER_DROPS`).
 pub fn run_cleanup_with_client(
     client: &dyn XrplRpcClient,
     submitter: &TestnetSubmitter,
     keyring: &StewardKeyRing,
     treasury_address: &str,
 ) -> Result<DaemonCleanupReport, StewardError> {
-    let plan = build_live_cleanup_plan(
+    run_cleanup_with_client_and_buffer(
+        client,
+        submitter,
+        keyring,
+        treasury_address,
+        DEFAULT_RECYCLE_BUFFER_DROPS,
+    )
+}
+
+/// Executes ordered 3-wave between-season cleanup with an explicit `recycle_buffer_drops` floor
+/// retained per recycled account and live `server_info` reserve/fee calibration.
+pub fn run_cleanup_with_client_and_buffer(
+    client: &dyn XrplRpcClient,
+    submitter: &TestnetSubmitter,
+    keyring: &StewardKeyRing,
+    treasury_address: &str,
+    recycle_buffer_drops: u64,
+) -> Result<DaemonCleanupReport, StewardError> {
+    let (plan, _, reserve_params) = build_live_cleanup_plan_with_skipped(
         client,
         keyring.steward_account.address(),
         &keyring.seat_accounts,
         &keyring.regent_accounts,
         treasury_address,
+        recycle_buffer_drops,
     )?;
     let cleanup = execute_three_wave_cleanup(
         client,
@@ -2705,6 +3479,8 @@ pub fn run_cleanup_with_client(
         submitter,
         &keyring.steward_account,
         treasury_address,
+        &reserve_params,
+        recycle_buffer_drops,
     )?;
     let total_xrp_swept_drops = cleanup
         .xrp_swept_drops
@@ -2714,6 +3490,91 @@ pub fn run_cleanup_with_client(
         steward_xrp_swept_drops,
         total_xrp_swept_drops,
         treasury_address: treasury_address.to_owned(),
+    })
+}
+
+/// Queries live XRPL state without signing or submitting any XRPL transaction and returns a
+/// secret-free [`DaemonCleanupDryRunReport`] preview of planned waves, skipped unexpired escrows,
+/// per-seat positive IOU clawbacks, and projected excess liquid XRP sweeps.
+pub fn run_cleanup_dry_run_with_client(
+    client: &dyn XrplRpcClient,
+    keyring: &StewardKeyRing,
+    treasury_address: &str,
+    recycle_buffer_drops: u64,
+) -> Result<DaemonCleanupDryRunReport, StewardError> {
+    let steward_address = keyring.steward_account.address();
+    let (plan, skipped_unexpired_escrows, reserve_params) = build_live_cleanup_plan_with_skipped(
+        client,
+        steward_address,
+        &keyring.seat_accounts,
+        &keyring.regent_accounts,
+        treasury_address,
+        recycle_buffer_drops,
+    )?;
+
+    let mut positive_iou_clawbacks = Vec::new();
+    for seat in &keyring.seat_accounts {
+        let ious = collect_positive_steward_ious_for_seat(client, steward_address, seat.address())?;
+        for (currency, balance_milli) in ious {
+            positive_iou_clawbacks.push(CleanupPlannedClawback {
+                seat_address: seat.address().to_owned(),
+                currency,
+                balance_milli,
+            });
+        }
+    }
+
+    let seat_fee_headroom = 100_u64.max(reserve_params.base_fee_drops.saturating_mul(2));
+    let steward_fee_headroom =
+        DEFAULT_ESCROW_FINISH_FEE_DROPS.max(reserve_params.base_fee_drops.saturating_mul(2));
+    let mut projected_account_sweeps = Vec::new();
+    for seat in &keyring.seat_accounts {
+        projected_account_sweeps.push(project_account_sweep(
+            client,
+            seat.address(),
+            "seat",
+            treasury_address,
+            &reserve_params,
+            recycle_buffer_drops,
+            seat_fee_headroom,
+        )?);
+    }
+    for reg in keyring.regent_accounts.iter().flatten() {
+        projected_account_sweeps.push(project_account_sweep(
+            client,
+            reg.address(),
+            "regent",
+            treasury_address,
+            &reserve_params,
+            recycle_buffer_drops,
+            seat_fee_headroom,
+        )?);
+    }
+    projected_account_sweeps.push(project_account_sweep(
+        client,
+        steward_address,
+        "steward",
+        treasury_address,
+        &reserve_params,
+        recycle_buffer_drops,
+        steward_fee_headroom,
+    )?);
+
+    let projected_total_xrp_swept_drops = projected_account_sweeps.iter().fold(0_u64, |acc, s| {
+        acc.saturating_add(s.projected_sweepable_drops)
+    });
+
+    Ok(DaemonCleanupDryRunReport {
+        dry_run: true,
+        treasury_address: treasury_address.to_owned(),
+        reserve_params,
+        recycle_buffer_drops,
+        plan,
+        skipped_unexpired_escrows,
+        positive_iou_clawbacks,
+        projected_account_sweeps,
+        projected_total_xrp_swept_drops,
+        tx_submitted: 0,
     })
 }
 
@@ -2798,6 +3659,7 @@ fn run_live_command(cmd: DaemonCommand, stdout: &mut dyn Write) -> Result<(), St
         DaemonCommand::Serve(cfg) => run_serve_live(&cfg, stdout),
         DaemonCommand::Preflight(cfg) => run_preflight_live(&cfg, stdout),
         DaemonCommand::Cleanup(cfg) => run_cleanup_live(&cfg, stdout),
+        DaemonCommand::Reconcile(cfg) => run_reconcile_live(&cfg, stdout),
     }
 }
 
@@ -3002,20 +3864,49 @@ fn run_preflight_live(cfg: &PreflightConfig, stdout: &mut dyn Write) -> Result<(
 }
 
 fn run_cleanup_live(cfg: &CleanupConfig, stdout: &mut dyn Write) -> Result<(), StewardError> {
+    let recycle_buffer_drops = cfg
+        .recycle_buffer_xrp
+        .checked_mul(DROPS_PER_XRP)
+        .ok_or_else(|| {
+            StewardError::cli_usage(format!(
+                "--recycle-buffer-xrp {} overflows drop conversion",
+                cfg.recycle_buffer_xrp
+            ))
+        })?;
     let network_id = cfg.backend.expected_network_id();
     let keyring = load_steward_keyring(&cfg.keyring_file, &cfg.data_dir, network_id)?;
-    let report = match cfg.backend {
+    let text = match cfg.backend {
         DaemonBackend::Standalone => {
             let url = cfg.rpc_url.as_deref().ok_or_else(|| {
-                StewardError::Protocol("--backend standalone requires --rpc-url".to_owned())
+                StewardError::cli_usage("--backend standalone requires --rpc-url")
             })?;
             let client = StandAlone::connect_loopback(url, Duration::from_secs(15))?;
-            let submitter = TestnetSubmitter::new(SubmitPolicy {
-                poll_interval: Duration::ZERO,
-                max_polls_per_attempt: 4,
-                ..SubmitPolicy::default()
-            });
-            run_cleanup_with_client(&client, &submitter, &keyring, GENESIS_ACCOUNT_ADDRESS)?
+            if cfg.dry_run {
+                let preview = run_cleanup_dry_run_with_client(
+                    &client,
+                    &keyring,
+                    GENESIS_ACCOUNT_ADDRESS,
+                    recycle_buffer_drops,
+                )?;
+                serde_json::to_string_pretty(&preview).map_err(|e| {
+                    StewardError::Protocol(format!("serialize cleanup dry-run: {e}"))
+                })?
+            } else {
+                let submitter = TestnetSubmitter::new(SubmitPolicy {
+                    poll_interval: Duration::ZERO,
+                    max_polls_per_attempt: 4,
+                    ..SubmitPolicy::default()
+                });
+                let report = run_cleanup_with_client_and_buffer(
+                    &client,
+                    &submitter,
+                    &keyring,
+                    GENESIS_ACCOUNT_ADDRESS,
+                    recycle_buffer_drops,
+                )?;
+                serde_json::to_string_pretty(&report)
+                    .map_err(|e| StewardError::Protocol(format!("serialize cleanup: {e}")))?
+            }
         }
         DaemonBackend::Testnet => {
             let safe_tf = validate_secret_file_path(
@@ -3032,12 +3923,50 @@ fn run_cleanup_live(cfg: &CleanupConfig, stdout: &mut dyn Write) -> Result<(), S
                     ))
                 })?;
             let testnet = Testnet::<Ureq>::connect_failover()?;
-            let submitter = TestnetSubmitter::new(SubmitPolicy::default());
-            run_cleanup_with_client(&testnet, &submitter, &keyring, treasury.address())?
+            if cfg.dry_run {
+                let preview = run_cleanup_dry_run_with_client(
+                    &testnet,
+                    &keyring,
+                    treasury.address(),
+                    recycle_buffer_drops,
+                )?;
+                serde_json::to_string_pretty(&preview).map_err(|e| {
+                    StewardError::Protocol(format!("serialize cleanup dry-run: {e}"))
+                })?
+            } else {
+                let submitter = TestnetSubmitter::new(SubmitPolicy::default());
+                let report = run_cleanup_with_client_and_buffer(
+                    &testnet,
+                    &submitter,
+                    &keyring,
+                    treasury.address(),
+                    recycle_buffer_drops,
+                )?;
+                serde_json::to_string_pretty(&report)
+                    .map_err(|e| StewardError::Protocol(format!("serialize cleanup: {e}")))?
+            }
+        }
+    };
+    let _ = writeln!(stdout, "{}", scrub_secret_text(&text));
+    Ok(())
+}
+
+fn run_reconcile_live(cfg: &ReconcileConfig, stdout: &mut dyn Write) -> Result<(), StewardError> {
+    let report = match cfg.backend {
+        DaemonBackend::Standalone => {
+            let url = cfg.rpc_url.as_deref().ok_or_else(|| {
+                StewardError::cli_usage("--backend standalone requires --rpc-url")
+            })?;
+            let client = StandAlone::connect_loopback(url, Duration::from_secs(15))?;
+            run_reconcile_with_client(&client, cfg)?
+        }
+        DaemonBackend::Testnet => {
+            let testnet = Testnet::<Ureq>::connect_failover()?;
+            run_reconcile_with_client(&testnet, cfg)?
         }
     };
     let text = serde_json::to_string_pretty(&report)
-        .map_err(|e| StewardError::Protocol(format!("serialize cleanup: {e}")))?;
+        .map_err(|e| StewardError::Protocol(format!("serialize reconcile: {e}")))?;
     let _ = writeln!(stdout, "{}", scrub_secret_text(&text));
     Ok(())
 }
@@ -4920,7 +5849,9 @@ mod tests {
                     &testnet,
                     &submitter,
                     &keyring.steward_account,
-                    keyring.steward_account.address()
+                    keyring.steward_account.address(),
+                    &ReserveParams::default(),
+                    DEFAULT_RECYCLE_BUFFER_DROPS
                 ),
                 "self treasury sweep"
             ),
@@ -6579,5 +7510,1117 @@ mod tests {
         assert!(hc_text.contains("HTTP 503"));
         assert!(hc_text.contains("table settlement temporarily degraded"));
         assert!(!hc_text.contains("sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r"));
+    }
+
+    #[test]
+    fn cli_parsing_cleanup_dry_run_recycle_buffer_and_reconcile_flags() {
+        for needle in [
+            "league-steward cleanup",
+            "--dry-run",
+            "--recycle-buffer-xrp <u64>",
+            "league-steward reconcile",
+            "Reconcile options",
+            "--apply",
+        ] {
+            assert!(
+                USAGE_TEXT.contains(needle),
+                "USAGE_TEXT missing Wave 24 CLI option/command `{needle}`"
+            );
+        }
+        for (line_idx, line) in USAGE_TEXT.lines().enumerate() {
+            assert!(
+                line.chars().count() <= 100,
+                "USAGE_TEXT line {} exceeds 100 columns ({} cols): {line}",
+                line_idx + 1,
+                line.chars().count()
+            );
+        }
+
+        let empty_env = BTreeMap::new();
+        for flag in ["-V", "--version"] {
+            let (code, out, err) = run_cli_capture(&["reconcile", flag], &empty_env);
+            assert_eq!(code, EXIT_OK, "reconcile {flag} err={err}");
+            assert!(out.contains("league-steward "));
+        }
+        for flag in ["-h", "--help"] {
+            let (code, out, err) = run_cli_capture(&["reconcile", flag], &empty_env);
+            assert_eq!(code, EXIT_OK, "reconcile {flag} err={err}");
+            assert!(out.contains("Reconcile options"));
+        }
+        let (_, _, unknown_sub_err) = run_cli_capture(&["missing-cmd"], &empty_env);
+        assert!(unknown_sub_err.contains("reconcile"));
+
+        let tmp = TempDirGuard::new("wave24_cli");
+        let data_dir = tmp.path().join("data");
+        let secrets_dir = tmp.path().join("secrets");
+        let kr_file = secrets_dir.join("keyring.json");
+        let tr_file = secrets_dir.join("treasury.json");
+        let data_s = data_dir.to_string_lossy().into_owned();
+        let kr_s = kr_file.to_string_lossy().into_owned();
+        let tr_s = tr_file.to_string_lossy().into_owned();
+
+        // Cleanup defaults & `--dry-run --recycle-buffer-xrp 5`
+        let cl_default = must(
+            parse_cli_args(
+                &[
+                    "cleanup".to_owned(),
+                    "--data-dir".to_owned(),
+                    data_s.clone(),
+                    "--keyring-file".to_owned(),
+                    kr_s.clone(),
+                    "--treasury-file".to_owned(),
+                    tr_s.clone(),
+                ],
+                |_| None,
+            ),
+            "cleanup defaults",
+        );
+        assert!(matches!(
+            cl_default,
+            DaemonCommand::Cleanup(CleanupConfig {
+                dry_run: false,
+                recycle_buffer_xrp: DEFAULT_RECYCLE_BUFFER_XRP,
+                backend: DaemonBackend::Testnet,
+                ..
+            })
+        ));
+        let cl_dry = must(
+            parse_cli_args(
+                &[
+                    "cleanup".to_owned(),
+                    "--data-dir".to_owned(),
+                    data_s.clone(),
+                    "--keyring-file".to_owned(),
+                    kr_s.clone(),
+                    "--treasury-file".to_owned(),
+                    tr_s.clone(),
+                    "--backend".to_owned(),
+                    "standalone".to_owned(),
+                    "--rpc-url".to_owned(),
+                    "http://127.0.0.1:5005".to_owned(),
+                    "--dry-run".to_owned(),
+                    "--recycle-buffer-xrp=5".to_owned(),
+                ],
+                |_| None,
+            ),
+            "cleanup dry-run",
+        );
+        assert!(matches!(
+            cl_dry,
+            DaemonCommand::Cleanup(CleanupConfig {
+                dry_run: true,
+                recycle_buffer_xrp: 5,
+                backend: DaemonBackend::Standalone,
+                ..
+            })
+        ));
+
+        // Reconcile env fallback + `--apply`
+        let mut rec_env = BTreeMap::new();
+        rec_env.insert("STEWARD_DATA_DIR", data_s.as_str());
+        rec_env.insert("STEWARD_KEYRING_FILE", kr_s.as_str());
+        rec_env.insert("STEWARD_TREASURY_FILE", tr_s.as_str());
+        rec_env.insert("STEWARD_BACKEND", "standalone");
+        rec_env.insert("STEWARD_RPC_URL", "http://127.0.0.1:5005");
+        let rec_audit = must(
+            parse_cli_args(&["reconcile".to_owned()], |k| {
+                rec_env.get(k).map(|v| (*v).to_owned())
+            }),
+            "reconcile audit env",
+        );
+        assert!(matches!(
+            rec_audit,
+            DaemonCommand::Reconcile(ReconcileConfig {
+                apply: false,
+                backend: DaemonBackend::Standalone,
+                ..
+            })
+        ));
+        let rec_apply = must(
+            parse_cli_args(
+                &[
+                    "reconcile".to_owned(),
+                    "--data-dir".to_owned(),
+                    data_s.clone(),
+                    "--keyring-file".to_owned(),
+                    kr_s.clone(),
+                    "--treasury-file".to_owned(),
+                    tr_s.clone(),
+                    "--apply".to_owned(),
+                ],
+                |_| None,
+            ),
+            "reconcile apply",
+        );
+        assert!(matches!(
+            rec_apply,
+            DaemonCommand::Reconcile(ReconcileConfig {
+                apply: true,
+                backend: DaemonBackend::Testnet,
+                rpc_url: None,
+                ..
+            })
+        ));
+
+        // Fail-closed CLI rejections across boolean value, overflow, positional, containment
+        let kr_in_data_s = data_dir.join("keyring.json").to_string_lossy().into_owned();
+        for (args, expected_substr) in [
+            (
+                vec!["cleanup", "--dry-run=true"],
+                "boolean flag and does not take a value",
+            ),
+            (
+                vec!["cleanup", "--recycle-buffer-xrp", "abc"],
+                "expected u64",
+            ),
+            (
+                vec!["cleanup", "--recycle-buffer-xrp", "18446744073709"],
+                "overflows drop conversion",
+            ),
+            (
+                vec!["cleanup", "extra-pos"],
+                "unexpected positional argument",
+            ),
+            (
+                vec!["reconcile", "--apply=true"],
+                "boolean flag and does not take a value",
+            ),
+            (
+                vec!["reconcile", "--json"],
+                "unrecognized reconcile flag `--json`",
+            ),
+            (
+                vec!["reconcile", "/tmp/data"],
+                "unexpected positional argument `/tmp/data` for `reconcile`",
+            ),
+            (
+                vec![
+                    "reconcile",
+                    "--backend",
+                    "testnet",
+                    "--rpc-url",
+                    "http://127.0.0.1:5005",
+                ],
+                "--rpc-url is only valid with --backend standalone",
+            ),
+            (
+                vec!["reconcile", "--backend", "standalone"],
+                "--backend standalone requires --rpc-url",
+            ),
+            (
+                vec![
+                    "reconcile",
+                    "--data-dir",
+                    data_s.as_str(),
+                    "--keyring-file",
+                    kr_in_data_s.as_str(),
+                    "--treasury-file",
+                    tr_s.as_str(),
+                ],
+                "inside --data-dir",
+            ),
+        ] {
+            let (code, _, stderr_txt) = run_cli_capture(&args, &empty_env);
+            assert_eq!(
+                code, EXIT_USER_ERROR,
+                "expected EXIT_USER_ERROR for {args:?}, stderr={stderr_txt}"
+            );
+            assert!(
+                stderr_txt.contains(expected_substr),
+                "expected `{expected_substr}` in stderr for {args:?}: `{stderr_txt}`"
+            );
+        }
+    }
+
+    #[test]
+    fn cleanup_dry_run_recycle_buffer_and_live_server_info_calibration() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CalibratedCleanupMock {
+            steward_addr: String,
+            seat0_addr: String,
+            regent0_addr: String,
+            submit_count: AtomicUsize,
+        }
+
+        impl Transport for CalibratedCleanupMock {
+            fn post(&self, _url: &str, body: &Value) -> Result<Value, String> {
+                let method = body
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let params = body
+                    .get("params")
+                    .and_then(|p| p.get(0))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                match method {
+                    "server_info" => Ok(json!({
+                        "result": {
+                            "status": "success",
+                            "info": {
+                                "network_id": TESTNET_NETWORK_ID,
+                                "complete_ledgers": "1-999999",
+                                "validated_ledger": {
+                                    "seq": 50_000,
+                                    "reserve_base_xrp": 2.0,
+                                    "reserve_inc_xrp": 0.5,
+                                    "base_fee_xrp": 0.0005
+                                }
+                            }
+                        }
+                    })),
+                    "fee" => Ok(json!({
+                        "result": {
+                            "drops": { "base_fee": "500", "open_ledger_fee": "500", "minimum_fee": "500" },
+                            "levels": { "reference_level": "256", "open_ledger_level": "256", "minimum_level": "256" }
+                        }
+                    })),
+                    "ledger" => Ok(json!({
+                        "result": {
+                            "ledger": { "ledger_index": 50_000, "close_time": 800_000_500 }
+                        }
+                    })),
+                    "account_objects" => {
+                        let acct = params["account"].as_str().unwrap_or_default();
+                        if acct == self.steward_addr {
+                            Ok(json!({
+                                "result": {
+                                    "account_objects": [
+                                        {
+                                            "LedgerEntryType": "Credential",
+                                            "Issuer": self.steward_addr,
+                                            "Subject": self.seat0_addr,
+                                            "CredentialType": hex::encode_upper(b"SEAT_HUMAN")
+                                        },
+                                        {
+                                            "LedgerEntryType": "Oracle",
+                                            "Owner": self.steward_addr,
+                                            "OracleDocumentID": 9
+                                        },
+                                        {
+                                            "LedgerEntryType": "PermissionedDomain",
+                                            "Owner": self.steward_addr,
+                                            "index": "DD".repeat(32)
+                                        }
+                                    ]
+                                }
+                            }))
+                        } else if acct == self.seat0_addr {
+                            Ok(json!({
+                                "result": {
+                                    "account_objects": [
+                                        {
+                                            "LedgerEntryType": "Escrow",
+                                            "Account": self.seat0_addr,
+                                            "CancelAfter": 800_000_100,
+                                            "PreviousTxnID": "11".repeat(32)
+                                        },
+                                        {
+                                            "LedgerEntryType": "Escrow",
+                                            "Account": self.seat0_addr,
+                                            "CancelAfter": 800_000_900,
+                                            "PreviousTxnID": "22".repeat(32)
+                                        },
+                                        {
+                                            "LedgerEntryType": "Check",
+                                            "Account": self.seat0_addr,
+                                            "Destination": self.regent0_addr,
+                                            "index": "CC".repeat(32)
+                                        }
+                                    ]
+                                }
+                            }))
+                        } else {
+                            Ok(json!({ "result": { "account_objects": [] } }))
+                        }
+                    }
+                    "tx" => {
+                        let hash = params["transaction"].as_str().unwrap_or_default();
+                        if hash == "11".repeat(32) {
+                            Ok(json!({
+                                "result": {
+                                    "validated": true,
+                                    "ledger_index": 49_999,
+                                    "tx_json": { "Sequence": 0, "TicketSequence": 77 },
+                                    "meta": { "TransactionResult": "tesSUCCESS" }
+                                }
+                            }))
+                        } else {
+                            Ok(json!({
+                                "result": {
+                                    "validated": true,
+                                    "ledger_index": 50_001,
+                                    "meta": { "TransactionResult": "tesSUCCESS" }
+                                }
+                            }))
+                        }
+                    }
+                    "account_lines" => Ok(json!({
+                        "result": {
+                            "lines": [
+                                {
+                                    "account": self.steward_addr,
+                                    "currency": "MKT",
+                                    "balance": "12.5",
+                                    "limit": "1000000"
+                                },
+                                {
+                                    "account": self.steward_addr,
+                                    "currency": "R00",
+                                    "balance": "0",
+                                    "limit": "1000000"
+                                }
+                            ]
+                        }
+                    })),
+                    "account_info" => {
+                        let acct = params["account"].as_str().unwrap_or_default();
+                        let (bal, owners) = if acct == self.steward_addr {
+                            ("40000000", 2_u64)
+                        } else if acct == self.seat0_addr {
+                            ("20000000", 2_u64)
+                        } else if acct == self.regent0_addr {
+                            ("10000000", 1_u64)
+                        } else {
+                            return Ok(json!({ "result": { "error": "actNotFound" } }));
+                        };
+                        Ok(json!({
+                            "result": {
+                                "account_data": {
+                                    "Sequence": 5,
+                                    "Balance": bal,
+                                    "OwnerCount": owners
+                                }
+                            }
+                        }))
+                    }
+                    "submit" => {
+                        self.submit_count.fetch_add(1, Ordering::Relaxed);
+                        Ok(json!({ "result": { "engine_result": "tesSUCCESS" } }))
+                    }
+                    _ => Err(format!("unexpected {method}")),
+                }
+            }
+        }
+
+        let steward = must(StandAloneAccount::generate_ed25519(), "steward");
+        let seat0 = must(StandAloneAccount::generate_ed25519(), "seat0");
+        let regent0 = must(StandAloneAccount::generate_ed25519(), "regent0");
+        let treasury = must(StandAloneAccount::generate_ed25519(), "treasury");
+        let keyring = StewardKeyRing {
+            steward_account: steward,
+            seat_accounts: vec![seat0],
+            regent_accounts: vec![Some(regent0)],
+        };
+        let submit_count = Arc::new(AtomicUsize::new(0));
+        let rpc = CalibratedCleanupMock {
+            steward_addr: keyring.steward_account.address().to_owned(),
+            seat0_addr: keyring.seat_accounts[0].address().to_owned(),
+            regent0_addr: keyring.regent_accounts[0]
+                .as_ref()
+                .map_or_else(String::new, |r| r.address().to_owned()),
+            submit_count: Arc::clone(&submit_count),
+        };
+        let client = must(
+            Testnet::with_transport(rpc, "https://s.altnet", "https://faucet"),
+            "calibrated client",
+        );
+
+        // 1. `--dry-run` with `3 XRP` buffer performs 0 submits and emits full calibrated preview.
+        let dry = must(
+            run_cleanup_dry_run_with_client(
+                &client,
+                &keyring,
+                treasury.address(),
+                3 * DROPS_PER_XRP,
+            ),
+            "dry run cleanup",
+        );
+        assert_eq!(submit_count.load(Ordering::Relaxed), 0);
+        assert!(dry.dry_run);
+        assert_eq!(dry.tx_submitted, 0);
+        assert_eq!(dry.treasury_address, treasury.address());
+        assert_eq!(dry.recycle_buffer_drops, 3 * DROPS_PER_XRP);
+        assert_eq!(dry.reserve_params.base_reserve_drops, 2_000_000);
+        assert_eq!(dry.reserve_params.owner_reserve_drops, 500_000);
+        assert_eq!(dry.reserve_params.base_fee_drops, 500);
+        assert_eq!(dry.plan.base_reserve_drops, 2_000_000);
+        assert_eq!(dry.plan.owner_reserve_drops, 500_000);
+        assert_eq!(dry.plan.recycle_buffer_drops, 3 * DROPS_PER_XRP);
+        assert_eq!(dry.plan.escrows.len(), 1);
+        assert_eq!(dry.plan.escrows[0].offer_sequence, 77);
+        assert_eq!(
+            dry.skipped_unexpired_escrows,
+            vec![CleanupSkippedEscrow {
+                owner_address: keyring.seat_accounts[0].address().to_owned(),
+                cancel_after_ripple: 800_000_900,
+                validated_close_time_ripple: 800_000_500,
+            }]
+        );
+        assert_eq!(
+            dry.positive_iou_clawbacks,
+            vec![CleanupPlannedClawback {
+                seat_address: keyring.seat_accounts[0].address().to_owned(),
+                currency: "MKT".to_owned(),
+                balance_milli: 12_500,
+            }]
+        );
+        // base=2M, owner=0.5M, buffer=3M, fee_headroom=2*500=1000 drops across all 3 accounts:
+        // seat0:   20_000_000 - (2_000_000 + 2*500_000 + 3_000_000 + 1_000) = 13_999_000
+        // regent0: 10_000_000 - (2_000_000 + 1*500_000 + 3_000_000 + 1_000) =  4_499_000
+        // steward: 40_000_000 - (2_000_000 + 2*500_000 + 3_000_000 + 1_000) = 33_999_000
+        assert_eq!(
+            dry.projected_account_sweeps,
+            vec![
+                CleanupProjectedSweep {
+                    account_address: keyring.seat_accounts[0].address().to_owned(),
+                    role: "seat".to_owned(),
+                    balance_drops: 20_000_000,
+                    owner_count: 2,
+                    projected_sweepable_drops: 13_999_000,
+                },
+                CleanupProjectedSweep {
+                    account_address: keyring.regent_accounts[0]
+                        .as_ref()
+                        .map_or_else(String::new, |r| r.address().to_owned()),
+                    role: "regent".to_owned(),
+                    balance_drops: 10_000_000,
+                    owner_count: 1,
+                    projected_sweepable_drops: 4_499_000,
+                },
+                CleanupProjectedSweep {
+                    account_address: keyring.steward_account.address().to_owned(),
+                    role: "steward".to_owned(),
+                    balance_drops: 40_000_000,
+                    owner_count: 2,
+                    projected_sweepable_drops: 33_999_000,
+                },
+            ]
+        );
+        assert_eq!(dry.projected_total_xrp_swept_drops, 52_497_000);
+        let dry_json = must(serde_json::to_string(&dry), "serialize dry run");
+        assert!(!dry_json.contains("sEd"));
+
+        // 2. Live execution honors custom `--recycle-buffer-xrp` (`5 XRP` vs `0 XRP`) and calibrated reserve/fee.
+        let submitter = TestnetSubmitter::new(SubmitPolicy {
+            poll_interval: Duration::ZERO,
+            max_polls_per_attempt: 2,
+            ..SubmitPolicy::default()
+        });
+        let live_5 = must(
+            run_cleanup_with_client_and_buffer(
+                &client,
+                &submitter,
+                &keyring,
+                treasury.address(),
+                5 * DROPS_PER_XRP,
+            ),
+            "live cleanup 5 XRP buffer",
+        );
+        // 5 XRP buffer reduces each account by an extra 2 XRP (6 XRP total vs dry-run 3 XRP buffer):
+        // seat0: 11_999_000, regent0: 2_499_000, steward: 31_999_000 -> 46_497_000 drops!
+        assert_eq!(live_5.cleanup.xrp_swept_drops, 14_498_000);
+        assert_eq!(live_5.steward_xrp_swept_drops, 31_999_000);
+        assert_eq!(live_5.total_xrp_swept_drops, 46_497_000);
+        assert!(submit_count.load(Ordering::Relaxed) > 0);
+
+        let live_0 = must(
+            run_cleanup_with_client_and_buffer(
+                &client,
+                &submitter,
+                &keyring,
+                treasury.address(),
+                0,
+            ),
+            "live cleanup 0 XRP buffer",
+        );
+        assert_eq!(live_0.total_xrp_swept_drops, 61_497_000);
+
+        // 3. End-to-end `execute_cli cleanup --dry-run` against real loopback standalone RPC emits JSON cleanly.
+        let mock_xrpl = LoopbackMockXrplServer::start();
+        let tmp = TempDirGuard::new("cli_cleanup_dry_run");
+        let data_dir = tmp.path().join("data");
+        let secrets_dir = tmp.path().join("secrets");
+        let kr_file = secrets_dir.join("keyring.json");
+        let tr_file = secrets_dir.join("treasury.json");
+        let _ = must(
+            generate_and_save_steward_keyring(
+                &kr_file,
+                &data_dir,
+                STANDALONE_NETWORK_ID,
+                88,
+                &[false, false, false, false],
+            ),
+            "gen standalone keyring",
+        );
+        let empty_env = BTreeMap::new();
+        let data_s = data_dir.to_string_lossy().into_owned();
+        let kr_s = kr_file.to_string_lossy().into_owned();
+        let tr_s = tr_file.to_string_lossy().into_owned();
+        let (code, out, err) = run_cli_capture(
+            &[
+                "cleanup",
+                "--data-dir",
+                &data_s,
+                "--keyring-file",
+                &kr_s,
+                "--treasury-file",
+                &tr_s,
+                "--backend",
+                "standalone",
+                "--rpc-url",
+                &mock_xrpl.url,
+                "--dry-run",
+                "--recycle-buffer-xrp",
+                "4",
+            ],
+            &empty_env,
+        );
+        assert_eq!(code, EXIT_OK, "cli cleanup --dry-run failed: err={err}");
+        let cli_dry: DaemonCleanupDryRunReport =
+            must(serde_json::from_str(&out), "parse cli dry-run JSON");
+        assert!(cli_dry.dry_run);
+        assert_eq!(cli_dry.tx_submitted, 0);
+        assert_eq!(cli_dry.recycle_buffer_drops, 4 * DROPS_PER_XRP);
+        assert_eq!(cli_dry.treasury_address, GENESIS_ACCOUNT_ADDRESS);
+        assert!(!out.contains("sEd"));
+    }
+
+    #[test]
+    fn reconcile_subcommand_audit_apply_resubmit_and_step5_completion() {
+        struct ReconcileTransport {
+            inner: ScriptedXrplNode,
+            stub_submit: std::rc::Rc<std::cell::Cell<bool>>,
+            submit_calls: std::rc::Rc<std::cell::Cell<usize>>,
+        }
+
+        impl Transport for ReconcileTransport {
+            fn post(&self, url: &str, body: &Value) -> Result<Value, String> {
+                let method = body
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if method == "submit" {
+                    self.submit_calls
+                        .set(self.submit_calls.get().saturating_add(1));
+                    if self.stub_submit.get() {
+                        return Ok(json!({ "result": { "engine_result": "tesSUCCESS" } }));
+                    }
+                }
+                self.inner.post(url, body)
+            }
+        }
+
+        let tmp = TempDirGuard::new("reconcile_e2e");
+        let data_dir = tmp.path().join("data");
+        let secrets_dir = tmp.path().join("secrets");
+        let keyring_file = secrets_dir.join("keyring.json");
+        let treasury_file = secrets_dir.join("treasury.json");
+
+        let treasury = must(StandAloneAccount::generate_ed25519(), "treasury");
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        node.set_consensus_headers_enabled(true);
+        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX + 12) - XRPL_RIPPLE_EPOCH_UNIX);
+        let stub_submit = std::rc::Rc::new(std::cell::Cell::new(false));
+        let submit_calls = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let wrapper = ReconcileTransport {
+            inner: node.clone(),
+            stub_submit: std::rc::Rc::clone(&stub_submit),
+            submit_calls: std::rc::Rc::clone(&submit_calls),
+        };
+        let testnet = must(
+            Testnet::with_transport(wrapper, "https://s.altnet", "https://faucet"),
+            "testnet",
+        );
+
+        let base_reconcile_cfg = ReconcileConfig {
+            data_dir: data_dir.clone(),
+            keyring_file: keyring_file.clone(),
+            treasury_file: treasury_file.clone(),
+            backend: DaemonBackend::Testnet,
+            rpc_url: None,
+            apply: false,
+        };
+
+        // 1. Uninitialized state directory returns structured STEWARD_STORAGE error with hint.
+        let uninit_err = run_reconcile_with_client(&testnet, &base_reconcile_cfg)
+            .err()
+            .unwrap_or_else(|| panic!("expected uninitialized reconcile error"));
+        assert_eq!(uninit_err.code(), "STEWARD_STORAGE");
+        assert!(uninit_err.to_structured_error().hint.contains("serve"));
+
+        // Incomplete state directory (DB exists without archivist/keyring) fails closed.
+        must(fs::create_dir_all(&data_dir), "mkdir data");
+        drop(must(
+            StewardStore::open(data_dir.join(SQLITE_FILENAME)),
+            "create empty db",
+        ));
+        let partial_err = run_reconcile_with_client(&testnet, &base_reconcile_cfg)
+            .err()
+            .unwrap_or_else(|| panic!("expected incomplete reconcile error"));
+        assert_eq!(partial_err.code(), "STEWARD_STORAGE");
+        assert!(partial_err.to_string().contains("archivist.json=false"));
+        let _ = fs::remove_dir_all(&data_dir);
+
+        // 2. Settle Turn 1 cleanly via `run_serve_with_client`.
+        let ledger_client = TestnetLedgerClient::with_config(
+            &testnet,
+            must(treasury.clone_ed25519(), "clone treasury"),
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 4,
+                max_attempts: 2,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 4,
+                ..TestnetFundingConfig::default()
+            },
+        );
+        let probe = must(TcpListener::bind(("127.0.0.1", 0)), "port");
+        let port = must(probe.local_addr(), "port").port();
+        drop(probe);
+        let url = format!("http://127.0.0.1:{port}");
+        let serve_cfg = ServeConfig {
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port,
+            backend: DaemonBackend::Testnet,
+            rpc_url: None,
+            table_id: 4099,
+            seats: 4,
+            human_seats: vec![0, 1],
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 1,
+            layout_seed: 49,
+            data_dir: data_dir.clone(),
+            keyring_file: keyring_file.clone(),
+            treasury_file: treasury_file.clone(),
+            auto_prewarm_xrp: 400,
+            max_turns: Some(1),
+            stop_file: None,
+        };
+        let client_dir = tmp.path().join("clients");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let driver = std::thread::spawn(move || {
+            let _guard = StopOnDrop(stop_bg);
+            let dl = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < dl {
+                if run_healthcheck(&HealthcheckConfig {
+                    url: url.clone(),
+                    retries: 1,
+                    retry_delay_ms: 0,
+                    timeout_secs: 2,
+                })
+                .is_ok()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let cli = must(
+                GameTableLoopbackClient::connect_loopback(&url),
+                "connect cli",
+            );
+            for s in 0..4_u8 {
+                let mut ks = must(LocalKeyStore::open(&client_dir.join(format!("s{s}"))), "ks");
+                let id = if s < 2 {
+                    SeatIdentity::Human
+                } else {
+                    SeatIdentity::AiSyndicate
+                };
+                must(cli.join_seat(&mut ks, TableId(4099), s, id), "join");
+            }
+            for s in 0..4_u8 {
+                let mut ks = must(LocalKeyStore::open(&client_dir.join(format!("s{s}"))), "ks");
+                must(
+                    cli.submit_turn_bundle(
+                        &mut ks,
+                        TableId(4099),
+                        1,
+                        s,
+                        SealedOrderBundle::default(),
+                    ),
+                    "submit t1",
+                );
+            }
+        });
+        let mut serve_out = Vec::new();
+        let sum = must(
+            run_serve_with_client(
+                &ledger_client,
+                &serve_cfg,
+                vendored_exact_quicknet_sig,
+                Some(&stop),
+                &mut serve_out,
+            ),
+            "serve settle t1",
+        );
+        must(driver.join().map_err(|_| "driver panicked"), "driver join");
+        assert_eq!(sum.final_turn, 2);
+
+        // 3. Audit clean state -> `IdleReady`.
+        let idle = must(
+            run_reconcile_with_client(&testnet, &base_reconcile_cfg),
+            "reconcile idle",
+        );
+        assert_eq!(idle.table_id, 4099);
+        assert_eq!(idle.network_id, TESTNET_NETWORK_ID);
+        assert!(!idle.apply);
+        assert!(matches!(
+            idle.result,
+            DaemonReconcileOutcomeSummary::IdleReady {
+                turn: 2,
+                ref phase,
+                ..
+            } if phase == "TalkAndMarket"
+        ));
+
+        // 4. Simulate post-sweep crash on Turn 1 -> `reconcile --apply` completes Step 5 (`TurnCompleted`).
+        {
+            let store = must(
+                StewardStore::open(data_dir.join(SQLITE_FILENAME)),
+                "open db step5",
+            );
+            let mut rewound = TableClockStateRow::new_turn(
+                TableId(4099),
+                1,
+                TurnPacePreset::LiveClub,
+                50,
+                815_000_000,
+                String::new(),
+            );
+            rewound.phase = TableClockPhase::Settling;
+            must(store.save_table_clock_state(&rewound), "rewind clock t1");
+        }
+        let step5 = must(
+            run_reconcile_with_client(
+                &testnet,
+                &ReconcileConfig {
+                    apply: true,
+                    ..base_reconcile_cfg.clone()
+                },
+            ),
+            "reconcile step 5 apply",
+        );
+        assert!(step5.apply);
+        assert!(matches!(
+            step5.result,
+            DaemonReconcileOutcomeSummary::TurnCompleted {
+                completed_turn: 1,
+                next_turn: Some(2),
+                ..
+            }
+        ));
+        let st_after_step5 = must(
+            run_status(&StatusConfig {
+                data_dir: data_dir.clone(),
+            }),
+            "status after step 5",
+        );
+        assert_eq!(st_after_step5.turn, 2);
+        assert_eq!(st_after_step5.phase, "TalkAndMarket");
+
+        // 5. Seed in-flight `Submitted` intent on Turn 2 (`ResubmitExistingBlob`).
+        let outer_hash = "AA".repeat(32);
+        {
+            let store = must(
+                StewardStore::open(data_dir.join(SQLITE_FILENAME)),
+                "open db in_flight",
+            );
+            must(
+                store.upsert_tx_intent(&XrplTxIntentRow {
+                    turn: 2,
+                    step_idx: 0,
+                    tx_kind: "CommitWave".to_owned(),
+                    tickets: TxIntentTickets {
+                        outer_ticket: Some(55),
+                        inner_tickets: vec![56, 57],
+                    },
+                    precomputed_outer_hash: outer_hash.clone(),
+                    inner_hashes: vec!["11".repeat(32), "22".repeat(32)],
+                    candidate_outer_hashes: vec![outer_hash.clone()],
+                    reverted_outer_hashes: Vec::new(),
+                    signed_blob: "DEADBEEF01020304".to_owned(),
+                    submitted_at_ledger_a: 10,
+                    last_ledger_seq: 999_999,
+                    fee_drops: 120,
+                    status: TxIntentStatus::Submitted,
+                }),
+                "seed in-flight intent",
+            );
+        }
+
+        // Preserve `serve` fail-closed halt while hinting both `reconcile` and `status`.
+        let mut blocked_out = Vec::new();
+        let halt_err = run_serve_with_client(
+            &ledger_client,
+            &serve_cfg,
+            vendored_exact_quicknet_sig,
+            Some(&AtomicBool::new(true)),
+            &mut blocked_out,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected serve reconciliation_halt"));
+        assert!(
+            halt_err
+                .to_string()
+                .contains("league-steward reconcile --data-dir")
+        );
+        assert!(
+            halt_err
+                .to_string()
+                .contains("league-steward status --data-dir")
+        );
+        assert!(
+            halt_err
+                .to_structured_error()
+                .hint
+                .contains("league-steward reconcile --data-dir")
+        );
+
+        // Audit (`apply: false`) must emit ZERO `submit` RPCs and omit raw `signed_blob` hex!
+        stub_submit.set(true);
+        submit_calls.set(0);
+        let audit_resubmit = must(
+            run_reconcile_with_client(&testnet, &base_reconcile_cfg),
+            "reconcile audit in_flight",
+        );
+        assert_eq!(submit_calls.get(), 0);
+        assert!(matches!(
+            audit_resubmit.result,
+            DaemonReconcileOutcomeSummary::NeedsAction {
+                turn: 2,
+                step_idx: 0,
+                ref tx_kind,
+                tx_intent: Some(DaemonTxIntentSummary {
+                    ref status,
+                    last_ledger_seq: 999_999,
+                    ref precomputed_outer_hash,
+                    ..
+                }),
+                tickets: Some(TxIntentTickets {
+                    outer_ticket: Some(55),
+                    ref inner_tickets,
+                }),
+                ref candidate_outer_hashes,
+                action: DaemonReconcileActionSummary::ResubmitExistingBlob {
+                    signed_blob_bytes: 8,
+                    last_ledger_seq: 999_999,
+                    resubmitted: false,
+                    preliminary_result: None,
+                    ..
+                },
+            } if tx_kind == "CommitWave"
+                && status == "Submitted"
+                && precomputed_outer_hash == &outer_hash
+                && inner_tickets.as_slice() == [56, 57]
+                && candidate_outer_hashes.as_slice() == [outer_hash.as_str()]
+        ));
+        let audit_json = must(serde_json::to_string(&audit_resubmit), "ser audit");
+        assert!(!audit_json.contains("DEADBEEF01020304"));
+        assert!(!audit_json.contains("sEd"));
+
+        // `--apply` executes 1 idempotent `submit` RPC (`resubmitted: true`).
+        let applied_resubmit = must(
+            run_reconcile_with_client(
+                &testnet,
+                &ReconcileConfig {
+                    apply: true,
+                    ..base_reconcile_cfg.clone()
+                },
+            ),
+            "reconcile apply resubmit",
+        );
+        assert_eq!(submit_calls.get(), 1);
+        assert!(matches!(
+            applied_resubmit.result,
+            DaemonReconcileOutcomeSummary::NeedsAction {
+                action: DaemonReconcileActionSummary::ResubmitExistingBlob {
+                    signed_blob_bytes: 8,
+                    resubmitted: true,
+                    ref preliminary_result,
+                    ..
+                },
+                ..
+            } if preliminary_result.as_deref() == Some("tesSUCCESS")
+        ));
+
+        // 6. Expired intent -> `ResignSameTickets`, permanently rejected -> `StepRejectedPermanent`.
+        {
+            let store = must(
+                StewardStore::open(data_dir.join(SQLITE_FILENAME)),
+                "open db expire",
+            );
+            must(
+                store.upsert_tx_intent(&XrplTxIntentRow {
+                    turn: 2,
+                    step_idx: 0,
+                    tx_kind: "CommitWave".to_owned(),
+                    tickets: TxIntentTickets {
+                        outer_ticket: Some(55),
+                        inner_tickets: vec![56, 57],
+                    },
+                    precomputed_outer_hash: outer_hash.clone(),
+                    inner_hashes: vec!["11".repeat(32), "22".repeat(32)],
+                    candidate_outer_hashes: vec![outer_hash.clone()],
+                    reverted_outer_hashes: Vec::new(),
+                    signed_blob: "DEADBEEF01020304".to_owned(),
+                    submitted_at_ledger_a: 1,
+                    last_ledger_seq: 2,
+                    fee_drops: 120,
+                    status: TxIntentStatus::Submitted,
+                }),
+                "seed expired intent",
+            );
+        }
+        let resign = must(
+            run_reconcile_with_client(&testnet, &base_reconcile_cfg),
+            "reconcile expired resign",
+        );
+        assert!(matches!(
+            resign.result,
+            DaemonReconcileOutcomeSummary::NeedsAction {
+                turn: 2,
+                step_idx: 0,
+                action: DaemonReconcileActionSummary::ResignSameTickets {
+                    outer_ticket: Some(55),
+                    ref inner_tickets,
+                    ..
+                },
+                ..
+            } if inner_tickets.as_slice() == [56, 57]
+        ));
+
+        let rejected_hash = "BB".repeat(32);
+        {
+            let store = must(
+                StewardStore::open(data_dir.join(SQLITE_FILENAME)),
+                "open db rejected",
+            );
+            must(
+                store.upsert_tx_intent(&XrplTxIntentRow {
+                    turn: 2,
+                    step_idx: 0,
+                    tx_kind: "CommitWave".to_owned(),
+                    tickets: TxIntentTickets::default(),
+                    precomputed_outer_hash: rejected_hash.clone(),
+                    inner_hashes: Vec::new(),
+                    candidate_outer_hashes: vec![rejected_hash.clone()],
+                    reverted_outer_hashes: Vec::new(),
+                    signed_blob: "DEADBEEF".to_owned(),
+                    submitted_at_ledger_a: 1,
+                    last_ledger_seq: 999_999,
+                    fee_drops: 100,
+                    status: TxIntentStatus::RejectedPermanent,
+                }),
+                "seed rejected intent",
+            );
+        }
+        let rej = must(
+            run_reconcile_with_client(&testnet, &base_reconcile_cfg),
+            "reconcile rejected",
+        );
+        assert!(matches!(
+            rej.result,
+            DaemonReconcileOutcomeSummary::StepRejectedPermanent {
+                turn: 2,
+                step_idx: 0,
+                ref tx_kind,
+                ref outer_hash,
+                ref engine_result,
+            } if tx_kind == "CommitWave"
+                && outer_hash == &rejected_hash
+                && engine_result == "RejectedPermanent"
+        ));
+
+        // 7. Wiped Testnet ledger triggers `NeedsPhoenixRehydration` audit summary with zero mutations.
+        stub_submit.set(false);
+        submit_calls.set(0);
+        node.wipe_to_fresh_testnet(treasury.address());
+        let phoenix = must(
+            run_reconcile_with_client(&testnet, &base_reconcile_cfg),
+            "reconcile phoenix",
+        );
+        assert_eq!(submit_calls.get(), 0);
+        assert!(matches!(
+            phoenix.result,
+            DaemonReconcileOutcomeSummary::NeedsPhoenixRehydration { .. }
+        ));
+        let phoenix_json = must(serde_json::to_string(&phoenix), "ser phoenix");
+        assert!(!phoenix_json.contains("sEd"));
+
+        // 8. End-to-end `execute_cli reconcile` over loopback standalone RPC prints secret-free JSON.
+        let mock_xrpl = LoopbackMockXrplServer::start();
+        let sa_client = must(
+            StandAlone::connect_loopback(&mock_xrpl.url, Duration::from_secs(5)),
+            "connect loopback standalone",
+        );
+        let sa_data = tmp.path().join("sa_data");
+        let sa_kr = secrets_dir.join("sa_keyring.json");
+        let sa_tr = secrets_dir.join("sa_treasury.json");
+        let sa_cfg = ServeConfig {
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: 0,
+            backend: DaemonBackend::Standalone,
+            rpc_url: Some(mock_xrpl.url.clone()),
+            table_id: 4100,
+            seats: 4,
+            human_seats: vec![0, 1],
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 1,
+            layout_seed: 51,
+            data_dir: sa_data.clone(),
+            keyring_file: sa_kr.clone(),
+            treasury_file: sa_tr.clone(),
+            auto_prewarm_xrp: 400,
+            max_turns: None,
+            stop_file: None,
+        };
+        let mut sa_out = Vec::new();
+        let sa_sum = must(
+            run_serve_with_client(
+                &sa_client,
+                &sa_cfg,
+                vendored_exact_quicknet_sig,
+                Some(&AtomicBool::new(true)),
+                &mut sa_out,
+            ),
+            "bootstrap standalone table",
+        );
+        assert_eq!(sa_sum.table_id, 4100);
+        let empty_env = BTreeMap::new();
+        let sa_data_s = sa_data.to_string_lossy().into_owned();
+        let sa_kr_s = sa_kr.to_string_lossy().into_owned();
+        let sa_tr_s = sa_tr.to_string_lossy().into_owned();
+        let (code, out, err) = run_cli_capture(
+            &[
+                "reconcile",
+                "--data-dir",
+                &sa_data_s,
+                "--keyring-file",
+                &sa_kr_s,
+                "--treasury-file",
+                &sa_tr_s,
+                "--backend",
+                "standalone",
+                "--rpc-url",
+                &mock_xrpl.url,
+            ],
+            &empty_env,
+        );
+        assert_eq!(code, EXIT_OK, "cli reconcile failed: err={err}");
+        let cli_rep: DaemonReconcileReport =
+            must(serde_json::from_str(&out), "parse cli reconcile JSON");
+        assert_eq!(cli_rep.table_id, 4100);
+        assert_eq!(cli_rep.network_id, STANDALONE_NETWORK_ID);
+        assert!(!cli_rep.apply);
+        assert!(matches!(
+            cli_rep.result,
+            DaemonReconcileOutcomeSummary::IdleReady { turn: 1, .. }
+        ));
+        assert!(!out.contains("sEd"));
     }
 }
