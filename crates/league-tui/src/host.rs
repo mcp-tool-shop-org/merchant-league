@@ -4601,6 +4601,7 @@ pub(crate) struct RemoteTuiSession {
     no_color: bool,
     screen_reader: bool,
     last_persisted_swept_turns: u8,
+    post_submit_turn_unseen: bool,
     quit_requested: bool,
 }
 
@@ -4737,6 +4738,7 @@ impl RemoteTuiSession {
             no_color,
             screen_reader,
             last_persisted_swept_turns: initial_swept_turns,
+            post_submit_turn_unseen: false,
             quit_requested: false,
         };
         session.maybe_auto_export_transcript();
@@ -5062,7 +5064,7 @@ impl RemoteTuiSession {
         let Some(ref env) = self.snapshot.observation else {
             return Ok(());
         };
-        let seen_swept = if self.seat_state.resume_digest_open() {
+        let seen_swept = if self.seat_state.resume_digest_open() || self.post_submit_turn_unseen {
             self.last_persisted_swept_turns
         } else {
             u8::try_from(env.public_receipts.len()).unwrap_or(u8::MAX)
@@ -5089,6 +5091,7 @@ impl RemoteTuiSession {
         };
         let turn = env.preview.turn;
         let seen_swept = u8::try_from(env.public_receipts.len()).unwrap_or(u8::MAX);
+        self.post_submit_turn_unseen = false;
         save_remote_resume_state(
             &self.save_dir,
             self.snapshot.table_id,
@@ -5110,6 +5113,14 @@ impl RemoteTuiSession {
             )
             .map_err(|e| e.to_structured_error())?;
         self.sync_from_snapshot(snap);
+        if self
+            .snapshot
+            .observation
+            .as_ref()
+            .is_some_and(|e| e.public_receipts.len() > usize::from(seen_swept))
+        {
+            self.post_submit_turn_unseen = true;
+        }
         Ok(())
     }
 
@@ -5267,6 +5278,13 @@ impl RemoteTuiSession {
             key,
         );
         self.seat_state = step.state;
+        if step
+            .intent
+            .as_ref()
+            .is_none_or(|i| i.kind != SeatIntentKind::Quit)
+        {
+            self.post_submit_turn_unseen = false;
+        }
         let notes_finished = prev_notes_edit && !self.seat_state.notes_edit_active();
         let digest_toggled = prev_digest_open != self.seat_state.resume_digest_open();
         if (notes_finished || digest_toggled)
@@ -5657,6 +5675,9 @@ pub(crate) fn run_remote_scripted_session(
                     screen_reader,
                     text: test_backend_buffer_text(&terminal),
                 });
+                if !session.seat_state.resume_digest_open() {
+                    session.post_submit_turn_unseen = false;
+                }
             }
             TuiScriptOp::SubmitTurn => {
                 let submitted_turn = session.current_turn();
@@ -13366,12 +13387,33 @@ mod tests {
             league_relay::encode_remote_snapshot_json(&snap),
             "encode snap",
         );
+        must_ok(
+            base_sess.commit_reveal_and_sweep(&BTreeMap::new()),
+            "sweep turn 2",
+        );
+        let obs0_t3 = must_ok(base_sess.host.observe_seat(Seat(0)), "observe s0 t3");
+        let mut snap_t3 = snap.clone();
+        snap_t3.observation = Some(league_seat_types::RemoteSeatObservationEnvelope {
+            preview: obs0_t3.to_public_preview_state(),
+            public_forecasts: obs0_t3.public_forecasts.clone(),
+            auditor_hints: obs0_t3.auditor_hints().to_vec(),
+            public_receipts: obs0_t3.public_receipts.clone(),
+            mandate_commitment: league_seat_types::DEALT_MANDATE_COMMIT_SENTINEL,
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+        });
+        let snap_t3_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&snap_t3),
+            "encode snap t3",
+        );
 
         let listener = must_ok(TcpListener::bind("127.0.0.1:0"), "bind");
         let addr = must_ok(listener.local_addr(), "addr");
         must_ok(listener.set_nonblocking(true), "nonblocking");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let settled_t3 = Arc::new(AtomicBool::new(false));
+        let settled_t3_bg = Arc::clone(&settled_t3);
         let th = std::thread::spawn(move || {
             while !stop_bg.load(AtomicOrdering::SeqCst) {
                 match listener.accept() {
@@ -13399,8 +13441,13 @@ mod tests {
                             let mut buf = vec![0u8; cl];
                             let _ = reader.read_exact(&mut buf);
                         }
+                        if path == "/v1/submit-turn" {
+                            settled_t3_bg.store(true, AtomicOrdering::SeqCst);
+                        }
                         let body = if path == "/v1/table-info" {
                             &info_bytes
+                        } else if settled_t3_bg.load(AtomicOrdering::SeqCst) {
+                            &snap_t3_bytes
                         } else {
                             &snap_bytes
                         };
@@ -13485,12 +13532,32 @@ mod tests {
         );
         assert_eq!(after_quit.vault_notes, "Ok!");
 
-        let r3 = must_ok(
+        let mut r3 = must_ok(
             RemoteTuiSession::connect(&url, false, 0, &save0, None, false, None, false, false),
             "reconnect r3",
         );
         assert_eq!(r3.seat_state.notes_draft(), "Ok!");
         assert!(!r3.seat_state.resume_digest_open());
+
+        // When submitting Turn 2 settles Turn 2 inline into Turn 3 (`2` receipts) and the seat
+        // disconnects immediately (`persist_resume_state`), `last_seen_swept_turns` stays `1` so
+        // reconnecting opens `"Previously This Season"` for the unseen Turn-2 sweep.
+        must_ok(r3.submit_turn(), "submit turn 2 as final seat");
+        must_ok(r3.persist_resume_state(), "persist on immediate disconnect");
+        let after_inline_sweep = must_some(
+            must_ok(
+                league_relay::load_remote_resume_state(&save0, TableId(98_310), 0),
+                "load after inline sweep disconnect",
+            ),
+            "resume after inline sweep",
+        );
+        assert_eq!(after_inline_sweep.last_seen_swept_turns, 1);
+
+        let r4 = must_ok(
+            RemoteTuiSession::connect(&url, false, 0, &save0, None, false, None, false, false),
+            "reconnect r4 after unseen inline sweep",
+        );
+        assert!(r4.seat_state.resume_digest_open());
 
         stop.store(true, AtomicOrdering::SeqCst);
         let _ = th.join();

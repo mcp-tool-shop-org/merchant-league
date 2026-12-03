@@ -3225,5 +3225,179 @@ mod silent_flag_tests {
         assert!(matches!(diverged, Err(RelayError::CorruptLog(_))));
         let bad_json = validate_remote_replay_bytes(b"{corrupt", &info, tid, 24, &sb, None);
         assert!(matches!(bad_json, Err(RelayError::CorruptLog(_))));
+
+        let base_val: serde_json::Value =
+            serde_json::from_slice(&valid).unwrap_or(serde_json::Value::Null);
+        let mut bad_cases: Vec<(serde_json::Value, &str)> = vec![
+            (serde_json::json!(["not-an-object"]), "must be an object"),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["format_version"] = serde_json::json!(2);
+                    v
+                },
+                "unsupported remote replay format_version",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    if let Some(o) = v.as_object_mut() {
+                        o.remove("turns");
+                    }
+                    v
+                },
+                "missing required field 'turns'",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["mode"] = serde_json::json!("NotAMode");
+                    v
+                },
+                "invalid mode",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["mode"] = serde_json::json!(league_seat_types::TableMode::Club);
+                    v
+                },
+                "remote replay mode",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"] = serde_json::json!(42);
+                    v
+                },
+                "'spec' must be an object",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    if let Some(s) = v["spec"].as_object_mut() {
+                        s.remove("table_id");
+                    }
+                    v
+                },
+                "'spec.table_id' missing",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["table_id"] = serde_json::json!("bad-id");
+                    v
+                },
+                "invalid spec.table_id",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["table_id"] = serde_json::json!(999);
+                    v
+                },
+                "table_id 999 != expected table 42",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    if let Some(s) = v["spec"].as_object_mut() {
+                        s.remove("mode");
+                    }
+                    v
+                },
+                "'spec.mode' missing",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["mode"] = serde_json::json!(123);
+                    v
+                },
+                "invalid spec.mode",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["mode"] = serde_json::json!(league_seat_types::TableMode::Club);
+                    v
+                },
+                "spec.mode",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    if let Some(s) = v["spec"].as_object_mut() {
+                        s.remove("seat_count");
+                    }
+                    v
+                },
+                "'spec.seat_count' missing",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["seat_count"] = serde_json::json!(6);
+                    v
+                },
+                "spec.seat_count 6 != table seat_count 4",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["seats"] = serde_json::json!("not-array");
+                    v
+                },
+                "'spec.seats' must be an array",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["seats"] = serde_json::json!([{}, {}]);
+                    v
+                },
+                "'spec.seats' len 2 != seat_count 4",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["turns"] = serde_json::json!("not-array");
+                    v
+                },
+                "'turns' must be an array",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["turns"] = serde_json::json!([]);
+                    v
+                },
+                "turns len 0 != closed_turn 24",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["turns"][0]["turn"] = serde_json::json!(9);
+                    v
+                },
+                "turn sequence mismatch at index 0",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["scoreboard"] = serde_json::json!("bad-scoreboard");
+                    v
+                },
+                "invalid scoreboard",
+            ),
+        ];
+        for (bad_val, expected_sub) in bad_cases.drain(..) {
+            let encoded = serde_json::to_vec(&bad_val).unwrap_or_default();
+            let res = validate_remote_replay_bytes(&encoded, &info, tid, 24, &sb, None);
+            assert!(
+                matches!(&res, Err(RelayError::CorruptLog(m)) if m.contains(expected_sub)),
+                "expected `{expected_sub}` in {res:?}"
+            );
+        }
     }
 }

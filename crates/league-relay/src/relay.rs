@@ -10536,4 +10536,105 @@ mod stage_a_tests {
         assert!(validate_structured_reply(r#"{"choice":""}"#, &rf).is_ok());
         assert!(validate_structured_reply(r#"{"choice":"no"}"#, &rf).is_err());
     }
+
+    #[test]
+    fn schema_regex_and_validator_cover_escapes_classes_quantifiers_and_error_branches() {
+        for (pat, sample, expected) in [
+            (r"^\d+\D+\w+\W+\s+\S+$", "12-ab_! \tZ", true),
+            (r"^\d+$", "12a", false),
+            (r"^\n\r\t\x41\u0042\u{43}\..$", "\n\r\tABC.x", true),
+            (r"^.$", "\n", false),
+            (r"^[^0-9]+$", "abc", true),
+            (r"^[^0-9]+$", "a1c", false),
+            (r"^[\d]+-[\x41-\x5A]+$", "99-AZ", true),
+            (r"^[a-c]{2,3}?[d-f]{2,}[g]{1}h*?i+?j??$", "abdefghi", true),
+            (r"\bword\b", "a word here", true),
+            (r"\bword\b", "swordfish", false),
+            (r"\Bword\B", "swordfish", true),
+            (r"\Bword\B", "word", false),
+        ] {
+            assert_eq!(
+                schema_regex_matches(pat, sample),
+                Ok(expected),
+                "pattern={pat} sample={sample}"
+            );
+        }
+
+        for bad_pat in [
+            r"\",
+            r"\x4",
+            r"\xZZ",
+            r"\u12",
+            r"\u{110000}",
+            r"\u{ZZZZ}",
+            r"\u{41",
+            r"\u{}",
+            r"[z-a]",
+            r"[a-\d]",
+            r"[abc",
+            r"a{2",
+            r"a{x}",
+            r"a{1,x}",
+            r"a{4,2}",
+            r"a)",
+            r"+a",
+            r"(?=a)",
+            r"(abc",
+        ] {
+            assert!(
+                schema_regex_matches(bad_pat, "abc").is_err(),
+                "expected invalid regex error for {bad_pat}"
+            );
+        }
+
+        let tuple_and_bool_rf = ResponseFormatConfig {
+            name: "tuple_bool".to_owned(),
+            strict: Some(true),
+            schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "allow_any": true,
+                    "forbid_all": false,
+                    "tag": { "enum": ["alpha", "beta"] },
+                    "fixed": { "const": "LOCKED" },
+                    "arr": {
+                        "type": "array",
+                        "items": [{ "type": "integer" }, { "type": "string" }],
+                        "additionalItems": { "type": "boolean" }
+                    }
+                }
+            }),
+        };
+        assert!(
+            validate_structured_reply(
+                r#"{"allow_any":[1,"x"],"tag":"alpha","fixed":"LOCKED","arr":[7,"ok",true]}"#,
+                &tuple_and_bool_rf
+            )
+            .is_ok()
+        );
+        for bad_doc in [
+            r#"{"forbid_all":1}"#,
+            r#"{"tag":"gamma"}"#,
+            r#"{"fixed":"OTHER"}"#,
+            r#"{"arr":["bad", "ok"]}"#,
+            r#"{"arr":[7, "ok", 99]}"#,
+        ] {
+            assert!(
+                validate_structured_reply(bad_doc, &tuple_and_bool_rf).is_err(),
+                "expected rejection for {bad_doc}"
+            );
+        }
+
+        for bad_ref_schema in [
+            serde_json::json!({ "$ref": 123 }),
+            serde_json::json!({ "$ref": "#/$defs/DoesNotExist" }),
+        ] {
+            let rf = ResponseFormatConfig {
+                name: "bad_ref".to_owned(),
+                strict: Some(true),
+                schema: bad_ref_schema,
+            };
+            assert!(validate_structured_reply("{}", &rf).is_err());
+        }
+    }
 }

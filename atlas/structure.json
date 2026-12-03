@@ -8899,7 +8899,7 @@
               "line": 2652
             }
           ],
-          "hash": "8c61a1fd611456620c996a596126e94c67da649032a4ad247f65ba49e2d85449",
+          "hash": "8205cf9c3091f3d4c06efba0450f16e7d1e8c6d97349329f587215b9c2678b6f",
           "importsFiles": [
             "crates/league-core/src/lib.rs",
             "crates/league-relay/src/error.rs",
@@ -13233,7 +13233,7 @@
               "line": 10109
             }
           ],
-          "hash": "9b0d179572be8ee201b7068304601e3e063d9d1f6b5e7c38f88fe0f19a8eebff",
+          "hash": "706e6d40ad4eb42a5d07dd7f76c6aad880093b46cc23f8a6b93e8343e2377ad8",
           "importOrder": [
             "crates/league-relay/src/error.rs",
             "crates/league-relay/src/seats.rs",
@@ -29102,180 +29102,180 @@
             {
               "in": "connect",
               "kind": "err",
-              "line": 4632
+              "line": 4633
             },
             {
               "in": "connect",
               "kind": "err",
-              "line": 4639
+              "line": 4640
             },
             {
               "in": "connect",
               "kind": "err",
-              "line": 4660
+              "line": 4661
             },
             {
               "in": "maybe_auto_export_transcript",
               "kind": "match-err",
-              "line": 4837
+              "line": 4839
             },
             {
               "in": "refresh_state",
               "kind": "match-err",
-              "line": 4871
+              "line": 4873
             },
             {
               "in": "refresh_state",
               "kind": "err",
-              "line": 4879
+              "line": 4881
             },
             {
               "in": "refresh_state_if_due",
               "kind": "match-err",
-              "line": 4894
+              "line": 4896
             },
             {
               "in": "submit_turn",
               "kind": "err",
-              "line": 5084
+              "line": 5086
             },
             {
               "in": "export_replay",
               "kind": "err",
-              "line": 5131
+              "line": 5142
             },
             {
               "in": "export_replay",
               "kind": "err",
-              "line": 5146
+              "line": 5157
             },
             {
               "in": "export_transcript",
               "kind": "err",
-              "line": 5178
+              "line": 5189
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 5224
+              "line": 5235
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 5227
+              "line": 5238
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 5234
+              "line": 5245
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 5237
+              "line": 5248
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 5273
+              "line": 5291
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 5276
+              "line": 5294
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 5279
+              "line": 5297
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 5282
+              "line": 5300
             },
             {
               "in": "apply_remote_intent",
               "kind": "err",
-              "line": 5298
+              "line": 5316
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5378
+              "line": 5396
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5389
+              "line": 5407
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5400
+              "line": 5418
             },
             {
               "in": "apply_remote_intent",
               "kind": "err",
-              "line": 5411
+              "line": 5429
             },
             {
               "in": "apply_remote_intent",
               "kind": "err",
-              "line": 5422
+              "line": 5440
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5459
+              "line": 5477
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5472
+              "line": 5490
             },
             {
               "in": "apply_remote_intent",
               "kind": "err",
-              "line": 5483
+              "line": 5501
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5495
+              "line": 5513
             },
             {
               "in": "apply_remote_intent",
               "kind": "err",
-              "line": 5503
+              "line": 5521
             },
             {
               "in": "run_remote_scripted_session",
               "kind": "match-err",
-              "line": 5642
+              "line": 5660
             },
             {
               "in": "run_remote_scripted_session",
               "kind": "err",
-              "line": 5647
+              "line": 5665
             },
             {
               "in": "run_remote_scripted_session",
               "kind": "err",
-              "line": 5652
+              "line": 5670
             },
             {
               "in": "run_remote_scripted_session",
               "kind": "err",
-              "line": 5681
+              "line": 5702
             },
             {
               "in": "run_remote_scripted_session",
               "kind": "err",
-              "line": 5748
+              "line": 5769
             }
           ],
-          "hash": "951edcc6f9711e1f8803ee9bef3f5a2dc7bd148faab3025bbe4ae187b755302d",
+          "hash": "737dc51c724ca900fe38529e5bcc4c343df83d7c15a0a9448a41acac1fa9c759",
           "importsFiles": [
             "crates/league-core/src/club/host.rs",
             "crates/league-core/src/lib.rs",
@@ -29898,7 +29898,7 @@
             {
               "calls": [
                 {
-                  "line": 5514,
+                  "line": 5532,
                   "name": "default",
                   "receiver": "SealedOrderBundle",
                   "target": {
@@ -29906,14 +29906,14 @@
                   }
                 },
                 {
-                  "line": 5554,
+                  "line": 5572,
                   "name": "preview_seat_bundle",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 5566,
+                  "line": 5584,
                   "name": "default",
                   "receiver": "SealedOrderBundle",
                   "target": {
@@ -29929,7 +29929,7 @@
             {
               "calls": [
                 {
-                  "line": 5596,
+                  "line": 5614,
                   "name": "load_tui_script_file",
                   "target": {
                     "file": "crates/league-relay/src/lib.rs"
@@ -29944,7 +29944,7 @@
                   "via": "scrub_tui_diagnostic_text"
                 },
                 {
-                  "line": 5600,
+                  "line": 5618,
                   "name": "new",
                   "receiver": "ViewportSize",
                   "target": {
@@ -29999,14 +29999,14 @@
                   "via": "host_error"
                 },
                 {
-                  "line": 5713,
+                  "line": 5734,
                   "name": "save_remote_resume_state",
                   "target": {
                     "file": "crates/league-relay/src/lib.rs"
                   }
                 },
                 {
-                  "line": 5733,
+                  "line": 5754,
                   "name": "observe_remote_seat",
                   "receiver": "ClubHost",
                   "target": {
@@ -30022,7 +30022,7 @@
                   "via": "scrub_engine_error"
                 },
                 {
-                  "line": 5514,
+                  "line": 5532,
                   "name": "default",
                   "receiver": "SealedOrderBundle",
                   "target": {
@@ -30031,7 +30031,7 @@
                   "via": "select_legal_remote_human_bundle"
                 },
                 {
-                  "line": 5554,
+                  "line": 5572,
                   "name": "preview_seat_bundle",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30039,7 +30039,7 @@
                   "via": "select_legal_remote_human_bundle"
                 },
                 {
-                  "line": 5566,
+                  "line": 5584,
                   "name": "default",
                   "receiver": "SealedOrderBundle",
                   "target": {
@@ -30048,7 +30048,7 @@
                   "via": "select_legal_remote_human_bundle"
                 },
                 {
-                  "line": 5774,
+                  "line": 5795,
                   "name": "write_tui_script_report",
                   "target": {
                     "file": "crates/league-relay/src/lib.rs"
@@ -42767,7 +42767,7 @@
   ],
   "engine": "1.27.0",
   "generatedFrom": {
-    "commit": "f2cb3d472f2aefbb0cc178df9b1f95895c5a407d",
+    "commit": "1ad334e27e90030048bed16e4187f7b35badae2e",
     "tracked": 740
   },
   "landings": [
