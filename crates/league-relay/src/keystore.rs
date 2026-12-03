@@ -5,9 +5,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
+use std::fs::{self, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use league_seat_types::TableId;
 use serde::{Deserialize, Serialize};
@@ -71,14 +73,20 @@ impl fmt::Debug for LocalKeyStore {
 }
 
 impl LocalKeyStore {
-    /// Opens or creates `<base_dir>/.league/` (`0o700` on Unix) without creating any key file yet.
-    pub fn open(base_dir: &Path) -> Result<Self, RelayError> {
-        let dir = if base_dir.file_name().and_then(|n| n.to_str()) == Some(LEAGUE_KEYSTORE_DIR_NAME)
-        {
+    /// Resolves the canonical `.league/` directory path under `base_dir` without creating or
+    /// modifying directories on disk.
+    #[must_use]
+    pub fn resolve_dir(base_dir: &Path) -> PathBuf {
+        if base_dir.file_name().and_then(|n| n.to_str()) == Some(LEAGUE_KEYSTORE_DIR_NAME) {
             base_dir.to_path_buf()
         } else {
             base_dir.join(LEAGUE_KEYSTORE_DIR_NAME)
-        };
+        }
+    }
+
+    /// Opens or creates `<base_dir>/.league/` (`0o700` on Unix) without creating any key file yet.
+    pub fn open(base_dir: &Path) -> Result<Self, RelayError> {
+        let dir = Self::resolve_dir(base_dir);
         fs::create_dir_all(&dir).map_err(|e| {
             RelayError::Io(format!(
                 "failed to create local keystore directory {}: {e}",
@@ -113,18 +121,31 @@ impl LocalKeyStore {
             return Ok(existing.pubkey_hex.clone());
         }
 
+        let _lock = KeyStoreLockGuard::acquire(&self.dir)?;
         let path = self.key_file_path(table_id, seat);
-        let key = if path.exists() {
-            load_and_verify_key_file(&path, table_id, seat)?
-        } else {
-            let mut secret = generate_nonzero_secret()?;
-            let pubkey_hex = ed25519_pubkey_hex_from_secret(&secret);
-            let write_res = write_key_file_atomic(&path, table_id, seat, &pubkey_hex, &secret);
-            if let Err(err) = write_res {
-                secret.zeroize();
-                return Err(err);
+        let key = match fs::symlink_metadata(&path) {
+            Ok(_) => load_and_verify_key_file(&path, table_id, seat)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let mut secret = generate_nonzero_secret()?;
+                let pubkey_hex = ed25519_pubkey_hex_from_secret(&secret);
+                match write_key_file_atomic(&path, table_id, seat, &pubkey_hex, &secret) {
+                    Ok(WriteKeyOutcome::Created) => SeatSigningKey { secret, pubkey_hex },
+                    Ok(WriteKeyOutcome::AlreadyExists) => {
+                        secret.zeroize();
+                        load_and_verify_key_file(&path, table_id, seat)?
+                    }
+                    Err(write_err) => {
+                        secret.zeroize();
+                        return Err(write_err);
+                    }
+                }
             }
-            SeatSigningKey { secret, pubkey_hex }
+            Err(err) => {
+                return Err(RelayError::Io(format!(
+                    "failed inspecting keystore file {}: {err}",
+                    path.display()
+                )));
+            }
         };
         let pubkey_hex = key.pubkey_hex.clone();
         self.keys.insert(cache_key, key);
@@ -285,13 +306,66 @@ fn load_and_verify_key_file(
     })
 }
 
+const KEYSTORE_LOCK_FILENAME: &str = ".keystore.lock";
+const KEYSTORE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+static KEYSTORE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct KeyStoreLockGuard {
+    file: fs::File,
+}
+
+impl KeyStoreLockGuard {
+    fn acquire(dir: &Path) -> Result<Self, RelayError> {
+        let lock_path = dir.join(KEYSTORE_LOCK_FILENAME);
+        let file = open_restricted_lock_file(&lock_path).map_err(|e| {
+            RelayError::Io(format!(
+                "failed to open keystore lock {}: {e}",
+                lock_path.display()
+            ))
+        })?;
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { file }),
+                Err(TryLockError::WouldBlock) => {
+                    if start.elapsed() >= KEYSTORE_LOCK_TIMEOUT {
+                        return Err(RelayError::Io(format!(
+                            "timed out waiting for keystore lock {}",
+                            lock_path.display()
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(TryLockError::Error(e)) => {
+                    return Err(RelayError::Io(format!(
+                        "failed locking keystore {}: {e}",
+                        lock_path.display()
+                    )));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for KeyStoreLockGuard {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteKeyOutcome {
+    Created,
+    AlreadyExists,
+}
+
 fn write_key_file_atomic(
     target: &Path,
     table_id: TableId,
     seat: u8,
     pubkey_hex: &str,
     secret: &[u8; 32],
-) -> Result<(), RelayError> {
+) -> Result<WriteKeyOutcome, RelayError> {
     let secret_hex = hex::encode(secret);
     let record = KeyStoreDiskRecord {
         version: KEYSTORE_SCHEMA_VERSION.to_owned(),
@@ -307,19 +381,46 @@ fn write_key_file_atomic(
     let parent = target
         .parent()
         .ok_or_else(|| RelayError::Io("keystore target path has no parent directory".to_owned()))?;
-    let tmp_name = format!(
-        ".tmp-table-{}-seat-{}-{}.ed25519.json",
-        table_id.0,
-        seat,
-        std::process::id()
-    );
-    let tmp_path = parent.join(tmp_name);
+
+    let mut opened_tmp: Option<(PathBuf, fs::File)> = None;
+    for _ in 0..64 {
+        let seq = KEYSTORE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(
+            ".tmp-table-{}-seat-{}-{}-{seq}.ed25519.json",
+            table_id.0,
+            seat,
+            std::process::id(),
+        );
+        let candidate = parent.join(tmp_name);
+        match create_restricted_temp_file(&candidate) {
+            Ok(file) => {
+                opened_tmp = Some((candidate, file));
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                json.zeroize();
+                return Err(RelayError::Io(format!(
+                    "failed to create keystore temp file {}: {err}",
+                    candidate.display()
+                )));
+            }
+        }
+    }
+    let Some((tmp_path, mut file)) = opened_tmp else {
+        json.zeroize();
+        return Err(RelayError::Io(
+            "failed to allocate unique temporary keystore file".to_owned(),
+        ));
+    };
+
     let write_result = (|| -> std::io::Result<()> {
-        let mut file = create_restricted_temp_file(&tmp_path)?;
         file.write_all(json.as_bytes())?;
+        file.flush()?;
         file.sync_all()?;
         Ok(())
     })();
+    drop(file);
     json.zeroize();
 
     if let Err(err) = write_result {
@@ -329,15 +430,62 @@ fn write_key_file_atomic(
             tmp_path.display()
         )));
     }
-    fs::rename(&tmp_path, target).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        RelayError::Io(format!(
-            "failed to finalize keystore file {}: {e}",
-            target.display()
-        ))
-    })?;
-    Ok(())
+
+    match fs::hard_link(&tmp_path, target) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp_path);
+            sync_parent_dir(parent);
+            Ok(WriteKeyOutcome::Created)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp_path);
+            Ok(WriteKeyOutcome::AlreadyExists)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+            match fs::symlink_metadata(target) {
+                Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
+                    fs::rename(&tmp_path, target).map_err(|e| {
+                        let _ = fs::remove_file(&tmp_path);
+                        RelayError::Io(format!(
+                            "failed to finalize keystore file {}: {e}",
+                            target.display()
+                        ))
+                    })?;
+                    sync_parent_dir(parent);
+                    Ok(WriteKeyOutcome::Created)
+                }
+                Ok(_) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    Ok(WriteKeyOutcome::AlreadyExists)
+                }
+                Err(meta_err) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    Err(RelayError::Io(format!(
+                        "failed inspecting keystore file {}: {meta_err}",
+                        target.display()
+                    )))
+                }
+            }
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            Err(RelayError::Io(format!(
+                "failed to finalize keystore file {}: {err}",
+                target.display()
+            )))
+        }
+    }
 }
+
+#[cfg(unix)]
+fn sync_parent_dir(parent: &Path) {
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_parent: &Path) {}
 
 #[cfg(unix)]
 fn restrict_dir_permissions(dir: &Path) -> Result<(), RelayError> {
@@ -356,23 +504,40 @@ fn restrict_dir_permissions(_dir: &Path) -> Result<(), RelayError> {
 }
 
 #[cfg(unix)]
-fn create_restricted_temp_file(path: &Path) -> std::io::Result<fs::File> {
+fn open_restricted_lock_file(path: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
+    OpenOptions::new()
+        .read(true)
         .write(true)
         .create(true)
-        .truncate(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_restricted_lock_file(path: &Path) -> std::io::Result<fs::File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+#[cfg(unix)]
+fn create_restricted_temp_file(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)
 }
 
 #[cfg(not(unix))]
 fn create_restricted_temp_file(path: &Path) -> std::io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
+    OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 #[cfg(test)]
@@ -571,5 +736,65 @@ mod tests {
         );
         assert!(verify_ed25519_domain_signature("short", domain, payload, &sig).is_err());
         assert!(verify_ed25519_domain_signature(&pub0_again, domain, payload, "short").is_err());
+    }
+
+    #[test]
+    fn resolve_dir_is_pure_and_concurrent_ensure_seat_key_never_clobbers() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let nonexistent = tmp.path().join("readonly_parent");
+        let resolved_a = LocalKeyStore::resolve_dir(&nonexistent);
+        assert_eq!(resolved_a, nonexistent.join(LEAGUE_KEYSTORE_DIR_NAME));
+        assert!(!nonexistent.exists());
+        assert!(!resolved_a.exists());
+
+        let already_dot_league = tmp.path().join(LEAGUE_KEYSTORE_DIR_NAME);
+        assert_eq!(
+            LocalKeyStore::resolve_dir(&already_dot_league),
+            already_dot_league
+        );
+
+        let base = tmp.path().join("shared_save");
+        let _seed_store = LocalKeyStore::open(&base).unwrap_or_else(|e| panic!("open: {e}"));
+        let pubkeys: Vec<String> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..6)
+                .map(|_| {
+                    let base_ref = &base;
+                    scope.spawn(move || {
+                        let mut ks = LocalKeyStore::open(base_ref)
+                            .unwrap_or_else(|e| panic!("open thread: {e}"));
+                        ks.ensure_seat_key(TableId(404), 0)
+                            .unwrap_or_else(|e| panic!("ensure thread: {e}"))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| panic!("worker thread panicked"))
+                })
+                .collect()
+        });
+        assert!(!pubkeys[0].is_empty());
+        for pk in &pubkeys {
+            assert_eq!(pk, &pubkeys[0]);
+        }
+
+        // Direct write_key_file_atomic never overwrites an existing key file.
+        let ks_after = LocalKeyStore::open(&base).unwrap_or_else(|e| panic!("open after: {e}"));
+        let existing_path = ks_after.key_file_path(TableId(404), 0);
+        let other_secret = [0x99_u8; 32];
+        let other_pub = ed25519_pubkey_hex_from_secret(&other_secret);
+        let outcome =
+            write_key_file_atomic(&existing_path, TableId(404), 0, &other_pub, &other_secret)
+                .unwrap_or_else(|e| panic!("write_key_file_atomic: {e}"));
+        assert_eq!(outcome, WriteKeyOutcome::AlreadyExists);
+        let mut ks_verify = LocalKeyStore::open(&base).unwrap_or_else(|e| panic!("verify: {e}"));
+        assert_eq!(
+            ks_verify
+                .ensure_seat_key(TableId(404), 0)
+                .unwrap_or_else(|e| panic!("reload: {e}")),
+            pubkeys[0]
+        );
     }
 }

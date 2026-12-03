@@ -1708,6 +1708,7 @@ fn bundle_field_lines(
                 good_of(f.swap_maker_raw, f.swap_maker_good)
             ),
             format!("Maker Amount: {}", f.swap_maker_amount),
+            format!("Taker Raw?: {}", f.swap_taker_raw),
             format!(
                 "Taker Asset: {}",
                 good_of(f.swap_taker_raw, f.swap_taker_good)

@@ -823,6 +823,7 @@ where
     loop {
         session.refresh_state_if_due();
         if session.quit_requested() {
+            session.maybe_auto_export_transcript();
             diag_sink.emit(
                 host::LogLevel::Normal,
                 &format!("remote session exit ({})", session.metadata_summary()),
@@ -848,7 +849,10 @@ where
             .poll_event()
             .map_err(|err| host::TuiError::TerminalIo(scrub_secret_text(&err.to_string())))?
         {
-            None => return Ok(()),
+            None => {
+                session.maybe_auto_export_transcript();
+                return Ok(());
+            }
             Some(PollEvent::Tick) => {
                 session.refresh_state_if_due();
             }
@@ -1202,8 +1206,13 @@ fn run_interactive(
             opts.no_color,
             opts.screen_reader,
         )?;
-        let res =
+        let mut res =
             run_remote_loop_with_sink(&mut terminal, &mut session, &mut live_events, diag_sink);
+        if res.is_ok()
+            && let Some(tui_err) = session.terminal_tui_error()
+        {
+            res = Err(tui_err);
+        }
         finish_terminal_session(&mut terminal);
         drop(cleanup);
         diag_sink.set_alternate_screen_active(false);
@@ -6641,6 +6650,211 @@ mod tests {
             panic!("run_remote_loop_with_sink: {e}");
         }
         assert!(session.quit_requested());
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_event_loop_auto_exports_transcript_and_surfaces_export_failures() {
+        use league_seat_types::{
+            EndOfSeasonData, FinalScoreboard, LedgerProofView, RemoteTableSnapshot,
+            ReplayExportState, SeatIdentity, TranscriptExportState, Turn, TurnClockDisplay,
+            TurnPacePreset, TurnPhase, WhisperInboxSnapshot,
+        };
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir =
+            std::env::temp_dir().join(format!("ml_remote_loop_export_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save_ok = dir.join("save_ok");
+        let save_err = dir.join("save_err");
+        if let Err(e) = std::fs::create_dir_all(&save_ok) {
+            panic!("mkdir save_ok: {e}");
+        }
+        if let Err(e) = std::fs::create_dir_all(&save_err) {
+            panic!("mkdir save_err: {e}");
+        }
+
+        let eos = EndOfSeasonData {
+            table_id: TableId(98_202),
+            closed_turn: Turn(32),
+            scoreboard: FinalScoreboard {
+                table_id: TableId(98_202),
+                closed_turn: 32,
+                standings: Vec::new(),
+            },
+            revealed_mandates: Vec::new(),
+            close_predicates: Vec::new(),
+            season_metrics: Vec::new(),
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        };
+        let eos_snap = RemoteTableSnapshot {
+            table_id: TableId(98_202),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: TurnClockDisplay::timed(0, 43_200),
+            seat_submitted_this_turn: true,
+            submitted_seat_count: 4,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: LedgerProofView::default(),
+            whisper_inbox: WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: None,
+            end_of_season: Some(eos),
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(98_202),
+            mode: league_seat_types::TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 32,
+            phase: TurnPhase::Completed,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = league_relay::encode_remote_table_info_json(&info).unwrap_or_default();
+        let snap_bytes = league_relay::encode_remote_snapshot_json(&eos_snap).unwrap_or_default();
+
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => panic!("bind: {e}"),
+        };
+        let addr = match listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => panic!("addr: {e}"),
+        };
+        let _ = listener.set_nonblocking(true);
+        let stop = Arc::new(AtomicBool::new(false));
+        let fail_tx = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let fail_tx_bg = Arc::clone(&fail_tx);
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req = String::new();
+                        if reader.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("");
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = reader.read_exact(&mut buf);
+                        }
+                        let (status, reason, body): (u16, &str, &[u8]) = match path {
+                            "/v1/table-info" => (200, "OK", &info_bytes),
+                            "/v1/transcript-source/0" => {
+                                if fail_tx_bg.load(Ordering::SeqCst) {
+                                    (500, "Internal Server Error", br#"{"error":"tx down"}"#)
+                                } else {
+                                    (
+                                        200,
+                                        "OK",
+                                        br#"{"table_id":98202,"perspective_seat":0,"entries":[]}"#,
+                                    )
+                                }
+                            }
+                            _ => (200, "OK", &snap_bytes),
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let mut session_ok = match host::RemoteTuiSession::connect(
+            &url, false, 0, &save_ok, None, true, None, false, false,
+        ) {
+            Ok(s) => s,
+            Err(e) => panic!("connect ok: {e}"),
+        };
+        let mut terminal = match Terminal::new(TestBackend::new(100, 30)) {
+            Ok(t) => t,
+            Err(e) => panic!("term: {e}"),
+        };
+        let mut sink = host::TuiDiagnosticSink::new(host::LogLevel::Debug, None);
+        let mut events_ok = ScriptedSessionEvents::from_events([Event::Key(KeyEvent::new(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+        ))]);
+        if let Err(e) =
+            run_remote_loop_with_sink(&mut terminal, &mut session_ok, &mut events_ok, &mut sink)
+        {
+            panic!("run_remote_loop_with_sink ok: {e}");
+        }
+        assert!(session_ok.terminal_tui_error().is_none());
+        assert!(save_ok.join("game-98202-seat-0.transcript.json").is_file());
+
+        // Failure case surfaces via `terminal_tui_error()` and `REFUSED` banner in view.
+        fail_tx.store(true, Ordering::SeqCst);
+        let mut session_err = match host::RemoteTuiSession::connect(
+            &url, false, 0, &save_err, None, true, None, false, false,
+        ) {
+            Ok(s) => s,
+            Err(e) => panic!("connect err: {e}"),
+        };
+        let mut events_err = ScriptedSessionEvents::from_events([Event::Key(KeyEvent::new(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+        ))]);
+        if let Err(e) =
+            run_remote_loop_with_sink(&mut terminal, &mut session_err, &mut events_err, &mut sink)
+        {
+            panic!("run_remote_loop_with_sink err: {e}");
+        }
+        assert!(matches!(
+            session_err.terminal_tui_error(),
+            Some(host::TuiError::PostSeasonExportFailed(_))
+        ));
 
         stop.store(true, Ordering::SeqCst);
         let _ = th.join();
