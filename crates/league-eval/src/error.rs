@@ -18,7 +18,8 @@ pub enum EvalError {
         /// Number of seats provided in `seats.json`.
         actual: usize,
     },
-    /// A `file` backend seat in `seats.json` did not declare `"model": "ClubBot"` (`exit 1`).
+    /// A `file` backend seat in `seats.json` declared an unsupported `model` (expected
+    /// `"ClubBot"`, `"random-legal"`, `"always-defect"`, or `"tit-for-tat"`, `exit 1`).
     UnsupportedFileSeatModel {
         /// Guild name of the offending seat.
         guild: String,

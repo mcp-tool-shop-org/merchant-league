@@ -1966,6 +1966,56 @@ fn cli_covers_all_flag_errors_io_failures_and_formats() -> TestResult {
             text.contains("--error-format=<val>") && text.contains("before or after"),
             "help missing --error-format syntax/placement note: {text}"
         );
+        for line in text.lines() {
+            assert!(
+                line.chars().count() <= 100,
+                "help line exceeds 100 cols ({}): {line}",
+                line.chars().count()
+            );
+        }
+    }
+    {
+        let mut score_out = Vec::new();
+        let mut score_err = Vec::new();
+        assert_eq!(
+            run_cli(["score", "--help"], &mut score_out, &mut score_err),
+            EXIT_OK
+        );
+        let score_help = String::from_utf8_lossy(&score_out).into_owned();
+        for section in [
+            "USAGE:",
+            "REQUIRED:",
+            "OPTIONS:",
+            "NOTES:",
+            "--blind-inputs <dir>",
+        ] {
+            assert!(
+                score_help.contains(section),
+                "score help missing `{section}`:\n{score_help}"
+            );
+        }
+        assert!(!score_help.contains("--save-sha256"), "{score_help}");
+
+        let mut cand_out = Vec::new();
+        let mut cand_err = Vec::new();
+        assert_eq!(
+            run_cli(["candidates", "--help"], &mut cand_out, &mut cand_err),
+            EXIT_OK
+        );
+        let cand_help = String::from_utf8_lossy(&cand_out).into_owned();
+        for section in [
+            "USAGE:",
+            "REQUIRED:",
+            "OPTIONS:",
+            "NOTES:",
+            "--save-sha256 <hex>",
+        ] {
+            assert!(
+                cand_help.contains(section),
+                "candidates help missing `{section}`:\n{cand_help}"
+            );
+        }
+        assert!(!cand_help.contains("--blind-inputs"), "{cand_help}");
     }
     for flag in ["-h", "-V"] {
         let mut out = Vec::new();
