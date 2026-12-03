@@ -2015,12 +2015,11 @@ pub trait FaucetTransport {
     fn post_faucet(&self, faucet_url: &str) -> Result<FaucetHttpResponse, String>;
 }
 
-/// Production HTTPS faucet transport backed by `ureq 3.5` (reads HTTP `429` + `Retry-After`
-/// without discarding headers as transport errors).
-#[derive(Debug, Clone, Copy)]
+/// Production HTTPS faucet transport backed by a pooled `ureq 3.5` agent (reads HTTP `429` +
+/// `Retry-After` without discarding headers as transport errors).
+#[derive(Debug, Clone)]
 pub struct UreqFaucetTransport {
-    https_only: bool,
-    timeout: Duration,
+    agent: ureq::Agent,
 }
 
 impl Default for UreqFaucetTransport {
@@ -2030,34 +2029,33 @@ impl Default for UreqFaucetTransport {
 }
 
 impl UreqFaucetTransport {
+    fn build_with(https_only: bool, timeout: Duration) -> Self {
+        let agent = ureq::Agent::config_builder()
+            .https_only(https_only)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(timeout))
+            .build()
+            .new_agent();
+        Self { agent }
+    }
+
     /// Construct the production HTTPS-only Testnet faucet transport (`30s` timeout).
     #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            https_only: true,
-            timeout: Duration::from_secs(30),
-        }
+    pub fn new() -> Self {
+        Self::build_with(true, Duration::from_secs(30))
     }
 
     #[cfg(test)]
-    pub(crate) const fn new_allow_http_for_loopback_test() -> Self {
-        Self {
-            https_only: false,
-            timeout: Duration::from_secs(5),
-        }
+    pub(crate) fn new_allow_http_for_loopback_test() -> Self {
+        Self::build_with(false, Duration::from_secs(5))
     }
 }
 
 impl FaucetTransport for UreqFaucetTransport {
     fn post_faucet(&self, faucet_url: &str) -> Result<FaucetHttpResponse, String> {
-        let agent = ureq::Agent::config_builder()
-            .https_only(self.https_only)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(self.timeout))
-            .build()
-            .new_agent();
-        let mut resp = agent
+        let mut resp = self
+            .agent
             .post(faucet_url)
             .send_json(json!({ "userAgent": "merchant-league" }))
             .map_err(|e| e.to_string())?;
@@ -4102,24 +4100,26 @@ mod tests {
         let listener = must(TcpListener::bind("127.0.0.1:0"), "bind loopback faucet");
         let port = must(listener.local_addr(), "local addr").port();
         let server_handle = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-                let mut req_buf = Vec::new();
-                let mut chunk = [0u8; 512];
-                while let Ok(n) = stream.read(&mut chunk) {
-                    if n == 0 {
-                        break;
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+                    let mut req_buf = Vec::new();
+                    let mut chunk = [0u8; 512];
+                    while let Ok(n) = stream.read(&mut chunk) {
+                        if n == 0 {
+                            break;
+                        }
+                        req_buf.extend_from_slice(&chunk[..n]);
+                        if req_buf.windows(4).any(|w| w == b"\r\n\r\n") && req_buf.len() >= 100 {
+                            break;
+                        }
                     }
-                    req_buf.extend_from_slice(&chunk[..n]);
-                    if req_buf.windows(4).any(|w| w == b"\r\n\r\n") && req_buf.len() >= 100 {
-                        break;
-                    }
+                    let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 5\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"rate\":true}\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = stream.read(&mut chunk);
                 }
-                let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 5\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"rate\":true}\n";
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-                let _ = stream.shutdown(std::net::Shutdown::Write);
-                let _ = stream.read(&mut chunk);
             }
         });
         let http_test_transport = UreqFaucetTransport::new_allow_http_for_loopback_test();
@@ -4127,9 +4127,15 @@ mod tests {
             http_test_transport.post_faucet(&format!("http://127.0.0.1:{port}/accounts")),
             "loopback faucet response",
         );
+        let faucet_resp_2 = must(
+            http_test_transport.post_faucet(&format!("http://127.0.0.1:{port}/accounts")),
+            "loopback faucet second pooled response",
+        );
         let _ = server_handle.join();
         assert_eq!(faucet_resp.status, 429);
         assert_eq!(faucet_resp.retry_after_secs, Some(5));
+        assert_eq!(faucet_resp_2.status, 429);
+        assert_eq!(faucet_resp_2.retry_after_secs, Some(5));
 
         // prewarm_testnet_treasury: fresh master + 3 donors with 429 Retry-After + 429 fallback + 503!
         let s_master = fresh_ed25519_seed();

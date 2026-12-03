@@ -296,7 +296,7 @@ impl StewardError {
             code: "STEWARD_PROTOCOL",
             summary: summary.to_owned(),
             detail: detail.into(),
-            hint: "run 'league-steward status --data-dir <path>' to inspect interrupted tx_intents and verify or reconcile the pending step on XRPL before restarting",
+            hint: "run 'league-steward reconcile --data-dir <path>' (or '--apply' to resubmit in-flight blobs) and 'league-steward status --data-dir <path>' to inspect interrupted tx_intents before restarting serve",
             retryable: false,
         }
     }
@@ -835,6 +835,7 @@ mod tests {
         );
         assert_eq!(rec_err.code(), "STEWARD_PROTOCOL");
         let rec_se = rec_err.to_structured_error();
+        assert!(rec_se.hint.contains("league-steward reconcile --data-dir"));
         assert!(rec_se.hint.contains("league-steward status --data-dir"));
         assert!(!rec_se.retryable);
 

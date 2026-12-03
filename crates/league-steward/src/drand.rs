@@ -16,7 +16,9 @@
 //!   [`XrplRpcClient`] to pin `[L_last ..= L_anchor]` across any `sLCF_NoConsensusTime`
 //!   intermediates, eliminating XRPL's 10-second `close_time_resolution` lookahead window.
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use league_core::{
@@ -149,11 +151,12 @@ pub trait DrandHttpTransport {
     fn get(&self, url: &str, timeout: Duration) -> Result<DrandHttpResponse, String>;
 }
 
-/// Production synchronous HTTPS transport backed by `ureq 3.5` with `https_only(true)`,
-/// zero redirects, global timeout, and a strict `16 KiB` body cap.
-#[derive(Debug, Clone, Copy)]
+/// Production synchronous HTTPS transport backed by pooled `ureq 3.5` agents with
+/// `https_only(true)`, zero redirects, global timeout, and a strict `16 KiB` body cap.
+#[derive(Debug, Clone)]
 pub struct UreqDrandTransport {
     https_only: bool,
+    agents: Arc<Mutex<BTreeMap<Duration, ureq::Agent>>>,
 }
 
 impl Default for UreqDrandTransport {
@@ -163,27 +166,60 @@ impl Default for UreqDrandTransport {
 }
 
 impl UreqDrandTransport {
+    const MAX_CACHED_AGENTS: usize = 16;
+
     /// Constructs the production HTTPS-only transport (`https_only = true`, `max_redirects = 0`).
     #[must_use]
-    pub const fn new() -> Self {
-        Self { https_only: true }
+    pub fn new() -> Self {
+        Self::with_https_only(true)
     }
 
     #[cfg(test)]
-    pub(crate) const fn new_allow_http_for_loopback_test() -> Self {
-        Self { https_only: false }
+    pub(crate) fn new_allow_http_for_loopback_test() -> Self {
+        Self::with_https_only(false)
     }
-}
 
-impl DrandHttpTransport for UreqDrandTransport {
-    fn get(&self, url: &str, timeout: Duration) -> Result<DrandHttpResponse, String> {
-        let agent = ureq::Agent::config_builder()
+    fn with_https_only(https_only: bool) -> Self {
+        Self {
+            https_only,
+            agents: Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+
+    fn agent_for(&self, timeout: Duration) -> ureq::Agent {
+        let mut cache = self
+            .agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = cache.get(&timeout) {
+            return existing.clone();
+        }
+        if cache.len() >= Self::MAX_CACHED_AGENTS {
+            cache.clear();
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
             .https_only(self.https_only)
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_global(Some(timeout))
             .build()
             .new_agent();
+        cache.insert(timeout, agent.clone());
+        agent
+    }
+
+    #[cfg(test)]
+    fn cached_agent_count(&self) -> usize {
+        self.agents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+}
+
+impl DrandHttpTransport for UreqDrandTransport {
+    fn get(&self, url: &str, timeout: Duration) -> Result<DrandHttpResponse, String> {
+        let agent = self.agent_for(timeout);
         let mut resp = agent.get(url).call().map_err(|e| e.to_string())?;
         let status = resp.status().as_u16();
         let body = resp
@@ -1085,15 +1121,17 @@ mod tests {
             .unwrap_or_else(|e| panic!("local addr: {e}"));
         let body_clone = payload.clone();
         let handle = thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut req_buf = [0u8; 1024];
-                let _ = stream.read(&mut req_buf);
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body_clone.len(),
-                    body_clone
-                );
-                let _ = stream.write_all(resp.as_bytes());
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 1024];
+                    let _ = stream.read(&mut req_buf);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body_clone.len(),
+                        body_clone
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
             }
         });
 
@@ -1102,8 +1140,16 @@ mod tests {
         let resp = test_transport
             .get(&url, Duration::from_secs(2))
             .unwrap_or_else(|e| panic!("loopback ureq GET failed: {e}"));
+        assert_eq!(test_transport.cached_agent_count(), 1);
+        let resp2 = test_transport
+            .get(&url, Duration::from_secs(2))
+            .unwrap_or_else(|e| panic!("loopback ureq second GET failed: {e}"));
+        assert_eq!(test_transport.cached_agent_count(), 1);
+        let _ = test_transport.agent_for(Duration::from_secs(5));
+        assert_eq!(test_transport.cached_agent_count(), 2);
         let _ = handle.join();
         assert_eq!(resp.status, 200);
+        assert_eq!(resp2.status, 200);
         assert_eq!(resp.body, payload);
         let (_, beacon) = parse_and_verify_drand_wire_json(5, &resp.body)
             .unwrap_or_else(|e| panic!("verify loopback body: {e}"));

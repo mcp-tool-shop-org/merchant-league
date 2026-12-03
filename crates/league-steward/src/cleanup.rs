@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 
+use league_core::Units;
 use league_standalone::client::StandAloneAccount;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,7 +25,9 @@ use serde_json::{Value, json};
 use crate::amount::parse_iou_milli_exact;
 use crate::codec::clawback_iou_json;
 use crate::error::StewardError;
-use crate::reserve::{DEFAULT_BASE_RESERVE_DROPS, DEFAULT_OWNER_RESERVE_DROPS, DROPS_PER_XRP};
+use crate::reserve::{
+    DEFAULT_BASE_RESERVE_DROPS, DEFAULT_OWNER_RESERVE_DROPS, DROPS_PER_XRP, ReserveParams,
+};
 use crate::testnet_submit::{TestnetSubmitter, XrplRpcClient};
 
 /// Default liquid XRP buffer retained on recycled seat/regent accounts (`2.0 XRP`) so the
@@ -152,6 +155,71 @@ pub fn compute_sweepable_xrp_drops(
     balance_drops.saturating_sub(required_floor)
 }
 
+pub(crate) fn query_live_reserve_params_best_effort(
+    client: &dyn XrplRpcClient,
+) -> (ReserveParams, bool, bool) {
+    match client.rpc_call("server_info", json!({})) {
+        Ok(reply) => ReserveParams::from_server_info_with_presence(&reply),
+        Err(_) => (ReserveParams::default(), false, false),
+    }
+}
+
+pub(crate) fn collect_positive_steward_ious_for_seat(
+    client: &dyn XrplRpcClient,
+    steward_address: &str,
+    seat_address: &str,
+) -> Result<Vec<(String, Units)>, StewardError> {
+    const MAX_ACCOUNT_LINES_PAGES: usize = 64;
+    let mut marker: Option<Value> = None;
+    let mut positive_ious = Vec::new();
+    let mut completed_pages = false;
+    for _ in 0..MAX_ACCOUNT_LINES_PAGES {
+        let mut params = json!({
+            "account": seat_address,
+            "peer": steward_address,
+            "ledger_index": "validated",
+            "limit": 400
+        });
+        if let Some(m) = marker.take() {
+            params["marker"] = m;
+        }
+        let lines_reply = client.rpc_call("account_lines", params)?;
+        let lines = lines_reply
+            .get("lines")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                StewardError::Protocol(format!(
+                    "account_lines reply for {seat_address} missing `lines` array"
+                ))
+            })?;
+        for line in lines {
+            let Some(currency) = line.get("currency").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(balance_str) = line.get("balance").and_then(Value::as_str) else {
+                continue;
+            };
+            let milli = parse_iou_milli_exact(balance_str)?;
+            if milli > 0 {
+                positive_ious.push((currency.to_owned(), milli));
+            }
+        }
+        match lines_reply.get("marker") {
+            Some(m) if !m.is_null() => marker = Some(m.clone()),
+            _ => {
+                completed_pages = true;
+                break;
+            }
+        }
+    }
+    if !completed_pages {
+        return Err(StewardError::Protocol(format!(
+            "account_lines pagination for {seat_address} exceeded {MAX_ACCOUNT_LINES_PAGES} pages with remaining marker"
+        )));
+    }
+    Ok(positive_ious)
+}
+
 /// Execute the ordered 3-wave between-season cleanup and account recycling procedure over
 /// any [`XrplRpcClient`] (`Testnet` or `StandAlone`).
 ///
@@ -271,62 +339,31 @@ pub fn execute_three_wave_cleanup(
     }
 
     // --- Wave 3: Zero Steward-issued IOU trust lines via Clawback + sweep excess liquid XRP ---
-    const MAX_ACCOUNT_LINES_PAGES: usize = 64;
     for seat_acc in seat_accounts {
-        let mut marker: Option<Value> = None;
-        let mut completed_pages = false;
-        for _ in 0..MAX_ACCOUNT_LINES_PAGES {
-            let mut params = json!({
-                "account": seat_acc.address(),
-                "peer": steward.address(),
-                "ledger_index": "validated",
-                "limit": 400
-            });
-            if let Some(m) = marker.take() {
-                params["marker"] = m;
-            }
-            let lines_reply = client.rpc_call("account_lines", params)?;
-            let lines = lines_reply
-                .get("lines")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    StewardError::Protocol(format!(
-                        "account_lines reply for {} missing `lines` array",
-                        seat_acc.address()
-                    ))
-                })?;
-            for line in lines {
-                let Some(currency) = line.get("currency").and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some(balance_str) = line.get("balance").and_then(Value::as_str) else {
-                    continue;
-                };
-                let milli = parse_iou_milli_exact(balance_str)?;
-                if milli > 0 {
-                    let claw_tx =
-                        clawback_iou_json(steward.address(), seat_acc.address(), currency, milli)?;
-                    let _ = submitter
-                        .submit_raw_json_reliable(client, steward, claw_tx, None, None, true)?;
-                    report.trustlines_zeroed += 1;
-                }
-            }
-            match lines_reply.get("marker") {
-                Some(m) if !m.is_null() => marker = Some(m.clone()),
-                _ => {
-                    completed_pages = true;
-                    break;
-                }
-            }
-        }
-        if !completed_pages {
-            return Err(StewardError::Protocol(format!(
-                "account_lines pagination for {} exceeded {} pages with remaining marker",
-                seat_acc.address(),
-                MAX_ACCOUNT_LINES_PAGES
-            )));
+        let positive_ious =
+            collect_positive_steward_ious_for_seat(client, steward.address(), seat_acc.address())?;
+        for (currency, milli) in positive_ious {
+            let claw_tx =
+                clawback_iou_json(steward.address(), seat_acc.address(), &currency, milli)?;
+            let _ =
+                submitter.submit_raw_json_reliable(client, steward, claw_tx, None, None, true)?;
+            report.trustlines_zeroed += 1;
         }
     }
+
+    // Calibrate reserve floors & fee headroom from live `server_info` when present.
+    let (live_params, has_live_base, has_live_inc) = query_live_reserve_params_best_effort(client);
+    let base_reserve_drops = if has_live_base {
+        live_params.base_reserve_drops
+    } else {
+        plan.base_reserve_drops
+    };
+    let owner_reserve_drops = if has_live_inc {
+        live_params.owner_reserve_drops
+    } else {
+        plan.owner_reserve_drops
+    };
+    let estimated_fee_drops = 100_u64.max(live_params.base_fee_drops.saturating_mul(2));
 
     // Sweep excess liquid XRP from every seat and regent account back to Master Treasury,
     // leaving reserve + recycle buffer intact so accounts are recycled without AccountDelete.
@@ -355,12 +392,11 @@ pub fn execute_three_wave_cleanup(
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0);
         let owner_count = data.get("OwnerCount").and_then(Value::as_u64).unwrap_or(0);
-        let estimated_fee_drops = 100_u64;
         let sweepable = compute_sweepable_xrp_drops(
             balance_drops,
             owner_count,
-            plan.base_reserve_drops,
-            plan.owner_reserve_drops,
+            base_reserve_drops,
+            owner_reserve_drops,
             plan.recycle_buffer_drops,
             estimated_fee_drops,
         );
@@ -810,5 +846,71 @@ mod tests {
             panic!("non-null account_lines marker past 64 pages must fail closed");
         };
         assert!(err.to_string().contains("exceeded 64 pages"));
+    }
+
+    #[test]
+    fn execute_three_wave_cleanup_calibrates_live_reserve_and_fee_from_server_info() {
+        let steward = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("st: {e}"));
+        let seat0 = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("s0: {e}"));
+        let treasury = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("tr: {e}"));
+
+        // Live server_info reports base=2 XRP, owner_inc=0.5 XRP, base_fee=0.0005 XRP (500 drops -> 1000 drops headroom).
+        let live_transport = CleanupTransport(RefCell::new(
+            move |method: &str, _params: &Value| match method {
+                "server_info" => Ok(json!({
+                    "result": {
+                        "status": "success",
+                        "info": {
+                            "network_id": 1,
+                            "complete_ledgers": "1000-50000",
+                            "validated_ledger": {
+                                "seq": 50_000,
+                                "reserve_base_xrp": 2.0,
+                                "reserve_inc_xrp": 0.5,
+                                "base_fee_xrp": 0.0005
+                            }
+                        }
+                    }
+                })),
+                "fee" => Ok(json!({
+                    "result": {
+                        "drops": { "base_fee": "500", "open_ledger_fee": "500", "minimum_fee": "500" },
+                        "levels": { "reference_level": "256", "open_ledger_level": "256", "minimum_level": "256" }
+                    }
+                })),
+                "account_lines" => Ok(json!({ "result": { "lines": [] } })),
+                "account_info" => Ok(json!({
+                    "result": {
+                        "account_data": {
+                            "Sequence": 10,
+                            "Balance": "10000000",
+                            "OwnerCount": 4
+                        }
+                    }
+                })),
+                "submit" => Ok(json!({ "result": { "engine_result": "tesSUCCESS" } })),
+                "tx" => Ok(json!({
+                    "result": {
+                        "validated": true,
+                        "ledger_index": 50_001,
+                        "meta": { "TransactionResult": "tesSUCCESS" }
+                    }
+                })),
+                _ => Err(format!("unexpected {method}")),
+            },
+        ));
+        let client = Testnet::with_transport(live_transport, "https://s.altnet", "https://faucet")
+            .unwrap_or_else(|e| panic!("client: {e}"));
+        let submitter = TestnetSubmitter::new(SubmitPolicy {
+            poll_interval: Duration::ZERO,
+            max_polls_per_attempt: 2,
+            ..SubmitPolicy::default()
+        });
+        let plan = SeasonCleanupPlan::new(treasury.address());
+        let rep =
+            execute_three_wave_cleanup(&client, &submitter, &steward, &[seat0], &[None], &plan)
+                .unwrap_or_else(|e| panic!("calibrated cleanup: {e}"));
+        // 10_000_000 - (2_000_000 base + 4 * 500_000 owner + 2_000_000 buffer + 1_000 headroom) = 3_999_000 drops!
+        assert_eq!(rep.xrp_swept_drops, 3_999_000);
     }
 }
