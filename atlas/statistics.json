@@ -32,6 +32,22 @@
       "cohesionDropped": false,
       "confidence": "low",
       "highWater": null,
+      "name": "deploy",
+      "qualifyingSourceCommits": 0,
+      "rebaseline": null
+    },
+    {
+      "breakage": {
+        "coChangesOnly": [],
+        "collapsed": false,
+        "confidence": "low",
+        "importsAndCoChanges": [],
+        "importsOnly": []
+      },
+      "cohesion": null,
+      "cohesionDropped": false,
+      "confidence": "low",
+      "highWater": null,
       "name": "docs",
       "qualifyingSourceCommits": 4,
       "rebaseline": null
@@ -48,15 +64,16 @@
           "league-relay",
           "league-scorer",
           "league-standalone",
+          "league-steward",
           "league-tui"
         ]
       },
       "cohesion": 1,
       "cohesionDropped": false,
-      "confidence": "low",
+      "confidence": "full",
       "highWater": null,
       "name": "league-core",
-      "qualifyingSourceCommits": 29,
+      "qualifyingSourceCommits": 32,
       "rebaseline": null
     },
     {
@@ -70,7 +87,8 @@
           "league-ledger",
           "league-relay",
           "league-seat-types",
-          "league-standalone"
+          "league-standalone",
+          "league-steward"
         ]
       },
       "cohesion": null,
@@ -112,7 +130,7 @@
       "confidence": "low",
       "highWater": null,
       "name": "league-gen",
-      "qualifyingSourceCommits": 13,
+      "qualifyingSourceCommits": 18,
       "rebaseline": null
     },
     {
@@ -122,7 +140,8 @@
         "confidence": "low",
         "importsAndCoChanges": [],
         "importsOnly": [
-          "league-standalone"
+          "league-standalone",
+          "league-steward"
         ]
       },
       "cohesion": null,
@@ -141,6 +160,7 @@
         "importsAndCoChanges": [],
         "importsOnly": [
           "league-eval",
+          "league-steward",
           "league-tui"
         ]
       },
@@ -149,7 +169,7 @@
       "confidence": "full",
       "highWater": null,
       "name": "league-relay",
-      "qualifyingSourceCommits": 38,
+      "qualifyingSourceCommits": 41,
       "rebaseline": null
     },
     {
@@ -176,7 +196,9 @@
         "collapsed": false,
         "confidence": "low",
         "importsAndCoChanges": [],
-        "importsOnly": []
+        "importsOnly": [
+          "league-steward"
+        ]
       },
       "cohesion": null,
       "cohesionDropped": false,
@@ -200,7 +222,8 @@
           "league-eval",
           "league-gen",
           "league-relay",
-          "league-scorer"
+          "league-scorer",
+          "league-steward"
         ]
       },
       "cohesion": 0.174441,
@@ -237,7 +260,9 @@
         "collapsed": false,
         "confidence": "low",
         "importsAndCoChanges": [],
-        "importsOnly": []
+        "importsOnly": [
+          "league-steward"
+        ]
       },
       "cohesion": null,
       "cohesionDropped": false,
@@ -245,6 +270,22 @@
       "highWater": null,
       "name": "league-standalone",
       "qualifyingSourceCommits": 6,
+      "rebaseline": null
+    },
+    {
+      "breakage": {
+        "coChangesOnly": [],
+        "collapsed": false,
+        "confidence": "low",
+        "importsAndCoChanges": [],
+        "importsOnly": []
+      },
+      "cohesion": 1,
+      "cohesionDropped": false,
+      "confidence": "low",
+      "highWater": null,
+      "name": "league-steward",
+      "qualifyingSourceCommits": 11,
       "rebaseline": null
     },
     {
@@ -297,6 +338,38 @@
       "name": "scripts",
       "qualifyingSourceCommits": 2,
       "rebaseline": null
+    },
+    {
+      "breakage": {
+        "coChangesOnly": [],
+        "collapsed": false,
+        "confidence": "low",
+        "importsAndCoChanges": [],
+        "importsOnly": []
+      },
+      "cohesion": null,
+      "cohesionDropped": false,
+      "confidence": "low",
+      "highWater": null,
+      "name": "site",
+      "qualifyingSourceCommits": 7,
+      "rebaseline": null
+    },
+    {
+      "breakage": {
+        "coChangesOnly": [],
+        "collapsed": false,
+        "confidence": "low",
+        "importsAndCoChanges": [],
+        "importsOnly": []
+      },
+      "cohesion": null,
+      "cohesionDropped": false,
+      "confidence": "low",
+      "highWater": null,
+      "name": "vendor",
+      "qualifyingSourceCommits": 6,
+      "rebaseline": null
     }
   ],
   "churn": {
@@ -318,8 +391,8 @@
         "path": ".github/audit-allowlist.json"
       },
       {
-        "commits": 24,
-        "lines": 449,
+        "commits": 25,
+        "lines": 453,
         "path": ".github/workflows/ci.yml"
       },
       {
@@ -338,8 +411,8 @@
         "path": ".polyglot-pins.json"
       },
       {
-        "commits": 98,
-        "lines": 681,
+        "commits": 100,
+        "lines": 712,
         "path": "CHANGELOG.md"
       },
       {
@@ -348,13 +421,13 @@
         "path": "CLAUDE.md"
       },
       {
-        "commits": 42,
-        "lines": 9203,
+        "commits": 45,
+        "lines": 9261,
         "path": "Cargo.lock"
       },
       {
-        "commits": 18,
-        "lines": 100,
+        "commits": 20,
+        "lines": 104,
         "path": "Cargo.toml"
       },
       {
@@ -368,43 +441,43 @@
         "path": "LICENSE"
       },
       {
-        "commits": 7,
-        "lines": 293,
+        "commits": 8,
+        "lines": 356,
         "path": "README.es.md"
       },
       {
-        "commits": 7,
-        "lines": 303,
+        "commits": 8,
+        "lines": 374,
         "path": "README.fr.md"
       },
       {
-        "commits": 7,
-        "lines": 297,
+        "commits": 8,
+        "lines": 354,
         "path": "README.hi.md"
       },
       {
-        "commits": 7,
-        "lines": 305,
+        "commits": 8,
+        "lines": 382,
         "path": "README.it.md"
       },
       {
-        "commits": 7,
-        "lines": 287,
+        "commits": 8,
+        "lines": 356,
         "path": "README.ja.md"
       },
       {
-        "commits": 18,
-        "lines": 225,
+        "commits": 20,
+        "lines": 246,
         "path": "README.md"
       },
       {
-        "commits": 7,
-        "lines": 277,
+        "commits": 8,
+        "lines": 344,
         "path": "README.pt-BR.md"
       },
       {
-        "commits": 7,
-        "lines": 299,
+        "commits": 8,
+        "lines": 370,
         "path": "README.zh.md"
       },
       {
@@ -413,13 +486,13 @@
         "path": "SECURITY.md"
       },
       {
-        "commits": 6,
-        "lines": 108,
+        "commits": 7,
+        "lines": 128,
         "path": "SHIP_GATE.md"
       },
       {
-        "commits": 102,
-        "lines": 2200,
+        "commits": 103,
+        "lines": 2261,
         "path": "atlas/README.md"
       },
       {
@@ -428,18 +501,18 @@
         "path": "atlas/boundaries.yaml"
       },
       {
-        "commits": 102,
-        "lines": 8134,
+        "commits": 103,
+        "lines": 8295,
         "path": "atlas/page.json"
       },
       {
-        "commits": 102,
-        "lines": 28125,
+        "commits": 103,
+        "lines": 28245,
         "path": "atlas/statistics.json"
       },
       {
-        "commits": 102,
-        "lines": 112162,
+        "commits": 103,
+        "lines": 116145,
         "path": "atlas/structure.json"
       },
       {
@@ -448,8 +521,8 @@
         "path": "codecov.yml"
       },
       {
-        "commits": 9,
-        "lines": 52,
+        "commits": 10,
+        "lines": 54,
         "path": "crates/league-core/Cargo.toml"
       },
       {
@@ -513,13 +586,13 @@
         "path": "crates/league-core/src/observation.rs"
       },
       {
-        "commits": 5,
-        "lines": 1157,
+        "commits": 6,
+        "lines": 1165,
         "path": "crates/league-core/src/predicates.rs"
       },
       {
-        "commits": 14,
-        "lines": 2455,
+        "commits": 15,
+        "lines": 2487,
         "path": "crates/league-core/src/replay.rs"
       },
       {
@@ -548,8 +621,8 @@
         "path": "crates/league-core/tests/club_seat_observation.rs"
       },
       {
-        "commits": 6,
-        "lines": 3608,
+        "commits": 7,
+        "lines": 3610,
         "path": "crates/league-core/tests/core_card2_randomness_scoring.rs"
       },
       {
@@ -568,13 +641,13 @@
         "path": "crates/league-core/tests/fu1_no_seed_secret.rs"
       },
       {
-        "commits": 21,
-        "lines": 16561,
+        "commits": 22,
+        "lines": 16649,
         "path": "crates/league-core/tests/raw_api_backdoor_guard.rs"
       },
       {
-        "commits": 13,
-        "lines": 8562,
+        "commits": 14,
+        "lines": 8645,
         "path": "crates/league-core/tests/replay_invariants.rs"
       },
       {
@@ -583,8 +656,8 @@
         "path": "crates/league-core/tests/seat_types_reexport_parity.rs"
       },
       {
-        "commits": 7,
-        "lines": 1829,
+        "commits": 8,
+        "lines": 1967,
         "path": "crates/league-core/tests/state_predicates.rs"
       },
       {
@@ -923,8 +996,8 @@
         "path": "crates/league-eval/wrappers/v2_seat_brief_silent_2026_11_26_r1.md"
       },
       {
-        "commits": 3,
-        "lines": 22,
+        "commits": 4,
+        "lines": 24,
         "path": "crates/league-gen/Cargo.toml"
       },
       {
@@ -938,13 +1011,13 @@
         "path": "crates/league-gen/src/empirical.rs"
       },
       {
-        "commits": 9,
-        "lines": 4425,
+        "commits": 11,
+        "lines": 4960,
         "path": "crates/league-gen/src/feasibility.rs"
       },
       {
-        "commits": 10,
-        "lines": 5790,
+        "commits": 12,
+        "lines": 6137,
         "path": "crates/league-gen/src/generator.rs"
       },
       {
@@ -953,18 +1026,18 @@
         "path": "crates/league-gen/src/glossary.rs"
       },
       {
-        "commits": 10,
-        "lines": 276,
+        "commits": 11,
+        "lines": 280,
         "path": "crates/league-gen/src/lib.rs"
       },
       {
-        "commits": 2,
-        "lines": 519,
+        "commits": 3,
+        "lines": 675,
         "path": "crates/league-gen/src/lp.rs"
       },
       {
-        "commits": 3,
-        "lines": 1242,
+        "commits": 4,
+        "lines": 1246,
         "path": "crates/league-gen/src/mandates.rs"
       },
       {
@@ -973,8 +1046,8 @@
         "path": "crates/league-gen/src/rng.rs"
       },
       {
-        "commits": 13,
-        "lines": 3968,
+        "commits": 14,
+        "lines": 4121,
         "path": "crates/league-gen/src/schema.rs"
       },
       {
@@ -1088,8 +1161,8 @@
         "path": "crates/league-relay/src/main.rs"
       },
       {
-        "commits": 37,
-        "lines": 20176,
+        "commits": 38,
+        "lines": 20228,
         "path": "crates/league-relay/src/relay.rs"
       },
       {
@@ -1103,8 +1176,8 @@
         "path": "crates/league-relay/src/seats.rs"
       },
       {
-        "commits": 9,
-        "lines": 1897,
+        "commits": 10,
+        "lines": 1899,
         "path": "crates/league-relay/src/secret.rs"
       },
       {
@@ -1258,8 +1331,8 @@
         "path": "crates/league-relay/tests/fixtures/play_mode_on_golden/to-seat/day-02-talk-Saltworks.md"
       },
       {
-        "commits": 39,
-        "lines": 65008,
+        "commits": 42,
+        "lines": 65748,
         "path": "crates/league-relay/tests/relay_integration.rs"
       },
       {
@@ -1513,6 +1586,11 @@
         "path": "crates/league-steward/src/archivist.rs"
       },
       {
+        "commits": 1,
+        "lines": 10,
+        "path": "crates/league-steward/src/bin/league-steward.rs"
+      },
+      {
         "commits": 2,
         "lines": 659,
         "path": "crates/league-steward/src/cleanup.rs"
@@ -1521,6 +1599,11 @@
         "commits": 5,
         "lines": 3539,
         "path": "crates/league-steward/src/codec.rs"
+      },
+      {
+        "commits": 1,
+        "lines": 4421,
+        "path": "crates/league-steward/src/daemon.rs"
       },
       {
         "commits": 1,
@@ -1538,18 +1621,18 @@
         "path": "crates/league-steward/src/firewall.rs"
       },
       {
-        "commits": 1,
-        "lines": 4587,
+        "commits": 2,
+        "lines": 4824,
         "path": "crates/league-steward/src/ledger_client.rs"
       },
       {
-        "commits": 8,
-        "lines": 123,
+        "commits": 9,
+        "lines": 135,
         "path": "crates/league-steward/src/lib.rs"
       },
       {
-        "commits": 2,
-        "lines": 2434,
+        "commits": 3,
+        "lines": 2471,
         "path": "crates/league-steward/src/phoenix.rs"
       },
       {
@@ -1563,8 +1646,8 @@
         "path": "crates/league-steward/src/reserve.rs"
       },
       {
-        "commits": 8,
-        "lines": 7512,
+        "commits": 9,
+        "lines": 7518,
         "path": "crates/league-steward/src/steward.rs"
       },
       {
@@ -1573,8 +1656,8 @@
         "path": "crates/league-steward/src/store.rs"
       },
       {
-        "commits": 4,
-        "lines": 6050,
+        "commits": 5,
+        "lines": 6394,
         "path": "crates/league-steward/src/table_server.rs"
       },
       {
@@ -1613,13 +1696,48 @@
         "path": "crates/league-tui/tests/diplomatic_desk_cli.rs"
       },
       {
+        "commits": 1,
+        "lines": 52,
+        "path": "deploy/vps/Caddyfile"
+      },
+      {
+        "commits": 1,
+        "lines": 62,
+        "path": "deploy/vps/backup-wal.sh"
+      },
+      {
+        "commits": 1,
+        "lines": 31,
+        "path": "deploy/vps/league-steward-backup.service"
+      },
+      {
+        "commits": 1,
+        "lines": 11,
+        "path": "deploy/vps/league-steward-backup.timer"
+      },
+      {
+        "commits": 1,
+        "lines": 31,
+        "path": "deploy/vps/league-steward.env.example"
+      },
+      {
+        "commits": 1,
+        "lines": 48,
+        "path": "deploy/vps/league-steward.service"
+      },
+      {
+        "commits": 1,
+        "lines": 123,
+        "path": "deploy/vps/provision-ubuntu.sh"
+      },
+      {
         "commits": 2,
         "lines": 294,
         "path": "docs/checkpoint-trust.md"
       },
       {
-        "commits": 21,
-        "lines": 614,
+        "commits": 22,
+        "lines": 714,
         "path": "docs/club-mode-design.md"
       },
       {
@@ -1628,8 +1746,8 @@
         "path": "docs/decision-scorer.md"
       },
       {
-        "commits": 19,
-        "lines": 644,
+        "commits": 21,
+        "lines": 648,
         "path": "docs/design-v2.md"
       },
       {
@@ -2018,6 +2136,11 @@
         "path": "docs/standalone-xrpld.md"
       },
       {
+        "commits": 1,
+        "lines": 192,
+        "path": "docs/vps-deployment.md"
+      },
+      {
         "commits": 3,
         "lines": 10,
         "path": "rust-toolchain.toml"
@@ -2098,43 +2221,43 @@
         "path": "site/src/content.config.ts"
       },
       {
-        "commits": 4,
-        "lines": 128,
+        "commits": 5,
+        "lines": 146,
         "path": "site/src/content/docs/handbook/architecture.md"
       },
       {
-        "commits": 3,
-        "lines": 53,
+        "commits": 4,
+        "lines": 55,
         "path": "site/src/content/docs/handbook/fairness.md"
       },
       {
-        "commits": 5,
-        "lines": 105,
+        "commits": 6,
+        "lines": 118,
         "path": "site/src/content/docs/handbook/getting-started.md"
       },
       {
-        "commits": 3,
-        "lines": 61,
+        "commits": 4,
+        "lines": 77,
         "path": "site/src/content/docs/handbook/index.md"
       },
       {
-        "commits": 8,
-        "lines": 251,
+        "commits": 9,
+        "lines": 253,
         "path": "site/src/content/docs/handbook/playing-a-turn.md"
       },
       {
-        "commits": 10,
-        "lines": 167,
+        "commits": 11,
+        "lines": 215,
         "path": "site/src/content/docs/handbook/reference.md"
       },
       {
-        "commits": 2,
-        "lines": 101,
+        "commits": 3,
+        "lines": 109,
         "path": "site/src/content/docs/handbook/security.md"
       },
       {
-        "commits": 2,
-        "lines": 93,
+        "commits": 3,
+        "lines": 95,
         "path": "site/src/content/docs/handbook/the-game.md"
       },
       {
@@ -2143,8 +2266,8 @@
         "path": "site/src/pages/index.astro"
       },
       {
-        "commits": 6,
-        "lines": 195,
+        "commits": 7,
+        "lines": 215,
         "path": "site/src/site-config.ts"
       },
       {
@@ -2188,8 +2311,8 @@
         "path": "vendor/vrf-r255/README.md"
       },
       {
-        "commits": 1,
-        "lines": 27,
+        "commits": 2,
+        "lines": 46,
         "path": "vendor/vrf-r255/VENDORED.md"
       },
       {
@@ -4008,282 +4131,346 @@
     "level": "low",
     "reason": "fewer than 25 source files reach 10 revisions in the window"
   },
-  "generatedAt": "2026-11-30T20:30:45.434Z",
+  "generatedAt": "2026-12-03T02:47:36.121Z",
   "generatedFrom": {
-    "commit": "0c44d916f74c4ec13b2df3a882719789132e274f"
+    "commit": "967cc1c20dfc45ad8cb2e26ea97a2ac2fe266693"
+  },
+  "packageImports": {
+    "filesWithLeftOutImports": 0,
+    "importSitesNotPackageNames": 0,
+    "importSitesPackageInternal": 0,
+    "importSitesResolvedInRepository": 0,
+    "namesLeftOut": {},
+    "namesLeftOutOmitted": 0
   },
   "pairs": [
     {
       "a": "CHANGELOG.md",
       "b": "atlas/README.md",
-      "either": 106,
+      "either": 109,
       "shared": 58,
-      "strength": 0.54717
+      "strength": 0.53211
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/page.json",
-      "either": 106,
+      "either": 109,
       "shared": 58,
-      "strength": 0.54717
+      "strength": 0.53211
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/statistics.json",
-      "either": 106,
+      "either": 109,
       "shared": 58,
-      "strength": 0.54717
+      "strength": 0.53211
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/structure.json",
-      "either": 106,
+      "either": 109,
       "shared": 58,
-      "strength": 0.54717
+      "strength": 0.53211
     },
     {
       "a": "README.es.md",
       "b": "README.fr.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.es.md",
       "b": "README.hi.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.es.md",
       "b": "README.it.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.es.md",
       "b": "README.ja.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.es.md",
       "b": "README.pt-BR.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.es.md",
       "b": "README.zh.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.es.md",
-      "b": "site/src/site-config.ts",
-      "either": 8,
+      "b": "SHIP_GATE.md",
+      "either": 10,
       "shared": 5,
-      "strength": 0.625
+      "strength": 0.5
+    },
+    {
+      "a": "README.es.md",
+      "b": "site/src/site-config.ts",
+      "either": 9,
+      "shared": 6,
+      "strength": 0.666667
     },
     {
       "a": "README.fr.md",
       "b": "README.hi.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.fr.md",
       "b": "README.it.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.fr.md",
       "b": "README.ja.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.fr.md",
       "b": "README.pt-BR.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.fr.md",
       "b": "README.zh.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.fr.md",
-      "b": "site/src/site-config.ts",
-      "either": 8,
+      "b": "SHIP_GATE.md",
+      "either": 10,
       "shared": 5,
-      "strength": 0.625
+      "strength": 0.5
+    },
+    {
+      "a": "README.fr.md",
+      "b": "site/src/site-config.ts",
+      "either": 9,
+      "shared": 6,
+      "strength": 0.666667
     },
     {
       "a": "README.hi.md",
       "b": "README.it.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.hi.md",
       "b": "README.ja.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.hi.md",
       "b": "README.pt-BR.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.hi.md",
       "b": "README.zh.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.hi.md",
-      "b": "site/src/site-config.ts",
-      "either": 8,
+      "b": "SHIP_GATE.md",
+      "either": 10,
       "shared": 5,
-      "strength": 0.625
+      "strength": 0.5
+    },
+    {
+      "a": "README.hi.md",
+      "b": "site/src/site-config.ts",
+      "either": 9,
+      "shared": 6,
+      "strength": 0.666667
     },
     {
       "a": "README.it.md",
       "b": "README.ja.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.it.md",
       "b": "README.pt-BR.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.it.md",
       "b": "README.zh.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.it.md",
-      "b": "site/src/site-config.ts",
-      "either": 8,
+      "b": "SHIP_GATE.md",
+      "either": 10,
       "shared": 5,
-      "strength": 0.625
+      "strength": 0.5
+    },
+    {
+      "a": "README.it.md",
+      "b": "site/src/site-config.ts",
+      "either": 9,
+      "shared": 6,
+      "strength": 0.666667
     },
     {
       "a": "README.ja.md",
       "b": "README.pt-BR.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.ja.md",
       "b": "README.zh.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.ja.md",
-      "b": "site/src/site-config.ts",
-      "either": 8,
+      "b": "SHIP_GATE.md",
+      "either": 10,
       "shared": 5,
-      "strength": 0.625
+      "strength": 0.5
+    },
+    {
+      "a": "README.ja.md",
+      "b": "site/src/site-config.ts",
+      "either": 9,
+      "shared": 6,
+      "strength": 0.666667
     },
     {
       "a": "README.pt-BR.md",
       "b": "README.zh.md",
-      "either": 7,
-      "shared": 7,
+      "either": 8,
+      "shared": 8,
       "strength": 1
     },
     {
       "a": "README.pt-BR.md",
-      "b": "site/src/site-config.ts",
-      "either": 8,
+      "b": "SHIP_GATE.md",
+      "either": 10,
       "shared": 5,
-      "strength": 0.625
+      "strength": 0.5
+    },
+    {
+      "a": "README.pt-BR.md",
+      "b": "site/src/site-config.ts",
+      "either": 9,
+      "shared": 6,
+      "strength": 0.666667
+    },
+    {
+      "a": "README.zh.md",
+      "b": "SHIP_GATE.md",
+      "either": 10,
+      "shared": 5,
+      "strength": 0.5
     },
     {
       "a": "README.zh.md",
       "b": "site/src/site-config.ts",
+      "either": 9,
+      "shared": 6,
+      "strength": 0.666667
+    },
+    {
+      "a": "SHIP_GATE.md",
+      "b": "site/src/content/docs/handbook/architecture.md",
       "either": 8,
-      "shared": 5,
-      "strength": 0.625
+      "shared": 4,
+      "strength": 0.5
     },
     {
       "a": "SHIP_GATE.md",
       "b": "site/src/site-config.ts",
-      "either": 7,
-      "shared": 5,
-      "strength": 0.714286
+      "either": 8,
+      "shared": 6,
+      "strength": 0.75
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/page.json",
-      "either": 83,
-      "shared": 83,
+      "either": 84,
+      "shared": 84,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/statistics.json",
-      "either": 83,
-      "shared": 83,
+      "either": 84,
+      "shared": 84,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/structure.json",
-      "either": 83,
-      "shared": 83,
+      "either": 84,
+      "shared": 84,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/statistics.json",
-      "either": 83,
-      "shared": 83,
+      "either": 84,
+      "shared": 84,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/structure.json",
-      "either": 83,
-      "shared": 83,
+      "either": 84,
+      "shared": 84,
       "strength": 1
     },
     {
       "a": "atlas/statistics.json",
       "b": "atlas/structure.json",
-      "either": 83,
-      "shared": 83,
+      "either": 84,
+      "shared": 84,
       "strength": 1
     },
     {
@@ -4310,9 +4497,9 @@
     {
       "a": "crates/league-core/src/engine.rs",
       "b": "crates/league-core/src/replay.rs",
-      "either": 16,
+      "either": 17,
       "shared": 9,
-      "strength": 0.5625
+      "strength": 0.529412
     },
     {
       "a": "crates/league-core/src/engine.rs",
@@ -4324,58 +4511,51 @@
     {
       "a": "crates/league-core/src/engine.rs",
       "b": "crates/league-core/tests/replay_invariants.rs",
-      "either": 14,
+      "either": 15,
       "shared": 10,
-      "strength": 0.714286
+      "strength": 0.666667
     },
     {
       "a": "crates/league-core/src/lib.rs",
       "b": "crates/league-core/src/replay.rs",
-      "either": 16,
+      "either": 17,
       "shared": 11,
-      "strength": 0.6875
+      "strength": 0.647059
     },
     {
       "a": "crates/league-core/src/lib.rs",
       "b": "crates/league-core/tests/replay_invariants.rs",
-      "either": 16,
+      "either": 17,
       "shared": 10,
-      "strength": 0.625
+      "strength": 0.588235
     },
     {
-      "a": "crates/league-core/src/replay.rs",
-      "b": "crates/league-core/tests/replay_invariants.rs",
-      "either": 15,
-      "shared": 12,
-      "strength": 0.8
-    },
-    {
-      "a": "crates/league-core/src/replay.rs",
-      "b": "crates/league-core/tests/state_predicates.rs",
-      "either": 14,
-      "shared": 7,
-      "strength": 0.5
-    },
-    {
-      "a": "crates/league-core/tests/core_card2_randomness_scoring.rs",
+      "a": "crates/league-core/src/predicates.rs",
       "b": "crates/league-core/tests/state_predicates.rs",
       "either": 8,
       "shared": 5,
       "strength": 0.625
     },
     {
-      "a": "crates/league-core/tests/core_card2_randomness_scoring.rs",
-      "b": "crates/league-core/tests/wave1_rules.rs",
-      "either": 8,
-      "shared": 4,
-      "strength": 0.5
+      "a": "crates/league-core/src/replay.rs",
+      "b": "crates/league-core/tests/replay_invariants.rs",
+      "either": 17,
+      "shared": 12,
+      "strength": 0.705882
     },
     {
-      "a": "crates/league-core/tests/replay_invariants.rs",
+      "a": "crates/league-core/src/replay.rs",
       "b": "crates/league-core/tests/state_predicates.rs",
-      "either": 13,
-      "shared": 7,
-      "strength": 0.538462
+      "either": 15,
+      "shared": 8,
+      "strength": 0.533333
+    },
+    {
+      "a": "crates/league-core/tests/core_card2_randomness_scoring.rs",
+      "b": "crates/league-core/tests/state_predicates.rs",
+      "either": 10,
+      "shared": 5,
+      "strength": 0.5
     },
     {
       "a": "crates/league-eval/src/cli.rs",
@@ -4499,30 +4679,30 @@
     {
       "a": "crates/league-gen/src/empirical.rs",
       "b": "crates/league-gen/src/feasibility.rs",
-      "either": 8,
+      "either": 10,
       "shared": 5,
-      "strength": 0.625
+      "strength": 0.5
     },
     {
       "a": "crates/league-gen/src/empirical.rs",
       "b": "crates/league-gen/src/generator.rs",
-      "either": 8,
+      "either": 10,
       "shared": 6,
-      "strength": 0.75
+      "strength": 0.6
     },
     {
       "a": "crates/league-gen/src/empirical.rs",
       "b": "crates/league-gen/src/lib.rs",
-      "either": 9,
+      "either": 10,
       "shared": 5,
-      "strength": 0.555556
+      "strength": 0.5
     },
     {
       "a": "crates/league-gen/src/empirical.rs",
       "b": "crates/league-gen/src/schema.rs",
-      "either": 11,
+      "either": 12,
       "shared": 6,
-      "strength": 0.545455
+      "strength": 0.5
     },
     {
       "a": "crates/league-gen/src/empirical.rs",
@@ -4533,59 +4713,38 @@
     },
     {
       "a": "crates/league-gen/src/feasibility.rs",
-      "b": "crates/league-gen/src/generator.rs",
-      "either": 9,
-      "shared": 6,
-      "strength": 0.666667
+      "b": "crates/league-gen/src/schema.rs",
+      "either": 14,
+      "shared": 7,
+      "strength": 0.5
     },
     {
-      "a": "crates/league-gen/src/feasibility.rs",
+      "a": "crates/league-gen/src/generator.rs",
       "b": "crates/league-gen/src/lib.rs",
+      "either": 11,
+      "shared": 8,
+      "strength": 0.727273
+    },
+    {
+      "a": "crates/league-gen/src/generator.rs",
+      "b": "crates/league-gen/src/schema.rs",
+      "either": 13,
+      "shared": 9,
+      "strength": 0.692308
+    },
+    {
+      "a": "crates/league-gen/src/generator.rs",
+      "b": "crates/league-gen/tests/properties.rs",
       "either": 10,
       "shared": 5,
       "strength": 0.5
     },
     {
-      "a": "crates/league-gen/src/feasibility.rs",
-      "b": "crates/league-gen/src/schema.rs",
-      "either": 11,
-      "shared": 7,
-      "strength": 0.636364
-    },
-    {
-      "a": "crates/league-gen/src/feasibility.rs",
-      "b": "crates/league-gen/tests/properties.rs",
-      "either": 8,
-      "shared": 4,
-      "strength": 0.5
-    },
-    {
-      "a": "crates/league-gen/src/generator.rs",
-      "b": "crates/league-gen/src/lib.rs",
-      "either": 9,
-      "shared": 7,
-      "strength": 0.777778
-    },
-    {
-      "a": "crates/league-gen/src/generator.rs",
-      "b": "crates/league-gen/src/schema.rs",
-      "either": 11,
-      "shared": 8,
-      "strength": 0.727273
-    },
-    {
-      "a": "crates/league-gen/src/generator.rs",
-      "b": "crates/league-gen/tests/properties.rs",
-      "either": 8,
-      "shared": 5,
-      "strength": 0.625
-    },
-    {
       "a": "crates/league-gen/src/lib.rs",
       "b": "crates/league-gen/src/schema.rs",
-      "either": 11,
-      "shared": 8,
-      "strength": 0.727273
+      "either": 12,
+      "shared": 9,
+      "strength": 0.75
     },
     {
       "a": "crates/league-relay/src/lib.rs",
@@ -4597,30 +4756,30 @@
     {
       "a": "crates/league-relay/src/relay.rs",
       "b": "crates/league-relay/tests/relay_integration.rs",
-      "either": 34,
-      "shared": 25,
-      "strength": 0.735294
+      "either": 37,
+      "shared": 26,
+      "strength": 0.702703
     },
     {
       "a": "crates/league-relay/src/relay.rs",
       "b": "docs/paper-test/relay.md",
-      "either": 28,
+      "either": 29,
       "shared": 24,
-      "strength": 0.857143
+      "strength": 0.827586
     },
     {
       "a": "crates/league-relay/src/secret.rs",
       "b": "crates/league-relay/src/transport.rs",
-      "either": 9,
+      "either": 10,
       "shared": 5,
-      "strength": 0.555556
+      "strength": 0.5
     },
     {
       "a": "crates/league-relay/tests/relay_integration.rs",
       "b": "docs/paper-test/relay.md",
-      "either": 32,
+      "either": 35,
       "shared": 23,
-      "strength": 0.71875
+      "strength": 0.657143
     },
     {
       "a": "crates/league-scorer/README.md",
@@ -4989,16 +5148,16 @@
     {
       "a": "crates/league-steward/Cargo.toml",
       "b": "crates/league-steward/src/lib.rs",
-      "either": 9,
+      "either": 10,
       "shared": 5,
-      "strength": 0.555556
+      "strength": 0.5
     },
     {
       "a": "crates/league-steward/Cargo.toml",
       "b": "crates/league-steward/src/steward.rs",
-      "either": 9,
+      "either": 10,
       "shared": 5,
-      "strength": 0.555556
+      "strength": 0.5
     },
     {
       "a": "crates/league-steward/Cargo.toml",
@@ -5010,30 +5169,37 @@
     {
       "a": "crates/league-steward/src/error.rs",
       "b": "crates/league-steward/src/lib.rs",
-      "either": 8,
-      "shared": 5,
-      "strength": 0.625
-    },
-    {
-      "a": "crates/league-steward/src/lib.rs",
-      "b": "crates/league-steward/src/steward.rs",
-      "either": 10,
-      "shared": 6,
-      "strength": 0.6
-    },
-    {
-      "a": "crates/league-steward/src/lib.rs",
-      "b": "crates/league-steward/tests/steward_live.rs",
       "either": 9,
       "shared": 5,
       "strength": 0.555556
     },
     {
+      "a": "crates/league-steward/src/lib.rs",
+      "b": "crates/league-steward/src/steward.rs",
+      "either": 11,
+      "shared": 7,
+      "strength": 0.636364
+    },
+    {
+      "a": "crates/league-steward/src/lib.rs",
+      "b": "crates/league-steward/src/table_server.rs",
+      "either": 9,
+      "shared": 5,
+      "strength": 0.555556
+    },
+    {
+      "a": "crates/league-steward/src/lib.rs",
+      "b": "crates/league-steward/tests/steward_live.rs",
+      "either": 10,
+      "shared": 5,
+      "strength": 0.5
+    },
+    {
       "a": "crates/league-steward/src/steward.rs",
       "b": "crates/league-steward/tests/steward_live.rs",
-      "either": 8,
+      "either": 9,
       "shared": 6,
-      "strength": 0.75
+      "strength": 0.666667
     },
     {
       "a": "crates/league-tui/src/host.rs",
@@ -5048,6 +5214,20 @@
       "either": 12,
       "shared": 10,
       "strength": 0.833333
+    },
+    {
+      "a": "site/src/content/docs/handbook/architecture.md",
+      "b": "site/src/site-config.ts",
+      "either": 8,
+      "shared": 4,
+      "strength": 0.5
+    },
+    {
+      "a": "site/src/content/docs/handbook/reference.md",
+      "b": "site/src/site-config.ts",
+      "either": 12,
+      "shared": 6,
+      "strength": 0.5
     }
   ],
   "parameters": {
@@ -5060,16 +5240,16 @@
     "floor": "fallen",
     "floorHeld": false,
     "floorTrigger": "revision-depth",
-    "headDate": "2026-11-30T10:17:06-05:00",
+    "headDate": "2026-12-01T08:37:19-05:00",
     "inScopeFiles": 743,
     "pinnedStart": null,
     "priorFloor": "fallen",
-    "qualifyingCommits": 124,
+    "qualifyingCommits": 135,
     "qualifyingMinimum": 30,
     "revisions": 5,
     "shared": 10,
     "sharedFloorUsed": 3,
-    "since": "2026-06-03T15:17:06.000Z",
+    "since": "2026-06-04T13:37:19.000Z",
     "sourceExtensions": [
       ".js",
       ".mjs",
@@ -5085,7 +5265,7 @@
     ],
     "sourceFileReach": 20,
     "sourceFileRise": 25,
-    "sourceFilesReachingStrongFloor": 13,
+    "sourceFilesReachingStrongFloor": 14,
     "strength": 0.5,
     "windowDays": 180
   },
