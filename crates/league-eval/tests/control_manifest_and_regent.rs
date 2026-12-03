@@ -75,6 +75,19 @@ fn run_cli_via_test_seam(
     let mut cmd = Command::new(exe);
     cmd.args(["--exact", "eval_cli_seam_child_helper", "--nocapture"])
         .env(ML_EVAL_TEST_SEAM_ARGS_FILE_ENV, &args_path);
+    for (k, _) in std::env::vars() {
+        let upper = k.to_ascii_uppercase();
+        if league_relay::FORBIDDEN_LOCAL_KEY_ENVS
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(&upper))
+            || matches!(
+                upper.as_str(),
+                "ANTHROPIC_API_KEY" | "GEMINI_API_KEY" | "LEAGUE_API_KEY" | "XAI_API_KEY"
+            )
+        {
+            cmd.env_remove(&k);
+        }
+    }
     for (k, v) in envs {
         cmd.env(k, v);
     }

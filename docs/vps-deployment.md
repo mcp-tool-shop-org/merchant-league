@@ -60,6 +60,8 @@ sudo nano /etc/merchant-league/league-steward.env
 
 Keep `/etc/caddy/env/merchant-league.env` limited to `STEWARD_DOMAIN` and `STEWARD_PORT` so the `caddy` user never needs read access to `/etc/merchant-league/`.
 
+> **Required VPS unit settings:** `league-steward.service`, `league-steward-backup.service`, `backup-wal.sh`, and `Caddyfile` require `STEWARD_BIND_HOST=127.0.0.1` (neither `Caddyfile` nor `league-steward healthcheck` / `ExecStartPost` brackets IPv6 `::1`) and `STEWARD_DATA_DIR=/var/lib/merchant-league` (matching the systemd `WorkingDirectory`, `ReadWritePaths`, and `.shutdown-requested` sentinel paths). Keep both values unchanged in `/etc/merchant-league/league-steward.env`.
+
 ---
 
 ## 4. Build & Install `/usr/local/bin/league-steward`
@@ -94,15 +96,26 @@ Expected output is a secret-free JSON report with `"status": "ok"`, `"network_id
 
 ```bash
 sudo -u merchant-league bash -c '
+  set -euo pipefail
+  STOP_FILE=/var/lib/merchant-league/.bootstrap-done
+  PID=""
+  cleanup() {
+    if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+      kill "$PID" 2>/dev/null || true
+      wait "$PID" 2>/dev/null || true
+    fi
+    rm -f "$STOP_FILE"
+  }
+  trap cleanup EXIT
+  rm -f "$STOP_FILE"
   set -a
   source /etc/merchant-league/league-steward.env
   set +a
-  /usr/local/bin/league-steward serve --stop-file /var/lib/merchant-league/.bootstrap-done &
+  /usr/local/bin/league-steward serve --stop-file "$STOP_FILE" &
   PID=$!
-  /usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT}" --retries 60 --retry-delay-ms 1000
-  touch /var/lib/merchant-league/.bootstrap-done
+  /usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}" --retries 180 --retry-delay-ms 1000
+  touch "$STOP_FILE"
   wait "$PID"
-  rm -f /var/lib/merchant-league/.bootstrap-done
 '
 ```
 
@@ -110,14 +123,14 @@ Now enable and start `league-steward`, `caddy`, and the hourly WAL backup timer:
 
 ```bash
 sudo systemctl enable --now league-steward.service
-sudo systemctl enable --now caddy.service
+sudo systemctl enable caddy.service && sudo systemctl restart caddy.service
 sudo systemctl enable --now league-steward-backup.timer
 ```
 
 Verify readiness locally and through Caddy 2 HTTPS:
 
 ```bash
-/usr/local/bin/league-steward healthcheck --url http://127.0.0.1:8470
+/usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}"
 sudo -u merchant-league /usr/local/bin/league-steward status --data-dir /var/lib/merchant-league
 curl -fsS "https://<your-domain>/v1/healthz"
 ```
@@ -156,10 +169,16 @@ Each player's Ed25519 session key lives solely in their own local `<save-dir>/.l
 ### Restoring from a WAL Backup
 
 ```bash
-sudo systemctl stop league-steward.service
-sudo -u merchant-league rm -f /var/lib/merchant-league/steward.sqlite3*
-sudo -u merchant-league cp -p /var/backups/merchant-league/steward-<STAMP>/* /var/lib/merchant-league/
-sudo systemctl start league-steward.service
+BACKUP_SRC="/var/backups/merchant-league/steward-<STAMP>"
+if sudo -u merchant-league test -f "$BACKUP_SRC/steward.sqlite3" \
+  && [ "$(sudo -u merchant-league sqlite3 "$BACKUP_SRC/steward.sqlite3" "PRAGMA integrity_check;")" = "ok" ]; then
+  sudo systemctl stop league-steward.service
+  sudo -u merchant-league rm -f /var/lib/merchant-league/steward.sqlite3*
+  sudo -u merchant-league cp -p "$BACKUP_SRC"/* /var/lib/merchant-league/
+  sudo systemctl start league-steward.service
+else
+  echo "Restore aborted: missing or corrupt backup at $BACKUP_SRC/steward.sqlite3" >&2
+fi
 ```
 
 ---
@@ -173,7 +192,7 @@ Public XRPL Testnet resets periodically. On restart (or after a reset is detecte
 3. Automatically executes 3-Wave Phoenix Rehydration (`rehydrate_if_wiped`) from `archivist.json` and `/etc/merchant-league/keyring.json`, recreating Authority flags, tickets, domains, credentials, delegations, per-seat outer-signed trust lines, exact milli-unit balances, open native escrows, open checks, and `OracleSet` prices.
 4. Persists the updated `archivist.json` + `reserve-pool.json` atomically, restores `StewardTableCoordinator` with **zero turn-timer resets**, and emits `{"event":"phoenix_rehydrated",...}`.
 
-If the Master Treasury itself was wiped during a Testnet reset, run `league-steward preflight --treasury-file /etc/merchant-league/treasury.json --prewarm-xrp 400` first to fund a fresh Master Treasury before starting `league-steward.service`.
+If the Master Treasury itself was wiped during a Testnet reset, run `sudo -u merchant-league /usr/local/bin/league-steward preflight --treasury-file /etc/merchant-league/treasury.json --prewarm-xrp 400` first so the recovered `treasury.json` retains `0600` `merchant-league:merchant-league` ownership before starting `league-steward.service`.
 
 ---
 
@@ -189,4 +208,4 @@ sudo -u merchant-league /usr/local/bin/league-steward cleanup \
   --treasury-file /etc/merchant-league/treasury.json
 ```
 
-This cancels expired escrows and seat-signed checks (Wave 1), deletes credentials, oracles, permissioned domains, and Standing Regent delegations (Wave 2), zeroes IOU trust lines via `Clawback` and sweeps excess liquid Testnet XRP from seats, Regents, and Steward back to the Master Treasury while preserving the `2 XRP` recycle buffer (Wave 3). To start the next season on the same recycled seat accounts, archive `/var/lib/merchant-league/*`, bump `STEWARD_TABLE_ID` in `/etc/merchant-league/league-steward.env`, and bootstrap the new season keeping `/etc/merchant-league/keyring.json` intact.
+This cancels expired escrows and seat-signed checks (Wave 1), deletes credentials, oracles, permissioned domains, and Standing Regent delegations (Wave 2), zeroes IOU trust lines via `Clawback` and sweeps excess liquid Testnet XRP from seats, Regents, and Steward back to the Master Treasury while preserving the `2 XRP` recycle buffer (Wave 3). To start the next season on the same recycled seat accounts, archive only the files inside `/var/lib/merchant-league/` (preserving the directory itself and its `0750` `merchant-league:merchant-league` ownership/permissions), bump `STEWARD_TABLE_ID` in `/etc/merchant-league/league-steward.env`, and run `sudo systemctl start league-steward.service` directly to initialize the new season while keeping `/etc/merchant-league/keyring.json` intact (no one-time bootstrap pass is needed because `keyring.json` already exists).

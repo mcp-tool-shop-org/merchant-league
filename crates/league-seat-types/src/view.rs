@@ -1277,7 +1277,7 @@ pub struct RemoteSeatObservationEnvelope {
     /// This seat's own dealt Turn-1 [`PrivateMandate`] (never rival mandates).
     #[serde(default)]
     pub own_mandate: Option<PrivateMandate>,
-    /// 64-hex [`RevealSalt`] proving `own_mandate` matches `mandate_commitment`.
+    /// 64-hex reveal salt proving `own_mandate` matches `mandate_commitment`.
     #[serde(default)]
     pub own_mandate_salt_hex: Option<String>,
 }

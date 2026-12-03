@@ -1,8 +1,10 @@
 {
   "authored": [
     ".github/",
+    "deploy/",
     "docs/",
-    "root"
+    "root",
+    "site/"
   ],
   "breaks": [
     {
@@ -14,6 +16,7 @@
         "league-relay",
         "league-scorer",
         "league-seat-ui",
+        "league-steward",
         "league-tui"
       ],
       "importedByTests": [],
@@ -29,6 +32,7 @@
         "league-relay",
         "league-scorer",
         "league-standalone",
+        "league-steward",
         "league-tui"
       ],
       "importedByTests": [],
@@ -43,7 +47,8 @@
         "league-ledger",
         "league-relay",
         "league-seat-types",
-        "league-standalone"
+        "league-standalone",
+        "league-steward"
       ],
       "importedByTests": [],
       "kind": "part",
@@ -54,6 +59,7 @@
       "doors": 6,
       "importedBy": [
         "league-eval",
+        "league-steward",
         "league-tui"
       ],
       "importedByTests": [],
@@ -64,7 +70,8 @@
     {
       "doors": 6,
       "importedBy": [
-        "league-standalone"
+        "league-standalone",
+        "league-steward"
       ],
       "importedByTests": [],
       "kind": "part",
@@ -82,125 +89,54 @@
       "partLabel": "league-scorer"
     },
     {
-      "doors": 2,
+      "doors": 3,
       "importedBy": [
-        "league-tui"
+        "league-steward"
       ],
       "importedByTests": [],
       "kind": "part",
-      "name": "league-gen",
-      "partLabel": "league-gen"
+      "name": "league-season",
+      "partLabel": "league-season"
     },
     {
-      "doors": 2,
+      "doors": 3,
       "importedBy": [
-        "league-tui"
+        "league-steward"
       ],
       "importedByTests": [],
       "kind": "part",
-      "name": "league-seat-ui",
-      "partLabel": "league-seat-ui"
+      "name": "league-standalone",
+      "partLabel": "league-standalone"
     }
   ],
   "changes": {
     "fileCounts": {
-      "added": 10,
-      "changed": 6,
+      "added": 0,
+      "assigned": 0,
+      "changed": 3,
       "moved": 0,
       "parts": 2,
-      "removed": 0
+      "removed": 0,
+      "unassigned": 0
     },
     "items": [
       {
-        "kind": "door",
-        "sentence": "CI now also runs crates/league-steward/src/daemon.rs.",
-        "subjects": [
-          ".github/workflows/ci.yml",
-          "crates/league-steward/src/daemon.rs"
-        ]
-      },
-      {
-        "kind": "door",
-        "sentence": "CI now also checks crates/league-steward/src/bin/league-steward.rs.",
-        "subjects": [
-          ".github/workflows/ci.yml",
-          "crates/league-steward/src/bin/league-steward.rs"
-        ]
-      },
-      {
-        "kind": "door",
-        "sentence": "league-steward (crates/league-steward/Cargo.toml) is a new command. It runs crates/league-steward/src/bin/league-steward.rs.",
-        "subjects": [
-          "crates/league-steward/Cargo.toml",
-          "crates/league-steward/src/bin/league-steward.rs"
-        ]
-      },
-      {
-        "kind": "landing",
-        "sentence": "crates/league-core/tests/vectors/drand_quicknet_vectors.json is now also read by crates/league-steward/src/daemon.rs.",
-        "subjects": [
-          "crates/league-core/tests/vectors/drand_quicknet_vectors.json",
-          "crates/league-steward/src/daemon.rs"
-        ]
-      },
-      {
-        "kind": "unassigned",
-        "sentence": "crates/league-steward/src/bin/league-steward.rs is new and belongs to no part, so atlas check fails on it against the previous map.",
-        "subjects": [
-          "crates/league-steward/src/bin/league-steward.rs"
-        ]
-      },
-      {
-        "kind": "unassigned",
-        "sentence": "crates/league-steward/src/daemon.rs is new and belongs to no part, so atlas check fails on it against the previous map.",
-        "subjects": [
-          "crates/league-steward/src/daemon.rs"
-        ]
-      },
-      {
-        "kind": "unassigned",
-        "sentence": "deploy/vps/Caddyfile is new and belongs to no part, so atlas check fails on it against the previous map.",
-        "subjects": [
-          "deploy/vps/Caddyfile"
-        ]
-      },
-      {
-        "kind": "unassigned",
-        "sentence": "And 6 more new files that belong to no part.",
-        "subjects": []
-      },
-      {
         "kind": "counts",
-        "sentence": "10 files added and 6 changed content, across 2 parts.",
+        "sentence": "Nothing structural changed since 2026-12-03; 3 files changed content.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "ab39143bcf9908273a6e547086ae2367c8ee559f",
-      "generatedAt": "2026-11-30T11:45:14.709Z"
+      "commit": "f2cb3d472f2aefbb0cc178df9b1f95895c5a407d",
+      "generatedAt": "2026-12-03T14:04:35.781Z"
     },
-    "unchanged": false
+    "unchanged": true
   },
   "changesTogether": [
     {
-      "a": "crates/league-eval/src/cli.rs",
-      "b": "crates/league-eval/src/lib.rs",
-      "either": 7,
-      "partLabels": [
-        "league-eval",
-        "league-eval"
-      ],
-      "parts": [
-        "league-eval",
-        "league-eval"
-      ],
-      "relation": "inside",
-      "shared": 7
-    },
-    {
       "a": "crates/league-eval/src/driver.rs",
       "b": "crates/league-eval/tests/play_and_branch.rs",
-      "either": 7,
+      "either": 12,
       "partLabels": [
         "league-eval",
         "league-eval"
@@ -210,62 +146,76 @@
         "league-eval"
       ],
       "relation": "inside",
-      "shared": 7
+      "shared": 10
     },
     {
-      "a": "crates/league-seat-types/src/view.rs",
-      "b": "crates/league-seat-ui/src/composer.rs",
-      "either": 6,
+      "a": "crates/league-core/src/replay.rs",
+      "b": "crates/league-core/tests/replay_invariants.rs",
+      "either": 17,
       "partLabels": [
-        "league-seat-types",
-        "league-seat-ui"
+        "league-core",
+        "league-core"
       ],
       "parts": [
-        "league-seat-types",
-        "league-seat-ui"
+        "league-core",
+        "league-core"
       ],
-      "relation": "b-imports-a",
-      "shared": 6
+      "relation": "inside",
+      "shared": 12
     },
     {
-      "a": "crates/league-seat-types/src/view.rs",
-      "b": "crates/league-seat-ui/src/lib.rs",
-      "either": 6,
-      "partLabels": [
-        "league-seat-types",
-        "league-seat-ui"
-      ],
-      "parts": [
-        "league-seat-types",
-        "league-seat-ui"
-      ],
-      "relation": "b-imports-a",
-      "shared": 6
-    },
-    {
-      "a": "crates/league-seat-types/src/view.rs",
+      "a": "crates/league-seat-ui/src/lib.rs",
       "b": "crates/league-seat-ui/src/render.rs",
-      "either": 6,
+      "either": 16,
       "partLabels": [
-        "league-seat-types",
+        "league-seat-ui",
         "league-seat-ui"
       ],
       "parts": [
-        "league-seat-types",
+        "league-seat-ui",
         "league-seat-ui"
       ],
-      "relation": "b-imports-a",
-      "shared": 6
+      "relation": "inside",
+      "shared": 11
+    },
+    {
+      "a": "crates/league-gen/src/generator.rs",
+      "b": "crates/league-gen/src/schema.rs",
+      "either": 15,
+      "partLabels": [
+        "league-gen",
+        "league-gen"
+      ],
+      "parts": [
+        "league-gen",
+        "league-gen"
+      ],
+      "relation": "inside",
+      "shared": 10
+    },
+    {
+      "a": "crates/league-seat-ui/src/composer.rs",
+      "b": "crates/league-seat-ui/src/lib.rs",
+      "either": 15,
+      "partLabels": [
+        "league-seat-ui",
+        "league-seat-ui"
+      ],
+      "parts": [
+        "league-seat-ui",
+        "league-seat-ui"
+      ],
+      "relation": "inside",
+      "shared": 10
     }
   ],
   "changesTogetherNote": [
-    "Confidence is low: fewer than 25 source files reach 10 revisions in the window.",
-    "Window: 180 days; a pair counts from 3 shared commits, since 13 source files reach 10 revisions; the floor rises to 10 when 25 do."
+    "Window: 180 days; a pair counts from 10 shared commits, since 29 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "0c44d916f74c4ec13b2df3a882719789132e274f",
+  "commit": "1ad334e27e90030048bed16e4187f7b35badae2e",
   "defaultBranch": "main",
-  "derived": "16 parts, mostly Rust (448 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 13 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
+  "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
     {
       "checks": [
@@ -315,7 +265,7 @@
         {
           "boundary": "league-relay",
           "depth": 0,
-          "files": 16
+          "files": 17
         },
         {
           "boundary": "league-scorer",
@@ -343,6 +293,11 @@
           "files": 5
         },
         {
+          "boundary": "league-steward",
+          "depth": 0,
+          "files": 20
+        },
+        {
           "boundary": "league-tui",
           "depth": 0,
           "files": 3
@@ -351,6 +306,11 @@
           "boundary": "scripts",
           "depth": 0,
           "files": 6
+        },
+        {
+          "boundary": "site",
+          "depth": 0,
+          "files": 5
         }
       ],
       "runs": [
@@ -373,12 +333,15 @@
         "crates/league-error/",
         "crates/league-eval/build.rs",
         "crates/league-eval/src/baselines.rs",
+        "crates/league-eval/src/cli.rs",
         "crates/league-eval/src/driver.rs",
         "crates/league-eval/src/error.rs",
         "crates/league-eval/src/freeze_gate.rs",
         "crates/league-eval/src/reply.rs",
+        "crates/league-eval/src/report.rs",
         "crates/league-eval/src/schema.rs",
         "crates/league-eval/src/serving.rs",
+        "crates/league-eval/src/verify_checkpoints.rs",
         "crates/league-eval/src/view.rs",
         "crates/league-eval/src/wording.rs",
         "crates/league-eval/tests/",
@@ -403,6 +366,8 @@
         "crates/league-relay/src/whisper_relay.rs",
         "crates/league-relay/tests/",
         "crates/league-scorer/build.rs",
+        "crates/league-scorer/src/error.rs",
+        "crates/league-scorer/src/postures.rs",
         "crates/league-scorer/tests/",
         "crates/league-season/",
         "crates/league-seat-types/src/lib.rs",
@@ -431,15 +396,15 @@
         "site/astro.config.mjs",
         "site/src/"
       ],
-      "runsCount": 76,
-      "runsMore": 108,
+      "runsCount": 81,
+      "runsMore": 114,
       "sends": [
         "uploads coverage to Codecov"
       ],
       "stages": [],
       "triggers": [
         "on a pull request",
-        "on a push to main touching 16 paths",
+        "on a push to main touching 17 paths",
         "or by hand"
       ],
       "untracked": "site/audit-report.json, which is not tracked"
@@ -453,7 +418,13 @@
       "landings": [],
       "name": "Deploy site to GitHub Pages",
       "pushes": false,
-      "reach": [],
+      "reach": [
+        {
+          "boundary": "site",
+          "depth": 0,
+          "files": 5
+        }
+      ],
       "runs": [
         "site/astro.config.mjs",
         "site/src/"
@@ -480,6 +451,11 @@
       "name": "league-steward",
       "pushes": false,
       "reach": [
+        {
+          "boundary": "league-steward",
+          "depth": 0,
+          "files": 18
+        },
         {
           "boundary": "league-core",
           "depth": 2,
@@ -518,6 +494,69 @@
       ],
       "runs": [
         "crates/league-steward/src/bin/league-steward.rs"
+      ],
+      "runsCount": 1,
+      "runsMore": 0,
+      "sends": [],
+      "stages": [],
+      "triggers": []
+    },
+    {
+      "checks": [],
+      "checksCount": 0,
+      "checksMore": 0,
+      "example": true,
+      "file": "crates/league-steward/Cargo.toml",
+      "id": "crates/league-steward/Cargo.toml#testnet_qualification_drills",
+      "kind": "command",
+      "landings": [],
+      "name": "testnet_qualification_drills",
+      "pushes": false,
+      "reach": [
+        {
+          "boundary": "league-steward",
+          "depth": 0,
+          "files": 18
+        },
+        {
+          "boundary": "league-core",
+          "depth": 1,
+          "files": 16
+        },
+        {
+          "boundary": "league-ledger",
+          "depth": 1,
+          "files": 3
+        },
+        {
+          "boundary": "league-relay",
+          "depth": 1,
+          "files": 11
+        },
+        {
+          "boundary": "league-seat-types",
+          "depth": 1,
+          "files": 12
+        },
+        {
+          "boundary": "league-standalone",
+          "depth": 1,
+          "files": 4
+        },
+        {
+          "boundary": "league-error",
+          "depth": 2,
+          "files": 1
+        },
+        {
+          "boundary": "league-season",
+          "depth": 2,
+          "files": 1
+        }
+      ],
+      "runWith": "cargo run --example testnet_qualification_drills",
+      "runs": [
+        "crates/league-steward/examples/testnet_qualification_drills.rs"
       ],
       "runsCount": 1,
       "runsMore": 0,
@@ -574,64 +613,6 @@
       ],
       "runs": [
         "crates/league-tui/src/main.rs"
-      ],
-      "runsCount": 1,
-      "runsMore": 0,
-      "sends": [],
-      "stages": [],
-      "triggers": []
-    },
-    {
-      "checks": [],
-      "checksCount": 0,
-      "checksMore": 0,
-      "example": true,
-      "file": "crates/league-steward/Cargo.toml",
-      "id": "crates/league-steward/Cargo.toml#testnet_qualification_drills",
-      "kind": "command",
-      "landings": [],
-      "name": "testnet_qualification_drills",
-      "pushes": false,
-      "reach": [
-        {
-          "boundary": "league-core",
-          "depth": 1,
-          "files": 16
-        },
-        {
-          "boundary": "league-ledger",
-          "depth": 1,
-          "files": 3
-        },
-        {
-          "boundary": "league-relay",
-          "depth": 1,
-          "files": 11
-        },
-        {
-          "boundary": "league-seat-types",
-          "depth": 1,
-          "files": 12
-        },
-        {
-          "boundary": "league-standalone",
-          "depth": 1,
-          "files": 4
-        },
-        {
-          "boundary": "league-error",
-          "depth": 2,
-          "files": 1
-        },
-        {
-          "boundary": "league-season",
-          "depth": 2,
-          "files": 1
-        }
-      ],
-      "runWith": "cargo run --example testnet_qualification_drills",
-      "runs": [
-        "crates/league-steward/examples/testnet_qualification_drills.rs"
       ],
       "runsCount": 1,
       "runsMore": 0,
@@ -882,7 +863,13 @@
       "landings": [],
       "name": "xrpl",
       "pushes": false,
-      "reach": [],
+      "reach": [
+        {
+          "boundary": "vendor",
+          "depth": 0,
+          "files": 293
+        }
+      ],
       "runs": [
         "vendor/xrpl-rust/src/bin/xrpl.rs"
       ],
@@ -905,16 +892,6 @@
     },
     {
       "from": "league-core",
-      "fromTests": false,
-      "to": "league-seat-types"
-    },
-    {
-      "from": "league-gen",
-      "fromTests": false,
-      "to": "league-core"
-    },
-    {
-      "from": "league-gen",
       "fromTests": false,
       "to": "league-seat-types"
     },
@@ -954,28 +931,38 @@
       "to": "league-error"
     },
     {
-      "from": "league-seat-ui",
+      "from": "league-standalone",
       "fromTests": false,
-      "to": "league-seat-types"
+      "to": "league-core"
+    },
+    {
+      "from": "league-standalone",
+      "fromTests": false,
+      "to": "league-error"
+    },
+    {
+      "from": "league-standalone",
+      "fromTests": false,
+      "to": "league-ledger"
     }
   ],
-  "engine": "1.26.0",
+  "engine": "1.27.0",
   "generated": [],
-  "generatedAt": "2026-11-30T20:30:45.434Z",
+  "generatedAt": "2026-12-03T15:19:15.197Z",
   "limits": [
+    "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
-    "68 writes and 74 reads use paths built at run time and are not named here.",
+    "68 writes and 85 reads use paths built at run time and are not named here.",
     "1 write goes to places this repository does not track, so it is not listed as generated.",
-    "29 writes and 100 reads go to a path their caller passes, not to this repository.",
-    "2 writes and 1 read go to a temporary directory, not to this repository.",
+    "33 writes and 104 reads go to a path their caller passes, not to this repository.",
+    "3 writes and 1 read go to a temporary directory, not to this repository.",
     "4 commands are built at run time and not followed.",
-    "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
-    "413 files belong to no part: crates/league-steward/Cargo.toml, crates/league-steward/examples/testnet_qualification_drills.rs, crates/league-steward/src/amount.rs and 410 more.",
-    "Statistics confidence is low: fewer than 25 source files reach 10 revisions in the window."
+    "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page."
   ],
   "mainDoor": ".github/workflows/ci.yml",
   "partLabels": {
     ".github": ".github",
+    "deploy": "deploy",
     "docs": "docs",
     "league-core": "league-core",
     "league-error": "league-error",
@@ -988,11 +975,14 @@
     "league-seat-types": "league-seat-types",
     "league-seat-ui": "league-seat-ui",
     "league-standalone": "league-standalone",
+    "league-steward": "league-steward",
     "league-tui": "league-tui",
     "root": "the repository root",
-    "scripts": "scripts"
+    "scripts": "scripts",
+    "site": "the site",
+    "vendor": "vendor"
   },
-  "parts": 16,
+  "parts": 20,
   "readers": [],
   "repo": "mcp-tool-shop-org/merchant-league",
   "sequences": [],
@@ -1010,23 +1000,25 @@
   "startReason": "This path follows league-steward (a command people run) from its entry, since CI runs only tests, scripts that import no code here and checks.",
   "summary": "Merchant League: a slow-turn trading game for 2 to 6 players, played only on the XRPL Testnet.",
   "summaryFrom": "person",
-  "testFiles": 147,
+  "testFiles": 390,
   "testedBy": {
-    "league-core": 39,
-    "league-error": 14,
-    "league-eval": 17,
+    "league-core": 40,
+    "league-error": 15,
+    "league-eval": 20,
     "league-gen": 11,
     "league-ledger": 9,
-    "league-relay": 20,
-    "league-scorer": 8,
+    "league-relay": 21,
+    "league-scorer": 10,
     "league-season": 2,
-    "league-seat-types": 14,
+    "league-seat-types": 15,
     "league-seat-ui": 2,
     "league-standalone": 6,
+    "league-steward": 18,
     "league-tui": 3,
-    "scripts": 1
+    "scripts": 1,
+    "vendor": 224
   },
-  "testedCodeParts": 13,
+  "testedCodeParts": 15,
   "testedInside": [
     "league-seat-ui",
     "league-tui"

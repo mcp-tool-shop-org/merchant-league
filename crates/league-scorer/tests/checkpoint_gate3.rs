@@ -637,6 +637,27 @@ fn gate3_manifest_validation_verified_candidate_builder_and_rollout_errors() -> 
         ),
         Err(ScorerError::CheckpointNotFound(_))
     ));
+    let dir_as_save = tmp.path.join("secret_parent_gate3").join("dir_as_save");
+    fs::create_dir_all(&dir_as_save)?;
+    let io_err = build_arm_independent_request_verified(
+        &dir_as_save,
+        &cas_seal,
+        &fix.req.pre_act_save_sha256,
+        &fix.req.pre_act_seal_sha256,
+        0,
+        "gate3_state_01",
+        &fix.cfg,
+        7,
+        &fix.manifest,
+        BUILD_B,
+    )
+    .err()
+    .ok_or("directory save_path must fail with IO error")?;
+    assert_eq!(io_err.code(), "IO_ERROR");
+    assert!(
+        !io_err.to_string().contains("secret_parent_gate3"),
+        "dir leaked in error: {io_err}"
+    );
 
     let mut m_diff_pair = fix.manifest.clone();
     m_diff_pair.entries[0].pre_act_pair_sha256 = "c".repeat(64);
@@ -1340,6 +1361,129 @@ fn cli_score_cross_state_recheck_refuses_earlier_pair_mutated_after_own_batch() 
         written_seal.len()
     );
     fs::write(&first_seal_path, &orig_first_seal)?;
+
+    Ok(())
+}
+
+#[test]
+fn cli_score_and_candidates_atomic_writes_and_refuses_stale_scores() -> TestResult {
+    let tmp = TmpDir::new("cli_atomic_and_stale")?;
+    let fix = setup_two_state_cli_fixture(&tmp.path, 940_004)?;
+
+    // 1. Clean `score` emits both JSONs via atomic write with zero `.tmp.` temp leftovers.
+    let out_clean = tmp.path.join("out_clean");
+    let mut err_clean = Vec::new();
+    let code_clean = run_cli_with_build_id(
+        [
+            "score",
+            "--blind-inputs",
+            fix.blind_dir.to_str().ok_or("utf8")?,
+            "--checkpoints",
+            fix.ckpts_dir.to_str().ok_or("utf8")?,
+            "--config",
+            fix.cfg_path.to_str().ok_or("utf8")?,
+            "--out",
+            out_clean.to_str().ok_or("utf8")?,
+        ],
+        BUILD_B,
+        &mut Vec::new(),
+        &mut err_clean,
+    );
+    assert_eq!(
+        code_clean,
+        EXIT_OK,
+        "stderr={}",
+        String::from_utf8_lossy(&err_clean)
+    );
+    let score_entries: Vec<String> = fs::read_dir(out_clean.join("scores"))?
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert_eq!(score_entries.len(), 2);
+    assert!(score_entries.iter().all(|name| !name.contains(".tmp.")));
+
+    // 2. Pre-existing `.json` in `<out>/scores/` causes `score` to fail closed without clobbering it.
+    let out_stale = tmp.path.join("out_stale");
+    fs::create_dir_all(out_stale.join("scores"))?;
+    let stale_file = out_stale.join("scores/stale.json");
+    fs::write(&stale_file, b"{\"stale\":true}")?;
+    let mut err_stale = Vec::new();
+    let code_stale = run_cli_with_build_id(
+        [
+            "score",
+            "--blind-inputs",
+            fix.blind_dir.to_str().ok_or("utf8")?,
+            "--checkpoints",
+            fix.ckpts_dir.to_str().ok_or("utf8")?,
+            "--config",
+            fix.cfg_path.to_str().ok_or("utf8")?,
+            "--out",
+            out_stale.to_str().ok_or("utf8")?,
+        ],
+        BUILD_B,
+        &mut Vec::new(),
+        &mut err_stale,
+    );
+    assert_eq!(code_stale, EXIT_RUNTIME_ERROR);
+    let err_stale_text = String::from_utf8_lossy(&err_stale);
+    assert!(err_stale_text.contains("IO_ERROR"));
+    assert!(
+        err_stale_text.contains("fresh empty --out"),
+        "expected fresh empty --out guidance in `{err_stale_text}`"
+    );
+    assert_eq!(fs::read(&stale_file)?, b"{\"stale\":true}");
+    assert_eq!(fs::read_dir(out_stale.join("scores"))?.count(), 1);
+
+    // 3. `candidates` atomically replaces an existing `<state_id>.json`, leaves `.tmp.<pid>` untouched,
+    //    and leaves zero `.tmp.<pid>.<seq>` temp files behind.
+    let cand_out = tmp.path.join("cand_out");
+    fs::create_dir_all(&cand_out)?;
+    let target_cand = cand_out.join("game940004-day-02-seat-0.json");
+    let external_tmp = cand_out.join(format!(
+        "game940004-day-02-seat-0.json.tmp.{}",
+        std::process::id()
+    ));
+    fs::write(&target_cand, b"{\"prior\":true}")?;
+    fs::write(&external_tmp, b"untouched")?;
+    let mut err_cand = Vec::new();
+    let code_cand = run_cli_with_build_id(
+        [
+            "candidates",
+            "--checkpoints",
+            fix.ckpts_dir.to_str().ok_or("utf8")?,
+            "--save-sha256",
+            &fix.pairs[0].0,
+            "--seal-sha256",
+            &fix.pairs[0].1,
+            "--focal-seat",
+            "0",
+            "--state-id",
+            "game940004-day-02-seat-0",
+            "--config",
+            fix.cfg_path.to_str().ok_or("utf8")?,
+            "--scorer-seed",
+            "77",
+            "--out",
+            cand_out.to_str().ok_or("utf8")?,
+        ],
+        BUILD_B,
+        &mut Vec::new(),
+        &mut err_cand,
+    );
+    assert_eq!(
+        code_cand,
+        EXIT_OK,
+        "stderr={}",
+        String::from_utf8_lossy(&err_cand)
+    );
+    assert_eq!(fs::read(&external_tmp)?, b"untouched");
+    let cand_names: Vec<String> = fs::read_dir(&cand_out)?
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert_eq!(cand_names.len(), 2);
+    assert!(target_cand.is_file());
+    assert_ne!(fs::read(&target_cand)?, b"{\"prior\":true}");
 
     Ok(())
 }

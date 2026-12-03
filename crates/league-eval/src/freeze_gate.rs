@@ -23,6 +23,7 @@ use league_scorer::{
 use serde::{Deserialize, Serialize};
 
 use crate::blind_builder::{ArmMapEntry, ArmMapStateFile};
+use crate::driver::write_text_atomic;
 use crate::error::EvalError;
 use crate::mechanisms::{
     DecisionMechanismMetrics, MECHANISM_DATA_LIMITS, PerArmMechanismSummary,
@@ -484,9 +485,13 @@ fn detect_homogeneous_communication_in_provenance(
         }
     }
     for run_dir in run_dirs {
-        if run_dir.is_dir() {
-            collect_run_provenance_comms(run_dir, &mut seen)?;
+        if !run_dir.is_dir() {
+            return Err(EvalError::MissingSourceSetup(format!(
+                "--run directory does not exist: {}",
+                run_dir.display()
+            )));
         }
+        collect_run_provenance_comms(run_dir, &mut seen)?;
     }
     if seen.len() > 1 {
         return Err(EvalError::MixedCommunicationConditions(
@@ -497,17 +502,40 @@ fn detect_homogeneous_communication_in_provenance(
 }
 
 /// Validates clean workspace & blind inputs and writes write-once `scorer_freeze.json` (`§8.2` step 3).
+///
+/// Assumes [`CommunicationMode::Talk`] for legacy callers without explicit communication or
+/// provenance inputs; prefer [`run_freeze_with_communication_and_provenance`] for `Silent` or
+/// provenance-verified freezes.
 pub fn run_freeze(
     opts: &FreezeOptions,
     git_sha: &CrateGitShaSource<'_>,
 ) -> Result<ScorerFreezeFile, EvalError> {
-    run_freeze_with_provenance(opts, None, &[], git_sha)
+    run_freeze_with_communication_and_provenance(
+        opts,
+        Some(CommunicationMode::Talk),
+        None,
+        &[],
+        git_sha,
+    )
 }
 
-/// Variant of [`run_freeze`] that additionally verifies homogeneous `--arm-map` / `--run`
-/// communication conditions and records the resulting condition on `scorer_freeze.json`.
+/// Variant of [`run_freeze`] that infers and verifies homogeneous `--arm-map` / `--run`
+/// communication conditions, refusing when no provenance condition is discovered.
 pub fn run_freeze_with_provenance(
     opts: &FreezeOptions,
+    arm_map_dir: Option<&Path>,
+    run_dirs: &[PathBuf],
+    git_sha: &CrateGitShaSource<'_>,
+) -> Result<ScorerFreezeFile, EvalError> {
+    run_freeze_with_communication_and_provenance(opts, None, arm_map_dir, run_dirs, git_sha)
+}
+
+/// Variant of [`run_freeze`] that resolves an optional explicit `communication` condition against
+/// optional `--arm-map` / `--run` provenance, failing closed on disagreement or when neither is
+/// provided.
+pub fn run_freeze_with_communication_and_provenance(
+    opts: &FreezeOptions,
+    communication: Option<CommunicationMode>,
     arm_map_dir: Option<&Path>,
     run_dirs: &[PathBuf],
     git_sha: &CrateGitShaSource<'_>,
@@ -517,8 +545,24 @@ pub fn run_freeze_with_provenance(
             "`--control-wording-arm <label>` cannot be empty".to_owned(),
         ));
     }
-    let provenance_comm = detect_homogeneous_communication_in_provenance(arm_map_dir, run_dirs)?
-        .unwrap_or(CommunicationMode::Talk);
+    let detected_comm = detect_homogeneous_communication_in_provenance(arm_map_dir, run_dirs)?;
+    let provenance_comm = match (communication, detected_comm) {
+        (Some(explicit), Some(provenance)) if explicit != provenance => {
+            return Err(EvalError::MixedCommunicationConditions(format!(
+                "explicit --communication `{}` disagrees with provenance condition `{}`",
+                explicit.as_str(),
+                provenance.as_str()
+            )));
+        }
+        (Some(explicit), _) => explicit,
+        (None, Some(provenance)) => provenance,
+        (None, None) => {
+            return Err(EvalError::Usage(
+                "`freeze` requires `--communication <talk|silent>` or `--arm-map` / `--run` provenance"
+                    .to_owned(),
+            ));
+        }
+    };
 
     let scorer_git_sha = resolve_crate_git_sha_from(git_sha)?;
 
@@ -1197,9 +1241,6 @@ pub fn run_join(opts: &JoinOptions) -> Result<JoinReport, EvalError> {
         });
     }
 
-    fs::create_dir_all(&opts.out_dir)
-        .map_err(|e| EvalError::Io(format!("create join --out {}: {e}", opts.out_dir.display())))?;
-
     let summary_file = PerArmSummaryFile {
         schema_version: BLIND_SCORING_SCHEMA_VERSION,
         communication: join_comm,
@@ -1228,18 +1269,13 @@ pub fn run_join(opts: &JoinOptions) -> Result<JoinReport, EvalError> {
     };
 
     let summary_json = to_sorted_pretty_json(&summary_file)?;
-    fs::write(
-        opts.out_dir.join("per_arm_summary.json"),
-        summary_json.as_bytes(),
-    )
-    .map_err(|e| EvalError::Io(format!("write per_arm_summary.json: {e}")))?;
-
     let decisions_json = to_sorted_pretty_json(&decisions_file)?;
-    fs::write(
-        opts.out_dir.join("joined_decisions.json"),
-        decisions_json.as_bytes(),
-    )
-    .map_err(|e| EvalError::Io(format!("write joined_decisions.json: {e}")))?;
+
+    fs::create_dir_all(&opts.out_dir)
+        .map_err(|e| EvalError::Io(format!("create join --out {}: {e}", opts.out_dir.display())))?;
+
+    write_text_atomic(&opts.out_dir.join("per_arm_summary.json"), &summary_json)?;
+    write_text_atomic(&opts.out_dir.join("joined_decisions.json"), &decisions_json)?;
 
     Ok(JoinReport {
         states_joined: arm_maps.len(),
@@ -1543,5 +1579,41 @@ mod tests {
         }
         assert_eq!(arm_seen, BTreeSet::from([CommunicationMode::Silent]));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detect_homogeneous_communication_rejects_missing_or_file_run_dir() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "ml_eval_fg_missing_run_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("mkdir: {e}");
+        }
+
+        let missing = dir.join("does_not_exist");
+        let Err(missing_err) =
+            detect_homogeneous_communication_in_provenance(None, std::slice::from_ref(&missing))
+        else {
+            panic!("missing --run directory must fail closed");
+        };
+        assert_eq!(missing_err.code(), "MISSING_SOURCE_SETUP");
+
+        let regular_file = dir.join("not_a_dir.json");
+        if let Err(e) = fs::write(&regular_file, b"{}") {
+            panic!("write file: {e}");
+        }
+        let Err(file_err) = detect_homogeneous_communication_in_provenance(
+            None,
+            std::slice::from_ref(&regular_file),
+        ) else {
+            panic!("non-directory --run path must fail closed");
+        };
+        assert_eq!(file_err.code(), "MISSING_SOURCE_SETUP");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

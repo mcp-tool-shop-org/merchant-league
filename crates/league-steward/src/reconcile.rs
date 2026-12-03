@@ -36,7 +36,7 @@
 
 use std::collections::BTreeMap;
 
-use league_core::Units;
+use league_core::{AssetId, TurnPhase, Units};
 use league_ledger::client::{LedgerError, complete_ledgers_covers};
 use league_season::{WipeProbeInput, WipeSignal, detect_ledger_wipe};
 use league_seat_types::TurnPacePreset;
@@ -44,7 +44,8 @@ use league_standalone::client::StandAloneError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::amount::parse_iou_milli_exact;
+use crate::amount::{asset_currency_code, parse_iou_milli_exact};
+use crate::archivist::{ArchivistEvent, ArchivistMirror};
 use crate::error::StewardError;
 use crate::store::{
     PinnedLedgerRecordKind, PinnedLedgerRow, StewardStore, TableClockPhase, TableClockStateRow,
@@ -266,7 +267,22 @@ pub fn reconcile_on_startup(
 
     // Step 2: Audit `candidate_outer_hashes` for the first incomplete `step_idx`.
     let intents = store.list_tx_intents_for_turn(clock.turn)?;
-    if intents.is_empty() && clock.phase != TableClockPhase::Settling {
+    let pre_sweep_settling_resumable = clock.phase == TableClockPhase::Settling
+        && req.expected_post_sweep_balances.is_none()
+        && intents.iter().all(|intent| {
+            intent.status == TxIntentStatus::ValidatedSuccess
+                && matches!(
+                    intent.tx_kind.as_str(),
+                    "CommitWave" | "RevealWave" | "Delegate"
+                )
+        });
+    if pre_sweep_settling_resumable
+        || (intents.is_empty() && clock.phase != TableClockPhase::Settling)
+        || (clock.phase == TableClockPhase::Completed
+            && intents
+                .iter()
+                .all(|intent| intent.status == TxIntentStatus::ValidatedSuccess))
+    {
         return Ok(ReconcileOutcome::IdleReady {
             turn: clock.turn,
             phase: clock.phase,
@@ -442,6 +458,79 @@ pub fn reconcile_on_startup(
         settled_ledger_index: settled_header.ledger_index,
         wal_checkpoint,
     })
+}
+
+/// Derives the expected post-sweep `account_lines` balance snapshot offline from `archivist`
+/// when `ArchivistEvent::TurnSwept { turn: settled_turn, .. }` is present and no later-turn
+/// market actions exist yet.
+///
+/// Returns `Ok(Some((snapshot, season_closes_after_turn)))` when ready for Step 5 parity
+/// verification, or `Ok(None)` when `settled_turn` has not yet been swept in `archivist`.
+pub(crate) fn expected_account_lines_snapshot_from_archivist(
+    archivist: &ArchivistMirror,
+    settled_turn: u8,
+) -> Result<Option<(AccountLinesBalanceSnapshot, bool)>, StewardError> {
+    let swept_recorded = archivist
+        .events()
+        .iter()
+        .any(|ev| matches!(ev, ArchivistEvent::TurnSwept { turn, .. } if *turn == settled_turn));
+    if !swept_recorded {
+        return Ok(None);
+    }
+
+    let mat = archivist.materialize()?;
+    let state = mat.engine.state();
+    let season_closes = matches!(
+        state.phase,
+        TurnPhase::AwaitingMandateReveal | TurnPhase::Completed
+    );
+    let at_post_sweep_boundary = if season_closes {
+        state.turn == settled_turn
+    } else {
+        state.turn == settled_turn.saturating_add(1) && mat.turn_market_actions.is_empty()
+    };
+    if !at_post_sweep_boundary {
+        return Ok(None);
+    }
+
+    let n = usize::from(state.spec.seat_count);
+    let cred_currency = asset_currency_code(AssetId::Cred)?;
+    let mut raw_currencies = Vec::with_capacity(n);
+    let mut refined_currencies = Vec::with_capacity(n);
+    for g in 0..state.spec.seat_count {
+        raw_currencies.push(asset_currency_code(AssetId::Raw(g))?);
+        refined_currencies.push(asset_currency_code(AssetId::Refined(g))?);
+    }
+
+    let mut seat_balances = BTreeMap::new();
+    for (s_idx, seat_state) in state.seats.iter().enumerate().take(n) {
+        let Some(addr) = mat.seat_addresses.get(s_idx) else {
+            return Err(StewardError::ArchivistIntegrity(format!(
+                "archivist missing seat address for seat {s_idx}"
+            )));
+        };
+        let mut balances_milli = BTreeMap::new();
+        balances_milli.insert(cred_currency.clone(), seat_state.cred);
+        for g in 0..n {
+            balances_milli.insert(raw_currencies[g].clone(), seat_state.raw[g]);
+            balances_milli.insert(refined_currencies[g].clone(), seat_state.refined[g]);
+        }
+        seat_balances.insert(
+            s_idx as u8,
+            SeatBalanceExpectation {
+                xrpl_address: addr.clone(),
+                balances_milli,
+            },
+        );
+    }
+
+    Ok(Some((
+        AccountLinesBalanceSnapshot {
+            steward_address: mat.steward_address,
+            seat_balances,
+        },
+        season_closes,
+    )))
 }
 
 /// Queries paginated `account_lines(ledger_index="validated")` across every seat and Steward,
@@ -2954,6 +3043,166 @@ mod tests {
                 expected_milli: 0,
                 observed_milli: -1_000,
             }) if target == "steward" && currency == "R00"
+        ));
+    }
+
+    #[test]
+    fn reconcile_on_startup_resumes_all_settling_substates_without_spurious_step5_failure() {
+        let store = must(StewardStore::open_in_memory(), "in-memory store");
+        let mut clock = TableClockStateRow::new_turn(
+            TableId(9801),
+            1,
+            TurnPacePreset::LiveClub,
+            100,
+            815_000_000,
+            "AA".repeat(32),
+        );
+        clock.phase = TableClockPhase::Settling;
+        must(store.save_table_clock_state(&clock), "save settling clock");
+
+        let snap = sample_balances(30_000, 0);
+        let rpc_ok = ScriptedRpc(RefCell::new(move |_u: &str, m: &str, p: &Value| match m {
+            "server_info" => Ok(testnet_info(105, "1-105")),
+            "account_info" => {
+                Ok(json!({ "result": { "status": "success", "account_data": { "Sequence": 1 } } }))
+            }
+            other => Err(format!("unexpected settling rpc {other} params={p}")),
+        }));
+        let tn_ok = must(
+            Testnet::with_transport(rpc_ok, "https://s.altnet", "https://faucet"),
+            "tn ok",
+        );
+        let req = ReconcileRequest {
+            steward_address: snap.steward_address.clone(),
+            expected_network_id: TESTNET_NETWORK_ID,
+            previous_genesis_hash: None,
+            preset: TurnPacePreset::LiveClub,
+            expected_post_sweep_balances: None,
+            auto_resubmit_in_flight: false,
+            season_closes_after_turn: false,
+        };
+
+        // 1. Pre-commit: clock is `Settling` with empty intents -> IdleReady(Settling).
+        let out_pre = must(reconcile_on_startup(&tn_ok, &store, &req), "pre-commit");
+        assert!(matches!(
+            out_pre,
+            ReconcileOutcome::IdleReady {
+                turn: 1,
+                phase: TableClockPhase::Settling,
+                observed_validated_ledger: 105,
+            }
+        ));
+
+        // 2. Post-commit, post-reveal, and post-delegate -> all IdleReady(Settling).
+        for (step_idx, tx_kind, hash) in [
+            (0_u32, "CommitWave", "11".repeat(32)),
+            (1_u32, "RevealWave", "22".repeat(32)),
+            (12_u32, "Delegate", "33".repeat(32)),
+        ] {
+            must(
+                store.upsert_tx_intent(&XrplTxIntentRow {
+                    turn: 1,
+                    step_idx,
+                    tx_kind: tx_kind.to_owned(),
+                    tickets: TxIntentTickets::default(),
+                    precomputed_outer_hash: hash.clone(),
+                    inner_hashes: Vec::new(),
+                    candidate_outer_hashes: vec![hash],
+                    reverted_outer_hashes: Vec::new(),
+                    signed_blob: String::new(),
+                    submitted_at_ledger_a: 100,
+                    last_ledger_seq: 106,
+                    fee_drops: 0,
+                    status: TxIntentStatus::ValidatedSuccess,
+                }),
+                "seed pre-sweep intent",
+            );
+            let out = must(reconcile_on_startup(&tn_ok, &store, &req), tx_kind);
+            assert!(matches!(
+                out,
+                ReconcileOutcome::IdleReady {
+                    turn: 1,
+                    phase: TableClockPhase::Settling,
+                    ..
+                }
+            ));
+        }
+
+        // 3. Post-sweep: when Sweep already executed + expected balances supplied -> TurnCompleted!
+        must(
+            store.upsert_tx_intent(&XrplTxIntentRow {
+                turn: 1,
+                step_idx: 100,
+                tx_kind: "Sweep".to_owned(),
+                tickets: TxIntentTickets::default(),
+                precomputed_outer_hash: "44".repeat(32),
+                inner_hashes: Vec::new(),
+                candidate_outer_hashes: vec!["44".repeat(32)],
+                reverted_outer_hashes: Vec::new(),
+                signed_blob: String::new(),
+                submitted_at_ledger_a: 100,
+                last_ledger_seq: 106,
+                fee_drops: 0,
+                status: TxIntentStatus::ValidatedSuccess,
+            }),
+            "seed sweep intent",
+        );
+        // Without expected_post_sweep_balances, Sweep ValidatedSuccess STILL fails closed at Step 5.
+        assert!(matches!(
+            reconcile_on_startup(&tn_ok, &store, &req),
+            Err(StewardError::Protocol(_))
+        ));
+
+        let snap_post = snap.clone();
+        let rpc_post = ScriptedRpc(RefCell::new(move |_u: &str, m: &str, p: &Value| match m {
+            "server_info" => Ok(testnet_info(125, "1-125")),
+            "account_info" => {
+                Ok(json!({ "result": { "status": "success", "account_data": { "Sequence": 1 } } }))
+            }
+            "account_lines" => {
+                let acct = p["account"].as_str().unwrap_or_default();
+                if acct == snap_post.steward_address {
+                    Ok(json!({
+                        "result": {
+                            "status": "success",
+                            "lines": [{ "account": "rSeatZero000000000000000000", "currency": "CRED", "balance": "-30.000" }]
+                        }
+                    }))
+                } else {
+                    Ok(account_lines_reply_for_snapshot(&snap_post, acct))
+                }
+            }
+            "ledger" => Ok(json!({
+                "result": {
+                    "status": "success",
+                    "ledger": { "ledger_index": 125, "close_time": 815_000_100, "ledger_hash": "BB".repeat(32) }
+                }
+            })),
+            other => Err(format!("unexpected post-sweep rpc {other}")),
+        }));
+        let tn_post = must(
+            Testnet::with_transport(rpc_post, "https://s.altnet", "https://faucet"),
+            "tn post",
+        );
+        let out_post = must(
+            reconcile_on_startup(
+                &tn_post,
+                &store,
+                &ReconcileRequest {
+                    expected_post_sweep_balances: Some(snap),
+                    ..req
+                },
+            ),
+            "post-sweep TurnCompleted",
+        );
+        assert!(matches!(
+            out_post,
+            ReconcileOutcome::TurnCompleted {
+                completed_turn: 1,
+                next_turn: Some(2),
+                settled_ledger_index: 125,
+                ..
+            }
         ));
     }
 }

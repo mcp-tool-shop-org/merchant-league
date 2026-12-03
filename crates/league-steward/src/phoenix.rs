@@ -82,6 +82,7 @@ pub(crate) struct PhoenixExecutionResult {
     pub(crate) outcome: PhoenixRehydrationOutcome,
     pub(crate) steward_tickets: TicketPool,
     pub(crate) seat_tickets: Vec<TicketPool>,
+    pub(crate) remapped_commit_create_hashes: BTreeMap<u8, String>,
 }
 
 /// Execute the 3-wave `BatchV1_1` + `TicketCreate` Phoenix State Rehydrator over any
@@ -877,6 +878,7 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
 
     // 3f. Re-create mid-turn 1-drop commit escrows if wipe happened during Commit before Reveal.
     let mut remapped_commit_sequences = BTreeMap::<u8, u32>::new();
+    let mut remapped_commit_create_hashes = BTreeMap::<u8, String>::new();
     for (&seat, ce) in &materialized.active_commit_escrows {
         let s_idx = usize::from(seat);
         let seat_acc = &seat_accounts[s_idx];
@@ -899,6 +901,7 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
             last_ledger,
         )?;
         remapped_commit_sequences.insert(seat, qtx.effective_sequence);
+        remapped_commit_create_hashes.insert(seat, qtx.hash.clone());
         wave3_txs.push(qtx);
     }
 
@@ -977,6 +980,7 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
         },
         steward_tickets,
         seat_tickets,
+        remapped_commit_create_hashes,
     })
 }
 
@@ -1639,6 +1643,7 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
     }
 
     let mut remapped_commit_sequences = BTreeMap::<u8, u32>::new();
+    let mut remapped_commit_seats = Vec::new();
     for (&seat, ce) in &materialized.active_commit_escrows {
         let s_idx = usize::from(seat);
         let seat_acc = &seat_accounts[s_idx];
@@ -1649,6 +1654,7 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
             .ok_or_else(|| StewardError::TicketPoolExhausted("missing seat ticket pool".into()))?;
         let t = pop_ticket_or_err(seat_pool, "commit EscrowCreate")?;
         remapped_commit_sequences.insert(seat, t);
+        remapped_commit_seats.push(seat);
         wave3b_txs.push(WaveTxItem {
             signer: seat_acc,
             tx_json: json!({
@@ -1664,8 +1670,12 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
             require_tes_success: true,
         });
     }
+    let mut remapped_commit_create_hashes = BTreeMap::<u8, String>::new();
     if !wave3b_txs.is_empty() {
-        let _ = client.submit_raw_tx_wave(wave3b_txs)?;
+        let replies = client.submit_raw_tx_wave(wave3b_txs)?;
+        for (seat, (tx_hash, _)) in remapped_commit_seats.into_iter().zip(replies) {
+            remapped_commit_create_hashes.insert(seat, tx_hash);
+        }
     }
 
     let mut remapped_escrow_sequences = BTreeMap::<u64, u32>::new();
@@ -1732,6 +1742,7 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
         },
         steward_tickets,
         seat_tickets,
+        remapped_commit_create_hashes,
     })
 }
 

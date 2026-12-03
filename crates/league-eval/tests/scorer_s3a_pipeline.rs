@@ -769,6 +769,8 @@ fn e2e_synthetic_play_branch_blind_score_freeze_and_join_pipeline() -> TestResul
             cfg_path.to_str().ok_or("utf8")?,
             "--control-wording-arm",
             CONTROL_WORDING_ARM,
+            "--communication",
+            "talk",
             "--verified-checkpoints",
             vc_path.to_str().ok_or("utf8")?,
             "--out",
@@ -5610,15 +5612,36 @@ fn talk_extraction_counts_blind_sha_and_join_arm_summary() -> TestResult {
     )?;
     let joined_dir = tmp.path().join("joined");
     let report = run_join(&JoinOptions {
+        freeze_path: freeze_path.clone(),
+        arm_map_dir: arm_map_a.clone(),
+        scores_dir: scores_dir.clone(),
+        out_dir: joined_dir.clone(),
+        verified_checkpoints_path: Some(vc_path.clone()),
+        blind_dir: Some(blind_a),
+        source_game_dirs: Vec::new(),
+    })?;
+    assert_eq!(report.states_joined, 2);
+
+    // Re-running `run_join` replaces outputs via serialized-first `write_text_atomic` with zero temp leftovers.
+    let rerun_report = run_join(&JoinOptions {
         freeze_path,
         arm_map_dir: arm_map_a,
         scores_dir,
         out_dir: joined_dir.clone(),
         verified_checkpoints_path: Some(vc_path),
-        blind_dir: Some(blind_a),
+        blind_dir: None,
         source_game_dirs: Vec::new(),
     })?;
-    assert_eq!(report.states_joined, 2);
+    assert_eq!(rerun_report.states_joined, 2);
+    let join_leftovers: Vec<_> = fs::read_dir(&joined_dir)?
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.contains(".tmp."))
+        .collect();
+    assert!(
+        join_leftovers.is_empty(),
+        "unexpected atomic temp leftovers in joined dir: {join_leftovers:?}"
+    );
 
     let summary: PerArmSummaryFile =
         serde_json::from_slice(&fs::read(joined_dir.join("per_arm_summary.json"))?)?;
@@ -5889,5 +5912,186 @@ fn talk_v2_table_driven_standalone_compound_and_guild_prefix_rules() -> TestResu
         )?
         .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() -> TestResult {
+    let tmp = TmpDir::new("blind_builder_atomic_and_setup")?;
+    let git_sha = clean_git_sha_source();
+    let cfg = fast_test_scorer_config();
+    let cfg_path = tmp.path().join("cfg.json");
+    fs::write(&cfg_path, to_sorted_pretty_json(&cfg)?)?;
+
+    let wrapper_path = copy_pinned_wrapper(tmp.path())?;
+    let seats_path = write_two_model_two_bot_seats(tmp.path())?;
+    let serving_path = write_serving_manifest(tmp.path())?;
+    let transport = SyntheticPipelineTransport;
+
+    let play_1 = tmp.path().join("play_1");
+    let _ = run_play_with_transport_and_git_sha(
+        &PlayOptions {
+            game_dir: play_1.clone(),
+            seats_path: seats_path.clone(),
+            wrapper_path: wrapper_path.clone(),
+            wrapper_version: None,
+            serving_manifest_path: Some(serving_path.clone()),
+            arm: EvalArm::Control,
+            table_id: 9130,
+            seed: 31,
+            turns: 1,
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &transport,
+        None,
+        &git_sha,
+    )?;
+    let branch_1 = tmp.path().join("branch_1");
+    let _ = run_branch_with_transport_and_git_sha(
+        &BranchOptions {
+            checkpoint_prefix: Some(play_1.join("checkpoints/day-01-pre-act")),
+            list_path: None,
+            focal_seat: Some("Foundry".to_owned()),
+            seats_path: seats_path.clone(),
+            wrapper_path: wrapper_path.clone(),
+            serving_manifest_path: Some(serving_path.clone()),
+            arms: vec![EvalArm::Control],
+            out_dir: branch_1.clone(),
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &transport,
+        None,
+        &git_sha,
+    )?;
+
+    let play_2 = tmp.path().join("play_2");
+    let _ = run_play_with_transport_and_git_sha(
+        &PlayOptions {
+            game_dir: play_2.clone(),
+            seats_path: seats_path.clone(),
+            wrapper_path: wrapper_path.clone(),
+            wrapper_version: None,
+            serving_manifest_path: Some(serving_path.clone()),
+            arm: EvalArm::Control,
+            table_id: 9131,
+            seed: 32,
+            turns: 1,
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &transport,
+        None,
+        &git_sha,
+    )?;
+    let branch_2 = tmp.path().join("branch_2");
+    let _ = run_branch_with_transport_and_git_sha(
+        &BranchOptions {
+            checkpoint_prefix: Some(play_2.join("checkpoints/day-01-pre-act")),
+            list_path: None,
+            focal_seat: Some("Foundry".to_owned()),
+            seats_path,
+            wrapper_path,
+            serving_manifest_path: Some(serving_path),
+            arms: vec![EvalArm::Control],
+            out_dir: branch_2.clone(),
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &transport,
+        None,
+        &git_sha,
+    )?;
+
+    // 1. Malformed `setup.json` alongside `checkpoints/` fails with EVAL_IO naming `setup.json`.
+    let bad_setup_dir = tmp.path().join("bad_setup_run");
+    fs::create_dir_all(bad_setup_dir.join("checkpoints"))?;
+    fs::write(bad_setup_dir.join("setup.json"), b"{bad-setup-json")?;
+    let bad_setup_err = run_build_blind_inputs(&BuildBlindInputsOptions {
+        run_dirs: vec![bad_setup_dir, branch_1.clone()],
+        out_blind_dir: tmp.path().join("ob_bs"),
+        out_arm_map_dir: tmp.path().join("oa_bs"),
+        out_checkpoints_dir: None,
+        config_path: cfg_path.clone(),
+        scorer_seed: 7,
+    })
+    .err()
+    .ok_or("expected malformed setup.json error")?;
+    assert_eq!(bad_setup_err.code(), "EVAL_IO");
+    assert!(
+        bad_setup_err.to_string().contains("setup.json"),
+        "error should name setup.json: {bad_setup_err}"
+    );
+
+    // 2. Two distinct source game dirs sharing the same `setup.game_id` refuse with DUPLICATE_STATE_ID.
+    let dup_setup_dir = tmp.path().join("dup_setup_run");
+    fs::create_dir_all(dup_setup_dir.join("checkpoints"))?;
+    fs::copy(play_1.join("setup.json"), dup_setup_dir.join("setup.json"))?;
+    let dup_game_err = run_build_blind_inputs(&BuildBlindInputsOptions {
+        run_dirs: vec![play_1.clone(), dup_setup_dir, branch_1.clone()],
+        out_blind_dir: tmp.path().join("ob_dup"),
+        out_arm_map_dir: tmp.path().join("oa_dup"),
+        out_checkpoints_dir: None,
+        config_path: cfg_path.clone(),
+        scorer_seed: 7,
+    })
+    .err()
+    .ok_or("expected duplicate game_id error")?;
+    assert_eq!(dup_game_err.code(), "DUPLICATE_STATE_ID");
+
+    // 3. Non-empty output directory is rejected before staging or mutating existing files.
+    let non_empty_blind = tmp.path().join("non_empty_blind");
+    fs::create_dir_all(&non_empty_blind)?;
+    fs::write(non_empty_blind.join("stale.json"), b"{\"keep\":true}")?;
+    let conflict_err = run_build_blind_inputs(&BuildBlindInputsOptions {
+        run_dirs: vec![play_1.clone(), branch_1.clone()],
+        out_blind_dir: non_empty_blind.clone(),
+        out_arm_map_dir: tmp.path().join("oa_ne"),
+        out_checkpoints_dir: None,
+        config_path: cfg_path.clone(),
+        scorer_seed: 7,
+    })
+    .err()
+    .ok_or("expected non-empty --out-blind refusal")?;
+    assert_eq!(conflict_err.code(), "EVAL_IO");
+    assert_eq!(
+        fs::read(non_empty_blind.join("stale.json"))?,
+        b"{\"keep\":true}"
+    );
+
+    // 4. Mid-batch failure on state 2 after state 1 validates cleanly emits ZERO files/dirs across
+    // `--out-blind`, `--out-arm-map`, and `--out-checkpoints`.
+    fs::remove_file(play_2.join("checkpoints/day-01-pre-act.seal"))?;
+    let staged_blind = tmp.path().join("staged_blind");
+    let staged_arm_map = tmp.path().join("staged_arm_map");
+    let staged_ckpts = tmp.path().join("staged_ckpts");
+    let mid_fail_err = run_build_blind_inputs(&BuildBlindInputsOptions {
+        run_dirs: vec![play_1, branch_1, play_2, branch_2],
+        out_blind_dir: staged_blind.clone(),
+        out_arm_map_dir: staged_arm_map.clone(),
+        out_checkpoints_dir: Some(staged_ckpts.clone()),
+        config_path: cfg_path,
+        scorer_seed: 7,
+    })
+    .err()
+    .ok_or("expected state-2 checkpoint missing error")?;
+    assert_eq!(mid_fail_err.code(), "CHECKPOINT_NOT_FOUND");
+    assert!(!staged_blind.exists());
+    assert!(!staged_arm_map.exists());
+    assert!(!staged_ckpts.exists());
+
     Ok(())
 }

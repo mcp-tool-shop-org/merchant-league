@@ -55,7 +55,7 @@ pub use freeze_gate::{
     CountDistribution, DESCRIPTIVE_ONLY_INFERENTIAL_STATUS, FreezeOptions, JoinOptions, JoinReport,
     JoinedDecisionRow, JoinedDecisionsFile, PerArmSummaryFile, PerArmSummaryRow,
     PerArmTalkCountsSummary, SCENARIO_RANDOMNESS_SCOPE_STATEMENT, ScorerFreezeFile, run_freeze,
-    run_freeze_with_provenance, run_join,
+    run_freeze_with_communication_and_provenance, run_freeze_with_provenance, run_join,
 };
 #[doc(hidden)]
 pub use freeze_gate::{write_freeze_file_with_writer, write_freeze_file_with_writer_and_remover};
@@ -81,8 +81,9 @@ pub use report::{
     DEFAULT_REPORT_BOOTSTRAP_SAMPLES, DEFAULT_REPORT_BOOTSTRAP_SEED, DEFAULT_REPORT_CI_LEVEL,
     EXACT_SIGN_FLIP_MAX_SEEDS, EvalBranchReport, EvalReportResult, REPORT_BOOTSTRAP_RNG_DOMAIN,
     REPORT_SCHEMA_VERSION, REPORT_SIGN_FLIP_RNG_DOMAIN, ReportArmSummary, ReportOptions,
-    ReportOutputFormat, ReportPairwiseContrast, SeedClusterDiff,
-    compute_pairwise_contrast_from_seed_diffs, render_report_text, run_report,
+    ReportOutputFormat, ReportPairwiseContrast, SeedBlockCoverageSummary,
+    SeedBlockRotationCoverage, SeedClusterDiff, compute_pairwise_contrast_from_seed_diffs,
+    render_report_text, run_report,
 };
 pub use schema::{
     build_eval_response_format_config, build_eval_response_format_value,
@@ -91,7 +92,7 @@ pub use schema::{
 pub use seed_block::{
     DEFAULT_SEED_BLOCK_RNG_SEED, SEED_BLOCK_RNG_DOMAIN, SEED_BLOCK_SCHEMA_VERSION,
     SeedBlockEntrant, SeedBlockEntry, SeedBlockGameSpec, SeedBlockManifest, SeedBlockOptions,
-    build_seed_latin_square, run_seed_block, verify_latin_square_4x4,
+    build_seed_latin_square, run_seed_block, run_seed_block_with_git_sha, verify_latin_square_4x4,
 };
 pub use select::{
     SelectOptions, SelectedPreActState, SelectionList, TurnStratum, expand_home_path,

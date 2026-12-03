@@ -88,6 +88,46 @@ where
     execute_cli_with_git_sha(args, stdout, stderr, &test_git_sha_source())
 }
 
+fn scrub_forbidden_api_key_envs(cmd: &mut std::process::Command) {
+    for (k, _) in std::env::vars() {
+        let upper = k.to_ascii_uppercase();
+        if league_relay::FORBIDDEN_LOCAL_KEY_ENVS
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(&upper))
+            || matches!(
+                upper.as_str(),
+                "ANTHROPIC_API_KEY" | "GEMINI_API_KEY" | "LEAGUE_API_KEY" | "XAI_API_KEY"
+            )
+        {
+            cmd.env_remove(&k);
+        }
+    }
+}
+
+fn run_cli_via_test_seam(
+    tmp: &Path,
+    tag: &str,
+    cli_args: &[std::ffi::OsString],
+) -> (i32, Vec<u8>, Vec<u8>) {
+    let args_path = tmp.join(format!("seam_args_{tag}.json"));
+    let args_strs: Vec<String> = cli_args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    must_ok(
+        fs::write(&args_path, json!(args_strs).to_string()),
+        "write seam CLI args file",
+    );
+    let exe = must_ok(std::env::current_exe(), "resolve test binary path");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--exact", "eval_cli_seam_child_helper", "--nocapture"])
+        .env(ML_EVAL_TEST_SEAM_ARGS_FILE_ENV, &args_path);
+    scrub_forbidden_api_key_envs(&mut cmd);
+    let out = must_ok(cmd.output(), tag);
+    let code = out.status.code().unwrap_or(-1);
+    (code, out.stdout, out.stderr)
+}
+
 fn must_ok<T, E: Display>(res: Result<T, E>, ctx: &str) -> T {
     match res {
         Ok(v) => v,
@@ -2245,10 +2285,10 @@ fn item14_select_determinism_strata_and_branch_list_end_to_end() {
         "write subset",
     );
     let list_branch_out = tmp.join("list_branch_out");
-    out.clear();
-    err.clear();
-    let br_code = execute_cli(
-        [
+    let (br_code, br_out, br_err) = run_cli_via_test_seam(
+        &tmp,
+        "item14_branch_list",
+        &[
             "branch".into(),
             "--list".into(),
             subset_path.into_os_string(),
@@ -2265,16 +2305,14 @@ fn item14_select_determinism_strata_and_branch_list_end_to_end() {
             "--mock-dir".into(),
             mock_dir.into_os_string(),
         ],
-        &mut out,
-        &mut err,
     );
     assert_eq!(
         br_code,
         0,
         "branch --list stderr={}",
-        String::from_utf8_lossy(&err)
+        String::from_utf8_lossy(&br_err)
     );
-    assert!(String::from_utf8_lossy(&out).contains("branched_outcomes=4"));
+    assert!(String::from_utf8_lossy(&br_out).contains("branched_outcomes=4"));
     assert!(list_branch_out.join("branch_summary.json").exists());
 
     // Error paths on `select`: insufficient turns and strata sum mismatch.
@@ -2485,10 +2523,10 @@ fn cli_hygiene_mock_dir_and_error_surfaces_work() {
         }),
     );
     let mock_game = tmp.join("mock_game");
-    out.clear();
-    err.clear();
-    let mock_play_code = execute_cli(
-        [
+    let (mock_play_code, _, mock_play_err) = run_cli_via_test_seam(
+        &tmp,
+        "hygiene_mock_play",
+        &[
             "play".into(),
             "--game-dir".into(),
             mock_game.clone().into_os_string(),
@@ -2509,20 +2547,18 @@ fn cli_hygiene_mock_dir_and_error_surfaces_work() {
             "--mock-dir".into(),
             mock_dir.clone().into_os_string(),
         ],
-        &mut out,
-        &mut err,
     );
     assert_eq!(
         mock_play_code,
         0,
         "mock play stderr={}",
-        String::from_utf8_lossy(&err)
+        String::from_utf8_lossy(&mock_play_err)
     );
 
-    out.clear();
-    err.clear();
-    let mock_branch_code = execute_cli(
-        [
+    let (mock_branch_code, _, mock_branch_err) = run_cli_via_test_seam(
+        &tmp,
+        "hygiene_mock_branch",
+        &[
             "branch".into(),
             "--checkpoint".into(),
             mock_game
@@ -2543,14 +2579,12 @@ fn cli_hygiene_mock_dir_and_error_surfaces_work() {
             "--mock-dir".into(),
             mock_dir.into_os_string(),
         ],
-        &mut out,
-        &mut err,
     );
     assert_eq!(
         mock_branch_code,
         0,
         "mock branch stderr={}",
-        String::from_utf8_lossy(&err)
+        String::from_utf8_lossy(&mock_branch_err)
     );
 
     // Cover helper merge methods & EvalError variants for 92%+ coverage hygiene.
@@ -2700,10 +2734,163 @@ fn error_surfaces_cli_variants_and_resume_validation_coverage() {
         vec!["select", "--per-game", "nope"],
         vec!["select", "--selection-seed", "nope"],
         vec!["select", "--unknown-flag"],
+        vec![
+            "play",
+            "--communication",
+            "silent",
+            "--communication",
+            "talk",
+        ],
+        vec!["play", "--arm", "off", "--arm", "on"],
+        vec!["play", "--seed", "1", "--seed", "2"],
+        vec!["branch", "--out", "a", "--out", "b"],
+        vec![
+            "branch",
+            "--communication",
+            "talk",
+            "--communication",
+            "silent",
+        ],
+        vec!["select", "--out", "a", "--out", "b"],
+        vec!["build-blind-inputs", "--config", "a", "--config", "b"],
+        vec!["verify-checkpoints", "--out", "a", "--out", "b"],
+        vec![
+            "freeze",
+            "--communication",
+            "silent",
+            "--communication",
+            "talk",
+        ],
+        vec!["freeze", "--out", "a", "--out", "b"],
+        vec!["join", "--freeze", "a", "--freeze", "b"],
+        vec!["report", "--format", "text", "--format", "json"],
+        vec!["seed-block", "--arm", "off", "--arm", "control"],
+        vec![
+            "branch",
+            "--arms",
+            "",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec![
+            "branch",
+            "--arms",
+            " , ",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec![
+            "branch",
+            "--arms",
+            "off,,on",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec![
+            "branch",
+            "--arms",
+            "off,off",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec![
+            "branch",
+            "--arm",
+            "off",
+            "--arm",
+            "off",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec![
+            "branch",
+            "--arm",
+            "off",
+            "--arms",
+            "control,off",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec!["--error-format", "json", "play", "--error-format", "text"],
+        vec!["--error-format=text", "branch", "--error-format=json"],
+        vec!["freeze", "--error-format=json", "--error-format", "text"],
     ] {
-        let os_args: Vec<std::ffi::OsString> = bad_args.into_iter().map(Into::into).collect();
-        assert_eq!(execute_cli(os_args, &mut out, &mut err), 1);
+        err.clear();
+        let os_args: Vec<std::ffi::OsString> = bad_args.iter().copied().map(Into::into).collect();
+        assert_eq!(
+            execute_cli(os_args, &mut out, &mut err),
+            1,
+            "expected usage failure for {bad_args:?}"
+        );
     }
+
+    // Unified `--error-format`: post-subcommand `--error-format=json` emits structured JSON,
+    // pre+post conflict prints `INVALID_USAGE` naming `--error-format` in the first valid format.
+    err.clear();
+    assert_eq!(
+        execute_cli(
+            ["play".into(), "--error-format=json".into()],
+            &mut out,
+            &mut err
+        ),
+        1
+    );
+    let post_eq_json: Value = must_ok(
+        serde_json::from_slice(&err),
+        "post-subcommand --error-format=json must emit JSON",
+    );
+    assert_eq!(post_eq_json["code"], json!("INVALID_USAGE"));
+
+    err.clear();
+    assert_eq!(
+        execute_cli(
+            [
+                "--error-format".into(),
+                "json".into(),
+                "play".into(),
+                "--error-format".into(),
+                "text".into(),
+            ],
+            &mut out,
+            &mut err,
+        ),
+        1
+    );
+    let dup_ef_json: Value = must_ok(
+        serde_json::from_slice(&err),
+        "conflicting --error-format starting with json must emit JSON error",
+    );
+    assert_eq!(dup_ef_json["code"], json!("INVALID_USAGE"));
+    assert!(
+        dup_ef_json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("duplicate flag --error-format")
+    );
 
     // Play 1 turn with `--memory-mode emc`, then resume turn 2 with matching `--memory-mode emc`;
     // also run a separate 1-turn `--memory-mode full` table.
@@ -2884,16 +3071,10 @@ fn coverage_subprocess_cli_gates_noreplies_and_select_guards() {
     // 1. Subprocess binary test covering `src/main.rs` (`CARGO_BIN_EXE_league-eval`).
     // Do NOT `.env_clear()` so `LLVM_PROFILE_FILE` passes through cleanly during CI coverage.
     let bin = env!("CARGO_BIN_EXE_league-eval");
-    let ver_out = must_ok(
-        Command::new(bin)
-            .arg("--version")
-            .env_remove("OPENROUTER_API_KEY")
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("GEMINI_API_KEY")
-            .output(),
-        "run league-eval --version",
-    );
+    let mut ver_cmd = Command::new(bin);
+    ver_cmd.arg("--version");
+    scrub_forbidden_api_key_envs(&mut ver_cmd);
+    let ver_out = must_ok(ver_cmd.output(), "run league-eval --version");
     assert!(ver_out.status.success());
     assert!(String::from_utf8_lossy(&ver_out.stdout).contains("league-eval"));
 
@@ -2918,17 +3099,12 @@ fn coverage_subprocess_cli_gates_noreplies_and_select_guards() {
         "write ctrl_ok seam args",
     );
     let ctrl_exe = must_ok(std::env::current_exe(), "resolve test binary path");
-    let ctrl_ok = must_ok(
-        Command::new(ctrl_exe)
-            .args(["--exact", "eval_cli_seam_child_helper", "--nocapture"])
-            .env(ML_EVAL_TEST_SEAM_ARGS_FILE_ENV, &args_path)
-            .env_remove("OPENROUTER_API_KEY")
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("GEMINI_API_KEY")
-            .output(),
-        "run league-eval control arm seam child",
-    );
+    let mut ctrl_cmd = Command::new(ctrl_exe);
+    ctrl_cmd
+        .args(["--exact", "eval_cli_seam_child_helper", "--nocapture"])
+        .env(ML_EVAL_TEST_SEAM_ARGS_FILE_ENV, &args_path);
+    scrub_forbidden_api_key_envs(&mut ctrl_cmd);
+    let ctrl_ok = must_ok(ctrl_cmd.output(), "run league-eval control arm seam child");
     assert!(
         ctrl_ok.status.success(),
         "stderr={}",
@@ -2937,30 +3113,24 @@ fn coverage_subprocess_cli_gates_noreplies_and_select_guards() {
 
     let bad_wrap_bin = tmp.join("bad_wrap_bin.md");
     must_ok(fs::write(&bad_wrap_bin, b"# wrong"), "write bad_wrap_bin");
-    let err_out = must_ok(
-        Command::new(bin)
-            .args([
-                "--error-format",
-                "json",
-                "play",
-                "--game-dir",
-                &tmp.join("bin_bad_wrap").to_string_lossy(),
-                "--seats",
-                &seats_path.to_string_lossy(),
-                "--wrapper",
-                &bad_wrap_bin.to_string_lossy(),
-                "--arm",
-                "control",
-                "--seed",
-                "7",
-            ])
-            .env_remove("OPENROUTER_API_KEY")
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("GEMINI_API_KEY")
-            .output(),
-        "run league-eval binary error exit",
-    );
+    let mut err_cmd = Command::new(bin);
+    err_cmd.args([
+        "--error-format",
+        "json",
+        "play",
+        "--game-dir",
+        &tmp.join("bin_bad_wrap").to_string_lossy(),
+        "--seats",
+        &seats_path.to_string_lossy(),
+        "--wrapper",
+        &bad_wrap_bin.to_string_lossy(),
+        "--arm",
+        "control",
+        "--seed",
+        "7",
+    ]);
+    scrub_forbidden_api_key_envs(&mut err_cmd);
+    let err_out = must_ok(err_cmd.output(), "run league-eval binary error exit");
     assert_eq!(err_out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&err_out.stderr).contains("UNPINNED_WRAPPER"));
 
@@ -3878,7 +4048,32 @@ fn coverage_subprocess_cli_gates_noreplies_and_select_guards() {
         2
     );
 
-    // Pre-existing `.tmp.<pid>` cleanup and overwrite in `write_text_atomic` via `run_select`.
+    // Direct `run_branch_with_transport` rejects duplicate `EvalArm` entries before touching `--out`.
+    let dup_arm_out = tmp.join("dup_arm_out");
+    let dup_arm_err = run_branch_with_transport(
+        &BranchOptions {
+            checkpoint_prefix: Some(play_with_extra_flags.join("checkpoints/day-01-pre-act")),
+            list_path: None,
+            focal_seat: Some("Foundry".to_owned()),
+            seats_path: tmp.join("seats.json"),
+            wrapper_path: tmp.join("wrapper.md"),
+            serving_manifest_path: None,
+            arms: vec![EvalArm::Off, EvalArm::Off],
+            out_dir: dup_arm_out.clone(),
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &NoopTransport,
+        None,
+    )
+    .err();
+    assert!(matches!(dup_arm_err, Some(EvalError::Usage(_))));
+    assert!(!dup_arm_out.exists());
+
+    // Pre-existing `.tmp.<pid>` is left untouched and target is atomically replaced in `write_text_atomic`.
     let sel_overwrite = tmp.join("sel_overwrite.json");
     let stale_tmp = tmp.join(format!("sel_overwrite.json.tmp.{}", std::process::id()));
     must_ok(fs::write(&stale_tmp, b"stale"), "write stale tmp");
@@ -3889,10 +4084,15 @@ fn coverage_subprocess_cli_gates_noreplies_and_select_guards() {
             per_game: 1,
             strata: [1, 0, 0],
             selection_seed: 7,
-            out_path: sel_overwrite,
+            out_path: sel_overwrite.clone(),
         })
         .is_ok()
     );
+    assert_eq!(
+        must_ok(fs::read(&stale_tmp), "read untouched .tmp.<pid>"),
+        b"stale"
+    );
+    assert!(sel_overwrite.is_file());
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -4266,24 +4466,27 @@ fn b4_b5_c2_c7_c11_end_to_end_contracts() {
 
     let setup_file_path = game_dir.join("setup.json");
     let orig_setup_bytes = must_ok(fs::read(&setup_file_path), "read original setup.json");
-    for (label, tamper_wrapper_sha, bad_seats, bad_mem) in [
+    for (label, tamper_wrapper_sha, bad_seats, bad_mem, expected_field) in [
         (
             "resume_bad_wrapper",
             true,
             two_model_path.clone(),
             league_relay::MemoryMode::Snapshot,
+            "--wrapper",
         ),
         (
             "resume_bad_seats",
             false,
             alt_seats_path.clone(),
             league_relay::MemoryMode::Snapshot,
+            "--seats",
         ),
         (
             "resume_bad_mem",
             false,
             two_model_path.clone(),
             league_relay::MemoryMode::Emc,
+            "--memory-mode",
         ),
     ] {
         if tamper_wrapper_sha {
@@ -4318,29 +4521,87 @@ fn b4_b5_c2_c7_c11_end_to_end_contracts() {
             fs::write(&setup_file_path, &orig_setup_bytes),
             "restore setup.json",
         );
+        let err = match e {
+            Err(err @ EvalError::IncompatibleEvalSetup(_)) => err,
+            other => panic!("{label}: expected INCOMPATIBLE_EVAL_SETUP, got {other:?}"),
+        };
         assert!(
-            matches!(e, Err(EvalError::IncompatibleEvalSetup(_))),
-            "{label}: expected INCOMPATIBLE_EVAL_SETUP, got {e:?}"
+            err.to_string().contains(expected_field),
+            "{label}: expected mismatched field `{expected_field}` in `{err}`"
         );
     }
-    for (label, tamper_wrapper_sha, bad_seats, bad_mem) in [
+
+    // Verify resume also identifies mismatched `--arm`, `--seed`, `--table-id`, and `--serving-manifest`.
+    {
+        let mut v: Value = must_ok(serde_json::from_slice(&orig_setup_bytes), "parse setup");
+        v["table_id"] = json!(999);
+        v["serving_manifest_sha256"] = json!("1".repeat(64));
+        must_ok(
+            fs::write(&setup_file_path, v.to_string()),
+            "tamper table_id and serving_manifest_sha256",
+        );
+        let e = run_play_with_transport(
+            &PlayOptions {
+                game_dir: game_dir.clone(),
+                seats_path: two_model_path.clone(),
+                wrapper_path: wrapper_path.clone(),
+                wrapper_version: None,
+                serving_manifest_path: Some(write_valid_serving_manifest(&tmp)),
+                arm: EvalArm::On,
+                table_id: 120,
+                seed: 99,
+                turns: 4,
+                memory_mode: league_relay::MemoryMode::Snapshot,
+                live: false,
+                cap_credits: None,
+                cap_gpu_secs: None,
+                allowed_vm_hosts: Vec::new(),
+            },
+            &NoopTransport,
+            None,
+        );
+        must_ok(
+            fs::write(&setup_file_path, &orig_setup_bytes),
+            "restore setup.json",
+        );
+        let err = match e {
+            Err(err @ EvalError::IncompatibleEvalSetup(_)) => err,
+            other => {
+                panic!("resume_multi_mismatch: expected INCOMPATIBLE_EVAL_SETUP, got {other:?}")
+            }
+        };
+        let msg = err.to_string();
+        for token in [
+            "--arm (setup='off', requested='on')",
+            "--table-id (setup=999, requested=120)",
+            "--seed (setup=7, requested=99)",
+            "--serving-manifest serving_manifest_sha256",
+        ] {
+            assert!(msg.contains(token), "missing `{token}` in `{msg}`");
+        }
+    }
+
+    for (label, tamper_wrapper_sha, bad_seats, bad_mem, expected_field) in [
         (
             "branch_bad_wrapper",
             true,
             two_model_path.clone(),
             league_relay::MemoryMode::Snapshot,
+            "--wrapper",
         ),
         (
             "branch_bad_seats",
             false,
             alt_seats_path,
             league_relay::MemoryMode::Snapshot,
+            "--seats",
         ),
         (
             "branch_bad_mem",
             false,
             two_model_path.clone(),
             league_relay::MemoryMode::Full,
+            "--memory-mode",
         ),
     ] {
         if tamper_wrapper_sha {
@@ -4374,9 +4635,60 @@ fn b4_b5_c2_c7_c11_end_to_end_contracts() {
             fs::write(&setup_file_path, &orig_setup_bytes),
             "restore setup.json",
         );
+        let err = match e {
+            Err(err @ EvalError::IncompatibleEvalSetup(_)) => err,
+            other => panic!("{label}: expected INCOMPATIBLE_EVAL_SETUP, got {other:?}"),
+        };
         assert!(
-            matches!(e, Err(EvalError::IncompatibleEvalSetup(_))),
-            "{label}: expected INCOMPATIBLE_EVAL_SETUP, got {e:?}"
+            err.to_string().contains(expected_field),
+            "{label}: expected mismatched field `{expected_field}` in `{err}`"
+        );
+    }
+
+    // Verify branch identifies `game_id` and `--table-id` mismatches explicitly.
+    {
+        let mut v: Value = must_ok(serde_json::from_slice(&orig_setup_bytes), "parse setup");
+        v["game_id"] = json!("tampered-game-id");
+        v["table_id"] = json!(999);
+        must_ok(
+            fs::write(&setup_file_path, v.to_string()),
+            "tamper branch game_id and table_id",
+        );
+        let e = run_branch_with_transport(
+            &BranchOptions {
+                checkpoint_prefix: Some(game_dir.join("checkpoints/day-02-pre-act")),
+                list_path: None,
+                focal_seat: Some("Foundry".to_owned()),
+                seats_path: two_model_path.clone(),
+                wrapper_path: wrapper_path.clone(),
+                serving_manifest_path: Some(write_valid_serving_manifest(&tmp)),
+                arms: vec![EvalArm::Off],
+                out_dir: tmp.join("out_branch_bad_ids"),
+                memory_mode: league_relay::MemoryMode::Snapshot,
+                live: false,
+                cap_credits: None,
+                cap_gpu_secs: None,
+                allowed_vm_hosts: Vec::new(),
+            },
+            &NoopTransport,
+            None,
+        );
+        must_ok(
+            fs::write(&setup_file_path, &orig_setup_bytes),
+            "restore setup.json",
+        );
+        let err = match e {
+            Err(err @ EvalError::IncompatibleEvalSetup(_)) => err,
+            other => panic!("branch_bad_ids: expected INCOMPATIBLE_EVAL_SETUP, got {other:?}"),
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("game_id (source_setup='tampered-game-id'"),
+            "missing game_id detail in `{msg}`"
+        );
+        assert!(
+            msg.contains("--table-id (source_setup=999, checkpoint=120)"),
+            "missing --table-id detail in `{msg}`"
         );
     }
 

@@ -71,7 +71,7 @@ pub struct ConverterMarginDiag {
     /// Net value added per batch at shock-amortized season LP objective/salvage coefficients.
     pub season_clearing_margin: f64,
     /// Characteristic trade-value magnitude (the largest of the baseline/season output value and
-    /// input cost) used to scale [`CONVERTER_MARGIN_REL_TOL`] into a per-converter floor that
+    /// input cost) used to scale `CONVERTER_MARGIN_REL_TOL` into a per-converter floor that
     /// stays invariant across unit-scale restatements (`#46`).
     pub margin_scale: f64,
 }
@@ -1480,7 +1480,10 @@ fn validate_config_and_table(
             table.numeraire_code
         )));
     }
-    if table.season_turn_window.0 < 24 || table.season_turn_window.1 < table.season_turn_window.0 {
+    if table.season_turn_window.0 < 24
+        || table.season_turn_window.1 < table.season_turn_window.0
+        || table.season_turn_window.1 == u8::MAX
+    {
         return Err(FeasibilityError::InvalidTable(
             "invalid season_turn_window bounds".to_owned(),
         ));
@@ -1574,8 +1577,8 @@ fn validate_config_and_table(
 
     for shock in &table.shocks {
         if usize::from(shock.target_seat) >= n
-            || shock.forecast_turn != shock.hint_turn.saturating_add(1)
-            || shock.realize_turn != shock.forecast_turn.saturating_add(1)
+            || shock.hint_turn.checked_add(1) != Some(shock.forecast_turn)
+            || shock.forecast_turn.checked_add(1) != Some(shock.realize_turn)
             || shock.realize_turn > table.season_turn_window.1
             || !shock.magnitude.is_finite()
             || !(0.0..=1.0).contains(&shock.magnitude)
@@ -2004,6 +2007,28 @@ mod tests {
         t_mand.mandate_deck[0].kind = MandateObjective::MinActivePartners { min_partners: 3 };
         assert!(matches!(
             check_feasibility(&t_mand),
+            Err(FeasibilityError::InvalidTable(_))
+        ));
+
+        // 5. season_turn_window.1 == u8::MAX and degenerate/overflowing shock turns must be refused.
+        let mut t_win_max = make_symmetric_table(SeatCount::Four);
+        t_win_max.season_turn_window = (24, u8::MAX);
+        assert!(matches!(
+            check_feasibility(&t_win_max),
+            Err(FeasibilityError::InvalidTable(_))
+        ));
+
+        let mut t_shock_sat = make_symmetric_table(SeatCount::Four);
+        t_shock_sat.shocks.push(ScheduledShock {
+            hint_turn: u8::MAX,
+            forecast_turn: u8::MAX,
+            realize_turn: u8::MAX,
+            target_seat: 0,
+            kind: HorizonShockKind::SupplyFreeze,
+            magnitude: 0.25,
+        });
+        assert!(matches!(
+            check_feasibility(&t_shock_sat),
             Err(FeasibilityError::InvalidTable(_))
         ));
     }

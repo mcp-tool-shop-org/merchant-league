@@ -1,7 +1,6 @@
 //! Arm-independent candidate generators and blind request builder (`§3.1` sources 1 & 4, `§5.2`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 use league_core::eval::host::checkpoint_verify::{
@@ -17,7 +16,7 @@ use league_seat_types::UNIT_SCALE;
 
 use crate::error::ScorerError;
 use crate::postures::{preview_submission, submission_from_club_bot};
-use crate::rollout::verify_and_fork_checkpoint;
+use crate::rollout::{read_checkpoint_pair_once, verify_and_fork_checkpoint};
 use crate::types::{
     BLIND_SCORING_SCHEMA_VERSION, BlindCandidate, BlindScoringRequest,
     DROP_TIE_BREAK_BY_CANDIDATE_ID, EVAL_TABLE_SEAT_COUNT, SYNTH_CHARTER_BID_CRED,
@@ -1024,24 +1023,12 @@ pub fn build_arm_independent_request_verified(
     }
     verified_manifest.validate_for_scorer(scorer_build_id)?;
 
-    let save_bytes = fs::read(save_path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            ScorerError::CheckpointNotFound(format!(
-                "missing checkpoint save for `{expected_save_sha256}`"
-            ))
-        } else {
-            ScorerError::Io(format!("read checkpoint save: {err}"))
-        }
-    })?;
-    let seal_bytes = fs::read(seal_path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            ScorerError::CheckpointNotFound(format!(
-                "missing checkpoint seal for `{expected_seal_sha256}`"
-            ))
-        } else {
-            ScorerError::Io(format!("read checkpoint seal: {err}"))
-        }
-    })?;
+    let (save_bytes, seal_bytes) = read_checkpoint_pair_once(
+        save_path,
+        seal_path,
+        expected_save_sha256,
+        expected_seal_sha256,
+    )?;
     let pair_sha = compute_pre_act_pair_sha256_hex(&save_bytes, &seal_bytes);
     let entry = verified_manifest.find_entry(&pair_sha).ok_or_else(|| {
         ScorerError::CheckpointVerify(CheckpointVerifyError::OuterFileHashMismatch {

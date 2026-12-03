@@ -2,7 +2,7 @@
 //! confirmation, `complete_ledgers` history-gap guard, multi-RPC failover, and `BatchV1_1`
 //! ticket-preserving retry state machine (Phase 4a Card 4a.1).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use league_ledger::TESTNET_NETWORK_ID;
@@ -322,6 +322,46 @@ pub struct BatchSubmitRequest<'a> {
     pub inner_base_drops: Option<&'a [u64]>,
 }
 
+/// Ticket allocation strategy for [`TestnetSubmitter`] raw-JSON submission.
+pub(crate) enum TicketSelection<'a> {
+    None,
+    Pool(&'a mut TicketPool),
+    FixedSingle(u32),
+}
+
+/// In-flight or recently expired wave candidate state passed to reliable fallback retry.
+pub(crate) struct RawTxRetrySeed {
+    pub candidate_hashes: Vec<String>,
+    pub seq_or_ticket: Option<SeqOrTicket>,
+    pub submitted_at_ledger_a: u64,
+    pub last_ledger_seq: u32,
+    pub last_fee_drops: Option<u64>,
+    pub confirmed_expired: bool,
+}
+
+/// In-flight or recently expired wave batch state passed to reliable fallback retry.
+pub(crate) struct BatchRetrySeed {
+    pub outer_ticket: Option<u32>,
+    pub inner_accounts: Vec<String>,
+    pub inner_tickets: Vec<u32>,
+    pub candidate_outer_hashes: Vec<String>,
+    pub reverted_outer_hashes: Vec<String>,
+    pub inner_hashes_by_outer: BTreeMap<String, Vec<String>>,
+    pub submitted_at_ledger_a: u64,
+    pub last_ledger_seq: u32,
+    pub last_fee_drops: Option<u64>,
+    pub confirmed_expired: bool,
+}
+
+/// Parameters for [`TestnetSubmitter::submit_raw_json_reliable_with_selection`].
+pub(crate) struct RawTxSubmitSpec<'a> {
+    pub signer: &'a StandAloneAccount,
+    pub tx_template: Value,
+    pub base_drops_override: Option<u64>,
+    pub require_tes_success: bool,
+    pub seed: Option<RawTxRetrySeed>,
+}
+
 /// Reliable public-Testnet & stand-alone transaction submitter implementing the Phase 4a
 /// fee-level, `LLS = A + 6`, `complete_ledgers`, and ticket-preserving retry state machine.
 #[derive(Debug, Clone, Copy, Default)]
@@ -346,10 +386,40 @@ impl TestnetSubmitter {
         client: &dyn XrplRpcClient,
         signer: &StandAloneAccount,
         tx_template: Value,
-        mut ticket_pool: Option<&mut TicketPool>,
+        ticket_pool: Option<&mut TicketPool>,
         base_drops_override: Option<u64>,
         require_tes_success: bool,
     ) -> Result<ReliableTxReceipt, StewardError> {
+        let selection = match ticket_pool {
+            Some(pool) => TicketSelection::Pool(pool),
+            None => TicketSelection::None,
+        };
+        self.submit_raw_json_reliable_with_selection(
+            client,
+            RawTxSubmitSpec {
+                signer,
+                tx_template,
+                base_drops_override,
+                require_tes_success,
+                seed: None,
+            },
+            selection,
+        )
+    }
+
+    pub(crate) fn submit_raw_json_reliable_with_selection(
+        &self,
+        client: &dyn XrplRpcClient,
+        spec: RawTxSubmitSpec<'_>,
+        mut ticket_selection: TicketSelection<'_>,
+    ) -> Result<ReliableTxReceipt, StewardError> {
+        let RawTxSubmitSpec {
+            signer,
+            tx_template,
+            base_drops_override,
+            require_tes_success,
+            seed,
+        } = spec;
         let tx_kind = tx_template
             .get("TransactionType")
             .and_then(Value::as_str)
@@ -361,24 +431,108 @@ impl TestnetSubmitter {
             .ok_or_else(|| StewardError::Protocol("tx template missing Account".into()))?
             .to_string();
 
-        let mut active_ticket = ticket_pool.as_mut().and_then(|pool| pool.pop());
-        let mut prev_fee_drops: Option<u64> = None;
+        let seeded_ticket = seed.as_ref().and_then(|s| match s.seq_or_ticket {
+            Some(SeqOrTicket::Ticket(t)) => Some(t),
+            _ => None,
+        });
+        let mut active_ticket = match &mut ticket_selection {
+            TicketSelection::Pool(pool) => seeded_ticket.or_else(|| pool.pop()),
+            TicketSelection::FixedSingle(t) => Some(*t),
+            TicketSelection::None => seeded_ticket,
+        };
+        let mut prev_fee_drops: Option<u64> = seed.as_ref().and_then(|s| s.last_fee_drops);
         let mut record = TxSubmissionRecord {
             tx_kind: tx_kind.clone(),
             account: account.clone(),
-            candidate_outer_hashes: Vec::new(),
+            candidate_outer_hashes: seed
+                .as_ref()
+                .map(|s| s.candidate_hashes.clone())
+                .unwrap_or_default(),
             reverted_outer_hashes: Vec::new(),
             inner_hashes: Vec::new(),
             outer_ticket_used: active_ticket,
             inner_tickets_used: Vec::new(),
-            submitted_at_ledger_a: 0,
-            last_ledger_seq: 0,
-            fee_drops: 0,
+            submitted_at_ledger_a: seed.as_ref().map_or(0, |s| s.submitted_at_ledger_a),
+            last_ledger_seq: seed.as_ref().map_or(0, |s| s.last_ledger_seq),
+            fee_drops: seed.as_ref().and_then(|s| s.last_fee_drops).unwrap_or(0),
             attempt: 0,
             state: SubmissionState::Pending {
                 preliminary: String::new(),
             },
         };
+
+        if let Some(ref s) = seed
+            && !record.candidate_outer_hashes.is_empty()
+        {
+            if let Some((tx_hash, ledger_index, engine_result, meta)) = find_validated_candidate(
+                client,
+                &record.candidate_outer_hashes,
+                &record.reverted_outer_hashes,
+            )? {
+                record.state = SubmissionState::Validated {
+                    tx_hash: tx_hash.clone(),
+                    ledger_index,
+                    engine_result: engine_result.clone(),
+                };
+                if require_tes_success && engine_result != "tesSUCCESS" {
+                    return Err(tx_failed_error(&tx_kind, &engine_result));
+                }
+                return Ok(ReliableTxReceipt {
+                    tx_hash,
+                    ledger_index,
+                    engine_result,
+                    meta,
+                    record,
+                });
+            }
+            if !s.confirmed_expired {
+                match self.poll_candidates_until_final(client, &record)? {
+                    PollOutcome::Validated {
+                        tx_hash,
+                        ledger_index,
+                        engine_result,
+                        meta,
+                    } => {
+                        record.state = SubmissionState::Validated {
+                            tx_hash: tx_hash.clone(),
+                            ledger_index,
+                            engine_result: engine_result.clone(),
+                        };
+                        if require_tes_success && engine_result != "tesSUCCESS" {
+                            return Err(tx_failed_error(&tx_kind, &engine_result));
+                        }
+                        return Ok(ReliableTxReceipt {
+                            tx_hash,
+                            ledger_index,
+                            engine_result,
+                            meta,
+                            record,
+                        });
+                    }
+                    PollOutcome::ExpiredConfirmed { observed_validated } => {
+                        record.state = SubmissionState::ExpiredConfirmed {
+                            observed_validated_ledger: observed_validated,
+                        };
+                    }
+                    PollOutcome::HistoryGap {
+                        start_ledger,
+                        end_ledger,
+                        complete_ledgers,
+                    } => {
+                        record.state = SubmissionState::HistoryGapBlocked {
+                            start_ledger,
+                            end_ledger,
+                            complete_ledgers: complete_ledgers.clone(),
+                        };
+                        return Err(StewardError::HistoryGap {
+                            start_ledger,
+                            end_ledger,
+                            complete_ledgers,
+                        });
+                    }
+                }
+            }
+        }
 
         let max_attempts = self.policy.max_attempts.max(1);
         for attempt in 1..=max_attempts {
@@ -591,9 +745,21 @@ impl TestnetSubmitter {
                     });
                 }
                 if attempt < max_attempts {
-                    if let Some(pool) = ticket_pool.as_deref_mut() {
-                        let _ = refresh_ticket_pool_rpc(client, &account, pool)?;
-                        active_ticket = pool.pop();
+                    match &mut ticket_selection {
+                        TicketSelection::None => {}
+                        TicketSelection::Pool(pool) => {
+                            let _ = refresh_ticket_pool_rpc(client, &account, pool)?;
+                            active_ticket = pool.pop();
+                        }
+                        TicketSelection::FixedSingle(t) => {
+                            if preliminary == "tefNO_TICKET" {
+                                record.state = SubmissionState::RejectedPermanent {
+                                    engine_result: preliminary.clone(),
+                                };
+                                return Err(tx_failed_error(&tx_kind, &preliminary));
+                            }
+                            active_ticket = Some(*t);
+                        }
                     }
                     record.state = SubmissionState::NeedsRetry {
                         reason: RetryReason::SequenceOrTicketRefresh {
@@ -623,8 +789,31 @@ impl TestnetSubmitter {
         client: &dyn XrplRpcClient,
         seat_address: &str,
         regent: &StandAloneAccount,
-        mut tx_template: Value,
+        tx_template: Value,
         ticket_pool: Option<&mut TicketPool>,
+    ) -> Result<ReliableTxReceipt, StewardError> {
+        let selection = match ticket_pool {
+            Some(pool) => TicketSelection::Pool(pool),
+            None => TicketSelection::None,
+        };
+        self.submit_regent_delegated_with_selection(
+            client,
+            seat_address,
+            regent,
+            tx_template,
+            selection,
+            None,
+        )
+    }
+
+    pub(crate) fn submit_regent_delegated_with_selection(
+        &self,
+        client: &dyn XrplRpcClient,
+        seat_address: &str,
+        regent: &StandAloneAccount,
+        mut tx_template: Value,
+        ticket_selection: TicketSelection<'_>,
+        seed: Option<RawTxRetrySeed>,
     ) -> Result<ReliableTxReceipt, StewardError> {
         {
             let obj = tx_template.as_object_mut().ok_or_else(|| {
@@ -644,13 +833,16 @@ impl TestnetSubmitter {
         validate_regent_delegated_tx(&tx_template)?;
         let fee_snap = query_fee_snapshot(client);
         let regent_floor = regent_delegated_fee_drops(fee_snap.base_fee_drops, &fee_snap);
-        self.submit_raw_json_reliable(
+        self.submit_raw_json_reliable_with_selection(
             client,
-            regent,
-            tx_template,
-            ticket_pool,
-            Some(regent_floor),
-            true,
+            RawTxSubmitSpec {
+                signer: regent,
+                tx_template,
+                base_drops_override: Some(regent_floor),
+                require_tes_success: true,
+                seed,
+            },
+            ticket_selection,
         )
     }
 
@@ -668,60 +860,228 @@ impl TestnetSubmitter {
         outer_ticket_pool: &mut TicketPool,
         inner_ticket_pools: &mut BTreeMap<String, TicketPool>,
     ) -> Result<ReliableBatchReceipt, StewardError> {
+        self.submit_batch_reliable_seeded(
+            client,
+            request,
+            outer_ticket_pool,
+            inner_ticket_pools,
+            None,
+        )
+    }
+
+    pub(crate) fn submit_batch_reliable_seeded(
+        &self,
+        client: &dyn XrplRpcClient,
+        request: BatchSubmitRequest<'_>,
+        outer_ticket_pool: &mut TicketPool,
+        inner_ticket_pools: &mut BTreeMap<String, TicketPool>,
+        seed: Option<BatchRetrySeed>,
+    ) -> Result<ReliableBatchReceipt, StewardError> {
         let BatchSubmitRequest {
             outer_signer,
             inner_templates,
             extra_signers,
             inner_base_drops,
         } = request;
-        let mut active_outer_ticket = outer_ticket_pool.pop().ok_or_else(|| {
-            StewardError::TicketPoolExhausted(format!(
-                "no outer ticket available for {}",
-                outer_signer.address()
-            ))
-        })?;
-
-        // Allocate stable per-inner tickets once so inner hashes never drift across retries.
-        let mut inner_seq_specs = Vec::with_capacity(inner_templates.len());
-        let mut inner_tickets_used = Vec::with_capacity(inner_templates.len());
-        for inner in &inner_templates {
-            let acct = inner
-                .get("Account")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StewardError::Protocol("inner Batch tx missing Account".into()))?;
-            let ticket = if acct == outer_signer.address() {
-                outer_ticket_pool.pop()
-            } else {
-                inner_ticket_pools.get_mut(acct).and_then(TicketPool::pop)
-            }
-            .ok_or_else(|| {
-                StewardError::TicketPoolExhausted(format!(
-                    "no inner Batch ticket available for {acct}"
-                ))
-            })?;
-            inner_seq_specs.push(SeqOrTicket::Ticket(ticket));
-            inner_tickets_used.push(ticket);
-        }
-
-        let mut prev_fee_drops: Option<u64> = None;
-        let mut record = TxSubmissionRecord {
-            tx_kind: "Batch".to_string(),
-            account: outer_signer.address().to_string(),
-            candidate_outer_hashes: Vec::new(),
-            reverted_outer_hashes: Vec::new(),
-            inner_hashes: Vec::new(),
-            outer_ticket_used: Some(active_outer_ticket),
-            inner_tickets_used,
-            submitted_at_ledger_a: 0,
-            last_ledger_seq: 0,
-            fee_drops: 0,
-            attempt: 0,
-            state: SubmissionState::Pending {
-                preliminary: String::new(),
-            },
-        };
 
         let max_attempts = self.policy.max_attempts.max(1);
+        let mut inner_accounts = Vec::with_capacity(inner_templates.len());
+        let mut inner_seq_specs = Vec::with_capacity(inner_templates.len());
+        let mut inner_tickets_used = Vec::with_capacity(inner_templates.len());
+        let mut active_outer_ticket_opt: Option<u32>;
+        let mut prev_fee_drops: Option<u64>;
+        let mut inner_hashes_by_outer: BTreeMap<String, Vec<String>>;
+        let mut record: TxSubmissionRecord;
+
+        if let Some(s) = seed {
+            if s.inner_tickets.len() != inner_templates.len()
+                || s.inner_accounts.len() != inner_templates.len()
+            {
+                return Err(StewardError::Protocol(
+                    "batch retry seed inner ticket length mismatch".into(),
+                ));
+            }
+            active_outer_ticket_opt = s.outer_ticket;
+            inner_accounts = s.inner_accounts;
+            inner_tickets_used = s.inner_tickets;
+            inner_seq_specs = inner_tickets_used
+                .iter()
+                .map(|&t| SeqOrTicket::Ticket(t))
+                .collect();
+            prev_fee_drops = s.last_fee_drops;
+            inner_hashes_by_outer = s.inner_hashes_by_outer;
+            let initial_inners = s
+                .candidate_outer_hashes
+                .last()
+                .and_then(|h| inner_hashes_by_outer.get(h))
+                .cloned()
+                .unwrap_or_default();
+            record = TxSubmissionRecord {
+                tx_kind: "Batch".to_string(),
+                account: outer_signer.address().to_string(),
+                candidate_outer_hashes: s.candidate_outer_hashes,
+                reverted_outer_hashes: s.reverted_outer_hashes,
+                inner_hashes: initial_inners,
+                outer_ticket_used: active_outer_ticket_opt,
+                inner_tickets_used: inner_tickets_used.clone(),
+                submitted_at_ledger_a: s.submitted_at_ledger_a,
+                last_ledger_seq: s.last_ledger_seq,
+                fee_drops: prev_fee_drops.unwrap_or(0),
+                attempt: 0,
+                state: SubmissionState::Pending {
+                    preliminary: String::new(),
+                },
+            };
+
+            if !record.candidate_outer_hashes.is_empty() {
+                let mut precheck_reverted = false;
+                if let Some((outer_hash, ledger_index, outer_result, _)) = find_validated_candidate(
+                    client,
+                    &record.candidate_outer_hashes,
+                    &record.reverted_outer_hashes,
+                )? {
+                    match finalize_validated_batch_outer(
+                        client,
+                        outer_hash,
+                        ledger_index,
+                        outer_result,
+                        &inner_hashes_by_outer,
+                        &mut record,
+                    )? {
+                        BatchVerifyOutcome::Validated(receipt) => return Ok(receipt),
+                        BatchVerifyOutcome::Reverted {
+                            failed_outer,
+                            inner_hash,
+                            detail,
+                        } => {
+                            if max_attempts <= 1 {
+                                return Err(StewardError::BatchInnerFailed {
+                                    outer_hash: failed_outer,
+                                    inner_hash,
+                                    detail,
+                                });
+                            }
+                            active_outer_ticket_opt = None;
+                            precheck_reverted = true;
+                        }
+                    }
+                }
+                if !s.confirmed_expired && !precheck_reverted {
+                    match self.poll_candidates_until_final(client, &record)? {
+                        PollOutcome::Validated {
+                            tx_hash,
+                            ledger_index,
+                            engine_result,
+                            ..
+                        } => match finalize_validated_batch_outer(
+                            client,
+                            tx_hash,
+                            ledger_index,
+                            engine_result,
+                            &inner_hashes_by_outer,
+                            &mut record,
+                        )? {
+                            BatchVerifyOutcome::Validated(receipt) => return Ok(receipt),
+                            BatchVerifyOutcome::Reverted {
+                                failed_outer,
+                                inner_hash,
+                                detail,
+                            } => {
+                                if max_attempts <= 1 {
+                                    return Err(StewardError::BatchInnerFailed {
+                                        outer_hash: failed_outer,
+                                        inner_hash,
+                                        detail,
+                                    });
+                                }
+                                active_outer_ticket_opt = None;
+                            }
+                        },
+                        PollOutcome::ExpiredConfirmed { observed_validated } => {
+                            record.state = SubmissionState::ExpiredConfirmed {
+                                observed_validated_ledger: observed_validated,
+                            };
+                        }
+                        PollOutcome::HistoryGap {
+                            start_ledger,
+                            end_ledger,
+                            complete_ledgers,
+                        } => {
+                            record.state = SubmissionState::HistoryGapBlocked {
+                                start_ledger,
+                                end_ledger,
+                                complete_ledgers: complete_ledgers.clone(),
+                            };
+                            return Err(StewardError::HistoryGap {
+                                start_ledger,
+                                end_ledger,
+                                complete_ledgers,
+                            });
+                        }
+                    }
+                }
+            }
+        } else {
+            let initial_outer = outer_ticket_pool.pop().ok_or_else(|| {
+                StewardError::TicketPoolExhausted(format!(
+                    "no outer ticket available for {}",
+                    outer_signer.address()
+                ))
+            })?;
+            active_outer_ticket_opt = Some(initial_outer);
+
+            // Allocate stable per-inner tickets once so inner hashes never drift across retries.
+            for inner in &inner_templates {
+                let acct = inner
+                    .get("Account")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        StewardError::Protocol("inner Batch tx missing Account".into())
+                    })?;
+                let ticket = if acct == outer_signer.address() {
+                    outer_ticket_pool.pop()
+                } else {
+                    inner_ticket_pools.get_mut(acct).and_then(TicketPool::pop)
+                }
+                .ok_or_else(|| {
+                    StewardError::TicketPoolExhausted(format!(
+                        "no inner Batch ticket available for {acct}"
+                    ))
+                })?;
+                inner_accounts.push(acct.to_string());
+                inner_seq_specs.push(SeqOrTicket::Ticket(ticket));
+                inner_tickets_used.push(ticket);
+            }
+            prev_fee_drops = None;
+            inner_hashes_by_outer = BTreeMap::new();
+            record = TxSubmissionRecord {
+                tx_kind: "Batch".to_string(),
+                account: outer_signer.address().to_string(),
+                candidate_outer_hashes: Vec::new(),
+                reverted_outer_hashes: Vec::new(),
+                inner_hashes: Vec::new(),
+                outer_ticket_used: Some(initial_outer),
+                inner_tickets_used: inner_tickets_used.clone(),
+                submitted_at_ledger_a: 0,
+                last_ledger_seq: 0,
+                fee_drops: 0,
+                attempt: 0,
+                state: SubmissionState::Pending {
+                    preliminary: String::new(),
+                },
+            };
+        }
+
+        let mut active_outer_ticket = match active_outer_ticket_opt {
+            Some(t) => t,
+            None => outer_ticket_pool.pop().ok_or_else(|| {
+                StewardError::TicketPoolExhausted(format!(
+                    "no outer ticket available for {}",
+                    outer_signer.address()
+                ))
+            })?,
+        };
+
         for attempt in 1..=max_attempts {
             record.attempt = attempt;
             let (validated_a, _) = query_validated_head_and_complete_ledgers(client)?;
@@ -767,6 +1127,8 @@ impl TestnetSubmitter {
             record.last_ledger_seq = lls;
             record.fee_drops = fee_drops;
             record.inner_hashes = prepared.inner_hashes.clone();
+            inner_hashes_by_outer
+                .insert(prepared.outer_hash.clone(), prepared.inner_hashes.clone());
             if !record.candidate_outer_hashes.contains(&prepared.outer_hash) {
                 record
                     .candidate_outer_hashes
@@ -797,64 +1159,35 @@ impl TestnetSubmitter {
                         ledger_index: outer_ledger_index,
                         engine_result: outer_result,
                         ..
-                    } => {
-                        if outer_result != "tesSUCCESS" {
-                            record.state = SubmissionState::RejectedPermanent {
-                                engine_result: outer_result.clone(),
-                            };
-                            return Err(tx_failed_error("Batch", &outer_result));
-                        }
-                        match verify_batch_inners_rpc(client, &outer_hash, &prepared.inner_hashes) {
-                            Ok(inners) => {
-                                record.state = SubmissionState::Validated {
-                                    tx_hash: outer_hash.clone(),
-                                    ledger_index: outer_ledger_index,
-                                    engine_result: outer_result,
-                                };
-                                return Ok(ReliableBatchReceipt {
-                                    batch: VerifiedBatchResult {
-                                        outer_hash,
-                                        ledger_index: outer_ledger_index,
-                                        inners,
-                                    },
-                                    record,
-                                });
+                    } => match finalize_validated_batch_outer(
+                        client,
+                        outer_hash,
+                        outer_ledger_index,
+                        outer_result,
+                        &inner_hashes_by_outer,
+                        &mut record,
+                    )? {
+                        BatchVerifyOutcome::Validated(receipt) => return Ok(receipt),
+                        BatchVerifyOutcome::Reverted {
+                            failed_outer,
+                            inner_hash,
+                            detail,
+                        } => {
+                            if attempt < max_attempts {
+                                active_outer_ticket = outer_ticket_pool.pop().ok_or_else(|| {
+                                    StewardError::TicketPoolExhausted(format!(
+                                        "no replacement outer ticket after Batch inner revert on {failed_outer}"
+                                    ))
+                                })?;
+                                continue;
                             }
-                            Err(StewardError::BatchInnerFailed {
+                            return Err(StewardError::BatchInnerFailed {
                                 outer_hash: failed_outer,
                                 inner_hash,
                                 detail,
-                            }) => {
-                                // Outer Batch validated tesSUCCESS (consuming active_outer_ticket)
-                                // while inner legs rolled back (leaving inner tickets unconsumed!).
-                                // Record failed_outer so subsequent polls ignore this dead outer hash.
-                                if !record.reverted_outer_hashes.contains(&failed_outer) {
-                                    record.reverted_outer_hashes.push(failed_outer.clone());
-                                }
-                                record.state = SubmissionState::NeedsRetry {
-                                    reason: RetryReason::BatchInnerReverted {
-                                        outer_hash: failed_outer.clone(),
-                                    },
-                                };
-                                if attempt < max_attempts {
-                                    active_outer_ticket = outer_ticket_pool.pop().ok_or_else(
-                                        || {
-                                            StewardError::TicketPoolExhausted(format!(
-                                                "no replacement outer ticket after Batch inner revert on {failed_outer}"
-                                            ))
-                                        },
-                                    )?;
-                                    continue;
-                                }
-                                return Err(StewardError::BatchInnerFailed {
-                                    outer_hash: failed_outer,
-                                    inner_hash,
-                                    detail,
-                                });
-                            }
-                            Err(err) => return Err(err),
+                            });
                         }
-                    }
+                    },
                     PollOutcome::ExpiredConfirmed { observed_validated } => {
                         record.state = SubmissionState::ExpiredConfirmed {
                             observed_validated_ledger: observed_validated,
@@ -920,40 +1253,57 @@ impl TestnetSubmitter {
                 "tefPAST_SEQ" | "tefNO_TICKET" | "tefALREADY" | "tefMAX_LEDGER"
             ) {
                 // Check idempotently whether an earlier candidate outer + inners already landed!
+                let mut reverted_candidate = false;
                 if let Some((outer_hash, ledger_index, engine_result, _)) =
                     find_validated_candidate(
                         client,
                         &record.candidate_outer_hashes,
                         &record.reverted_outer_hashes,
                     )?
-                    && engine_result == "tesSUCCESS"
-                    && let Ok(inners) =
-                        verify_batch_inners_rpc(client, &outer_hash, &prepared.inner_hashes)
                 {
-                    record.state = SubmissionState::Validated {
-                        tx_hash: outer_hash.clone(),
+                    match finalize_validated_batch_outer(
+                        client,
+                        outer_hash,
                         ledger_index,
                         engine_result,
-                    };
-                    return Ok(ReliableBatchReceipt {
-                        batch: VerifiedBatchResult {
-                            outer_hash,
-                            ledger_index,
-                            inners,
-                        },
-                        record,
-                    });
+                        &inner_hashes_by_outer,
+                        &mut record,
+                    )? {
+                        BatchVerifyOutcome::Validated(receipt) => return Ok(receipt),
+                        BatchVerifyOutcome::Reverted {
+                            failed_outer,
+                            inner_hash,
+                            detail,
+                        } => {
+                            if attempt >= max_attempts {
+                                return Err(StewardError::BatchInnerFailed {
+                                    outer_hash: failed_outer,
+                                    inner_hash,
+                                    detail,
+                                });
+                            }
+                            reverted_candidate = true;
+                        }
+                    }
                 }
                 if attempt < max_attempts {
                     if preliminary == "tefNO_TICKET" {
-                        let _ = refresh_ticket_pool_rpc(
+                        refresh_batch_tickets_after_tef_no_ticket(
                             client,
                             outer_signer.address(),
                             outer_ticket_pool,
+                            inner_ticket_pools,
+                            &mut BatchTicketHandles {
+                                active_outer_ticket: &mut active_outer_ticket,
+                                inner_accounts: &inner_accounts,
+                                inner_seq_specs: &mut inner_seq_specs,
+                                record: &mut record,
+                            },
                         )?;
+                    } else if reverted_candidate {
                         active_outer_ticket = outer_ticket_pool.pop().ok_or_else(|| {
                             StewardError::TicketPoolExhausted(format!(
-                                "no outer ticket after tefNO_TICKET refresh for {}",
+                                "no replacement outer ticket after reverted candidate for {}",
                                 outer_signer.address()
                             ))
                         })?;
@@ -1062,6 +1412,141 @@ enum PollOutcome {
         end_ledger: u64,
         complete_ledgers: String,
     },
+}
+
+#[allow(clippy::large_enum_variant)]
+enum BatchVerifyOutcome {
+    Validated(ReliableBatchReceipt),
+    Reverted {
+        failed_outer: String,
+        inner_hash: String,
+        detail: String,
+    },
+}
+
+struct BatchTicketHandles<'a> {
+    active_outer_ticket: &'a mut u32,
+    inner_accounts: &'a [String],
+    inner_seq_specs: &'a mut Vec<SeqOrTicket>,
+    record: &'a mut TxSubmissionRecord,
+}
+
+fn finalize_validated_batch_outer(
+    client: &dyn XrplRpcClient,
+    outer_hash: String,
+    outer_ledger_index: u64,
+    outer_result: String,
+    inner_hashes_by_outer: &BTreeMap<String, Vec<String>>,
+    record: &mut TxSubmissionRecord,
+) -> Result<BatchVerifyOutcome, StewardError> {
+    if outer_result != "tesSUCCESS" {
+        record.state = SubmissionState::RejectedPermanent {
+            engine_result: outer_result.clone(),
+        };
+        return Err(tx_failed_error("Batch", &outer_result));
+    }
+    let expected_inners = inner_hashes_by_outer
+        .get(&outer_hash)
+        .unwrap_or(&record.inner_hashes);
+    match verify_batch_inners_rpc(client, &outer_hash, expected_inners) {
+        Ok(inners) => {
+            record.state = SubmissionState::Validated {
+                tx_hash: outer_hash.clone(),
+                ledger_index: outer_ledger_index,
+                engine_result: outer_result,
+            };
+            Ok(BatchVerifyOutcome::Validated(ReliableBatchReceipt {
+                batch: VerifiedBatchResult {
+                    outer_hash,
+                    ledger_index: outer_ledger_index,
+                    inners,
+                },
+                record: record.clone(),
+            }))
+        }
+        Err(StewardError::BatchInnerFailed {
+            outer_hash: failed_outer,
+            inner_hash,
+            detail,
+        }) => {
+            if !record.reverted_outer_hashes.contains(&failed_outer) {
+                record.reverted_outer_hashes.push(failed_outer.clone());
+            }
+            record.state = SubmissionState::NeedsRetry {
+                reason: RetryReason::BatchInnerReverted {
+                    outer_hash: failed_outer.clone(),
+                },
+            };
+            Ok(BatchVerifyOutcome::Reverted {
+                failed_outer,
+                inner_hash,
+                detail,
+            })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn refresh_batch_tickets_after_tef_no_ticket(
+    client: &dyn XrplRpcClient,
+    outer_addr: &str,
+    outer_ticket_pool: &mut TicketPool,
+    inner_ticket_pools: &mut BTreeMap<String, TicketPool>,
+    handles: &mut BatchTicketHandles<'_>,
+) -> Result<(), StewardError> {
+    let _ = refresh_ticket_pool_rpc(client, outer_addr, outer_ticket_pool)?;
+    let mut seen_extra = BTreeSet::new();
+    for acct in handles.inner_accounts {
+        if acct != outer_addr
+            && seen_extra.insert(acct.as_str())
+            && let Some(pool) = inner_ticket_pools.get_mut(acct)
+        {
+            let _ = refresh_ticket_pool_rpc(client, acct, pool)?;
+        }
+    }
+
+    // Reserve every still-live outer and inner ticket before popping replacements so
+    // an unused inner ticket from the same signer can never collide with a new pop.
+    let mut stale_inners = vec![false; handles.inner_seq_specs.len()];
+    for (idx, acct) in handles.inner_accounts.iter().enumerate() {
+        let cur_ticket = handles.record.inner_tickets_used[idx];
+        let pool = if acct == outer_addr {
+            Some(&mut *outer_ticket_pool)
+        } else {
+            inner_ticket_pools.get_mut(acct)
+        };
+        if !pool.is_some_and(|p| p.remove_ticket(cur_ticket)) {
+            stale_inners[idx] = true;
+        }
+    }
+    let outer_still_valid = outer_ticket_pool.remove_ticket(*handles.active_outer_ticket);
+
+    for (idx, acct) in handles.inner_accounts.iter().enumerate() {
+        if !stale_inners[idx] {
+            continue;
+        }
+        let replacement = if acct == outer_addr {
+            outer_ticket_pool.pop()
+        } else {
+            inner_ticket_pools.get_mut(acct).and_then(TicketPool::pop)
+        }
+        .ok_or_else(|| {
+            StewardError::TicketPoolExhausted(format!(
+                "no replacement inner Batch ticket after tefNO_TICKET refresh for {acct}"
+            ))
+        })?;
+        handles.inner_seq_specs[idx] = SeqOrTicket::Ticket(replacement);
+        handles.record.inner_tickets_used[idx] = replacement;
+    }
+
+    if !outer_still_valid {
+        *handles.active_outer_ticket = outer_ticket_pool.pop().ok_or_else(|| {
+            StewardError::TicketPoolExhausted(format!(
+                "no outer ticket after tefNO_TICKET refresh for {outer_addr}"
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 fn is_fee_or_queue_retryable(code: &str) -> bool {
@@ -1970,7 +2455,13 @@ mod tests {
                 "server_info" => Ok(testnet_info_reply(70_000, "1-70000")),
                 "fee" => Ok(live_fee_reply()),
                 "account_objects" => Ok(json!({
-                    "result": { "account_objects": [{ "TicketSequence": 405 }] }
+                    "result": {
+                        "account_objects": [
+                            { "TicketSequence": 401 },
+                            { "TicketSequence": 402 },
+                            { "TicketSequence": 405 }
+                        ]
+                    }
                 })),
                 "submit" => {
                     let s = b_step.get() + 1;
@@ -2633,5 +3124,161 @@ mod tests {
             ),
             Err(StewardError::BatchInnerFailed { .. })
         ));
+    }
+
+    #[test]
+    fn batch_tef_no_ticket_refreshes_stale_inner_tickets_and_fixed_single_never_pulls_pool() {
+        let outer = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("outer: {e}"));
+        let extra = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("extra: {e}"));
+        let fast = SubmitPolicy {
+            poll_interval: Duration::ZERO,
+            max_polls_per_attempt: 2,
+            max_attempts: 3,
+            ..SubmitPolicy::default()
+        };
+        let submitter = TestnetSubmitter::new(fast);
+
+        // 1. Stale inner ticket on `extra` signer in `inner_ticket_pools`: outer `10` and `11`
+        // stay valid, while extra's stale `20` is replaced by unused `21` (`22` stays queued).
+        let step = Cell::new(0_u32);
+        let outer_addr = outer.address().to_owned();
+        let extra_addr = extra.address().to_owned();
+        let last_outer_hash = RefCell::new(String::new());
+        let leg1 = payment_iou_json(&outer_addr, &extra_addr, &outer_addr, "MKT", 500)
+            .unwrap_or_else(|e| panic!("leg1: {e}"));
+        let leg2 = payment_iou_json(&extra_addr, &outer_addr, &outer_addr, "R00", 500)
+            .unwrap_or_else(|e| panic!("leg2: {e}"));
+
+        let t_inner = ScriptedTransport(RefCell::new(
+            move |_url: &str, method: &str, params: &Value| match method {
+                "server_info" => Ok(testnet_info_reply(90_000, "1-90000")),
+                "fee" => Ok(live_fee_reply()),
+                "account_objects" => {
+                    let acct = params["account"].as_str().unwrap_or_default();
+                    if acct == outer_addr {
+                        Ok(json!({
+                            "result": {
+                                "account_objects": [
+                                    { "TicketSequence": 10 },
+                                    { "TicketSequence": 11 }
+                                ]
+                            }
+                        }))
+                    } else if acct == extra_addr {
+                        Ok(json!({
+                            "result": {
+                                "account_objects": [
+                                    { "TicketSequence": 21 },
+                                    { "TicketSequence": 22 }
+                                ]
+                            }
+                        }))
+                    } else {
+                        Err(format!("unexpected account_objects account {acct}"))
+                    }
+                }
+                "submit" => {
+                    let n = step.get() + 1;
+                    step.set(n);
+                    let blob = params["tx_blob"].as_str().unwrap_or_default();
+                    let hash = league_ledger::client::transaction_hash(
+                        &league_ledger::client::decode_hex(blob).unwrap_or_default(),
+                    );
+                    *last_outer_hash.borrow_mut() = hash;
+                    if n == 1 {
+                        Ok(json!({ "result": { "engine_result": "tefNO_TICKET" } }))
+                    } else {
+                        Ok(json!({ "result": { "engine_result": "tesSUCCESS" } }))
+                    }
+                }
+                "tx" => {
+                    if step.get() < 2 {
+                        Ok(json!({ "result": { "error": "txnNotFound" } }))
+                    } else {
+                        let oh = last_outer_hash.borrow().clone();
+                        Ok(json!({
+                            "result": {
+                                "validated": true,
+                                "ledger_index": 90_001,
+                                "meta": {
+                                    "TransactionResult": "tesSUCCESS",
+                                    "ParentBatchID": oh
+                                }
+                            }
+                        }))
+                    }
+                }
+                _ => Err(format!("unexpected {method}")),
+            },
+        ));
+        let client = Testnet::with_transport(t_inner, "https://s.altnet", "https://faucet")
+            .unwrap_or_else(|e| panic!("client: {e}"));
+        let mut outer_pool = TicketPool::default();
+        outer_pool.replace_tickets(vec![10, 11]);
+        let mut inner_pools = BTreeMap::new();
+        let mut extra_pool = TicketPool::default();
+        extra_pool.replace_tickets(vec![20, 21]);
+        inner_pools.insert(extra.address().to_owned(), extra_pool);
+
+        let batch_receipt = submitter
+            .submit_batch_reliable(
+                &client,
+                BatchSubmitRequest {
+                    outer_signer: &outer,
+                    inner_templates: vec![leg1, leg2],
+                    extra_signers: &[&extra],
+                    inner_base_drops: None,
+                },
+                &mut outer_pool,
+                &mut inner_pools,
+            )
+            .unwrap_or_else(|e| panic!("inner ticket refresh: {e}"));
+        assert_eq!(batch_receipt.record.attempt, 2);
+        assert_eq!(batch_receipt.record.outer_ticket_used, Some(10));
+        assert_eq!(batch_receipt.record.inner_tickets_used, vec![11, 21]);
+        assert!(inner_pools[extra.address()].contains(22));
+        assert_eq!(inner_pools[extra.address()].remaining(), 1);
+
+        // 2. FixedSingle ticket caller encountering tefNO_TICKET never calls `account_objects`
+        // to pull a fresh pool ticket and never falls back to Sequence.
+        let saw_account_objects = std::rc::Rc::new(Cell::new(false));
+        let saw_account_objects_cb = std::rc::Rc::clone(&saw_account_objects);
+        let submit_calls = std::rc::Rc::new(Cell::new(0_u32));
+        let submit_calls_cb = std::rc::Rc::clone(&submit_calls);
+        let t_fixed = ScriptedTransport(RefCell::new(
+            move |_url: &str, method: &str, _params: &Value| match method {
+                "server_info" => Ok(testnet_info_reply(91_000, "1-91000")),
+                "fee" => Ok(live_fee_reply()),
+                "account_objects" => {
+                    saw_account_objects_cb.set(true);
+                    Ok(json!({ "result": { "account_objects": [{ "TicketSequence": 999 }] } }))
+                }
+                "submit" => {
+                    submit_calls_cb.set(submit_calls_cb.get() + 1);
+                    Ok(json!({ "result": { "engine_result": "tefNO_TICKET" } }))
+                }
+                "tx" => Ok(json!({ "result": { "error": "txnNotFound" } })),
+                _ => Err(format!("unexpected {method}")),
+            },
+        ));
+        let client_fixed = Testnet::with_transport(t_fixed, "https://s.altnet", "https://faucet")
+            .unwrap_or_else(|e| panic!("client_fixed: {e}"));
+        let err = submitter
+            .submit_raw_json_reliable_with_selection(
+                &client_fixed,
+                RawTxSubmitSpec {
+                    signer: &outer,
+                    tx_template: json!({ "TransactionType": "AccountSet", "Account": outer.address() }),
+                    base_drops_override: None,
+                    require_tes_success: true,
+                    seed: None,
+                },
+                TicketSelection::FixedSingle(77),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("FixedSingle tefNO_TICKET must fail closed"));
+        assert!(err.to_string().contains("tefNO_TICKET"), "{err}");
+        assert!(!saw_account_objects.get());
+        assert_eq!(submit_calls.get(), 1);
     }
 }

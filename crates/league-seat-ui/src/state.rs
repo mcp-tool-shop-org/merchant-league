@@ -10,7 +10,7 @@ use league_seat_types::{
     IntentPledge, IntentTarget, LedgerProofView, MarketAction, OfferProposal, OfferSide,
     PreimageSecret, PreviewTieMode, ProjectDeliveryOrder, SealedOrderBundle, Seat, SeatIntent,
     SeatKeyCode, SeatKeyEvent, SeatObservation, SeatScreenView, SwapLeg, TurnClockDisplay, Units,
-    WhatIfPreview, WhisperInboxSnapshot,
+    WhatIfPreview, WhisperDeskStatus, WhisperInboxSnapshot,
 };
 
 /// Pass label rendered inside the Curtain hand-off screen and header banner.
@@ -886,6 +886,8 @@ pub struct SeatUiState {
     pub(crate) chronicle_open: bool,
     pub(crate) ledger_drawer_open: bool,
     pub(crate) ledger_drawer_scroll: usize,
+    pub(crate) help_open: bool,
+    pub(crate) help_scroll: usize,
     pub(crate) ledger_proof: Option<LedgerProofView>,
     pub(crate) plain_codes: bool,
     pub(crate) no_color: bool,
@@ -943,6 +945,17 @@ impl SeatUiState {
         self.whisper_inbox = inbox;
     }
 
+    /// Returns the currently staged whisper inbox snapshot rendered in Tab 4 (`Diplomatic Desk`).
+    #[must_use]
+    pub const fn whisper_inbox(&self) -> &WhisperInboxSnapshot {
+        &self.whisper_inbox
+    }
+
+    /// Updates only the whisper desk status banner without clearing previously fetched inbox messages.
+    pub fn set_whisper_status(&mut self, status: Option<WhisperDeskStatus>) {
+        self.whisper_inbox.last_status = status;
+    }
+
     /// Sets public verified ledger metadata displayed only on request inside the ledger drawer.
     pub fn set_ledger_proof(&mut self, proof: Option<LedgerProofView>) {
         self.ledger_proof = proof;
@@ -955,6 +968,7 @@ impl SeatUiState {
             self.ledger_drawer_scroll = 0;
             self.screen_reader_scroll = 0;
             self.chronicle_open = false;
+            self.help_open = false;
         }
     }
 
@@ -962,6 +976,23 @@ impl SeatUiState {
     #[must_use]
     pub const fn ledger_drawer_open(&self) -> bool {
         self.ledger_drawer_open
+    }
+
+    /// Opens or closes the `?` / `F1` keybinding & phase quick-reference help modal.
+    pub fn set_help_open(&mut self, open: bool) {
+        self.help_open = open;
+        if open {
+            self.help_scroll = 0;
+            self.screen_reader_scroll = 0;
+            self.chronicle_open = false;
+            self.ledger_drawer_open = false;
+        }
+    }
+
+    /// Returns `true` when the `?` / `F1` keybinding & phase quick-reference help modal is open.
+    #[must_use]
+    pub const fn help_open(&self) -> bool {
+        self.help_open
     }
 
     /// Updates the host-supplied turn clock countdown display.
@@ -1008,7 +1039,9 @@ impl SeatUiState {
         self.chronicle_open = open;
         if open {
             self.chronicle_scroll = 0;
+            self.screen_reader_scroll = 0;
             self.ledger_drawer_open = false;
+            self.help_open = false;
         }
     }
 
@@ -1057,6 +1090,12 @@ impl SeatUiState {
     #[must_use]
     pub const fn resume_digest_open(&self) -> bool {
         self.resume_digest_open
+    }
+
+    /// Returns `true` while personal scratchpad note editing (`n`) is active.
+    #[must_use]
+    pub const fn notes_edit_active(&self) -> bool {
+        self.notes_edit_active
     }
 
     /// Returns the vertical scroll offset used by `--screen-reader` linear turn views.
@@ -1131,6 +1170,7 @@ impl fmt::Debug for SeatUiState {
             .field("active_tab", &self.active_tab)
             .field("selection", &self.selection)
             .field("chronicle_open", &self.chronicle_open)
+            .field("help_open", &self.help_open)
             .field("plain_codes", &self.plain_codes)
             .field("clock_display", &self.clock_display)
             .field("composer_draft", &"<redacted>")

@@ -52,10 +52,18 @@ boundaries:
     globs:
       - crates/league-standalone/**
     role: code
+  - name: league-steward
+    globs:
+      - crates/league-steward/**
+    role: code
   - name: league-tui
     globs:
       - crates/league-tui/**
     role: code
+  - name: deploy
+    globs:
+      - deploy/**
+    role: config
   - name: root
     globs:
       - "*"
@@ -63,4 +71,12 @@ boundaries:
   - name: scripts
     globs:
       - scripts/**
+    role: code
+  - name: site
+    globs:
+      - site/**
+    role: site
+  - name: vendor
+    globs:
+      - vendor/**
     role: code

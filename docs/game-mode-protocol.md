@@ -74,7 +74,7 @@ XRPL `Memos` on Testnet are publicly writable by any funded account (`<= 1 KB` t
 
 **Mandatory Ingress Rules (Executed Before `TurnEngine` or `SeatObservation`):**
 
-1. **Seated Account Allowlist:** The ledger listener tracks the exact set of 6 registered seated XRPL classic accounts for the active `table_id` (plus Steward's own address). Any transaction whose outer `Account` is not in the active allowlist is dropped immediately before parsing `Memos`.
+1. **Seated Account Allowlist:** The ledger listener tracks the exact set of `4..=6` registered seated XRPL classic accounts for the active `table_id` (plus Steward's own address). Any transaction whose outer `Account` is not in the active allowlist is dropped immediately before parsing `Memos`.
 2. **Strict 64-Hex SHA-256 `MemoData` Grammar:** For Phase-1 commits in `TableMode::Game`:
    - `MemoType` (decoded from hex) MUST equal `"ml.commit.v2"`.
    - `MemoData` (on-ledger hex string representing 32 raw bytes, or validated uppercase/lowercase 64-hex digest canonicalized to lowercase ASCII 64-hex) MUST match `^[0-9a-f]{64}$` after canonical validation.
@@ -137,9 +137,12 @@ Results, Elo/AIVAT skill estimates, and win rates from Track 1 and Track 2 MUST 
 
 ## 6. Remote `--join` Client Session, Turn Presets, and Opt-In Scrubbed Transcript Export
 
-### 6.1 Remote `--join` Loopback Table Protocol (`league-tui` & `league-relay`)
+### 6.1 Remote `--join` Table Protocol (`league-tui` & `league-relay`)
 
-- **Authenticated Seat Handshake:** Remote players join a Steward-hosted table with `league-tui --join <table-url> --seat <0..=5> --save-dir <dir>` (`SEAT_HUMAN`), and disclosed AI seats join with `league-relay --join <table-url> --seat <0..=5> --save-dir <dir>` (`SEAT_AI_SYNDICATE`). Both clients validate loopback-only URLs (`127.0.0.1`, `[::1]`, `localhost` in Phase 3), open `.league/` under `--save-dir`, load or create a per-`(table_id, seat)` Ed25519 session key, and authenticate `POST /v1/join`, `POST /v1/market-action`, `POST /v1/submit-turn`, and off-ledger whispers (`Section 4`).
+- **Authenticated Seat Handshake:** Remote players join a Steward-hosted table with `league-tui --join <table-url> --seat <0..=5> --save-dir <dir>` (`SEAT_HUMAN`), and disclosed AI seats join with `league-relay --join <table-url> --seat <0..=5> --save-dir <dir>` (`SEAT_AI_SYNDICATE`). Both clients enforce two URL modes via `GameTableLoopbackClient` (`crates/league-relay/src/remote_table.rs`):
+  - **Remote `https://` (`JoinNetworkMode::RemoteHttps`):** Default for Caddy 2 Auto-TLS production tables. Enforces TLS-only transport (`max_redirects = 0`, `proxy = None`) and connect-time SSRF/DNS-rebinding guards (`JOIN_URL_SSRF_BLOCKED`) blocking private, loopback, and link-local IP ranges as well as `localhost` / `*.localhost` hostnames.
+  - **Loopback `http://` (`JoinNetworkMode::LoopbackHttp`):** For local testing, `http://` is restricted to literal `127.0.0.1` or `[::1]`; `http://localhost` requires explicit `--allow-loopback-http` (`JOIN_URL_LOCALHOST_OPT_IN`) while still enforcing loopback-only DNS resolution, and any non-loopback `http://` URL fails closed (`JOIN_URL_NOT_LOOPBACK`).
+  Both clients open `.league/` under `--save-dir`, load or create a per-`(table_id, seat)` Ed25519 session key, and authenticate `POST /v1/join`, `POST /v1/market-action`, `POST /v1/submit-turn`, and off-ledger whispers (`Section 4`).
 - **Host-Verified Client Observation & Disconnect/Resume:** Each state poll returns a seat-scoped `RemoteSeatObservationEnvelope` containing strictly public preview state, public forecasts, that seat's own `OracleAuditor` hints, public sweep receipts, mandate commitment, and that seat's own mandate reveal. `league-tui` reconstructs `SeatObservation` exclusively via `ClubHost::observe_remote_seat` (verifying `verify_mandate_reveal` client-side). Disconnecting and rejoining with the same `--save-dir` resumes seamlessly via `.league/table-<id>-seat-<seat>.ed25519.json` + `.league/table-<id>-seat-<seat>.resume.json`, automatically expanding `"Previously This Season"` if additional turns swept while absent.
 - **Windows `--save-dir` Permissions:** On Windows, `--save-dir` (for local saves and `--join`) should sit inside a user-owned folder, because `.league/` inherits its parent folder's NTFS permissions.
 

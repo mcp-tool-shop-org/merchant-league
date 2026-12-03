@@ -109,8 +109,10 @@ pub fn solve_lp(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<LpStatus, LpErro
         }));
     }
 
+    let obj_scale = pow2_scale_for_magnitude(c.iter().map(|v| v.abs()).fold(0.0_f64, f64::max));
+
     if m == 0 {
-        if c.iter().any(|&coeff| coeff > PIVOT_TOL) {
+        if c.iter().any(|&coeff| coeff * obj_scale > PIVOT_TOL) {
             return Ok(LpStatus::Unbounded);
         }
         return Ok(LpStatus::Optimal(LpSolution {
@@ -150,7 +152,6 @@ pub fn solve_lp(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<LpStatus, LpErro
             pow2_scale_for_magnitude(max_abs)
         })
         .collect();
-    let obj_scale = pow2_scale_for_magnitude(c.iter().map(|v| v.abs()).fold(0.0_f64, f64::max));
     if row_scale.iter().all(|&r| r == 1.0) && obj_scale == 1.0 {
         return solve_lp_core(a, b, c, m, n);
     }
@@ -338,6 +339,7 @@ fn run_phase_one(
             if tab[row + rhs_col].abs() > FEAS_TOL {
                 return Ok((Vec::new(), Vec::new()));
             }
+            tab[row + rhs_col] = 0.0;
             if let Some((col, _)) = (0..aux_col)
                 .filter_map(|j| {
                     let v = tab[row + j].abs();
@@ -603,5 +605,42 @@ mod tests {
         assert!(solve_lp(&[vec![f64::NAN]], &[1.0], &[1.0]).is_err());
         let err = LpError("bad".to_owned());
         assert_eq!(err.to_string(), "bad");
+    }
+
+    #[test]
+    fn unconstrained_m_zero_respects_objective_scale_invariance() {
+        assert_eq!(solve_lp(&[], &[], &[1e-12]), Ok(LpStatus::Unbounded));
+        assert_eq!(solve_lp(&[], &[], &[1e-200]), Ok(LpStatus::Unbounded));
+        assert_eq!(solve_lp(&[], &[], &[1e12]), Ok(LpStatus::Unbounded));
+        assert!(matches!(
+            solve_lp(&[], &[], &[-1e-12]),
+            Ok(LpStatus::Optimal(sol)) if sol.objective == 0.0
+        ));
+    }
+
+    #[test]
+    fn phase_one_aux_cleanup_zeroes_residual_without_negative_basic_rhs() {
+        let a = vec![vec![-1.0, -1.0], vec![1.0, 0.0], vec![0.0, 1.0]];
+        let b = vec![-1.0, 0.5, 0.5 - 2.4e-6];
+        let c = vec![1.0, 1.0];
+
+        let Ok((tab, basis)) = run_phase_one(&a, &b, 3, 2, 0) else {
+            panic!("run_phase_one should succeed");
+        };
+        assert!(!tab.is_empty());
+        let stride = 2 + 3 + 1;
+        for row_idx in 0..3 {
+            assert_ne!(basis[row_idx], 2 + 3);
+            assert!(
+                tab[row_idx * stride + (2 + 3)] >= -ZERO_CLAMP,
+                "row {row_idx} returned negative basic rhs {}",
+                tab[row_idx * stride + (2 + 3)]
+            );
+        }
+
+        let Ok(LpStatus::Optimal(sol)) = solve_lp(&a, &b, &c) else {
+            panic!("near-feasible LP with Phase-I residual within FEAS_TOL must solve cleanly");
+        };
+        assert!((sol.primal[0] + sol.primal[1] - 1.0).abs() <= 1e-5);
     }
 }

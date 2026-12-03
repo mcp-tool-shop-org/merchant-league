@@ -2380,17 +2380,9 @@ impl TurnEngine {
         let seat_state = &self.state.seats[usize::from(seat)];
         let mut avail_raw = seat_state.raw.clone();
         for (recipe_idx, conv) in seat_cfg.converters.iter().enumerate() {
-            let mut max_possible = conv.max_runs_per_turn;
-            for &(raw_g, amt) in &conv.inputs {
-                let avail = avail_raw
-                    .get(usize::from(raw_g))
-                    .copied()
-                    .unwrap_or(0)
-                    .saturating_sub(doctrine.min_raw_reserve)
-                    .max(0);
-                let possible = (avail / amt).max(0) as u32;
-                max_possible = max_possible.min(possible);
-            }
+            let possible =
+                aggregated_batches_covered(&conv.inputs, &avail_raw, doctrine.min_raw_reserve);
+            let max_possible = conv.max_runs_per_turn.min(possible);
             if max_possible > 0 {
                 for &(raw_g, amt) in &conv.inputs {
                     if let Some(slot) = avail_raw.get_mut(usize::from(raw_g)) {
@@ -3179,7 +3171,9 @@ impl TurnEngine {
             }
             let runs_i64 = i64::from(exec_runs);
             for &(raw_g, amt) in &recipe.inputs {
-                self.state.seats[s_idx].raw[usize::from(raw_g)] -= amt.saturating_mul(runs_i64);
+                if let Some(slot) = self.state.seats[s_idx].raw.get_mut(usize::from(raw_g)) {
+                    *slot = slot.saturating_sub(amt.saturating_mul(runs_i64));
+                }
             }
             self.state.seats[s_idx].refined[usize::from(recipe.output_good)] =
                 self.state.seats[s_idx].refined[usize::from(recipe.output_good)]
@@ -3447,19 +3441,8 @@ impl TurnEngine {
                     });
                     continue;
                 };
-                let affordable_batches = recipe
-                    .inputs
-                    .iter()
-                    .map(|&(ref_g, amt)| {
-                        if amt <= 0 {
-                            0
-                        } else {
-                            let avail = self.state.seats[s_idx].refined[usize::from(ref_g)].max(0);
-                            u32::try_from(avail / amt).unwrap_or(u32::MAX)
-                        }
-                    })
-                    .min()
-                    .unwrap_or(0);
+                let affordable_batches =
+                    aggregated_batches_covered(&recipe.inputs, &self.state.seats[s_idx].refined, 0);
                 let exec_batches = proj_ord.batches.min(affordable_batches);
                 let clamped = exec_batches > 0 && exec_batches < proj_ord.batches;
                 previews.push(ProjectOrderPreview {
@@ -3478,7 +3461,10 @@ impl TurnEngine {
                 let mut delivered_units: Units = 0;
                 for &(ref_g, amt) in &recipe.inputs {
                     let qty = amt.saturating_mul(b_i64);
-                    self.state.seats[s_idx].refined[usize::from(ref_g)] -= qty;
+                    if let Some(slot) = self.state.seats[s_idx].refined.get_mut(usize::from(ref_g))
+                    {
+                        *slot = slot.saturating_sub(qty);
+                    }
                     delivered_units = delivered_units.saturating_add(qty);
                 }
                 let stipend =
@@ -4131,22 +4117,43 @@ pub(crate) fn settle_upkeep(
     }
 }
 
+/// Whole batches of a recipe (`inputs` as `(good_id, amount_per_batch)`) covered by `balances`
+/// after reserving `reserve` units of each input good, aggregating duplicate good IDs safely.
+pub(crate) fn aggregated_batches_covered(
+    inputs: &[(u8, Units)],
+    balances: &[Units],
+    reserve: Units,
+) -> u32 {
+    if inputs.is_empty() {
+        return 0;
+    }
+    let mut demand_by_good: BTreeMap<u8, i128> = BTreeMap::new();
+    for &(good, amt) in inputs {
+        if amt <= 0 {
+            return 0;
+        }
+        let entry = demand_by_good.entry(good).or_insert(0);
+        *entry = entry.saturating_add(i128::from(amt));
+    }
+    let reserve_clamped = reserve.max(0);
+    let mut max_batches = u32::MAX;
+    for (good, total_amt) in demand_by_good {
+        let avail = balances
+            .get(usize::from(good))
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(reserve_clamped)
+            .max(0);
+        let covered = u32::try_from(i128::from(avail) / total_amt).unwrap_or(u32::MAX);
+        max_batches = max_batches.min(covered);
+    }
+    max_batches
+}
+
 /// Whole converter batches of `recipe` that the free raw balances `raw` cover, ignoring the
 /// per-turn run cap (the same inventory clamp the Sweep applies to a converter order).
 pub(crate) fn batches_covered_by_inputs(recipe: &ConverterRecipe, raw: &[Units]) -> u32 {
-    recipe
-        .inputs
-        .iter()
-        .map(|&(raw_g, amt)| {
-            if amt <= 0 {
-                0
-            } else {
-                let avail = raw.get(usize::from(raw_g)).copied().unwrap_or(0).max(0);
-                u32::try_from(avail / amt).unwrap_or(u32::MAX)
-            }
-        })
-        .min()
-        .unwrap_or(0)
+    aggregated_batches_covered(&recipe.inputs, raw, 0)
 }
 
 /// Base export tariff (bps) on `asset` set by its issuing seat (`0` for `CRED`).
@@ -4422,5 +4429,94 @@ mod tests {
         assert!(r2.escrows_cancelled_or_forfeited.contains(&2));
         assert_eq!(engine.state().seats[2].bond_breaches, 1);
         assert_eq!(engine.state().seats[2].honor_penalties, 2_000);
+    }
+
+    #[test]
+    fn duplicate_recipe_inputs_rejected_by_validation_and_aggregated_in_cover_math() {
+        let Ok(mut spec) = TableSpec::standard_chiral_ring(TableId(81), 4, 9) else {
+            panic!("spec");
+        };
+        // Duplicate input in project recipe must fail TableSpec::validate().
+        let dup_good = spec.projects[0].inputs[0].0;
+        spec.projects[0].inputs.push((dup_good, 1_000));
+        assert!(matches!(
+            spec.validate(),
+            Err(EngineError::InvalidConfig(_))
+        ));
+
+        // Duplicate input in secondary converter must fail TableSpec::validate().
+        let Ok(mut spec_sec) = TableSpec::standard_chiral_ring(TableId(82), 4, 9) else {
+            panic!("spec");
+        };
+        spec_sec.seats[0].converters.push(ConverterRecipe {
+            owner: 0,
+            inputs: vec![(0, 1_000), (0, 1_000)],
+            output_good: 0,
+            output_amount: 1_500,
+            max_runs_per_turn: 3,
+            is_secondary: true,
+        });
+        assert!(matches!(
+            spec_sec.validate(),
+            Err(EngineError::InvalidConfig(_))
+        ));
+
+        // Even on an unvalidated recipe (e.g. direct state/test helper), cover math aggregates
+        // duplicate goods rather than double-counting stock or wrapping u32 conversions.
+        let dup_conv = ConverterRecipe {
+            owner: 0,
+            inputs: vec![(1, 1_500), (1, 1_500)],
+            output_good: 0,
+            output_amount: 2_000,
+            max_runs_per_turn: 4,
+            is_secondary: true,
+        };
+        assert_eq!(batches_covered_by_inputs(&dup_conv, &[0, 4_500]), 1);
+        assert_eq!(
+            aggregated_batches_covered(&[(0, 1)], &[i64::MAX], 0),
+            u32::MAX
+        );
+
+        let Ok(base_spec) = TableSpec::standard_chiral_ring(TableId(83), 4, 11) else {
+            panic!("spec");
+        };
+        let Ok(mut engine) = TurnEngine::new(base_spec) else {
+            panic!("engine");
+        };
+        // Previously `(avail / 1) as u32` wrapped `u32::MAX + 1` to `0`, disabling the regent's
+        // converter instead of clamping at `max_runs_per_turn`.
+        let small_unit_conv = ConverterRecipe {
+            owner: 0,
+            inputs: vec![(1, 1)],
+            output_good: 0,
+            output_amount: 100,
+            max_runs_per_turn: 2,
+            is_secondary: false,
+        };
+        engine.state.spec.seats[0].converters = vec![small_unit_conv];
+        let min_reserve = engine.state.spec.seats[0]
+            .regent
+            .map_or(0, |d| d.min_raw_reserve);
+        engine.state.seats[0].raw[1] = i64::from(u32::MAX) + 1 + min_reserve;
+        let Ok(Some(preview)) = engine.preview_regent_bundle_for_seat(Turn(1), Seat(0)) else {
+            panic!("preview");
+        };
+        assert_eq!(preview.converter_runs.len(), 1);
+        assert_eq!(preview.converter_runs[0].runs, 2);
+
+        // step4a_project_deliveries also aggregates duplicate goods so refined never goes negative.
+        let dup_proj_id = engine.state.spec.projects[0].id;
+        engine.state.spec.projects[0].inputs = vec![(0, 1_500), (0, 1_500)];
+        engine.state.seats[0].refined = vec![4_500, 0, 0, 0];
+        let mut bundles = vec![SealedOrderBundle::default(); 4];
+        bundles[0].project_deliveries = vec![crate::commit::ProjectDeliveryOrder {
+            project_id: dup_proj_id,
+            batches: 3,
+        }];
+        let (_completed, clamped, _cred, previews, _seat_batches) =
+            engine.step4a_project_deliveries(1, &bundles);
+        assert_eq!(previews[0][0].executed_batches, 1);
+        assert_eq!(clamped, 1);
+        assert_eq!(engine.state.seats[0].refined[0], 1_500);
     }
 }

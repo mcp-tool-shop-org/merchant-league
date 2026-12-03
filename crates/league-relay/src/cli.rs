@@ -10,7 +10,8 @@ use crate::relay::{
     TurnConfig, TurnSummary, run_turn_with_diag, validate_day, validate_scratchpad_setup,
 };
 use crate::remote_table::{
-    GameTableLoopbackClient, build_scrubbed_transcript_bundle, write_scrubbed_transcript_file,
+    GameTableLoopbackClient, RemoteTableInfo, build_scrubbed_transcript_bundle, write_atomic_bytes,
+    write_scrubbed_transcript_file,
 };
 use crate::seats::{SeatBackend, SeatFile, validate_vm_host_allowance};
 use crate::secret::{
@@ -87,15 +88,13 @@ Usage:
   league-relay turn --game-dir <dir> --day <DD> --round <talk|act> --seats <file> [options]
   league-relay prebook-check --seats <file> --wrapper <path> [--response-schema <path>] [options]
   league-relay whisper-tick --table-keys <file> --envelopes <file> --out-dir <dir> --table-id <id> --turn <N> --sub-round <K> [options]
-  league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--allow-loopback-http] [--export-transcript[=<file>]] [options]
+  league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--allow-loopback-http] [--export-replay[=<file>]] [--export-transcript[=<file>]] [options]
 
 Options:
-  --join <table-url>               Join a Game Mode table (https:// or loopback http://) as a disclosed SEAT_AI_SYNDICATE seat
-  --seat <0..=5>                   Seat index to claim when joining a Game Mode table
-  --save-dir <dir>                 Local save/keystore directory for remote --join (.league/ lives inside). On Windows, `--save-dir` should sit inside a user-owned folder because `.league/` inherits its parent folder's permissions.
-  --preset <season|live-club>      Expected turn-pace preset (Season Mode 12h or Live Club 10m turns)
-  --allow-loopback-http            Permit http://localhost in addition to literal 127.0.0.1 / [::1] for local testing
-  --export-transcript[=<file>]     Opt-in scrubbed conversation transcript export at season close (off by default)
+  --game-dir <dir>                 Game directory containing to-seat/ and relay/ artifacts (`turn`, optional in `whisper-tick` with `--day` + `--batna-file`)
+  --day <DD>                       Two-digit market day identifier (`turn`, or paired with `--game-dir` + `--batna-file` in `whisper-tick`)
+  --round <talk|act>               Round phase (`turn`)
+  --seats <file>                   Path to seats.json config (`turn`, `prebook-check`)
   --wrapper <path>                 System wrapper markdown sent as role='system' (required on turn 1)
   --memory-mode <mode>             Prompt memory mode: snapshot (default), emc, or full
   --response-schema <path>         Optional JSON Schema file sent in response_format (json_schema)
@@ -108,6 +107,22 @@ Options:
   --cap-credits <n>                Cumulative credit cap checked against relay/calls.jsonl before each call
   --mock-dir <dir>                 Run against canned offline responses in <dir>/responses.json
   --preview-tool <off|control|on>  Select act-round drafting or what-if preview tool (off default)
+  --communication <talk>           Communication mode for Play runs (only 'talk' is permitted; 'silent' is reserved for league-eval)
+  --table-keys <file>              Path to WhisperTableConfig JSON (`whisper-tick`)
+  --envelopes <file>               Path to signed whisper envelopes JSON array/object (`whisper-tick`)
+  --out-dir <dir>                  Output directory for released whisper-tick batches (`whisper-tick`)
+  --table-id <id>                  Non-negative table ID matching table-keys (`whisper-tick`)
+  --turn <N>                       Turn number >= 1 (`whisper-tick`)
+  --sub-round <K>                  Discrete sub-round number >= 1 (`whisper-tick`)
+  --state-file <file>              Optional watermark state snapshot JSON (`whisper-tick`)
+  --batna-file <file>              BATNA context JSON when auditing with `--game-dir` + `--day` (`whisper-tick`)
+  --join <table-url>               Join a Game Mode table (https:// or loopback http://) as a disclosed SEAT_AI_SYNDICATE seat
+  --seat <0..=5>                   Seat index to claim when joining a Game Mode table
+  --save-dir <dir>                 Local save/keystore directory for remote --join (.league/ lives inside). On Windows, `--save-dir` should sit inside a user-owned folder because `.league/` inherits its parent folder's permissions.
+  --preset <season|live-club>      Expected turn-pace preset (Season Mode 12h or Live Club 10m turns)
+  --allow-loopback-http            Permit http://localhost in addition to literal 127.0.0.1 / [::1] for local testing
+  --export-replay[=<file>]         Opt-in replay JSON export at season close (`game-<table_id>.replay.json` by default)
+  --export-transcript[=<file>]     Opt-in scrubbed conversation transcript export at season close (off by default)
   --error-format <text|json>       Error output encoding on stderr: text (default) or json
   --log-level <level>              Log verbosity: silent, normal (default), verbose, or debug (or LEAGUE_LOG_LEVEL)
   -q, --silent                     Shorthand for --log-level silent
@@ -145,6 +160,10 @@ pub struct RemoteJoinArgs {
     pub preset: Option<TurnPacePreset>,
     /// Explicit opt-in permitting `http://localhost` for local testing.
     pub allow_loopback_http: bool,
+    /// Opt-in season replay export (`false` by default).
+    pub export_replay: bool,
+    /// Optional explicit output file for `--export-replay=<FILE>`.
+    pub export_replay_path: Option<PathBuf>,
     /// Opt-in transcript export (`false` by default).
     pub export_transcript: bool,
     /// Optional explicit output file for `--export-transcript=<FILE>`.
@@ -420,7 +439,7 @@ where
     let tokens: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
     if tokens.is_empty() {
         return Err(RelayError::Usage(
-            "missing subcommand (expected 'turn' or '--help')".to_owned(),
+            "missing subcommand (expected 'turn', 'prebook-check', 'whisper-tick', 'join'/'--join', or '--help')".to_owned(),
         ));
     }
 
@@ -454,6 +473,7 @@ where
                 | "--save-dir"
                 | "--preset"
                 | "--allow-loopback-http"
+                | "--export-replay"
                 | "--export-transcript"
         ) {
             return parse_remote_join_args(
@@ -478,14 +498,14 @@ where
             continue;
         }
         return Err(RelayError::Usage(format!(
-            "unknown option '{}' before subcommand (expected 'turn', 'prebook-check', or '--help')",
+            "unknown option '{}' before subcommand (expected 'turn', 'prebook-check', 'whisper-tick', 'join'/'--join', or '--help')",
             sanitize_flag_name(flag, redaction_key)
         )));
     }
 
     if pos >= tokens.len() {
         return Err(RelayError::Usage(
-            "missing subcommand (expected 'turn', 'prebook-check', or '--help')".to_owned(),
+            "missing subcommand (expected 'turn', 'prebook-check', 'whisper-tick', 'join'/'--join', or '--help')".to_owned(),
         ));
     }
     if pos + 1 == tokens.len() && matches!(tokens[pos].as_str(), "-h" | "--help" | "help") {
@@ -528,7 +548,7 @@ where
             ));
         }
         return Err(RelayError::Usage(
-            "unknown subcommand (expected 'turn', 'prebook-check', 'whisper-tick', or '--help')"
+            "unknown subcommand (expected 'turn', 'prebook-check', 'whisper-tick', 'join'/'--join', or '--help')"
                 .to_owned(),
         ));
     }
@@ -1427,7 +1447,7 @@ fn run_whisper_tick(
         if !content.is_empty() {
             content.push('\n');
         }
-        fs::write(&out_file, content).map_err(|e| {
+        write_atomic_bytes(&out_file, content.as_bytes()).map_err(|e| {
             RelayError::Io(redact_secrets(
                 &format!("could not write {}: {e}", out_file.display()),
                 redact_ref,
@@ -1437,7 +1457,7 @@ fn run_whisper_tick(
     let report_path = args.out_dir.join("whisper-tick-report.json");
     let report_pretty = serde_json::to_string_pretty(&release)
         .map_err(|e| RelayError::Io(format!("failed to serialize whisper tick report: {e}")))?;
-    fs::write(&report_path, report_pretty).map_err(|e| {
+    write_atomic_bytes(&report_path, report_pretty.as_bytes()).map_err(|e| {
         RelayError::Io(redact_secrets(
             &format!("could not write {}: {e}", report_path.display()),
             redact_ref,
@@ -1474,7 +1494,7 @@ fn run_whisper_tick(
             let neg_json = serde_json::to_string_pretty(&neg).map_err(|e| {
                 RelayError::Io(format!("failed to serialize negotiation JSON: {e}"))
             })?;
-            fs::write(&neg_path, neg_json).map_err(|e| {
+            write_atomic_bytes(&neg_path, neg_json.as_bytes()).map_err(|e| {
                 RelayError::Io(redact_secrets(
                     &format!("could not write {}: {e}", neg_path.display()),
                     redact_ref,
@@ -1496,7 +1516,7 @@ fn run_whisper_tick(
         }
         let snap_json = serde_json::to_string_pretty(&coord.to_snapshot())
             .map_err(|e| RelayError::Io(format!("failed to serialize whisper state: {e}")))?;
-        fs::write(state_path, snap_json).map_err(|e| {
+        write_atomic_bytes(state_path, snap_json.as_bytes()).map_err(|e| {
             RelayError::Io(redact_secrets(
                 &format!("could not write {}: {e}", state_path.display()),
                 redact_ref,
@@ -1969,7 +1989,11 @@ where
             let effective_log_level = resolve_log_level(j.log_level, env_reader)?;
             *resolved_log_level = effective_log_level;
             set_panic_hook_log_level(effective_log_level);
-            return run_remote_ai_join(j, redaction_keys, stdout, effective_log_level);
+            let diag_sink = RelayDiagSink::new(effective_log_level);
+            let res =
+                run_remote_ai_join(j, redaction_keys, stdout, effective_log_level, &diag_sink);
+            diag_lines.extend(diag_sink.drain_redacted(redaction_keys));
+            return res;
         }
         CliCommand::Turn(t) => t,
     };
@@ -2075,6 +2099,8 @@ fn parse_remote_join_args(
     let mut save_dir: Option<PathBuf> = None;
     let mut preset: Option<TurnPacePreset> = None;
     let mut allow_loopback_http = false;
+    let mut export_replay = false;
+    let mut export_replay_path: Option<PathBuf> = None;
     let mut export_transcript = false;
     let mut export_transcript_path: Option<PathBuf> = None;
 
@@ -2139,6 +2165,18 @@ fn parse_remote_join_args(
                 allow_loopback_http = true;
                 idx += 1;
             }
+            "--export-replay" => {
+                export_replay = true;
+                if let Some(v) = inline_val {
+                    if v.trim().is_empty() {
+                        return Err(RelayError::Usage(
+                            "--export-replay= path cannot be empty".to_owned(),
+                        ));
+                    }
+                    export_replay_path = Some(PathBuf::from(v));
+                }
+                idx += 1;
+            }
             "--export-transcript" => {
                 export_transcript = true;
                 if let Some(v) = inline_val {
@@ -2175,6 +2213,8 @@ fn parse_remote_join_args(
             .ok_or_else(|| RelayError::Usage("missing required --save-dir <dir>".to_owned()))?,
         preset,
         allow_loopback_http,
+        export_replay,
+        export_replay_path,
         export_transcript,
         export_transcript_path,
         error_format,
@@ -2241,16 +2281,255 @@ fn select_legal_ai_bundle(
     SealedOrderBundle::default()
 }
 
+fn retry_remote_io_with_backoff<T, F>(
+    op_name: &str,
+    table_id: Option<league_seat_types::TableId>,
+    seat: Option<u8>,
+    deadline: Instant,
+    diag_sink: &RelayDiagSink,
+    mut op: F,
+) -> Result<T, RelayError>
+where
+    F: FnMut() -> Result<T, RelayError>,
+{
+    let mut backoff = Duration::from_millis(25);
+    let max_backoff = Duration::from_secs(2);
+    let mut attempt: u32 = 0;
+    let table_str = table_id.map_or_else(|| "pending".to_owned(), |id| id.0.to_string());
+    let seat_str = seat.map_or_else(|| "none".to_owned(), |s| s.to_string());
+    loop {
+        match op() {
+            Ok(value) => {
+                if attempt > 0 {
+                    diag_sink.record(LogLevel::Verbose, || {
+                        format!(
+                            "remote_join {op_name}_recovered table={table_str} seat={seat_str} attempts={}",
+                            attempt + 1
+                        )
+                    });
+                }
+                return Ok(value);
+            }
+            Err(RelayError::Io(detail)) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(RelayError::Io(format!(
+                        "timed out waiting for remote table {table_str} during {op_name} after transient I/O errors: {detail}"
+                    )));
+                }
+                attempt = attempt.saturating_add(1);
+                if attempt == 1 || attempt.is_multiple_of(5) {
+                    diag_sink.record(LogLevel::Verbose, || {
+                        format!(
+                            "remote_join {op_name}_retry table={table_str} seat={seat_str} attempt={} delay_ms={} err={detail}",
+                            attempt,
+                            backoff.as_millis()
+                        )
+                    });
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(backoff.min(remaining));
+                backoff = backoff.saturating_mul(2).min(max_backoff);
+            }
+            Err(non_retryable) => return Err(non_retryable),
+        }
+    }
+}
+
+fn validate_remote_replay_bytes(
+    bytes: &[u8],
+    info: &RemoteTableInfo,
+    eos_table_id: league_seat_types::TableId,
+    eos_closed_turn: u8,
+    eos_scoreboard: &league_seat_types::FinalScoreboard,
+    redaction_key: Option<&ApiKey>,
+) -> Result<(), RelayError> {
+    let root_val: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| {
+        RelayError::CorruptLog(redact_secrets(
+            &format!("remote replay JSON parse failed: {e}"),
+            redaction_key,
+        ))
+    })?;
+    let obj = root_val
+        .as_object()
+        .ok_or_else(|| RelayError::CorruptLog("remote replay JSON must be an object".to_owned()))?;
+
+    if let Some(fv) = obj.get("format_version")
+        && !fv.is_null()
+        && fv.as_u64() != Some(1)
+    {
+        return Err(RelayError::CorruptLog(format!(
+            "unsupported remote replay format_version: {fv}"
+        )));
+    }
+
+    for required in [
+        "spec",
+        "mode",
+        "seed",
+        "beacon_mode",
+        "sealed_mandate_deal",
+        "mandate_commits",
+        "turns",
+        "mandate_reveals",
+    ] {
+        if !obj.contains_key(required) {
+            return Err(RelayError::CorruptLog(format!(
+                "remote replay JSON missing required field '{required}'"
+            )));
+        }
+    }
+
+    let mode_val = obj
+        .get("mode")
+        .ok_or_else(|| RelayError::CorruptLog("remote replay missing mode".to_owned()))?;
+    let replay_mode: league_seat_types::TableMode = serde_json::from_value(mode_val.clone())
+        .map_err(|e| {
+            RelayError::CorruptLog(redact_secrets(
+                &format!("remote replay invalid mode: {e}"),
+                redaction_key,
+            ))
+        })?;
+    if replay_mode != info.mode {
+        return Err(RelayError::CorruptLog(format!(
+            "remote replay mode {:?} != table mode {:?}",
+            replay_mode, info.mode
+        )));
+    }
+
+    let spec_obj = obj
+        .get("spec")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| {
+            RelayError::CorruptLog("remote replay 'spec' must be an object".to_owned())
+        })?;
+    let spec_table_id_val = spec_obj.get("table_id").ok_or_else(|| {
+        RelayError::CorruptLog("remote replay 'spec.table_id' missing".to_owned())
+    })?;
+    let spec_table_id: league_seat_types::TableId =
+        serde_json::from_value(spec_table_id_val.clone()).map_err(|e| {
+            RelayError::CorruptLog(redact_secrets(
+                &format!("remote replay invalid spec.table_id: {e}"),
+                redaction_key,
+            ))
+        })?;
+    if spec_table_id != info.table_id || spec_table_id != eos_table_id {
+        return Err(RelayError::CorruptLog(format!(
+            "remote replay table_id {} != expected table {}",
+            spec_table_id.0, info.table_id.0
+        )));
+    }
+
+    let spec_mode_val = spec_obj
+        .get("mode")
+        .ok_or_else(|| RelayError::CorruptLog("remote replay 'spec.mode' missing".to_owned()))?;
+    let spec_mode: league_seat_types::TableMode = serde_json::from_value(spec_mode_val.clone())
+        .map_err(|e| {
+            RelayError::CorruptLog(redact_secrets(
+                &format!("remote replay invalid spec.mode: {e}"),
+                redaction_key,
+            ))
+        })?;
+    if spec_mode != info.mode {
+        return Err(RelayError::CorruptLog(format!(
+            "remote replay spec.mode {:?} != table mode {:?}",
+            spec_mode, info.mode
+        )));
+    }
+
+    let spec_seat_count = spec_obj
+        .get("seat_count")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            RelayError::CorruptLog("remote replay 'spec.seat_count' missing".to_owned())
+        })?;
+    if spec_seat_count != u64::from(info.seat_count) {
+        return Err(RelayError::CorruptLog(format!(
+            "remote replay spec.seat_count {spec_seat_count} != table seat_count {}",
+            info.seat_count
+        )));
+    }
+
+    let expected_seats = usize::from(info.seat_count);
+    for (label, val) in [
+        ("spec.seats", spec_obj.get("seats")),
+        ("mandate_commits", obj.get("mandate_commits")),
+        ("mandate_reveals", obj.get("mandate_reveals")),
+    ] {
+        let arr = val.and_then(serde_json::Value::as_array).ok_or_else(|| {
+            RelayError::CorruptLog(format!("remote replay '{label}' must be an array"))
+        })?;
+        if arr.len() != expected_seats {
+            return Err(RelayError::CorruptLog(format!(
+                "remote replay '{label}' len {} != seat_count {}",
+                arr.len(),
+                expected_seats
+            )));
+        }
+    }
+
+    let turns = obj
+        .get("turns")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            RelayError::CorruptLog("remote replay 'turns' must be an array".to_owned())
+        })?;
+    if turns.is_empty() || turns.len() != usize::from(eos_closed_turn) {
+        return Err(RelayError::CorruptLog(format!(
+            "remote replay turns len {} != closed_turn {}",
+            turns.len(),
+            eos_closed_turn
+        )));
+    }
+    for (idx, turn_val) in turns.iter().enumerate() {
+        let expected_turn = u64::try_from(idx + 1).unwrap_or(u64::MAX);
+        let logged_turn = turn_val.get("turn").and_then(serde_json::Value::as_u64);
+        if logged_turn != Some(expected_turn) {
+            return Err(RelayError::CorruptLog(format!(
+                "remote replay turn sequence mismatch at index {idx}: expected turn {expected_turn}, found {logged_turn:?}"
+            )));
+        }
+    }
+
+    if let Some(sb_val) = obj.get("scoreboard")
+        && !sb_val.is_null()
+    {
+        let sb: league_seat_types::FinalScoreboard = serde_json::from_value(sb_val.clone())
+            .map_err(|e| {
+                RelayError::CorruptLog(redact_secrets(
+                    &format!("remote replay invalid scoreboard: {e}"),
+                    redaction_key,
+                ))
+            })?;
+        if sb != *eos_scoreboard {
+            return Err(RelayError::CorruptLog(
+                "remote replay scoreboard diverged from server scoreboard".to_owned(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 fn run_remote_ai_join(
     args: RemoteJoinArgs,
     redaction_keys: &[ApiKey],
     stdout: &mut dyn Write,
     log_level: LogLevel,
+    diag_sink: &RelayDiagSink,
 ) -> Result<CliRunOutcome, RelayError> {
     let redact_ref = redaction_keys.first();
+    let deadline = Instant::now() + Duration::from_secs(2_700);
     let client =
         GameTableLoopbackClient::connect_with_options(&args.join_url, args.allow_loopback_http)?;
-    let info = client.fetch_table_info()?;
+    let info = retry_remote_io_with_backoff(
+        "fetch_table_info",
+        None,
+        Some(args.seat),
+        deadline,
+        diag_sink,
+        || client.fetch_table_info(),
+    )?;
     if let Some(expected_preset) = args.preset
         && info.preset != expected_preset
     {
@@ -2273,16 +2552,25 @@ fn run_remote_ai_join(
     }
 
     let mut keystore = LocalKeyStore::open(&args.save_dir)?;
-    let (_pubkey_hex, mut snap) = client.join_seat(
-        &mut keystore,
-        info.table_id,
-        args.seat,
-        SeatIdentity::AiSyndicate,
+    let (_pubkey_hex, mut snap) = retry_remote_io_with_backoff(
+        "join_seat",
+        Some(info.table_id),
+        Some(args.seat),
+        deadline,
+        diag_sink,
+        || {
+            client.join_seat(
+                &mut keystore,
+                info.table_id,
+                args.seat,
+                SeatIdentity::AiSyndicate,
+            )
+        },
     )?;
 
     let mut sent_intro_whisper = false;
     let mut seq_by_pair: BTreeMap<(u8, u8), u64> = BTreeMap::new();
-    let deadline = Instant::now() + Duration::from_secs(2_700);
+    let mut last_logged_progress: Option<(u8, TurnPhase, bool)> = None;
 
     while snap.end_of_season.is_none() {
         if Instant::now() > deadline {
@@ -2292,14 +2580,42 @@ fn run_remote_ai_join(
             )));
         }
         let Some(ref env) = snap.observation else {
-            snap = client.fetch_state(&mut keystore, info.table_id, args.seat)?;
             std::thread::sleep(Duration::from_millis(15));
+            snap = retry_remote_io_with_backoff(
+                "fetch_state",
+                Some(info.table_id),
+                Some(args.seat),
+                deadline,
+                diag_sink,
+                || client.fetch_state(&mut keystore, info.table_id, args.seat),
+            )?;
             continue;
         };
         let active_turn = env.preview.turn;
+        let progress = (
+            active_turn,
+            env.preview.phase,
+            snap.seat_submitted_this_turn,
+        );
+        if last_logged_progress != Some(progress) {
+            last_logged_progress = Some(progress);
+            diag_sink.record(LogLevel::Verbose, || {
+                format!(
+                    "remote_join progress table={} seat={} turn={} phase={:?} submitted={}",
+                    info.table_id.0, args.seat, progress.0, progress.1, progress.2
+                )
+            });
+        }
         if env.preview.phase != TurnPhase::TalkAndMarket {
             std::thread::sleep(Duration::from_millis(15));
-            snap = client.fetch_state(&mut keystore, info.table_id, args.seat)?;
+            snap = retry_remote_io_with_backoff(
+                "fetch_state",
+                Some(info.table_id),
+                Some(args.seat),
+                deadline,
+                diag_sink,
+                || client.fetch_state(&mut keystore, info.table_id, args.seat),
+            )?;
             continue;
         }
         if !sent_intro_whisper && active_turn == 1 && info.seat_count >= 2 {
@@ -2329,34 +2645,100 @@ fn run_remote_ai_join(
                 ),
             };
             let signed = keystore.sign_whisper(&unsigned)?;
-            if client.submit_whisper(&signed).is_ok() {
-                seq_by_pair.insert((args.seat, recipient), seq);
+            match client.submit_whisper(&signed) {
+                Ok(()) => {
+                    seq_by_pair.insert((args.seat, recipient), seq);
+                }
+                Err(err) => {
+                    diag_sink.record(LogLevel::Verbose, || {
+                        format!(
+                            "remote_join intro_whisper_failed table={} seat={} recipient={} err={err}",
+                            info.table_id.0, args.seat, recipient
+                        )
+                    });
+                }
             }
             sent_intro_whisper = true;
         }
         if !snap.seat_submitted_this_turn {
             let bundle = select_legal_ai_bundle(args.seat, &env.preview);
-            snap = client.submit_turn_bundle(
-                &mut keystore,
-                info.table_id,
-                active_turn,
-                args.seat,
-                bundle,
+            snap = retry_remote_io_with_backoff(
+                "submit_turn_bundle",
+                Some(info.table_id),
+                Some(args.seat),
+                deadline,
+                diag_sink,
+                || {
+                    client.submit_turn_bundle(
+                        &mut keystore,
+                        info.table_id,
+                        active_turn,
+                        args.seat,
+                        bundle.clone(),
+                    )
+                },
             )?;
             continue;
         }
         std::thread::sleep(Duration::from_millis(15));
-        snap = client.fetch_state(&mut keystore, info.table_id, args.seat)?;
+        snap = retry_remote_io_with_backoff(
+            "fetch_state",
+            Some(info.table_id),
+            Some(args.seat),
+            deadline,
+            diag_sink,
+            || client.fetch_state(&mut keystore, info.table_id, args.seat),
+        )?;
     }
 
     let eos = snap
         .end_of_season
         .as_ref()
         .ok_or_else(|| RelayError::Io("remote season ended without EndOfSeasonData".to_owned()))?;
+    diag_sink.record(LogLevel::Verbose, || {
+        format!(
+            "remote_join completed table={} seat={} closed_turn={}",
+            info.table_id.0, args.seat, eos.closed_turn.0
+        )
+    });
+
+    let mut replay_out = None;
+    if args.export_replay {
+        let bytes = retry_remote_io_with_backoff(
+            "fetch_replay_bytes",
+            Some(info.table_id),
+            Some(args.seat),
+            deadline,
+            diag_sink,
+            || client.fetch_replay_bytes(),
+        )?;
+        validate_remote_replay_bytes(
+            &bytes,
+            &info,
+            eos.table_id,
+            eos.closed_turn.0,
+            &eos.scoreboard,
+            redact_ref,
+        )?;
+        let out_path = args.export_replay_path.clone().unwrap_or_else(|| {
+            args.save_dir
+                .join(format!("game-{}.replay.json", info.table_id.0))
+        });
+        write_atomic_bytes(&out_path, &bytes)
+            .map_err(|e| RelayError::Io(redact_secrets(&e.to_string(), redact_ref)))?;
+        replay_out = Some(out_path);
+    }
 
     let mut transcript_out = None;
     if args.export_transcript {
-        let src = client.fetch_transcript_source(&mut keystore, info.table_id, args.seat)?;
+        let src = retry_remote_io_with_backoff(
+            "fetch_transcript_source",
+            Some(info.table_id),
+            Some(args.seat),
+            deadline,
+            diag_sink,
+            || client.fetch_transcript_source(&mut keystore, info.table_id, args.seat),
+        )?;
         let bundle = build_scrubbed_transcript_bundle(&src, None);
         let out_path = args.export_transcript_path.clone().unwrap_or_else(|| {
             args.save_dir.join(format!(
@@ -2372,7 +2754,7 @@ fn run_remote_ai_join(
     if log_level != LogLevel::Silent {
         let _ = writeln!(
             stdout,
-            "REMOTE_JOIN_OK table={} seat={} identity=SEAT_AI_SYNDICATE closed_turn={} preset={} early_turns={:?} regent_timeouts={} transcript={}",
+            "REMOTE_JOIN_OK table={} seat={} identity=SEAT_AI_SYNDICATE closed_turn={} preset={} early_turns={:?} regent_timeouts={} transcript={} replay={}",
             info.table_id.0,
             args.seat,
             eos.closed_turn.0,
@@ -2381,7 +2763,10 @@ fn run_remote_ai_join(
             snap.regent_timeout_turns.len(),
             transcript_out
                 .as_ref()
-                .map_or_else(|| "none".to_owned(), |p| p.display().to_string())
+                .map_or_else(|| "none".to_owned(), |p| p.display().to_string()),
+            replay_out
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |p| p.display().to_string()),
         );
     }
     Ok(CliRunOutcome::RemoteJoinOk)
@@ -2468,6 +2853,8 @@ mod silent_flag_tests {
         assert_eq!(args.join_url, "http://127.0.0.1:7001");
         assert_eq!(args.seat, 2);
         assert_eq!(args.preset, Some(TurnPacePreset::SeasonMode));
+        assert!(!args.export_replay);
+        assert!(args.export_replay_path.is_none());
         assert!(!args.export_transcript);
 
         let sub = parse_args([
@@ -2477,6 +2864,7 @@ mod silent_flag_tests {
             "--seat=3",
             "--save-dir=/tmp/s3",
             "--preset=live-club",
+            "--export-replay=/tmp/out.replay.json",
             "--export-transcript=/tmp/out.json",
         ])
         .unwrap_or_else(|e| panic!("parse join subcommand: {e}"));
@@ -2485,6 +2873,11 @@ mod silent_flag_tests {
         };
         assert_eq!(sub_args.preset, Some(TurnPacePreset::LiveClub));
         assert!(sub_args.allow_loopback_http);
+        assert!(sub_args.export_replay);
+        assert_eq!(
+            sub_args.export_replay_path.as_deref(),
+            Some(std::path::Path::new("/tmp/out.replay.json"))
+        );
         assert!(sub_args.export_transcript);
         assert!(
             parse_args([
@@ -2565,9 +2958,35 @@ mod silent_flag_tests {
                 "1",
                 "--save-dir",
                 "/tmp/a",
+                "--export-replay",
                 "--export-transcript",
             ])
             .is_ok()
+        );
+        assert!(
+            parse_args([
+                "--export-replay",
+                "--join",
+                "http://127.0.0.1:1",
+                "--seat",
+                "1",
+                "--save-dir",
+                "/tmp/a",
+            ])
+            .is_ok()
+        );
+        assert!(
+            parse_args([
+                "join",
+                "--join",
+                "http://127.0.0.1:1",
+                "--seat",
+                "1",
+                "--save-dir",
+                "/tmp/a",
+                "--export-replay=",
+            ])
+            .is_err()
         );
         assert!(
             parse_args([
@@ -2656,5 +3075,329 @@ mod silent_flag_tests {
             assert_ne!(code, EXIT_OK);
         }
         let _ = th.join();
+    }
+
+    #[test]
+    fn usage_text_and_subcommand_errors_document_all_commands_and_whisper_tick_flags() {
+        for flag in [
+            "--table-keys",
+            "--envelopes",
+            "--out-dir",
+            "--table-id",
+            "--turn",
+            "--sub-round",
+            "--state-file",
+            "--game-dir",
+            "--day",
+            "--batna-file",
+            "--communication <talk>",
+            "--export-replay[=<file>]",
+        ] {
+            assert!(
+                USAGE_TEXT.contains(flag),
+                "USAGE_TEXT missing expected option `{flag}`"
+            );
+        }
+
+        for argv in [
+            vec![],
+            vec!["--verbose"],
+            vec!["--unknown-flag"],
+            vec!["bogus-subcommand"],
+        ] {
+            let err = parse_args(argv.iter().copied())
+                .err()
+                .unwrap_or_else(|| panic!("expected Usage error for {argv:?}"));
+            let msg = err.to_string();
+            for expected in ["'turn'", "'prebook-check'", "'whisper-tick'", "'join'"] {
+                assert!(
+                    msg.contains(expected),
+                    "error for {argv:?} missing {expected}: {msg}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn retry_remote_io_with_backoff_bounds_deadline_and_validates_replay_payload() {
+        let diag = RelayDiagSink::new(LogLevel::Verbose);
+        let mut calls = 0u32;
+        let recovered = retry_remote_io_with_backoff(
+            "join_seat",
+            Some(league_seat_types::TableId(42)),
+            Some(1),
+            Instant::now() + Duration::from_secs(2),
+            &diag,
+            || {
+                calls += 1;
+                if calls < 2 {
+                    Err(RelayError::Io("transient disconnect".to_owned()))
+                } else {
+                    Ok("joined")
+                }
+            },
+        )
+        .unwrap_or_else(|e| panic!("expected recovery: {e}"));
+        assert_eq!(recovered, "joined");
+        assert_eq!(calls, 2);
+
+        let mut fast_calls = 0u32;
+        let fast_err = retry_remote_io_with_backoff::<(), _>(
+            "join_seat",
+            Some(league_seat_types::TableId(42)),
+            Some(1),
+            Instant::now() + Duration::from_secs(2),
+            &diag,
+            || {
+                fast_calls += 1;
+                Err(RelayError::SeatConfig("forbidden 403".to_owned()))
+            },
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected immediate SeatConfig failure"));
+        assert_eq!(fast_calls, 1);
+        assert!(matches!(fast_err, RelayError::SeatConfig(_)));
+
+        let timeout_err = retry_remote_io_with_backoff::<(), _>(
+            "submit_turn_bundle",
+            Some(league_seat_types::TableId(42)),
+            Some(1),
+            Instant::now() + Duration::from_millis(35),
+            &diag,
+            || Err(RelayError::Io("persistent 503".to_owned())),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected deadline timeout"));
+        assert!(matches!(timeout_err, RelayError::Io(_)));
+        assert!(timeout_err.to_string().contains("submit_turn_bundle"));
+
+        let diag_lines = diag.drain_redacted(&[]).join("\n");
+        assert!(diag_lines.contains("remote_join join_seat_retry"));
+        assert!(diag_lines.contains("remote_join join_seat_recovered"));
+        assert!(diag_lines.contains("remote_join submit_turn_bundle_retry"));
+
+        let tid = league_seat_types::TableId(42);
+        let info = crate::RemoteTableInfo {
+            table_id: tid,
+            mode: league_seat_types::TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 1,
+            phase: TurnPhase::TalkAndMarket,
+            seat_identities: vec![SeatIdentity::AiSyndicate; 4],
+            initial_seat_identities: vec![SeatIdentity::AiSyndicate; 4],
+        };
+        let sb = league_seat_types::FinalScoreboard {
+            table_id: tid,
+            closed_turn: 24,
+            standings: Vec::new(),
+        };
+        let turns: Vec<serde_json::Value> = (1..=24u8)
+            .map(|t| serde_json::json!({ "turn": t }))
+            .collect();
+        let valid = serde_json::to_vec(&serde_json::json!({
+            "format_version": 1,
+            "spec": {
+                "table_id": tid,
+                "mode": league_seat_types::TableMode::Game,
+                "seat_count": 4,
+                "seats": [{}, {}, {}, {}]
+            },
+            "mode": league_seat_types::TableMode::Game,
+            "seed": 1,
+            "beacon_mode": "ExternalDrand",
+            "sealed_mandate_deal": {},
+            "mandate_commits": [null, null, null, null],
+            "turns": turns,
+            "mandate_reveals": [null, null, null, null],
+            "scoreboard": sb
+        }))
+        .unwrap_or_default();
+        assert!(validate_remote_replay_bytes(&valid, &info, tid, 24, &sb, None).is_ok());
+
+        let wrong_sb = league_seat_types::FinalScoreboard {
+            table_id: tid,
+            closed_turn: 25,
+            standings: Vec::new(),
+        };
+        let diverged = validate_remote_replay_bytes(&valid, &info, tid, 24, &wrong_sb, None);
+        assert!(matches!(diverged, Err(RelayError::CorruptLog(_))));
+        let bad_json = validate_remote_replay_bytes(b"{corrupt", &info, tid, 24, &sb, None);
+        assert!(matches!(bad_json, Err(RelayError::CorruptLog(_))));
+
+        let base_val: serde_json::Value =
+            serde_json::from_slice(&valid).unwrap_or(serde_json::Value::Null);
+        let mut bad_cases: Vec<(serde_json::Value, &str)> = vec![
+            (serde_json::json!(["not-an-object"]), "must be an object"),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["format_version"] = serde_json::json!(2);
+                    v
+                },
+                "unsupported remote replay format_version",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    if let Some(o) = v.as_object_mut() {
+                        o.remove("turns");
+                    }
+                    v
+                },
+                "missing required field 'turns'",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["mode"] = serde_json::json!("NotAMode");
+                    v
+                },
+                "invalid mode",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["mode"] = serde_json::json!(league_seat_types::TableMode::Club);
+                    v
+                },
+                "remote replay mode",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"] = serde_json::json!(42);
+                    v
+                },
+                "'spec' must be an object",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    if let Some(s) = v["spec"].as_object_mut() {
+                        s.remove("table_id");
+                    }
+                    v
+                },
+                "'spec.table_id' missing",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["table_id"] = serde_json::json!("bad-id");
+                    v
+                },
+                "invalid spec.table_id",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["table_id"] = serde_json::json!(999);
+                    v
+                },
+                "table_id 999 != expected table 42",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    if let Some(s) = v["spec"].as_object_mut() {
+                        s.remove("mode");
+                    }
+                    v
+                },
+                "'spec.mode' missing",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["mode"] = serde_json::json!(123);
+                    v
+                },
+                "invalid spec.mode",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["mode"] = serde_json::json!(league_seat_types::TableMode::Club);
+                    v
+                },
+                "spec.mode",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    if let Some(s) = v["spec"].as_object_mut() {
+                        s.remove("seat_count");
+                    }
+                    v
+                },
+                "'spec.seat_count' missing",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["seat_count"] = serde_json::json!(6);
+                    v
+                },
+                "spec.seat_count 6 != table seat_count 4",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["seats"] = serde_json::json!("not-array");
+                    v
+                },
+                "'spec.seats' must be an array",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["spec"]["seats"] = serde_json::json!([{}, {}]);
+                    v
+                },
+                "'spec.seats' len 2 != seat_count 4",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["turns"] = serde_json::json!("not-array");
+                    v
+                },
+                "'turns' must be an array",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["turns"] = serde_json::json!([]);
+                    v
+                },
+                "turns len 0 != closed_turn 24",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["turns"][0]["turn"] = serde_json::json!(9);
+                    v
+                },
+                "turn sequence mismatch at index 0",
+            ),
+            (
+                {
+                    let mut v = base_val.clone();
+                    v["scoreboard"] = serde_json::json!("bad-scoreboard");
+                    v
+                },
+                "invalid scoreboard",
+            ),
+        ];
+        for (bad_val, expected_sub) in bad_cases.drain(..) {
+            let encoded = serde_json::to_vec(&bad_val).unwrap_or_default();
+            let res = validate_remote_replay_bytes(&encoded, &info, tid, 24, &sb, None);
+            assert!(
+                matches!(&res, Err(RelayError::CorruptLog(m)) if m.contains(expected_sub)),
+                "expected `{expected_sub}` in {res:?}"
+            );
+        }
     }
 }

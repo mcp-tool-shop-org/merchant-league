@@ -615,7 +615,7 @@ fn redact_secrets_multi_core(
 
 /// Cap `input` at `max_bytes` (with secret lookahead for straddling tokens, `B2`), scrub
 /// credentials ONLY (`ApiKey` substrings, env-var/Bearer/`sk-*`/XRPL-seed credential patterns, and
-/// [`CREDENTIAL_SECRET_FIELD_KEYS`]) while preserving game values, and return deduplicated
+/// `CREDENTIAL_SECRET_FIELD_KEYS`) while preserving game values, and return deduplicated
 /// RFC 6901 JSON Pointer paths of credential-named fields whose non-empty values were blanked.
 pub fn redact_credentials_multi_with_limit_and_paths(
     input: &str,

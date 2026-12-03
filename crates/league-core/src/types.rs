@@ -454,10 +454,17 @@ impl TableSpec {
                     proj.id
                 )));
             }
+            let mut seen_proj_inputs = BTreeSet::new();
             for &(good, amt) in &proj.inputs {
                 if good >= self.seat_count || amt <= 0 {
                     return Err(EngineError::InvalidConfig(format!(
                         "project {} has invalid input ({good}, {amt})",
+                        proj.id
+                    )));
+                }
+                if !seen_proj_inputs.insert(good) {
+                    return Err(EngineError::InvalidConfig(format!(
+                        "project {} has duplicate input good {good}",
                         proj.id
                     )));
                 }
@@ -1074,7 +1081,12 @@ fn validate_seat_config(
                     "invalid converter input ({raw_g}, {amt}) on seat {expected_idx}"
                 )));
             }
-            if !conv.is_secondary && (raw_g == seat.seat || !seen_inputs.insert(raw_g)) {
+            if !seen_inputs.insert(raw_g) {
+                return Err(EngineError::InvalidConfig(format!(
+                    "converter on seat {expected_idx} has duplicate input good {raw_g}"
+                )));
+            }
+            if !conv.is_secondary && raw_g == seat.seat {
                 return Err(EngineError::InvalidConfig(format!(
                     "primary converter on seat {expected_idx} requires distinct foreign inputs (got {raw_g})"
                 )));

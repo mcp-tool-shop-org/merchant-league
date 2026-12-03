@@ -268,6 +268,17 @@ pub enum ArchivistEvent {
         /// Total inner `BatchV1_1` legs verified across Waves 1–3.
         wave_inner_legs_verified: usize,
     },
+    /// Turn-1 clock window and `drand` schedule anchored once all seats finished joining.
+    Turn1Anchored {
+        /// Active turn (`1`).
+        turn: u8,
+        /// Optional updated Turn-1 `drand quicknet` close timestamp (Unix seconds).
+        turn_1_close_unix: Option<u64>,
+        /// Anchored Turn-1 [`StewardTurnWindow`].
+        window: StewardTurnWindow,
+        /// Validated ledger index anchoring Turn 1.
+        ledger_index: u64,
+    },
 }
 
 /// Complete deterministic table state materialized by replaying [`ArchivistMirror`].
@@ -738,6 +749,54 @@ fn apply_event(
                 .total_inner_legs_verified
                 .saturating_add(*wave_inner_legs_verified);
         }
+        ArchivistEvent::Turn1Anchored {
+            turn,
+            turn_1_close_unix,
+            window,
+            ledger_index,
+        } => {
+            ensure_turn(st, *turn)?;
+            if *turn != 1 || !st.logged_turns.is_empty() {
+                return Err(StewardError::ArchivistIntegrity(
+                    "Turn1Anchored requires active Turn 1 before any sweep".into(),
+                ));
+            }
+            if let Some(t1_close) = turn_1_close_unix {
+                let mut new_spec = st.engine.state().spec.clone();
+                if let Some(ref mut sched) = new_spec.drand_schedule {
+                    sched.turn_1_close_unix = *t1_close;
+                }
+                let n = usize::from(new_spec.seat_count);
+                let mut rebuilt = TurnEngine::new(new_spec)?;
+                for (s_idx, commit_opt) in st.mandate_commits.iter().enumerate().take(n) {
+                    if let Some(commit) = commit_opt {
+                        rebuilt.submit_mandate_commitment(Seat(s_idx as u8), *commit)?;
+                    } else if let Some(reveal) = st.sealed_deal.seat_reveals.get(s_idx) {
+                        let computed = compute_mandate_commitment(
+                            rebuilt.state().table_id,
+                            Seat(s_idx as u8),
+                            reveal,
+                        )?;
+                        rebuilt.submit_mandate_commitment(Seat(s_idx as u8), computed)?;
+                    }
+                }
+                for (idx, act) in st.turn_market_actions.iter().enumerate() {
+                    if st.turn_cancel_lock_at == Some(idx as u32) && !rebuilt.state().cancel_locked
+                    {
+                        rebuilt.begin_cancel_lock()?;
+                    }
+                    let _ = rebuilt.apply_market_action(act.clone());
+                }
+                if st.turn_cancel_lock_at == Some(st.turn_market_actions.len() as u32)
+                    && !rebuilt.state().cancel_locked
+                {
+                    rebuilt.begin_cancel_lock()?;
+                }
+                st.engine = rebuilt;
+            }
+            st.window = *window;
+            st.last_observed_ledger = st.last_observed_ledger.max(*ledger_index);
+        }
     }
     Ok(())
 }
@@ -1066,5 +1125,42 @@ mod tests {
         assert_eq!(mat.table_domain_id, "BB".repeat(32));
         assert_eq!(mat.last_observed_ledger, 5);
         assert_eq!(mat.total_batches_verified, 5);
+    }
+
+    #[test]
+    fn turn1_anchored_updates_drand_schedule_window_and_roundtrips() {
+        let mut mirror = ArchivistMirror::new();
+        let _ = mirror.append(sample_bootstrap_event());
+        let new_close = DRAND_QUICKNET_GENESIS_UNIX + 600;
+        let anchored_window = StewardTurnWindow {
+            commit_close_unix: new_close,
+            beacon_unix: new_close + 3,
+            expected_drand_round: 202,
+            ..sample_window(1)
+        };
+        let _ = mirror.append(ArchivistEvent::Turn1Anchored {
+            turn: 1,
+            turn_1_close_unix: Some(new_close),
+            window: anchored_window,
+            ledger_index: 42,
+        });
+        let raw = mirror
+            .to_json_bytes()
+            .unwrap_or_else(|e| panic!("serialize: {e}"));
+        let restored =
+            ArchivistMirror::from_json_slice(&raw).unwrap_or_else(|e| panic!("deserialize: {e}"));
+        let mat = restored
+            .materialize()
+            .unwrap_or_else(|e| panic!("materialize: {e}"));
+        assert_eq!(
+            mat.engine
+                .state()
+                .spec
+                .drand_schedule
+                .map(|s| s.turn_1_close_unix),
+            Some(new_close)
+        );
+        assert_eq!(mat.window, anchored_window);
+        assert_eq!(mat.last_observed_ledger, 42);
     }
 }

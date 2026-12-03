@@ -1194,13 +1194,22 @@ fn cli_refuses_bad_layouts_tampered_checkpoints_and_usage_errors() -> TestResult
     let ckpts_dir = tmp.path().join("checkpoints");
     let out_dir = tmp.path().join("out");
 
-    // Help / version / usage errors.
+    // Help / version / usage errors (including post-subcommand help/version & `--error-format=<val>` conflicts).
     for args in [
         vec!["--help"],
         vec!["--version"],
+        vec!["score", "--help"],
+        vec!["score", "-h"],
+        vec!["score", "--version"],
+        vec!["score", "-V"],
+        vec!["candidates", "--help"],
+        vec!["candidates", "-h"],
+        vec!["candidates", "--version"],
+        vec!["candidates", "-V"],
         vec![],
         vec!["unknown"],
         vec!["--error-format", "bad"],
+        vec!["--error-format=bad"],
         vec!["--error-format"],
         vec!["score"],
         vec!["score", "--blind-inputs", "a", "--blind-inputs", "b"],
@@ -1218,17 +1227,47 @@ fn cli_refuses_bad_layouts_tampered_checkpoints_and_usage_errors() -> TestResult
             "--error-format",
             "json",
         ],
+        vec!["--error-format", "json", "score", "--error-format", "text"],
+        vec!["--error-format=text", "candidates", "--error-format=json"],
     ] {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let rc = run_cli(args.clone(), &mut out, &mut err);
-        if args == vec!["--help"] || args == vec!["--version"] {
-            assert_eq!(rc, EXIT_OK);
-            assert!(!out.is_empty());
+        if args
+            .iter()
+            .any(|a| matches!(*a, "--help" | "-h" | "--version" | "-V"))
+        {
+            assert_eq!(rc, EXIT_OK, "args={args:?}");
+            assert!(!out.is_empty(), "args={args:?}");
         } else {
             assert_eq!(rc, EXIT_USER_ERROR, "args={args:?}");
-            assert!(!err.is_empty());
+            assert!(!err.is_empty(), "args={args:?}");
         }
+    }
+
+    for (json_args, expected_substr) in [
+        (vec!["--error-format=json", "unknown"], "USAGE_ERROR"),
+        (vec!["score", "--error-format=json"], "USAGE_ERROR"),
+        (vec!["candidates", "--error-format=json"], "USAGE_ERROR"),
+        (
+            vec!["--error-format", "json", "score", "--error-format", "text"],
+            "duplicate flag --error-format",
+        ),
+    ] {
+        let mut err = Vec::new();
+        assert_eq!(
+            run_cli(json_args.clone(), &mut Vec::new(), &mut err),
+            EXIT_USER_ERROR
+        );
+        let val: serde_json::Value = serde_json::from_slice(&err)?;
+        assert_eq!(val["code"], serde_json::json!("USAGE_ERROR"));
+        assert!(
+            val["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(expected_substr),
+            "json_args={json_args:?} err={val}"
+        );
     }
 
     // Empty blind inputs refused.
@@ -1896,10 +1935,15 @@ fn cli_covers_all_flag_errors_io_failures_and_formats() -> TestResult {
     let out_dir = tmp.path().join("out");
 
     // Short flags `-h` and `-V` (plus `--help` source-tree hash disclosure), and stdout write failures.
-    for flag in ["-h", "--help"] {
+    for args in [
+        vec!["-h"],
+        vec!["--help"],
+        vec!["score", "--help"],
+        vec!["candidates", "-h"],
+    ] {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        assert_eq!(run_cli([flag], &mut out, &mut err), EXIT_OK);
+        assert_eq!(run_cli(args, &mut out, &mut err), EXIT_OK);
         let text = String::from_utf8_lossy(&out);
         assert!(
             text.contains("--freeze <file>"),
@@ -1913,6 +1957,65 @@ fn cli_covers_all_flag_errors_io_failures_and_formats() -> TestResult {
             text.contains("source tree") && text.contains("not the running binary"),
             "help missing source-tree vs running-binary disclosure: {text}"
         );
+        assert!(
+            text.contains("--verified-checkpoints <file>")
+                && text.contains("MISSING_VERIFIED_CHECKPOINTS"),
+            "help missing --freeze/--verified-checkpoints pairing note: {text}"
+        );
+        assert!(
+            text.contains("--error-format=<val>") && text.contains("before or after"),
+            "help missing --error-format syntax/placement note: {text}"
+        );
+        for line in text.lines() {
+            assert!(
+                line.chars().count() <= 100,
+                "help line exceeds 100 cols ({}): {line}",
+                line.chars().count()
+            );
+        }
+    }
+    {
+        let mut score_out = Vec::new();
+        let mut score_err = Vec::new();
+        assert_eq!(
+            run_cli(["score", "--help"], &mut score_out, &mut score_err),
+            EXIT_OK
+        );
+        let score_help = String::from_utf8_lossy(&score_out).into_owned();
+        for section in [
+            "USAGE:",
+            "REQUIRED:",
+            "OPTIONS:",
+            "NOTES:",
+            "--blind-inputs <dir>",
+        ] {
+            assert!(
+                score_help.contains(section),
+                "score help missing `{section}`:\n{score_help}"
+            );
+        }
+        assert!(!score_help.contains("--save-sha256"), "{score_help}");
+
+        let mut cand_out = Vec::new();
+        let mut cand_err = Vec::new();
+        assert_eq!(
+            run_cli(["candidates", "--help"], &mut cand_out, &mut cand_err),
+            EXIT_OK
+        );
+        let cand_help = String::from_utf8_lossy(&cand_out).into_owned();
+        for section in [
+            "USAGE:",
+            "REQUIRED:",
+            "OPTIONS:",
+            "NOTES:",
+            "--save-sha256 <hex>",
+        ] {
+            assert!(
+                cand_help.contains(section),
+                "candidates help missing `{section}`:\n{cand_help}"
+            );
+        }
+        assert!(!cand_help.contains("--blind-inputs"), "{cand_help}");
     }
     for flag in ["-h", "-V"] {
         let mut out = Vec::new();
@@ -3755,6 +3858,43 @@ fn coverage_s2_turn4_turn6_books_debt_claims_and_cli_edges() -> TestResult {
         assert!(parse_blind_scoring_request_strict(bad_json).is_err());
     }
 
+    // Reject duplicate JSON object keys at both top-level request and nested submission depths,
+    // plus trailing non-whitespace bytes after the root JSON object.
+    let valid_req =
+        build_arm_independent_request(&cas_s, &cas_seal, &sha_s, &sha_seal, 0, "id1", &cfg, 1)?;
+    let valid_req_text = serde_json::to_string(&valid_req)?;
+    let dup_top_json =
+        valid_req_text.replacen("\"focal_seat\":0", "\"focal_seat\":1,\"focal_seat\":0", 1);
+    assert_ne!(dup_top_json, valid_req_text);
+    let err_dup_top = parse_blind_scoring_request_strict(dup_top_json.as_bytes())
+        .err()
+        .ok_or("expected duplicate top-level key error")?;
+    assert!(
+        err_dup_top
+            .to_string()
+            .contains("duplicate JSON object key"),
+        "expected duplicate key error for top-level request, got: {err_dup_top}"
+    );
+
+    let dup_sub_json = valid_req_text.replacen(
+        "\"debt_repayment_cred\":0",
+        "\"debt_repayment_cred\":1,\"debt_repayment_cred\":0",
+        1,
+    );
+    assert_ne!(dup_sub_json, valid_req_text);
+    let err_dup_sub = parse_blind_scoring_request_strict(dup_sub_json.as_bytes())
+        .err()
+        .ok_or("expected duplicate submission key error")?;
+    assert!(
+        err_dup_sub
+            .to_string()
+            .contains("duplicate JSON object key"),
+        "expected duplicate key error for nested submission, got: {err_dup_sub}"
+    );
+
+    let trailing_json = format!("{valid_req_text} {{}}");
+    assert!(parse_blind_scoring_request_strict(trailing_json.as_bytes()).is_err());
+
     // Cover all remaining `candidates` CLI missing/invalid/IO error paths and compiled binary execution.
     for bad_args in [
         vec!["candidates", "--checkpoints", "a", "--checkpoints", "b"],
@@ -4049,7 +4189,9 @@ fn parse_sec52_table(sec52: &str) -> Result<BTreeMap<String, String>, String> {
     let mut saw_separator = false;
     for raw_line in sec52.lines() {
         let line = raw_line.trim();
-        if line.starts_with("| Proposed Parameter (`ScorerConfig` field)") {
+        if line.starts_with("| Parameter (`ScorerConfig` field)")
+            || line.starts_with("| Proposed Parameter (`ScorerConfig` field)")
+        {
             in_table = true;
             continue;
         }
@@ -4488,12 +4630,14 @@ fn verify_sec52_table_matches_defaults(sec52: &str) -> Result<(), String> {
 
 fn parse_sec52_fixed_constants(sec52: &str) -> Result<BTreeMap<String, String>, String> {
     let para_start = sec52
-        .find("*Proposed fixed code constants")
+        .find("*Fixed code constants")
+        .or_else(|| sec52.find("*Proposed fixed code constants"))
         .ok_or("missing fixed constants paragraph in §5.2")?;
     let para_end = sec52[para_start..]
-        .find("**Build requirement:**")
+        .find("**Invariant:**")
+        .or_else(|| sec52[para_start..].find("**Build requirement:**"))
         .map(|off| para_start + off)
-        .ok_or("missing Build requirement end marker in §5.2")?;
+        .ok_or("missing Invariant/Build requirement end marker in §5.2")?;
     let para = &sec52[para_start..para_end];
 
     let mut map = BTreeMap::new();

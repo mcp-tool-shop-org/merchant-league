@@ -401,7 +401,7 @@ impl RecordedLayoutSeed {
 /// table-generation entry points above and the validated deserialization path (`Deserialize`
 /// via `#[serde(try_from = "RawGameTableRecord")]`, which backs both [`Self::from_json_slice`]
 /// and plain `serde_json::from_str`/`from_slice`/`from_value` calls on this type, including when
-/// it is embedded inside another `Deserialize` type). Every invariant [`Self::new_checked`]
+/// it is embedded inside another `Deserialize` type). Every invariant `Self::new_checked`
 /// enforces at generation time is re-checked on load: `pool != SeedPool::Unassigned`, `layout_seed`
 /// matches `pool` (a sealed digest only for [`SeedPool::Sealed`], a clear seed whose own
 /// [`seed_pool`] agrees with `pool` otherwise), `!training_logged || pool == SeedPool::Train`, and
@@ -591,8 +591,8 @@ impl GameTableRecord {
     }
 
     /// Parses and fully re-validates a serialized [`GameTableRecord`] (Issue `#59`): deserializes
-    /// the wire shape ([`RawGameTableRecord`]) and then re-checks every invariant
-    /// [`Self::new_checked`] enforces at generation time via `TryFrom<RawGameTableRecord>`,
+    /// the wire shape (`RawGameTableRecord`) and then re-checks every invariant
+    /// `Self::new_checked` enforces at generation time via `TryFrom<RawGameTableRecord>`,
     /// returning [`GenError::InvalidRecord`] (`INVALID_GAME_TABLE_RECORD`) for a tampered or
     /// hand-built payload that violates one, and the crate's generic JSON-parse error
     /// ([`GenError::InvalidConfig`]) for bytes that are not valid JSON or do not match the wire

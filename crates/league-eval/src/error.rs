@@ -18,7 +18,8 @@ pub enum EvalError {
         /// Number of seats provided in `seats.json`.
         actual: usize,
     },
-    /// A `file` backend seat in `seats.json` did not declare `"model": "ClubBot"` (`exit 1`).
+    /// A `file` backend seat in `seats.json` declared an unsupported `model` (expected
+    /// `"ClubBot"`, `"random-legal"`, `"always-defect"`, or `"tit-for-tat"`, `exit 1`).
     UnsupportedFileSeatModel {
         /// Guild name of the offending seat.
         guild: String,
@@ -529,7 +530,7 @@ impl ToStructuredError for EvalError {
             Self::Usage(_) => StructuredError::new(
                 self.code(),
                 self.to_string(),
-                "pass valid `league-eval play|branch|select` flags or run `league-eval --help`",
+                "pass valid flags for `play`, `branch`, `select`, `seed-block`, `build-blind-inputs`, `verify-checkpoints`, `freeze`, `join`, or `report`; run `league-eval <subcommand> --help` or `league-eval --help`",
                 false,
             ),
             Self::InvalidSeatCount { .. } => StructuredError::new(
@@ -553,7 +554,7 @@ impl ToStructuredError for EvalError {
             Self::UnpinnedWrapper(_) => StructuredError::new(
                 self.code(),
                 self.to_string(),
-                "pass the pinned `v2_seat_brief_2026_11_21_r3.md` wrapper and matching `--wrapper-version`",
+                "pass the pinned `v2_seat_brief_2026_11_21_r3.md` (`--communication talk`) or `v2_seat_brief_silent_2026_11_26_r1.md` (`--communication silent`) wrapper and matching `--wrapper-version`",
                 false,
             ),
             Self::MissingServingManifest(_) => StructuredError::new(
@@ -685,7 +686,7 @@ impl ToStructuredError for EvalError {
             Self::CheckpointNotFound(_) => StructuredError::new(
                 self.code(),
                 self.to_string(),
-                "ensure `checkpoints/day-DD-pre-act.{save.json,seal}` and `day-DD-act-recorded.seal` exist",
+                "verify the missing path named in the error exists (`checkpoints/day-DD-pre-act.{save.json,seal}`, `day-DD-act-recorded.seal`, `manifest.json`, `branch --list` selection list, or `report` branch `outcome.json`/directory)",
                 false,
             ),
             Self::InsufficientTurnsForStrata(_) | Self::InvalidStrata(_) => StructuredError::new(
@@ -751,7 +752,7 @@ impl ToStructuredError for EvalError {
             Self::IncompatibleEvalSetup(_) => StructuredError::new(
                 self.code(),
                 self.to_string(),
-                "pass matching `--wrapper`, `--seats`, `--memory`, `--arm`, `--table-id`, and `--seed`",
+                "pass matching `--communication`, `--arm`, `--table-id`, `--seed`, `--wrapper`, `--memory-mode`, `--seats`, and `--serving-manifest`",
                 false,
             ),
             Self::PartialTurnFromSeatExists(_) => StructuredError::new(
@@ -763,7 +764,7 @@ impl ToStructuredError for EvalError {
             Self::NoModelSeatsForSelect(_) => StructuredError::new(
                 self.code(),
                 self.to_string(),
-                "select requires at least one automated model seat (`role = \"Model\"`) in `manifest.json`",
+                "select requires at least one automated model seat (`backend: \"local\"`, i.e., `backend != \"file\"`) in `manifest.json`",
                 false,
             ),
             Self::FreezeFileExists(_) => StructuredError::new(
@@ -967,5 +968,57 @@ mod tests {
                 structured.hint
             );
         }
+    }
+
+    #[test]
+    fn updated_structured_hints_cover_all_commands_wrappers_and_modes() {
+        let usage_hint = EvalError::Usage("bad flag".to_owned())
+            .to_structured_error()
+            .hint;
+        for token in [
+            "play",
+            "branch",
+            "select",
+            "seed-block",
+            "build-blind-inputs",
+            "verify-checkpoints",
+            "freeze",
+            "join",
+            "report",
+            "<subcommand> --help",
+        ] {
+            assert!(
+                usage_hint.contains(token),
+                "Usage hint missing `{token}`: {usage_hint}"
+            );
+        }
+
+        let wrapper_hint = EvalError::UnpinnedWrapper("bad wrapper".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(wrapper_hint.contains("v2_seat_brief_2026_11_21_r3.md"));
+        assert!(wrapper_hint.contains("v2_seat_brief_silent_2026_11_26_r1.md"));
+
+        let compat_hint = EvalError::IncompatibleEvalSetup("mismatch".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(compat_hint.contains("--memory-mode"));
+        assert!(compat_hint.contains("--communication"));
+        assert!(compat_hint.contains("--serving-manifest"));
+        assert!(!compat_hint.contains("--memory`"));
+
+        let select_hint = EvalError::NoModelSeatsForSelect("no model seats".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(select_hint.contains("backend: \"local\""));
+        assert!(select_hint.contains("backend != \"file\""));
+        assert!(!select_hint.contains("role = \"Model\""));
+
+        let ckpt_hint = EvalError::CheckpointNotFound("missing file".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(ckpt_hint.contains("manifest.json"));
+        assert!(ckpt_hint.contains("branch --list"));
+        assert!(ckpt_hint.contains("outcome.json"));
     }
 }

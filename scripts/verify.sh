@@ -51,7 +51,17 @@ bash scripts/test-guards.sh
 
 step "Site (npm ci, npm audit, build)"
 if command -v npm >/dev/null; then
-  (cd site && npm ci --no-fund --no-audit && npm audit --audit-level=high && npm run build)
+  (
+    cd site
+    npm ci --no-fund --no-audit
+    node --test ../scripts/check-audit-allowlist.test.mjs
+    audit_report="$(mktemp .audit-report.XXXXXX)"
+    trap 'rm -f "$audit_report"' EXIT
+    audit_exit=0
+    npm audit --audit-level=high --json > "$audit_report" || audit_exit=$?
+    node ../scripts/check-audit-allowlist.mjs "$audit_report" ../.github/audit-allowlist.json "$audit_exit" package-lock.json
+    npm run build
+  )
 else
   echo "skipped: npm is not installed (CI runs it)"
   skipped+=("site build")

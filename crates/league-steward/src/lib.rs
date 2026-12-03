@@ -1,7 +1,10 @@
-//! Phase 1 Steward Settlement (`BatchV1_1`, `Clawback`, `CheckCash`, `OracleSet`,
-//! `PermissionedDomains`, `Credentials`, `DelegateSet`), `MemoData` Ingress Firewall,
-//! Event-Sourced Archivist Mirror, Reserve Pool Accounting, and 3-Wave Phoenix Rehydrator
-//! for Merchant League `TableMode::Game` (`docs/game-mode-protocol.md` §§1–5).
+//! Game Mode Steward settlement (`BatchV1_1`, `Clawback`, `CheckCash`, `OracleSet`,
+//! `PermissionedDomains`, `Credentials`, `DelegateSet`) over public XRPL Testnet and stand-alone
+//! `xrpld`, `MemoData` ingress firewall, loopback HTTP/1.1 daemon and table hosting (`daemon`,
+//! `table_server`), durable SQLite WAL reconciliation (`store`, `reconcile`), `drand quicknet`
+//! anchor resolution (`drand`), event-sourced Archivist mirror, reserve pool accounting,
+//! 3-wave Phoenix rehydration, and between-season cleanup (`cleanup`)
+//! (`docs/game-mode-protocol.md` §§1–5).
 
 pub mod amount;
 pub mod archivist;
@@ -41,12 +44,16 @@ pub use codec::{
     regent_delegated_fee_drops, split_batch_chunks, validate_regent_delegated_tx,
 };
 pub use daemon::{
-    CleanupConfig, DEFAULT_AUTO_PREWARM_XRP, DEFAULT_BIND_HOST, DEFAULT_DATA_DIR,
-    DEFAULT_KEYRING_FILE, DEFAULT_PORT, DEFAULT_TREASURY_FILE, DaemonBackend, DaemonCleanupReport,
-    DaemonCommand, DaemonStatusReport, DrandRelayProbe, EXIT_OK, EXIT_RUNTIME_ERROR,
-    EXIT_USER_ERROR, HealthcheckConfig, PreflightConfig, PreflightReport, ServeConfig,
+    CleanupConfig, CleanupPlannedClawback, CleanupProjectedSweep, CleanupSkippedEscrow,
+    DEFAULT_AUTO_PREWARM_XRP, DEFAULT_BIND_HOST, DEFAULT_DATA_DIR, DEFAULT_KEYRING_FILE,
+    DEFAULT_PORT, DEFAULT_RECYCLE_BUFFER_XRP, DEFAULT_TREASURY_FILE, DaemonBackend,
+    DaemonCleanupDryRunReport, DaemonCleanupReport, DaemonCommand, DaemonReconcileActionSummary,
+    DaemonReconcileOutcomeSummary, DaemonReconcileReport, DaemonStatusReport,
+    DaemonTxIntentSummary, DrandRelayProbe, EXIT_OK, EXIT_RUNTIME_ERROR, EXIT_USER_ERROR,
+    HealthcheckConfig, PreflightConfig, PreflightReport, ReconcileConfig, ServeConfig,
     ServeSummary, StatusConfig, TreasuryStatusReport, USAGE_TEXT, execute_cli, parse_cli_args,
-    run_cleanup_with_client, run_cli_main, run_healthcheck, run_preflight_with_clients,
+    run_cleanup_dry_run_with_client, run_cleanup_with_client, run_cleanup_with_client_and_buffer,
+    run_cli_main, run_healthcheck, run_preflight_with_clients, run_reconcile_with_client,
     run_serve_with_client, run_status, validate_loopback_bind_host, validate_secret_file_path,
 };
 pub use drand::{
@@ -98,11 +105,11 @@ pub use store::{
 };
 pub use table_server::{
     DEFAULT_BODY_READ_TIMEOUT, DEFAULT_HEADER_READ_TIMEOUT, DEFAULT_MAX_CONCURRENT_HANDLERS,
-    DEFAULT_MAX_HEADER_SIZE_BYTES, DEFAULT_MAX_HEADERS, LIVE_CLUB_WHISPER_TICK_COUNT,
-    LIVE_CLUB_WHISPER_TICK_INTERVAL_SECS, MAX_HTTP_REQUEST_BODY_BYTES,
-    SEASON_MODE_WHISPER_TICK_COUNT, SEASON_MODE_WHISPER_TICK_INTERVAL_SECS,
-    StewardHttpServerConfig, StewardLoopbackServer, StewardTableConfig, StewardTableCoordinator,
-    TableHealthStatus, WhisperTickSchedule,
+    DEFAULT_MAX_HEADER_SIZE_BYTES, DEFAULT_MAX_HEADERS, DEFAULT_RESPONSE_TIMEOUT,
+    LIVE_CLUB_WHISPER_TICK_COUNT, LIVE_CLUB_WHISPER_TICK_INTERVAL_SECS,
+    MAX_HTTP_REQUEST_BODY_BYTES, SEASON_MODE_WHISPER_TICK_COUNT,
+    SEASON_MODE_WHISPER_TICK_INTERVAL_SECS, StewardHttpServerConfig, StewardLoopbackServer,
+    StewardTableConfig, StewardTableCoordinator, TableHealthStatus, WhisperTickSchedule,
 };
 pub use testnet_submit::{
     BatchSubmitRequest, ReliableBatchReceipt, ReliableTxReceipt, RetryReason, SubmissionState,

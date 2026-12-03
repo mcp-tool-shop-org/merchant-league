@@ -13,6 +13,7 @@ use std::fs;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use league_error::scrub_secret_text;
@@ -392,15 +393,14 @@ fn match_user_path_prefix(rest: &str) -> Option<usize> {
         return Some(2);
     }
     let bytes = rest.as_bytes();
-    if bytes.len() >= 9 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        let sep = bytes[2];
-        if (sep == b'\\' || sep == b'/')
-            && rest[3..].len() >= 6
-            && rest[3..8].eq_ignore_ascii_case("users")
-            && (bytes.get(8) == Some(&b'\\') || bytes.get(8) == Some(&b'/'))
-        {
-            return Some(9);
-        }
+    if bytes.len() >= 9
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+        && bytes[3..8].eq_ignore_ascii_case(b"users")
+        && matches!(bytes[8], b'\\' | b'/')
+    {
+        return Some(9);
     }
     None
 }
@@ -910,10 +910,8 @@ pub fn load_scrubbed_transcript_file(path: &Path) -> Result<ExportedTranscriptBu
 /// Canonical `.league/` path for a remote client's disconnect/resume sidecar.
 #[must_use]
 pub fn remote_resume_sidecar_path(save_dir: &Path, table_id: TableId, seat: u8) -> PathBuf {
-    let base = LocalKeyStore::open(save_dir)
-        .map(|s| s.dir().to_path_buf())
-        .unwrap_or_else(|_| save_dir.join(".league"));
-    base.join(format!("table-{}-seat-{seat}.resume.json", table_id.0))
+    LocalKeyStore::resolve_dir(save_dir)
+        .join(format!("table-{}-seat-{seat}.resume.json", table_id.0))
 }
 
 /// Loads `<save_dir>/.league/table-<id>-seat-<seat>.resume.json` if present (`None` when absent).
@@ -992,17 +990,41 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), RelayError> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("output.tmp");
-    let tmp_path = parent.join(format!(".tmp-{file_name}-{}", std::process::id()));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new()
+    static WRITE_ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
+    let mut opened: Option<(PathBuf, fs::File)> = None;
+    for _ in 0..64 {
+        let seq = WRITE_ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".tmp-{file_name}-{}-{seq}", std::process::id()));
+        match fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp_path)?;
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => {
+                opened = Some((candidate, f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(RelayError::Io(format!(
+                    "failed creating {}: {e}",
+                    candidate.display()
+                )));
+            }
+        }
+    }
+    let Some((tmp_path, mut f)) = opened else {
+        return Err(RelayError::Io(
+            "failed to allocate unique temporary file".to_owned(),
+        ));
+    };
+    let write_res = (|| -> std::io::Result<()> {
         f.write_all(bytes)?;
+        f.flush()?;
         f.sync_all()?;
         Ok(())
     })();
+    drop(f);
     if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(RelayError::Io(format!(
@@ -1013,7 +1035,12 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), RelayError> {
     fs::rename(&tmp_path, path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
         RelayError::Io(format!("failed finalizing {}: {e}", path.display()))
-    })
+    })?;
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Reads raw file bytes from `path` (used by `league-tui` without pulling `serde_json`).
@@ -1431,6 +1458,23 @@ fn build_guarded_agent(mode: JoinNetworkMode) -> ureq::Agent {
         DefaultConnector::default(),
         SsrfGuardedResolver { mode },
     )
+}
+
+pub(crate) fn parse_and_validate_loopback_http_url(
+    raw_url: &str,
+    allow_localhost: bool,
+) -> Result<String, RelayError> {
+    let (base_url, mode) = parse_and_validate_join_url(raw_url, allow_localhost)?;
+    if mode != JoinNetworkMode::LoopbackHttp {
+        return Err(RelayError::Usage(format!(
+            "LOOPBACK_URL_REQUIRED: expected loopback http:// URL, got '{base_url}'"
+        )));
+    }
+    Ok(base_url)
+}
+
+pub(crate) fn build_loopback_http_agent() -> ureq::Agent {
+    build_guarded_agent(JoinNetworkMode::LoopbackHttp)
 }
 
 /// Hardened HTTP/HTTPS client connecting `league-tui --join` and `league-relay --join` to a
@@ -2476,5 +2520,65 @@ mod tests {
                 .is_empty()
         );
         let _ = handle.join();
+    }
+
+    #[test]
+    fn scrub_user_paths_handles_multibyte_utf8_across_byte_offset_8_without_panic() {
+        for raw in [
+            "C:\\useréx\\file",
+            "C:\\ab🦀cd",
+            "D:/useréx/notes.txt",
+            "Note C:\\useréx\\file and C:\\ab🦀cd",
+        ] {
+            let (clean, _) = scrub_personal_details(raw);
+            assert_eq!(clean, raw);
+        }
+        let valid_multibyte_user = ["C:", "Users", "useréx", "desk.txt"].join("\\");
+        let (scrubbed, summary) = scrub_personal_details(&valid_multibyte_user);
+        assert_eq!(scrubbed, "[REDACTED_PATH]");
+        assert_eq!(summary.paths_redacted, 1);
+
+        let src = RemoteTranscriptSource {
+            table_id: TableId(42),
+            perspective_seat: 0,
+            entries: vec![TranscriptRawEntry {
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 1,
+                recipient_seat: Some(0),
+                channel: "whisper".to_owned(),
+                header_summary: None,
+                text: "Check C:\\ab🦀cd and C:\\useréx\\file".to_owned(),
+            }],
+        };
+        let bundle = build_scrubbed_transcript_bundle(&src, Some((1, "C:\\useréx\\memo")));
+        assert_eq!(bundle.entries.len(), 2);
+    }
+
+    #[test]
+    fn remote_resume_sidecar_path_is_pure_and_normalizes_dot_league() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let absent_root = tmp.path().join("absent_save_dir");
+        let sidecar = remote_resume_sidecar_path(&absent_root, TableId(17), 2);
+        assert_eq!(
+            sidecar,
+            absent_root
+                .join(".league")
+                .join("table-17-seat-2.resume.json")
+        );
+        assert!(!absent_root.exists());
+        assert!(
+            load_remote_resume_state(&absent_root, TableId(17), 2)
+                .unwrap_or_else(|e| panic!("load absent: {e}"))
+                .is_none()
+        );
+        assert!(!absent_root.exists());
+
+        let direct_dot_league = tmp.path().join("custom").join(".league");
+        let sidecar_direct = remote_resume_sidecar_path(&direct_dot_league, TableId(17), 2);
+        assert_eq!(
+            sidecar_direct,
+            direct_dot_league.join("table-17-seat-2.resume.json")
+        );
     }
 }

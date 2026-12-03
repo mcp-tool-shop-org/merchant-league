@@ -1,4 +1,4 @@
-//! Core Evaluation Mode driver (`play`, `branch`, `select` helper) for `league-eval`.
+//! Core Evaluation Mode driver (`play`, `branch`, and shared atomic write / seat-validation helpers) for `league-eval`.
 //!
 //! Coordinates [`league_core::EvalHost`], [`league_core::ClubBot`], and `league-relay` without ever
 //! invoking non-eval host APIs (`ClubHost`), `write_save_and_seal`, or `engine-internals`.
@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use league_core::{
@@ -160,27 +161,51 @@ pub(crate) fn write_json_pretty_atomic<T: Serialize>(
     write_text_atomic(path, &rendered)
 }
 
-pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<(), EvalError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| EvalError::Io(format!("create directory {}: {e}", parent.display())))?;
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), EvalError> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent_dir) = parent {
+        fs::create_dir_all(parent_dir).map_err(|e| {
+            EvalError::Io(format!("create directory {}: {e}", parent_dir.display()))
+        })?;
     }
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("eval-artifact");
-    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
-    if tmp_path.exists() {
-        let _ = fs::remove_file(&tmp_path);
+    let pid = std::process::id();
+    let mut tmp_file_opt = None;
+    let mut tmp_path = PathBuf::new();
+    for _ in 0..64 {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!("{file_name}.tmp.{pid}.{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                tmp_path = candidate;
+                tmp_file_opt = Some(file);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(EvalError::Io(format!(
+                    "open temp file {}: {err}",
+                    candidate.display()
+                )));
+            }
+        }
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|e| EvalError::Io(format!("open temp file {}: {e}", tmp_path.display())))?;
-    if let Err(err) = file.write_all(text.as_bytes()).and_then(|()| file.flush()) {
+    let mut file = tmp_file_opt.ok_or_else(|| {
+        EvalError::Io(format!(
+            "exhausted unique temp filenames writing {}",
+            path.display()
+        ))
+    })?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
         return Err(EvalError::Io(format!(
@@ -189,10 +214,6 @@ pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<(), EvalError
         )));
     }
     drop(file);
-    if path.exists() {
-        fs::remove_file(path)
-            .map_err(|e| EvalError::Io(format!("replace existing {}: {e}", path.display())))?;
-    }
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(EvalError::Io(format!(
@@ -201,7 +222,15 @@ pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<(), EvalError
             path.display()
         )));
     }
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent.unwrap_or_else(|| Path::new("."))) {
+        let _ = dir.sync_all();
+    }
     Ok(())
+}
+
+pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<(), EvalError> {
+    write_bytes_atomic(path, text.as_bytes())
 }
 
 /// Validate Evaluation Mode seat count (`D6` = 4 seats), `"file"` backend policy (`1.7`, `D8`),
@@ -291,7 +320,7 @@ fn memory_mode_str(mode: MemoryMode) -> &'static str {
     }
 }
 
-fn draw_os_bot_tie_seed() -> Result<u64, EvalError> {
+pub(crate) fn draw_os_bot_tie_seed() -> Result<u64, EvalError> {
     let mut buf = [0_u8; 8];
     for _ in 0..8 {
         getrandom::fill(&mut buf)
@@ -1297,11 +1326,16 @@ fn recount_manifest_counters_from_decisions(
     played_turns: u8,
     seats_file: &SeatFile,
     active_arm: EvalArm,
+    communication: CommunicationMode,
 ) -> Result<RecountedManifestCounters, EvalError> {
     let (mut by_seat, mut by_arm) = init_refusal_maps(seats_file, active_arm);
     let mut wp = WrongPartCounter::default();
+    let rounds: &[Round] = match communication {
+        CommunicationMode::Talk => &[Round::Talk, Round::Act],
+        CommunicationMode::Silent => &[Round::Act],
+    };
     for day in 1..=played_turns {
-        for round in [Round::Talk, Round::Act] {
+        for &round in rounds {
             for seat in &seats_file.seats {
                 let dec_path =
                     decisions_dir.join(format!("day-{day:02}-{round}-{}.json", seat.guild));
@@ -1560,7 +1594,7 @@ fn find_model_seat_regent_intervention(
     }
 }
 
-fn seat_suppresses_regent_flags(
+pub(crate) fn seat_suppresses_regent_flags(
     seats_file: &SeatFile,
 ) -> Result<(Vec<bool>, Vec<bool>), EvalError> {
     let mut model_seats = Vec::with_capacity(seats_file.seats.len());
@@ -1959,6 +1993,25 @@ fn find_report<'a>(summary: &'a TurnSummary, guild: &str) -> Option<&'a SeatOutc
         .map(|r| &r.outcome)
 }
 
+fn short_digest_prefix(digest: &str) -> String {
+    let mut chars = digest.chars();
+    let prefix: String = chars.by_ref().take(12).collect();
+    if prefix.is_empty() {
+        "<empty>".to_owned()
+    } else if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+fn opt_digest_summary(digest: Option<&str>) -> String {
+    match digest {
+        Some(d) => short_digest_prefix(d),
+        None => "none".to_owned(),
+    }
+}
+
 /// Run an Evaluation Mode game cleanly using `transport` (`off` or `on`; offline `NoopTransport` or
 /// mock HTTP `Transport` in tests, real HTTP `Transport` in live runs).
 pub fn run_play_with_transport(
@@ -2054,20 +2107,73 @@ pub fn run_play_with_communication_and_git_sha(
                 host.game_id()
             )));
         }
-        if existing_setup.communication != communication
-            || existing_setup.arm != opts.arm
-            || existing_setup.table_id != opts.table_id
-            || existing_setup.seed != opts.seed
-            || existing_setup.wrapper_sha256 != wrapper_sha256
-            || existing_setup.memory_mode != mem_mode
-            || existing_setup.seats_sha256 != seats_sha256
-            || existing_setup.tool_schema_sha256 != tool_schema_sha256
-            || existing_setup.serving_manifest_sha256 != serving_manifest_sha256
-        {
-            return Err(EvalError::IncompatibleEvalSetup(
-                "cannot resume game_dir with mismatched --communication, --arm, --table-id, --seed, --wrapper, --memory-mode, --seats, or --serving-manifest"
-                    .to_owned(),
+        let mut mismatches = Vec::new();
+        if existing_setup.communication != communication {
+            mismatches.push(format!(
+                "--communication (setup='{}', requested='{}')",
+                existing_setup.communication.as_str(),
+                communication.as_str()
             ));
+        }
+        if existing_setup.arm != opts.arm {
+            mismatches.push(format!(
+                "--arm (setup='{}', requested='{}')",
+                existing_setup.arm.as_str(),
+                opts.arm.as_str()
+            ));
+        }
+        if existing_setup.table_id != opts.table_id {
+            mismatches.push(format!(
+                "--table-id (setup={}, requested={})",
+                existing_setup.table_id, opts.table_id
+            ));
+        }
+        if existing_setup.seed != opts.seed {
+            mismatches.push(format!(
+                "--seed (setup={}, requested={})",
+                existing_setup.seed, opts.seed
+            ));
+        }
+        if existing_setup.wrapper_sha256 != wrapper_sha256 {
+            mismatches.push(format!(
+                "--wrapper wrapper_sha256 (setup={}, requested={})",
+                short_digest_prefix(&existing_setup.wrapper_sha256),
+                short_digest_prefix(&wrapper_sha256)
+            ));
+        }
+        if existing_setup.memory_mode != mem_mode {
+            mismatches.push(format!(
+                "--memory-mode (setup='{}', requested='{}')",
+                existing_setup.memory_mode, mem_mode
+            ));
+        }
+        if existing_setup.seats_sha256 != seats_sha256 {
+            mismatches.push(format!(
+                "--seats seats_sha256 (setup={}, requested={})",
+                short_digest_prefix(&existing_setup.seats_sha256),
+                short_digest_prefix(&seats_sha256)
+            ));
+        }
+        if existing_setup.tool_schema_sha256 != tool_schema_sha256 {
+            mismatches.push(format!(
+                "tool_schema_sha256 (setup={}, requested={})",
+                opt_digest_summary(existing_setup.tool_schema_sha256.as_deref()),
+                opt_digest_summary(tool_schema_sha256.as_deref())
+            ));
+        }
+        if existing_setup.serving_manifest_sha256 != serving_manifest_sha256 {
+            mismatches.push(format!(
+                "--serving-manifest serving_manifest_sha256 (setup={}, requested={})",
+                opt_digest_summary(existing_setup.serving_manifest_sha256.as_deref()),
+                opt_digest_summary(serving_manifest_sha256.as_deref())
+            ));
+        }
+        if !mismatches.is_empty() {
+            return Err(EvalError::IncompatibleEvalSetup(format!(
+                "cannot resume game_dir {} with mismatched setup field(s): {}",
+                opts.game_dir.display(),
+                mismatches.join("; ")
+            )));
         }
         host.set_engine_commit(&crate_git_sha)?;
         host
@@ -2132,6 +2238,7 @@ pub fn run_play_with_communication_and_git_sha(
             played_turns,
             &seats_file,
             opts.arm,
+            communication,
         )?;
         (recounted.by_seat, recounted.by_arm, recounted.wrong_part)
     } else {
@@ -2659,6 +2766,15 @@ pub fn run_branch_with_communication_and_git_sha(
             "branch requires at least one `--arm` / `--arms` entry".to_owned(),
         ));
     }
+    let mut seen_arms = BTreeSet::new();
+    for &arm in &opts.arms {
+        if !seen_arms.insert(arm) {
+            return Err(EvalError::Usage(format!(
+                "duplicate branch arm `{}` in branch options",
+                arm.as_str()
+            )));
+        }
+    }
     let mut active_arms_joined = Vec::with_capacity(opts.arms.len());
     for &arm in &opts.arms {
         active_arms_joined.push(arm_to_preview_mode(arm)?.wording_arm());
@@ -2986,18 +3102,54 @@ fn branch_one_target(
             requested_condition: communication.as_str().to_owned(),
         });
     }
-    if source_setup.game_id != source_game_id
-        || source_setup.table_id != table_id
-        || source_setup.wrapper_sha256 != wrapper_sha256
-        || source_setup.memory_mode != expected_memory_mode
-        || source_setup.seats_sha256 != expected_seats_sha256
-        || (communication == CommunicationMode::Silent
-            && source_setup.tool_schema_sha256
-                != silent_tool_schema_sha256(communication, source_setup.arm))
-    {
+    let mut branch_mismatches = Vec::new();
+    if source_setup.game_id != source_game_id {
+        branch_mismatches.push(format!(
+            "game_id (source_setup='{}', checkpoint='{}')",
+            source_setup.game_id, source_game_id
+        ));
+    }
+    if source_setup.table_id != table_id {
+        branch_mismatches.push(format!(
+            "--table-id (source_setup={}, checkpoint={})",
+            source_setup.table_id, table_id
+        ));
+    }
+    if source_setup.wrapper_sha256 != wrapper_sha256 {
+        branch_mismatches.push(format!(
+            "--wrapper wrapper_sha256 (source_setup={}, requested={})",
+            short_digest_prefix(&source_setup.wrapper_sha256),
+            short_digest_prefix(wrapper_sha256)
+        ));
+    }
+    if source_setup.memory_mode != expected_memory_mode {
+        branch_mismatches.push(format!(
+            "--memory-mode (source_setup='{}', requested='{}')",
+            source_setup.memory_mode, expected_memory_mode
+        ));
+    }
+    if source_setup.seats_sha256 != expected_seats_sha256 {
+        branch_mismatches.push(format!(
+            "--seats seats_sha256 (source_setup={}, requested={})",
+            short_digest_prefix(&source_setup.seats_sha256),
+            short_digest_prefix(expected_seats_sha256)
+        ));
+    }
+    if communication == CommunicationMode::Silent {
+        let expected_tool_sha = silent_tool_schema_sha256(communication, source_setup.arm);
+        if source_setup.tool_schema_sha256 != expected_tool_sha {
+            branch_mismatches.push(format!(
+                "tool_schema_sha256 (source_setup={}, expected={})",
+                opt_digest_summary(source_setup.tool_schema_sha256.as_deref()),
+                opt_digest_summary(expected_tool_sha.as_deref())
+            ));
+        }
+    }
+    if !branch_mismatches.is_empty() {
         return Err(EvalError::IncompatibleEvalSetup(format!(
-            "branch options do not match source setup {}: check --communication, --wrapper, --memory-mode, and --seats",
-            source_setup_path.display()
+            "branch options do not match source setup {}: {}",
+            source_setup_path.display(),
+            branch_mismatches.join("; ")
         )));
     }
 
@@ -4372,5 +4524,75 @@ mod tests {
                 .map(EvalError::code),
             Some("PROMPT_TOKENIZE_FAILED")
         );
+    }
+
+    #[test]
+    fn write_text_atomic_is_concurrent_same_pid_safe_and_leaves_stale_pid_tmp_untouched() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "ml_eval_atomic_write_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        must_ok(fs::create_dir_all(&dir), "mkdir atomic test dir");
+
+        let target = dir.join("manifest.json");
+        let external_pid_tmp = dir.join(format!("manifest.json.tmp.{}", std::process::id()));
+        must_ok(
+            fs::write(&external_pid_tmp, b"external"),
+            "seed external tmp",
+        );
+        must_ok(fs::write(&target, b"initial"), "seed initial target");
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for tid in 0..4_u32 {
+                let per_thread_target = dir.join(format!("thread-{tid}.json"));
+                handles.push(scope.spawn(move || {
+                    for iter in 0..4_u32 {
+                        let payload = format!("{{\"tid\":{tid},\"iter\":{iter}}}\n");
+                        must_ok(
+                            write_text_atomic(&per_thread_target, &payload),
+                            "concurrent write_text_atomic",
+                        );
+                    }
+                }));
+            }
+            for h in handles {
+                assert!(h.join().is_ok(), "writer thread panicked");
+            }
+        });
+
+        must_ok(
+            write_text_atomic(&target, "{\"seq\":1}\n"),
+            "overwrite target 1",
+        );
+        must_ok(
+            write_text_atomic(&target, "{\"seq\":2}\n"),
+            "overwrite target 2",
+        );
+        let final_text = must_ok(fs::read_to_string(&target), "read final atomic target");
+        let parsed: serde_json::Value =
+            must_ok(serde_json::from_str(&final_text), "parse valid JSON");
+        assert_eq!(parsed["seq"], serde_json::json!(2));
+        assert_eq!(
+            must_ok(fs::read(&external_pid_tmp), "read untouched .tmp.<pid>"),
+            b"external"
+        );
+        let leftovers: Vec<String> = must_ok(fs::read_dir(&dir), "read atomic dir")
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| {
+                name.contains(".tmp.")
+                    && name != &format!("manifest.json.tmp.{}", std::process::id())
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "leftover seq temp files: {leftovers:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

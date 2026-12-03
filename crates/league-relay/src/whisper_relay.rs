@@ -5,6 +5,7 @@
 //! Track-1 `TableMode::Eval` stays strictly frozen on `talk_rules_v2` and is refused.
 
 use crate::error::RelayError;
+use crate::remote_table::{build_loopback_http_agent, parse_and_validate_loopback_http_url};
 use crate::wording::{
     MAX_INTENT_HEADER_DEPTH, MAX_WHISPER_CHARS, MAX_WHISPER_WORDS, NegotiationInputs,
     UntrustedWhisper, escape_default_ignorable_code_points, json_escape_untrusted_str,
@@ -17,10 +18,11 @@ use league_seat_types::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1316,8 +1318,13 @@ impl LoopbackRelayState {
     fn register(&mut self, req: &WhisperRegisterRequest) -> Result<u16, (u16, String)> {
         decode_ed25519_pubkey_bytes(&req.ed25519_pubkey_hex)
             .map_err(|e| (400_u16, format!("invalid ed25519 pubkey: {e}")))?;
-        let mut cfg = self.coord.config().clone();
-        let Some(entry) = cfg.seats.iter_mut().find(|s| s.seat == req.seat) else {
+        let Some(entry) = self
+            .coord
+            .config()
+            .seats
+            .iter()
+            .find(|s| s.seat == req.seat)
+        else {
             return Err((400_u16, format!("unknown seat {}", req.seat)));
         };
         if let Some(expected_guild) = &req.guild
@@ -1343,12 +1350,9 @@ impl LoopbackRelayState {
                 "cannot swap seat key while sub-round has queued envelopes".to_owned(),
             ));
         }
-        entry.ed25519_pubkey_hex = req.ed25519_pubkey_hex.to_ascii_lowercase();
-        let (turn, sub_round) = self.coord.active_window();
-        let snap = self.coord.to_snapshot();
-        let new_coord = WhisperRelayCoordinator::from_snapshot(cfg, turn, sub_round, &snap)
+        self.coord
+            .update_seat_pubkey(req.seat, req.ed25519_pubkey_hex.to_ascii_lowercase())
             .map_err(|e| (400_u16, format!("failed updating seat registry: {e}")))?;
-        self.coord = new_coord;
         self.registered_seats.insert(req.seat);
         Ok(200)
     }
@@ -1383,6 +1387,13 @@ impl LoopbackRelayState {
     }
 
     fn tick(&mut self) -> Result<SubRoundTickRelease, (u16, String)> {
+        let (turn, sub_round) = self.coord.active_window();
+        let Some(next_sub) = sub_round.checked_add(1) else {
+            return Err((
+                409_u16,
+                format!("sub-round window saturated at {sub_round} for turn {turn}"),
+            ));
+        };
         let release = self
             .coord
             .release_sub_round()
@@ -1396,8 +1407,6 @@ impl LoopbackRelayState {
                     .extend(batch.messages.iter().cloned());
             }
         }
-        let next_sub = self.coord.active_window().1.saturating_add(1);
-        let turn = self.coord.active_window().0;
         self.coord
             .advance_window(turn, next_sub)
             .map_err(|e| (500_u16, format!("advance_window failed: {e}")))?;
@@ -1438,6 +1447,32 @@ pub struct WhisperLoopbackServer {
     base_url: String,
     stop_flag: Arc<AtomicBool>,
     done_rx: Mutex<Receiver<()>>,
+}
+
+const MAX_LOOPBACK_BODY_BYTES: usize = 64 * 1024;
+const MAX_LOOPBACK_HEADER_LINE_BYTES: usize = 8 * 1024;
+const MAX_LOOPBACK_ACTIVE_CONNS: usize = 64;
+const MAX_LOOPBACK_HEADER_LINES: usize = 256;
+
+struct ActiveConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_conn_slot(counter: &Arc<AtomicUsize>) -> Option<ActiveConnGuard> {
+    let mut cur = counter.load(Ordering::Acquire);
+    loop {
+        if cur >= MAX_LOOPBACK_ACTIVE_CONNS {
+            return None;
+        }
+        match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(ActiveConnGuard(Arc::clone(counter))),
+            Err(actual) => cur = actual,
+        }
+    }
 }
 
 impl WhisperLoopbackServer {
@@ -1507,20 +1542,61 @@ impl WhisperLoopbackServer {
         }));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop_flag);
+        let active_conns = Arc::new(AtomicUsize::new(0));
         let (done_tx, done_rx): (Sender<()>, Receiver<()>) = std::sync::mpsc::channel();
 
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("ml-whisper-loopback".to_owned())
             .spawn(move || {
                 while !stop_thread.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _peer)) => {
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                            if let Ok(cloned) = stream.try_clone() {
-                                let mut reader = BufReader::new(cloned);
-                                handle_loopback_http_conn(&mut reader, &mut stream, &state);
+                            let Some(conn_guard) = try_acquire_conn_slot(&active_conns) else {
+                                let _ = stream.set_nonblocking(false);
+                                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                                write_http_json_response(
+                                    &mut stream,
+                                    503,
+                                    "{\"error\":\"too many concurrent loopback connections\"}",
+                                );
+                                continue;
+                            };
+                            let Ok(mut err_stream) = stream.try_clone() else {
+                                let _ = stream.set_nonblocking(false);
+                                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                                write_http_json_response(
+                                    &mut stream,
+                                    503,
+                                    "{\"error\":\"loopback connection setup failed\"}",
+                                );
+                                continue;
+                            };
+                            let state_ref = Arc::clone(&state);
+                            if let Err(err) = std::thread::Builder::new()
+                                .name("ml-whisper-conn".to_owned())
+                                .spawn(move || {
+                                    let _guard = conn_guard;
+                                    let _ = stream.set_nonblocking(false);
+                                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                                    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                                    if let Ok(cloned) = stream.try_clone() {
+                                        let mut reader = BufReader::new(cloned);
+                                        handle_loopback_http_conn(
+                                            &mut reader,
+                                            &mut stream,
+                                            &state_ref,
+                                        );
+                                    }
+                                })
+                            {
+                                let _ = err_stream.set_nonblocking(false);
+                                let _ =
+                                    err_stream.set_write_timeout(Some(Duration::from_millis(500)));
+                                let err_body = serde_json::json!({
+                                    "error": format!("loopback connection worker spawn failed: {err}")
+                                })
+                                .to_string();
+                                write_http_json_response(&mut err_stream, 503, &err_body);
                             }
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1530,7 +1606,12 @@ impl WhisperLoopbackServer {
                     }
                 }
                 let _ = done_tx.send(());
-            });
+            })
+            .map_err(|e| {
+                RelayError::Io(format!(
+                    "failed to spawn whisper loopback accept thread: {e}"
+                ))
+            })?;
 
         Ok(Self {
             base_url,
@@ -1560,39 +1641,126 @@ impl Drop for WhisperLoopbackServer {
     }
 }
 
+enum BoundedLineRead {
+    Eof,
+    Line(String),
+    IncompleteEof,
+    TooLong,
+}
+
+fn read_bounded_http_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLineRead> {
+    use std::io::Read as _;
+    let mut raw = Vec::new();
+    let n = reader
+        .by_ref()
+        .take((max_bytes + 1) as u64)
+        .read_until(b'\n', &mut raw)?;
+    if n == 0 {
+        return Ok(BoundedLineRead::Eof);
+    }
+    if raw.len() > max_bytes {
+        return Ok(BoundedLineRead::TooLong);
+    }
+    if !raw.ends_with(b"\n") {
+        return Ok(BoundedLineRead::IncompleteEof);
+    }
+    let line = String::from_utf8(raw)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    Ok(BoundedLineRead::Line(line))
+}
+
 fn handle_loopback_http_conn<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     state: &Arc<Mutex<LoopbackRelayState>>,
 ) {
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
-        return;
-    }
+    let request_line = match read_bounded_http_line(reader, MAX_LOOPBACK_HEADER_LINE_BYTES) {
+        Ok(BoundedLineRead::Line(line)) => line,
+        Ok(BoundedLineRead::TooLong) => {
+            write_http_json_response(writer, 400, "{\"error\":\"request line too long\"}");
+            return;
+        }
+        Ok(BoundedLineRead::IncompleteEof) => {
+            write_http_json_response(writer, 400, "{\"error\":\"premature EOF in request line\"}");
+            return;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            write_http_json_response(writer, 400, "{\"error\":\"invalid UTF-8 in request line\"}");
+            return;
+        }
+        Ok(BoundedLineRead::Eof) | Err(_) => return,
+    };
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
+    if method.is_empty() || path.is_empty() {
+        write_http_json_response(writer, 400, "{\"error\":\"malformed request line\"}");
+        return;
+    }
 
-    let mut content_length = 0usize;
+    let mut content_length: Option<usize> = None;
+    let mut header_count = 0usize;
     loop {
-        let mut header_line = String::new();
-        if reader.read_line(&mut header_line).is_err() {
-            return;
-        }
+        let header_line = match read_bounded_http_line(reader, MAX_LOOPBACK_HEADER_LINE_BYTES) {
+            Ok(BoundedLineRead::Line(line)) => line,
+            Ok(BoundedLineRead::TooLong) => {
+                write_http_json_response(writer, 431, "{\"error\":\"header line too large\"}");
+                return;
+            }
+            Ok(BoundedLineRead::Eof | BoundedLineRead::IncompleteEof) => {
+                write_http_json_response(writer, 400, "{\"error\":\"premature EOF in headers\"}");
+                return;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                write_http_json_response(writer, 400, "{\"error\":\"invalid UTF-8 in headers\"}");
+                return;
+            }
+            Err(_) => return,
+        };
         let trimmed = header_line.trim();
         if trimmed.is_empty() {
             break;
         }
+        header_count += 1;
+        if header_count > MAX_LOOPBACK_HEADER_LINES {
+            write_http_json_response(writer, 400, "{\"error\":\"too many HTTP headers\"}");
+            return;
+        }
         if let Some((name, val)) = trimmed.split_once(':')
             && name.trim().eq_ignore_ascii_case("content-length")
-            && let Ok(len) = val.trim().parse::<usize>()
         {
-            content_length = len.min(64 * 1024);
+            let raw_len = val.trim();
+            if raw_len.is_empty() || !raw_len.bytes().all(|b| b.is_ascii_digit()) {
+                write_http_json_response(writer, 400, "{\"error\":\"invalid Content-Length\"}");
+                return;
+            }
+            let len = match raw_len.parse::<usize>() {
+                Ok(n) if n <= MAX_LOOPBACK_BODY_BYTES => n,
+                _ => {
+                    write_http_json_response(writer, 413, "{\"error\":\"payload too large\"}");
+                    return;
+                }
+            };
+            if let Some(prev) = content_length
+                && prev != len
+            {
+                write_http_json_response(
+                    writer,
+                    400,
+                    "{\"error\":\"conflicting Content-Length headers\"}",
+                );
+                return;
+            }
+            content_length = Some(len);
         }
     }
 
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 && reader.read_exact(&mut body).is_err() {
+    let body_len = content_length.unwrap_or(0);
+    let mut body = vec![0u8; body_len];
+    if body_len > 0 && reader.read_exact(&mut body).is_err() {
         write_http_json_response(writer, 400, "{\"error\":\"truncated body\"}");
         return;
     }
@@ -1670,7 +1838,10 @@ fn write_http_json_response<W: Write>(stream: &mut W, status: u16, json_body: &s
         400 => "Bad Request",
         404 => "Not Found",
         409 => "Conflict",
+        413 => "Payload Too Large",
         422 => "Unprocessable Entity",
+        431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let header = format!(
@@ -1682,36 +1853,51 @@ fn write_http_json_response<W: Write>(stream: &mut W, status: u16, json_body: &s
     let _ = stream.flush();
 }
 
+fn extract_loopback_error_detail(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+        .unwrap_or_else(|| body.trim().to_owned())
+}
+
+fn map_loopback_http_error(status: u16, endpoint: &str, body: &str) -> RelayError {
+    let detail = extract_loopback_error_detail(body);
+    let msg = format!("loopback {endpoint} ({status}): {detail}");
+    match status {
+        400 | 401 | 403 | 409 | 422 => RelayError::SeatConfig(msg),
+        _ => RelayError::Io(msg),
+    }
+}
+
 /// Loopback-only HTTP client used by `league-tui --whisper-relay <URL>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct WhisperLoopbackClient {
     base_url: String,
+    agent: ureq::Agent,
 }
+
+impl fmt::Debug for WhisperLoopbackClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WhisperLoopbackClient")
+            .field("base_url", &self.base_url)
+            .finish()
+    }
+}
+
+impl PartialEq for WhisperLoopbackClient {
+    fn eq(&self, other: &Self) -> bool {
+        self.base_url == other.base_url
+    }
+}
+
+impl Eq for WhisperLoopbackClient {}
 
 impl WhisperLoopbackClient {
     /// Constructs a client after verifying `raw_url` points strictly to loopback (`127.0.0.1`, `[::1]`, or `localhost`).
     pub fn connect_loopback(raw_url: &str) -> Result<Self, RelayError> {
-        let trimmed = raw_url.trim().trim_end_matches('/');
-        let Some(rest) = trimmed.strip_prefix("http://") else {
-            return Err(RelayError::Usage(format!(
-                "whisper relay URL must start with http:// on loopback, got '{trimmed}'"
-            )));
-        };
-        let host_port = rest.split('/').next().unwrap_or("");
-        let is_loopback = host_port.starts_with("127.0.0.1:")
-            || host_port == "127.0.0.1"
-            || host_port.starts_with("[::1]:")
-            || host_port == "[::1]"
-            || host_port.starts_with("localhost:")
-            || host_port == "localhost";
-        if !is_loopback {
-            return Err(RelayError::Usage(format!(
-                "whisper relay URL must target loopback only in Step 7a, got '{trimmed}'"
-            )));
-        }
-        Ok(Self {
-            base_url: trimmed.to_owned(),
-        })
+        let base_url = parse_and_validate_loopback_http_url(raw_url, true)?;
+        let agent = build_loopback_http_agent();
+        Ok(Self { base_url, agent })
     }
 
     /// Returns the normalized base URL (`http://127.0.0.1:<port>`).
@@ -1733,16 +1919,17 @@ impl WhisperLoopbackClient {
             ed25519_pubkey_hex: pubkey_hex.to_owned(),
         };
         let url = format!("{}/v1/register", self.base_url);
-        let agent = ureq::Agent::new_with_defaults();
-        let mut resp = agent
+        let mut resp = self
+            .agent
             .post(&url)
             .send_json(&req)
             .map_err(|e| RelayError::Io(format!("loopback /v1/register failed: {e}")))?;
         let status = resp.status().as_u16();
-        let _ = resp.body_mut().read_to_string();
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
         if status != 200 {
             return Err(RelayError::SeatConfig(format!(
-                "loopback /v1/register rejected seat {seat} with status {status}"
+                "loopback /v1/register rejected seat {seat} ({status}): {}",
+                extract_loopback_error_detail(&body)
             )));
         }
         Ok(())
@@ -1751,12 +1938,8 @@ impl WhisperLoopbackClient {
     /// Submits one signed whisper envelope to `POST /v1/submit`.
     pub fn submit_envelope(&self, envelope: &SignedWhisperEnvelope) -> Result<(), RelayError> {
         let url = format!("{}/v1/submit", self.base_url);
-        let agent = ureq::Agent::new_with_config(
-            ureq::config::Config::builder()
-                .http_status_as_error(false)
-                .build(),
-        );
-        let mut resp = agent
+        let mut resp = self
+            .agent
             .post(&url)
             .send_json(envelope)
             .map_err(|e| RelayError::Io(format!("loopback /v1/submit failed: {e}")))?;
@@ -1773,39 +1956,61 @@ impl WhisperLoopbackClient {
     /// Releases the current sub-round tick barrier (`POST /v1/tick`).
     pub fn release_tick(&self) -> Result<SubRoundTickRelease, RelayError> {
         let url = format!("{}/v1/tick", self.base_url);
-        let agent = ureq::Agent::new_with_defaults();
-        let mut resp = agent
+        let mut resp = self
+            .agent
             .post(&url)
             .send_empty()
             .map_err(|e| RelayError::Io(format!("loopback /v1/tick failed: {e}")))?;
-        resp.body_mut()
-            .read_json::<SubRoundTickRelease>()
+        let status = resp.status().as_u16();
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| RelayError::Io(format!("loopback /v1/tick read failed: {e}")))?;
+        if status != 200 {
+            return Err(map_loopback_http_error(status, "/v1/tick", &text));
+        }
+        serde_json::from_str::<SubRoundTickRelease>(&text)
             .map_err(|e| RelayError::CorruptLog(format!("invalid /v1/tick JSON: {e}")))
     }
 
     /// Fetches delivered whispers and active sub-round state for `seat`.
     pub fn fetch_inbox(&self, seat: u8) -> Result<WhisperInboxResponse, RelayError> {
-        let url = format!("{}/v1/inbox/{seat}", self.base_url);
-        let agent = ureq::Agent::new_with_defaults();
-        let mut resp = agent
+        let endpoint = format!("/v1/inbox/{seat}");
+        let url = format!("{}{endpoint}", self.base_url);
+        let mut resp = self
+            .agent
             .get(&url)
             .call()
-            .map_err(|e| RelayError::Io(format!("loopback /v1/inbox/{seat} failed: {e}")))?;
-        resp.body_mut()
-            .read_json::<WhisperInboxResponse>()
+            .map_err(|e| RelayError::Io(format!("loopback {endpoint} failed: {e}")))?;
+        let status = resp.status().as_u16();
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| RelayError::Io(format!("loopback {endpoint} read failed: {e}")))?;
+        if status != 200 {
+            return Err(map_loopback_http_error(status, &endpoint, &text));
+        }
+        serde_json::from_str::<WhisperInboxResponse>(&text)
             .map_err(|e| RelayError::CorruptLog(format!("invalid /v1/inbox JSON: {e}")))
     }
 
     /// Fetches cumulative relay accept/drop counters (`GET /v1/stats`).
     pub fn fetch_stats(&self) -> Result<WhisperStatsResponse, RelayError> {
         let url = format!("{}/v1/stats", self.base_url);
-        let agent = ureq::Agent::new_with_defaults();
-        let mut resp = agent
+        let mut resp = self
+            .agent
             .get(&url)
             .call()
             .map_err(|e| RelayError::Io(format!("loopback /v1/stats failed: {e}")))?;
-        resp.body_mut()
-            .read_json::<WhisperStatsResponse>()
+        let status = resp.status().as_u16();
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| RelayError::Io(format!("loopback /v1/stats read failed: {e}")))?;
+        if status != 200 {
+            return Err(map_loopback_http_error(status, "/v1/stats", &text));
+        }
+        serde_json::from_str::<WhisperStatsResponse>(&text)
             .map_err(|e| RelayError::CorruptLog(format!("invalid /v1/stats JSON: {e}")))
     }
 }
@@ -2781,5 +2986,229 @@ mod tests {
         assert_eq!(coord.pending_count(), 1);
         assert!(coord.update_seat_pubkey(9, new_k2).is_err());
         assert!(coord.update_seat_pubkey(1, "not-hex".to_owned()).is_err());
+    }
+
+    #[test]
+    fn loopback_client_rejects_ssrf_userinfo_redirects_and_invalid_urls() {
+        for bad_url in [
+            "http://127.0.0.1:80@attacker.example",
+            "http://localhost:@169.254.169.254",
+            "http://user:pass@127.0.0.1:8080",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:8080?x=1",
+            "http://127.0.0.1:8080#frag",
+            "http://127.0.0.1:8080/subpath",
+            "http://169.254.169.254:80",
+            "https://127.0.0.1:8080",
+        ] {
+            assert!(
+                WhisperLoopbackClient::connect_loopback(bad_url).is_err(),
+                "must reject unsafe loopback URL `{bad_url}`"
+            );
+        }
+
+        let ok_local = WhisperLoopbackClient::connect_loopback("http://localhost:8080/")
+            .unwrap_or_else(|e| panic!("localhost loopback: {e}"));
+        assert_eq!(ok_local.base_url(), "http://localhost:8080");
+        assert_eq!(ok_local, ok_local.clone());
+        assert!(format!("{ok_local:?}").contains("localhost:8080"));
+
+        // Redirects (302 -> cloud IMDS) are never followed, and non-200 error bodies are surfaced.
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind stub: {e}"));
+        let addr = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("stub addr: {e}"));
+        let th = std::thread::spawn(move || {
+            for idx in 0..2 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut rdr = BufReader::new(&s);
+                    loop {
+                        let mut line = String::new();
+                        if rdr.read_line(&mut line).is_err() || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let resp = if idx == 0 {
+                        "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"error\":\"tick saturated\"}"
+                    };
+                    let _ = s.write_all(resp.as_bytes());
+                    let _ = s.flush();
+                }
+            }
+        });
+        let stub_client = WhisperLoopbackClient::connect_loopback(&format!("http://{addr}"))
+            .unwrap_or_else(|e| panic!("connect stub: {e}"));
+        let redir_err = stub_client
+            .fetch_stats()
+            .err()
+            .unwrap_or_else(|| panic!("302 redirect must fail"));
+        assert!(redir_err.to_string().contains("302"));
+        let tick_err = stub_client
+            .release_tick()
+            .err()
+            .unwrap_or_else(|| panic!("409 conflict must fail with body"));
+        assert!(tick_err.to_string().contains("tick saturated"));
+        let _ = th.join();
+    }
+
+    #[test]
+    fn loopback_server_guards_sub_round_255_preserves_drops_rejects_413_eof_and_slow_peers() {
+        use std::io::Read as _;
+
+        // 1. Guard sub_round == u8::MAX cleanly without mutating counters or closing sub-round 255.
+        let cfg = test_config();
+        let coord = WhisperRelayCoordinator::new(cfg, 1, u8::MAX)
+            .unwrap_or_else(|e| panic!("coord 255: {e}"));
+        let mut relay_state = LoopbackRelayState {
+            coord,
+            registered_seats: BTreeSet::from([0, 1, 2]),
+            delivered_by_seat: BTreeMap::new(),
+            accepted_total: 4,
+            dropped_history: Vec::new(),
+        };
+        let (code, msg) = relay_state
+            .tick()
+            .err()
+            .unwrap_or_else(|| panic!("tick at 255 must refuse cleanly"));
+        assert_eq!(code, 409);
+        assert!(msg.contains("255"));
+        assert_eq!(relay_state.accepted_total, 4);
+        assert_eq!(relay_state.coord.active_window(), (1, u8::MAX));
+
+        // 2. Pre-registration drop telemetry in `coord` is preserved across `register()`.
+        let mut unreg_coord = WhisperRelayCoordinator::new(test_config(), 1, 1)
+            .unwrap_or_else(|e| panic!("unreg coord: {e}"));
+        // Inject a malformed envelope directly into coord so `coord.drops` has 1 drop before register.
+        assert!(
+            unreg_coord
+                .ingest_raw_envelope_value(&serde_json::json!({}))
+                .is_err()
+        );
+        let mut unreg_state = LoopbackRelayState {
+            coord: unreg_coord,
+            registered_seats: BTreeSet::new(),
+            delivered_by_seat: BTreeMap::new(),
+            accepted_total: 0,
+            dropped_history: Vec::new(),
+        };
+        let new_pk0 = ed25519_pubkey_hex_from_secret(&[0x55; 32]);
+        assert_eq!(
+            unreg_state.register(&WhisperRegisterRequest {
+                seat: 0,
+                guild: Some("Foundry".to_owned()),
+                ed25519_pubkey_hex: new_pk0,
+            }),
+            Ok(200)
+        );
+        assert_eq!(unreg_state.coord.current_drops().len(), 1);
+        let rel = unreg_state
+            .tick()
+            .unwrap_or_else(|e| panic!("tick after register: {e:?}"));
+        assert_eq!(rel.dropped_count, 1);
+
+        // 3. Real server framing: 413 on oversized Content-Length, 400 on premature header EOF,
+        //    and non-blocking accept across a slow peer.
+        let srv = WhisperLoopbackServer::bind_loopback(test_config(), 0)
+            .unwrap_or_else(|e| panic!("bind: {e}"));
+        let addr_str = srv
+            .base_url()
+            .strip_prefix("http://")
+            .unwrap_or_else(|| panic!("base_url prefix"));
+
+        // Oversized Content-Length -> 413 Payload Too Large.
+        let mut s_413 =
+            std::net::TcpStream::connect(addr_str).unwrap_or_else(|e| panic!("connect 413: {e}"));
+        let _ = s_413.write_all(
+            b"POST /v1/submit HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 65537\r\n\r\n",
+        );
+        let _ = s_413.flush();
+        let mut resp_413 = String::new();
+        let _ = s_413.read_to_string(&mut resp_413);
+        assert!(
+            resp_413.starts_with("HTTP/1.1 413"),
+            "expected 413 response, got `{resp_413}`"
+        );
+
+        // Premature header EOF -> 400 Bad Request.
+        let mut s_eof =
+            std::net::TcpStream::connect(addr_str).unwrap_or_else(|e| panic!("connect eof: {e}"));
+        let _ = s_eof.write_all(b"GET /v1/stats HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+        let _ = s_eof.flush();
+        let _ = s_eof.shutdown(std::net::Shutdown::Write);
+        let mut resp_eof = String::new();
+        let _ = s_eof.read_to_string(&mut resp_eof);
+        assert!(
+            resp_eof.starts_with("HTTP/1.1 400"),
+            "expected 400 on premature EOF, got `{resp_eof}`"
+        );
+
+        // Slow peer holds socket open without completing headers while client completes GET /v1/stats immediately.
+        let mut slow_peer =
+            std::net::TcpStream::connect(addr_str).unwrap_or_else(|e| panic!("connect slow: {e}"));
+        let _ = slow_peer.write_all(b"GET /v1/stats HTTP/1.1\r\n");
+        let _ = slow_peer.flush();
+        let cli = WhisperLoopbackClient::connect_loopback(srv.base_url())
+            .unwrap_or_else(|e| panic!("connect client: {e}"));
+        let stats = cli
+            .fetch_stats()
+            .unwrap_or_else(|e| panic!("fetch_stats with slow peer: {e}"));
+        assert_eq!(stats.table_id, TableId(77));
+        drop(slow_peer);
+        srv.shutdown();
+    }
+
+    #[test]
+    fn loopback_server_bounds_oversized_request_and_header_lines_without_blocking() {
+        use std::io::Read as _;
+
+        let srv = WhisperLoopbackServer::bind_loopback(test_config(), 0)
+            .unwrap_or_else(|e| panic!("bind: {e}"));
+        let addr_str = srv
+            .base_url()
+            .strip_prefix("http://")
+            .unwrap_or_else(|| panic!("base_url prefix"));
+
+        // Oversized request line without `\n` hits bounded cap immediately (400).
+        let mut s_req =
+            std::net::TcpStream::connect(addr_str).unwrap_or_else(|e| panic!("connect req: {e}"));
+        let big_req = format!(
+            "GET /{} HTTP/1.1\r\n",
+            "a".repeat(MAX_LOOPBACK_HEADER_LINE_BYTES + 128)
+        );
+        let _ = s_req.write_all(big_req.as_bytes());
+        let _ = s_req.flush();
+        let mut resp_req = String::new();
+        let _ = s_req.read_to_string(&mut resp_req);
+        assert!(
+            resp_req.starts_with("HTTP/1.1 400"),
+            "expected 400 for oversized request line, got `{resp_req}`"
+        );
+
+        // Oversized header line hits 431 Request Header Fields Too Large.
+        let mut s_hdr =
+            std::net::TcpStream::connect(addr_str).unwrap_or_else(|e| panic!("connect hdr: {e}"));
+        let big_hdr = format!(
+            "GET /v1/stats HTTP/1.1\r\nX-Large: {}\r\n\r\n",
+            "b".repeat(MAX_LOOPBACK_HEADER_LINE_BYTES + 128)
+        );
+        let _ = s_hdr.write_all(big_hdr.as_bytes());
+        let _ = s_hdr.flush();
+        let mut resp_hdr = String::new();
+        let _ = s_hdr.read_to_string(&mut resp_hdr);
+        assert!(
+            resp_hdr.starts_with("HTTP/1.1 431"),
+            "expected 431 for oversized header line, got `{resp_hdr}`"
+        );
+
+        let cli = WhisperLoopbackClient::connect_loopback(srv.base_url())
+            .unwrap_or_else(|e| panic!("connect client: {e}"));
+        let stats = cli
+            .fetch_stats()
+            .unwrap_or_else(|e| panic!("fetch_stats after oversized line probes: {e}"));
+        assert_eq!(stats.table_id, TableId(77));
+        srv.shutdown();
     }
 }

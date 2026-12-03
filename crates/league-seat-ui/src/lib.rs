@@ -239,7 +239,7 @@ pub fn handle_end_of_season_key(
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> EndOfSeasonStep {
-    let intent = composer::apply_end_of_season_key(&mut state, key);
+    let intent = composer::apply_end_of_season_key(data, &mut state, key);
     let view = render::build_end_of_season_screen(data, &state, commodities, viewport);
     EndOfSeasonStep {
         view,
@@ -334,6 +334,7 @@ fn render_seat_view(
 mod tests {
     use alloc::borrow::ToOwned;
     use alloc::collections::{BTreeMap, BTreeSet};
+    use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
 
@@ -351,7 +352,7 @@ mod tests {
         SeatObservation, SeatObservationPublicParts, SeatSpoilagePreview, SeatState,
         SeatStatePredicates, SeatUpkeepPreview, ShockForecastEvent, ShockKind,
         SpoilageAndConversion, Step0To7SweepSummary, TableId, TableMode, TokenEscrowVault, Turn,
-        TurnPhase, UpkeepAndDebt, ViewAlign, ViewLayoutMode, ViewZoneId, ViewportSize,
+        TurnPhase, UpkeepAndDebt, ViewAlign, ViewColor, ViewLayoutMode, ViewZoneId, ViewportSize,
         WhatIfPreview, format_numeraire_display, scrub_secret_text,
     };
 
@@ -3422,5 +3423,1050 @@ mod tests {
         );
         assert!(w_esc.intent.is_none());
         assert!(!w_esc.view.plain_text().is_empty());
+    }
+
+    #[test]
+    fn atomic_swap_composer_exposes_and_toggles_taker_raw_asset() {
+        let obs = sample_seat_observation();
+        let vp = ViewportSize::new(120, 40);
+        let mut st = SeatUiState::default();
+
+        // Tab 2 -> advance twice (`]`, `]`) to `Atomic Swaps` section.
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassB,
+            None,
+            vp,
+            key(SeatKeyCode::Char('2'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        for _ in 0..2 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassB,
+                None,
+                vp,
+                key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(
+            crate::composer::bundle_field_count(crate::BundleSection::AtomicSwaps),
+            8
+        );
+
+        // Move down 5 times to field index 5 (`Taker Raw?: false`) and toggle with `Right`.
+        for _ in 0..5 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassB,
+                None,
+                vp,
+                key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let toggled = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassB,
+            None,
+            vp,
+            key(SeatKeyCode::Right, SeatKeyModifiers::NONE),
+        );
+        assert!(toggled.state.bundle_fields.swap_taker_raw);
+        let rendered = toggled.view.plain_text();
+        assert!(rendered.contains("Taker Raw?: true"), "view:\n{rendered}");
+
+        // Move to `Taker Amount` (index 7) and adjust, verifying all 8 fields align.
+        let mut st2 = toggled.state;
+        for _ in 0..2 {
+            st2 = handle_seat_key(
+                &obs,
+                st2,
+                PassKind::SubPassB,
+                None,
+                vp,
+                key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        st2 = handle_seat_key(
+            &obs,
+            st2,
+            PassKind::SubPassB,
+            None,
+            vp,
+            key(SeatKeyCode::Right, SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert_eq!(st2.bundle_fields.swap_taker_amount, 1_250);
+
+        let staged = handle_seat_key(
+            &obs,
+            st2,
+            PassKind::SubPassB,
+            None,
+            vp,
+            key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+        );
+        let Some(intent) = staged.intent else {
+            panic!("expected UpdateBundle intent");
+        };
+        assert_eq!(intent.kind, SeatIntentKind::UpdateBundle);
+        let Some(BundleDraftAction::StageAtomicSwap(prop)) = intent.bundle_action else {
+            panic!("expected StageAtomicSwap");
+        };
+        assert_eq!(prop.taker_asset, AssetId::Raw(1));
+        assert_eq!(prop.taker_amount, 1_250);
+    }
+
+    #[test]
+    fn center_tabs_with_resume_digest_open_offset_scroll_and_keep_bottom_rows_reachable() {
+        use league_seat_types::{ReceivedWhisperView, WhisperInboxSnapshot};
+
+        let mut obs = sample_seat_observation();
+        for t in 1..=2u8 {
+            obs.public_receipts.push(PublicSweepReceipt {
+                turn: t,
+                non_reveal_seats: Vec::new(),
+                regent_acted_seats: Vec::new(),
+                converted_to_ai: Vec::new(),
+                escrows_finished: Vec::new(),
+                escrows_cancelled_or_forfeited: Vec::new(),
+                atomic_swaps_settled: 0,
+                converter_batches_run: 0,
+                converter_orders_clamped: 0,
+                checks_cashed: Vec::new(),
+                checks_bounced: Vec::new(),
+                cartel_evictions: Vec::new(),
+                projects_completed: 0,
+                project_orders_clamped: 0,
+                total_upkeep_shortfall_debt: 0,
+                total_spoilage_clawed_back: 0,
+                broken_promises: Vec::new(),
+                elected_officers: None,
+                charters_awarded: Vec::new(),
+                public_forecasts: Vec::new(),
+                newly_activated_shocks: Vec::new(),
+                cred_debt_repaid: 0,
+                charter_cred_burned: 0,
+                town_import_cred_spent: 0,
+                works_stipend_cred_minted: 0,
+                batch_trades_cleared: 0,
+                fills: Vec::new(),
+                wash_freeze_settlements: Vec::new(),
+                season_closed: false,
+                pbrs_deltas: vec![0; 4],
+            });
+        }
+
+        let compact_vp = ViewportSize::new(80, 24);
+        let mut st = SeatUiState::default();
+        st.set_whisper_inbox(WhisperInboxSnapshot {
+            current_sub_round: 1,
+            pending_in_window: 0,
+            messages: vec![ReceivedWhisperView {
+                turn: 2,
+                sub_round: 1,
+                sender_seat: 1,
+                sender_guild_escaped: "Boreal".to_owned(),
+                seq: 1,
+                header_kind: "SpotOffer".to_owned(),
+                header_summary_escaped: "Buy 1 @ 1000".to_owned(),
+                body_escaped: "bottom whisper msg".to_owned(),
+                word_count: 5,
+            }],
+            last_status: None,
+        });
+        let collapsed_total = render::center_tab_total_rows(&obs, &st);
+        st.set_resume_digest_open(true);
+        let prefix = render::center_tab_prefix_len(&obs, &st);
+        assert!(prefix > 5);
+        assert_eq!(
+            render::center_tab_total_rows(&obs, &st),
+            collapsed_total + prefix
+        );
+
+        let center_offset = |view: &league_seat_types::SeatScreenView| -> (usize, usize) {
+            let panel = view
+                .zones
+                .iter()
+                .find(|z| z.zone == ViewZoneId::CenterTabs)
+                .map(|z| &z.panel);
+            match panel.and_then(|p| p.scroll) {
+                Some(s) => (s.offset, s.total),
+                None => panic!("expected CenterTabs scroll"),
+            }
+        };
+
+        // Drive each of Tabs 1..=4 down to the very bottom at 80x24 and verify bottom rows stay reachable.
+        for tab_key in ['1', '2', '3', '4'] {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                compact_vp,
+                key(SeatKeyCode::Char(tab_key), SeatKeyModifiers::NONE),
+            )
+            .state;
+            let expected_total = render::center_tab_total_rows(&obs, &st);
+            let mut last_off = 0usize;
+            for _ in 0..expected_total + 5 {
+                let step = handle_seat_key(
+                    &obs,
+                    st,
+                    PassKind::SubPassA,
+                    None,
+                    compact_vp,
+                    key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+                );
+                st = step.state;
+                let (off, tot) = center_offset(&step.view);
+                assert_eq!(tot, expected_total);
+                last_off = off;
+            }
+            assert_eq!(last_off, expected_total.saturating_sub(1));
+        }
+
+        // Navigating fields 0 -> 1 on Tab 1 must scroll past `prefix` to keep active field visible!
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Char('1'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Home, SeatKeyModifiers::NONE),
+        )
+        .state;
+        let step_f1 = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+        );
+        let (f1_off, _) = center_offset(&step_f1.view);
+        assert!(
+            f1_off >= prefix.saturating_sub(2),
+            "expected field 1 nav to scroll past resume digest prefix={prefix}, got off={f1_off}"
+        );
+    }
+
+    #[test]
+    fn chronicle_ledger_drawer_and_end_of_season_clamp_scroll_against_rendered_total() {
+        use league_seat_types::{
+            EndOfSeasonData, FinalScoreboard, ReplayExportState, TranscriptExportState,
+        };
+
+        let obs = sample_seat_observation();
+        let vp = ViewportSize::new(100, 30);
+
+        // 1. Sweep Chronicle modal clamps PageDown / Down at total - 1 and responds on 1 Up.
+        let mut st_chron = handle_seat_key(
+            &obs,
+            SeatUiState::default(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('r'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        for _ in 0..8 {
+            st_chron = handle_seat_key(
+                &obs,
+                st_chron,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let max_chron = render::chronicle_modal_total_rows(&obs, &st_chron).saturating_sub(1);
+        assert_eq!(st_chron.chronicle_scroll, max_chron);
+        let chron_up = handle_seat_key(
+            &obs,
+            st_chron,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(chron_up.state.chronicle_scroll, max_chron.saturating_sub(1));
+
+        // 2. Ledger drawer clamps PageDown / Down at total - 1 and responds on 1 Up.
+        let mut st_drawer = handle_seat_key(
+            &obs,
+            SeatUiState::default(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('v'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        for _ in 0..8 {
+            st_drawer = handle_seat_key(
+                &obs,
+                st_drawer,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let max_drawer = render::ledger_drawer_total_rows(&st_drawer).saturating_sub(1);
+        assert!(max_drawer > 0);
+        assert_eq!(st_drawer.ledger_drawer_scroll, max_drawer);
+        let drawer_up = handle_seat_key(
+            &obs,
+            st_drawer,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(drawer_up.state.ledger_drawer_scroll, max_drawer - 1);
+
+        // 3. End-of-Season Tab 4 clamps PageDown / Down and responds immediately on 1 Up.
+        let eos_data = EndOfSeasonData {
+            table_id: TableId(55),
+            closed_turn: Turn(25),
+            scoreboard: FinalScoreboard {
+                table_id: TableId(55),
+                closed_turn: 25,
+                standings: Vec::new(),
+            },
+            revealed_mandates: Vec::new(),
+            close_predicates: Vec::new(),
+            season_metrics: Vec::new(),
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        };
+        let mut eos_ui = handle_end_of_season_key(
+            &eos_data,
+            EndOfSeasonUiState::new(),
+            None,
+            vp,
+            key(SeatKeyCode::Char('4'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        let max_eos = render::end_of_season_total_rows(&eos_data, &eos_ui).saturating_sub(1);
+        assert!(max_eos > 0);
+        for _ in 0..6 {
+            eos_ui = handle_end_of_season_key(
+                &eos_data,
+                eos_ui,
+                None,
+                vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(eos_ui.scroll(), max_eos);
+        let eos_up = handle_end_of_season_key(
+            &eos_data,
+            eos_ui,
+            None,
+            vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(eos_up.state.scroll(), max_eos - 1);
+    }
+
+    #[test]
+    fn screen_reader_scroll_clamps_pagedown_and_drives_open_modals() {
+        let mut obs = sample_seat_observation();
+        for t in 1..=2u8 {
+            obs.public_receipts.push(PublicSweepReceipt {
+                turn: t,
+                non_reveal_seats: Vec::new(),
+                regent_acted_seats: Vec::new(),
+                converted_to_ai: Vec::new(),
+                escrows_finished: Vec::new(),
+                escrows_cancelled_or_forfeited: Vec::new(),
+                atomic_swaps_settled: 0,
+                converter_batches_run: 0,
+                converter_orders_clamped: 0,
+                checks_cashed: Vec::new(),
+                checks_bounced: Vec::new(),
+                cartel_evictions: Vec::new(),
+                projects_completed: 0,
+                project_orders_clamped: 0,
+                total_upkeep_shortfall_debt: 0,
+                total_spoilage_clawed_back: 0,
+                broken_promises: Vec::new(),
+                elected_officers: None,
+                charters_awarded: Vec::new(),
+                public_forecasts: Vec::new(),
+                newly_activated_shocks: Vec::new(),
+                cred_debt_repaid: 0,
+                charter_cred_burned: 0,
+                town_import_cred_spent: 0,
+                works_stipend_cred_minted: 0,
+                batch_trades_cleared: 0,
+                fills: Vec::new(),
+                wash_freeze_settlements: Vec::new(),
+                season_closed: false,
+                pbrs_deltas: vec![0; 4],
+            });
+        }
+        let compact_vp = ViewportSize::new(80, 24);
+        let mut st = SeatUiState::default();
+        st.set_screen_reader(true);
+
+        // 1. PageDown clamps to total_rows - 1 cleanly (zero invisible overshoot).
+        let sr_total = render::screen_reader_target_and_total(&obs, &st).1;
+        for _ in 0..20 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                compact_vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(st.screen_reader_scroll(), sr_total.saturating_sub(1));
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert_eq!(st.screen_reader_scroll(), sr_total.saturating_sub(2));
+
+        // 2. Opening Chronicle (`r`) resets `screen_reader_scroll` to 0 and scrolls/clamps within modal.
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Char('r'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert!(st.chronicle_open());
+        assert_eq!(st.screen_reader_scroll(), 0);
+
+        let chron_max = render::chronicle_modal_total_rows(&obs, &st);
+        assert!(chron_max > 25);
+        for _ in 0..8 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                compact_vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(st.screen_reader_scroll(), chron_max);
+        let chron_up = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(chron_up.state.screen_reader_scroll(), chron_max - 1);
+        assert_eq!(
+            chron_up.view.zones[0].panel.scroll.map(|s| s.offset),
+            Some(chron_max - 1)
+        );
+        let chron_switch = handle_seat_key(
+            &obs,
+            chron_up.state,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+        );
+        assert_eq!(chron_switch.state.screen_reader_scroll(), 0);
+        st = handle_seat_key(
+            &obs,
+            chron_switch.state,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Esc, SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert!(!st.chronicle_open());
+
+        // 3. Ledger drawer (`v`) also scrolls `screen_reader_scroll` cleanly and clamps without overshoot.
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Char('v'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert!(st.ledger_drawer_open());
+        assert_eq!(st.screen_reader_scroll(), 0);
+        let drawer_max = render::ledger_drawer_total_rows(&st);
+        for _ in 0..4 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                compact_vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(st.screen_reader_scroll(), drawer_max);
+        let drawer_up = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(drawer_up.state.screen_reader_scroll(), drawer_max - 1);
+    }
+
+    #[test]
+    fn dark_contrast_center_field_hierarchy_and_responsive_status_hints() {
+        use league_seat_types::{
+            CreditTier, EndOfSeasonData, FinalScoreboard, LedgerProofView, MandateKind,
+            PrivateMandate, ReplayExportState, TranscriptExportState, Turn, ViewColor,
+        };
+
+        let obs = sample_seat_observation();
+        let vp_compact = ViewportSize::new(80, 24);
+        let vp_wide = ViewportSize::new(100, 30);
+
+        // 1. All 4 CenterTabs highlight their active `> ...` field row with Cyan+Bold (and Bold in --no-color)
+        //    and emit zero ViewColor::DarkGray anywhere.
+        for tab_char in ['1', '2', '3', '4'] {
+            let mut st = SeatUiState::default();
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp_wide,
+                key(SeatKeyCode::Char(tab_char), SeatKeyModifiers::NONE),
+            )
+            .state;
+            let color_view = render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp_wide);
+            let Some(center) = color_view.zone(ViewZoneId::CenterTabs) else {
+                panic!("missing CenterTabs");
+            };
+            if let Some(tabs) = &center.tabs {
+                for item in &tabs.tabs {
+                    assert_ne!(item.label.style.fg, ViewColor::DarkGray);
+                }
+            }
+            let active_rows: Vec<_> = center
+                .rows
+                .iter()
+                .filter(|r| r.plain_text().starts_with("> "))
+                .collect();
+            assert_eq!(active_rows.len(), 1, "tab {tab_char} active row");
+            assert!(
+                active_rows[0]
+                    .spans
+                    .iter()
+                    .any(|sp| { sp.style.fg == ViewColor::Cyan && sp.style.bold })
+            );
+            for row in &center.rows {
+                for sp in &row.spans {
+                    assert_ne!(sp.style.fg, ViewColor::DarkGray);
+                }
+            }
+
+            st.set_no_color(true);
+            let mono_view = render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp_wide);
+            let Some(mono_center) = mono_view.zone(ViewZoneId::CenterTabs) else {
+                panic!("missing mono CenterTabs");
+            };
+            let mono_active: Vec<_> = mono_center
+                .rows
+                .iter()
+                .filter(|r| r.plain_text().starts_with("> "))
+                .collect();
+            assert_eq!(mono_active.len(), 1);
+            assert!(
+                mono_active[0]
+                    .spans
+                    .iter()
+                    .any(|sp| { sp.style.fg == ViewColor::Reset && sp.style.bold })
+            );
+        }
+
+        // 2. EndOfSeason Tab 2 '▼ Unmet (+0)' uses non-DarkGray contrast (Yellow) and fits status bars at 80 & 100.
+        let eos_data = EndOfSeasonData {
+            table_id: TableId(5),
+            closed_turn: Turn(12),
+            scoreboard: FinalScoreboard {
+                table_id: TableId(5),
+                closed_turn: 12,
+                standings: Vec::new(),
+            },
+            revealed_mandates: vec![PrivateMandate {
+                kind: MandateKind::MaintainCleanCredit {
+                    min_tier: CreditTier::Aaa,
+                },
+                bonus_equity: 2_500,
+            }],
+            close_predicates: Vec::new(),
+            season_metrics: Vec::new(),
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        };
+        let mut eos_ui = EndOfSeasonUiState::new();
+        eos_ui = handle_end_of_season_key(
+            &eos_data,
+            eos_ui,
+            None,
+            vp_compact,
+            key(SeatKeyCode::Char('2'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        let eos_80 = render_end_of_season_screen(&eos_data, &eos_ui, None, vp_compact);
+        let Some(eos_panel) = eos_80.zone(ViewZoneId::SingleFull) else {
+            panic!("missing EOS panel");
+        };
+        let unmet_spans: Vec<_> = eos_panel
+            .rows
+            .iter()
+            .flat_map(|r| r.spans.iter())
+            .filter(|sp| sp.text.contains("▼ Unmet (+0)"))
+            .collect();
+        assert_eq!(unmet_spans.len(), 1);
+        assert_eq!(unmet_spans[0].style.fg, ViewColor::Yellow);
+
+        for vp in [vp_compact, vp_wide] {
+            let eos_view = render_end_of_season_screen(&eos_data, &eos_ui, None, vp);
+            let Some(st_line) = &eos_view.status_line else {
+                panic!("missing EOS status line");
+            };
+            let left_s: String = st_line.left.iter().map(|s| s.text.as_str()).collect();
+            let right_s: String = st_line.right.iter().map(|s| s.text.as_str()).collect();
+            assert!(
+                left_s.chars().count() <= usize::from(vp.width),
+                "EOS left too wide at {}: {left_s}",
+                vp.width
+            );
+            assert!(
+                right_s.chars().count() <= usize::from(vp.width),
+                "EOS right too wide at {}: {right_s}",
+                vp.width
+            );
+            assert!(left_s.contains("q/Esc:Quit") || right_s.contains("q/Esc:Quit"));
+            assert!(right_s.contains("t(Tab4):Tx") || left_s.contains("t(Tab4):Tx"));
+        }
+
+        // 3. Turn & ScreenReader status bars keep Ctrl+L:Lock q:Quit within 80 and 100 cols even in edit + proof modes.
+        for vp in [vp_compact, vp_wide] {
+            for sr in [false, true] {
+                for edit_key in [None, Some('e'), Some('n')] {
+                    let mut st = SeatUiState::default();
+                    st.set_screen_reader(sr);
+                    st.set_resume_digest_open(true);
+                    st.set_ledger_proof(Some(LedgerProofView {
+                        validated_ledger_index: 294,
+                        network_id: 21337,
+                        authority_address: "rAuth".to_owned(),
+                        table_domain_id: "aa".repeat(32),
+                        verified_batches: 1,
+                        verified_inner_legs: 2,
+                        last_settled_turn: 3,
+                    }));
+                    if let Some(ch) = edit_key {
+                        st = handle_seat_key(
+                            &obs,
+                            st,
+                            PassKind::SubPassA,
+                            None,
+                            vp,
+                            key(SeatKeyCode::Char(ch), SeatKeyModifiers::NONE),
+                        )
+                        .state;
+                    }
+                    let view = render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp);
+                    let Some(st_line) = &view.status_line else {
+                        panic!("missing turn status_line");
+                    };
+                    let left_s: String = st_line.left.iter().map(|s| s.text.as_str()).collect();
+                    let right_s: String = st_line.right.iter().map(|s| s.text.as_str()).collect();
+                    assert!(
+                        left_s.chars().count() <= usize::from(vp.width),
+                        "turn left overflow w={} sr={sr}: {left_s}",
+                        vp.width
+                    );
+                    assert!(
+                        right_s.chars().count() <= usize::from(vp.width),
+                        "turn right overflow w={} sr={sr}: {right_s}",
+                        vp.width
+                    );
+                    assert!(
+                        right_s.ends_with("Ctrl+L:Lock q:Quit"),
+                        "missing Lock/Quit at w={} sr={sr}: {right_s}",
+                        vp.width
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lobby_80x24_status_fits_and_eos_scoreboard_max_scroll_renders_final_row() {
+        use league_seat_types::{
+            CreditTier, EndOfSeasonData, FinalScoreboard, LobbyCliOverrides, ReplayExportState,
+            SeatScoreEntry, TranscriptExportState, Turn, ViewScroll,
+        };
+
+        let vp_80 = ViewportSize::new(80, 24);
+        let vp_100 = ViewportSize::new(100, 30);
+
+        let lobby_80 = render_lobby_screen(&LobbyState::new(), LobbyCliOverrides::default(), vp_80);
+        let Some(lobby_st_80) = &lobby_80.status_line else {
+            panic!("missing 80x24 lobby status_line");
+        };
+        let left_80: String = lobby_st_80.left.iter().map(|s| s.text.as_str()).collect();
+        assert!(
+            left_80.chars().count() <= 80,
+            "80x24 lobby status too wide ({}): {left_80}",
+            left_80.chars().count()
+        );
+        assert!(left_80.contains("Enter:Start"));
+        assert!(left_80.contains("q/Esc:Quit"));
+
+        let lobby_100 =
+            render_lobby_screen(&LobbyState::new(), LobbyCliOverrides::default(), vp_100);
+        let Some(lobby_st_100) = &lobby_100.status_line else {
+            panic!("missing 100x30 lobby status_line");
+        };
+        let left_100: String = lobby_st_100.left.iter().map(|s| s.text.as_str()).collect();
+        assert!(left_100.contains("Enter: Start"));
+        assert!(left_100.contains("q/Esc: Quit"));
+
+        let standings: Vec<SeatScoreEntry> = (0..6u8)
+            .map(|seat| SeatScoreEntry {
+                seat,
+                project_equity: 5_000,
+                net_asset_equity: 8_000,
+                mandate_bonus: 0,
+                total_equity: 13_000 - i64::from(seat) * 500,
+                credit_tier: CreditTier::Aaa,
+                hard_credit_defaults: 0,
+                bond_breaches: 0,
+                broken_promises: 0,
+                honor_penalties: 0,
+            })
+            .collect();
+        let eos_data = EndOfSeasonData {
+            table_id: TableId(66),
+            closed_turn: Turn(24),
+            scoreboard: FinalScoreboard {
+                table_id: TableId(66),
+                closed_turn: 24,
+                standings,
+            },
+            revealed_mandates: Vec::new(),
+            close_predicates: Vec::new(),
+            season_metrics: Vec::new(),
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        };
+        let mut eos_ui = EndOfSeasonUiState::new();
+        assert_eq!(render::end_of_season_total_rows(&eos_data, &eos_ui), 14);
+        for _ in 0..10 {
+            eos_ui = handle_end_of_season_key(
+                &eos_data,
+                eos_ui,
+                None,
+                vp_80,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(eos_ui.scroll(), 13);
+        let scrolled_view = render_end_of_season_screen(&eos_data, &eos_ui, None, vp_80);
+        let Some(panel) = scrolled_view.zone(ViewZoneId::SingleFull) else {
+            panic!("missing Scoreboard panel");
+        };
+        let table_len = panel.table.as_ref().map_or(0, |t| t.rows.len());
+        assert_eq!(table_len, 6);
+        assert_eq!(panel.rows.len(), 8);
+        assert_eq!(
+            panel.scroll,
+            Some(ViewScroll {
+                offset: 13,
+                total: 14,
+            })
+        );
+        assert!(13 - table_len < panel.rows.len());
+    }
+
+    #[test]
+    fn help_modal_toggles_scrolls_respects_text_edit_and_screen_reader() {
+        let obs = sample_seat_observation();
+        let vp_80 = ViewportSize::new(80, 24);
+        let vp_100 = ViewportSize::new(100, 30);
+
+        // 1. Wide and compact turn status bars include ?:Help cleanly without overflow.
+        for vp in [vp_80, vp_100] {
+            let view = render_turn_screen(&obs, &SeatUiState::new(), PassKind::SubPassA, None, vp);
+            let Some(st_line) = &view.status_line else {
+                panic!("missing status_line at {:?}", vp);
+            };
+            let right_s: String = st_line.right.iter().map(|s| s.text.as_str()).collect();
+            assert!(
+                right_s.chars().count() <= usize::from(vp.width),
+                "overflow at {:?}: {right_s}",
+                vp
+            );
+            assert!(right_s.contains("?:Help"), "missing ?:Help in {right_s}");
+            assert!(right_s.ends_with("Ctrl+L:Lock q:Quit"));
+        }
+
+        // 2. `?` opens ViewModal, repeat `?` does not bounce-close, scrolling works & clamps, `Esc`/`q`/`?`/`F1` closes.
+        let opened = handle_seat_key(
+            &obs,
+            SeatUiState::new(),
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+        );
+        assert!(opened.state.help_open());
+        assert_eq!(
+            opened.intent.as_ref().map(|i| i.kind),
+            Some(SeatIntentKind::OpenHelpModal)
+        );
+        assert!(opened.view.modal.is_some());
+        let opened_txt = opened.view.plain_text();
+        assert!(opened_txt.contains("Keybindings & Phase Quick Reference"));
+        assert!(opened_txt.contains("TalkAndMarket"));
+        assert!(opened_txt.contains("AwaitingMandateReveal"));
+
+        let mut rep_st = handle_seat_key(
+            &obs,
+            opened.state,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            SeatKeyEvent::repeated(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert!(rep_st.help_open());
+
+        let max_scroll = render::help_modal_total_rows().saturating_sub(1);
+        for _ in 0..8 {
+            rep_st = handle_seat_key(
+                &obs,
+                rep_st,
+                PassKind::SubPassA,
+                None,
+                vp_100,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(rep_st.help_scroll, max_scroll);
+        let step_up = handle_seat_key(
+            &obs,
+            rep_st,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(step_up.state.help_scroll, max_scroll - 1);
+        let step_home = handle_seat_key(
+            &obs,
+            step_up.state,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Home, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(step_home.state.help_scroll, 0);
+
+        let closed_q = handle_seat_key(
+            &obs,
+            step_home.state,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Char('q'), SeatKeyModifiers::NONE),
+        );
+        assert!(!closed_q.state.help_open());
+        assert_eq!(
+            closed_q.intent.as_ref().map(|i| i.kind),
+            Some(SeatIntentKind::CloseHelpModal)
+        );
+
+        // 3. `F1` opens Help, `--no-color` strips modal palette styling, and `Ctrl+L` closes & locks.
+        let mut nc_state = SeatUiState::new();
+        nc_state.set_no_color(true);
+        let f1_open = handle_seat_key(
+            &obs,
+            nc_state,
+            PassKind::SubPassA,
+            None,
+            vp_80,
+            key(SeatKeyCode::F(1), SeatKeyModifiers::NONE),
+        );
+        assert!(f1_open.state.help_open());
+        let Some(modal) = &f1_open.view.modal else {
+            panic!("expected help ViewModal");
+        };
+        if let Some(title) = &modal.panel.title {
+            assert_eq!(title.style.fg, ViewColor::Reset);
+            assert_eq!(title.style.bg, ViewColor::Reset);
+        }
+        let handoff = handle_seat_key(
+            &obs,
+            f1_open.state,
+            PassKind::SubPassA,
+            None,
+            vp_80,
+            key(SeatKeyCode::Char('l'), SeatKeyModifiers::CTRL),
+        );
+        assert!(!handoff.state.help_open());
+        assert_eq!(
+            handoff.intent.as_ref().map(|i| i.kind),
+            Some(SeatIntentKind::LockAndHandOff)
+        );
+
+        // 4. Typing `?` during whisper/composer/notes editing inserts `?` instead of opening Help.
+        for edit_key in ['e', 'n'] {
+            let mut st = SeatUiState::new();
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp_100,
+                key(SeatKeyCode::Char(edit_key), SeatKeyModifiers::NONE),
+            )
+            .state;
+            let typed = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp_100,
+                key(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+            );
+            assert!(!typed.state.help_open());
+            assert!(typed.intent.is_none());
+            if edit_key == 'e' {
+                assert!(typed.state.composer_draft().contains('?'));
+            } else {
+                assert!(typed.state.notes_draft().contains('?'));
+            }
+        }
+        let mut w_st = SeatUiState::new();
+        w_st = handle_seat_key(
+            &obs,
+            w_st,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Char('4'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        w_st = handle_seat_key(
+            &obs,
+            w_st,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Char('e'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        let w_typed = handle_seat_key(
+            &obs,
+            w_st,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+        );
+        assert!(!w_typed.state.help_open());
+        assert_eq!(w_typed.state.whisper_draft(), "?");
+
+        // 5. `--screen-reader` mode renders linear header & scrolls cleanly without overshoot.
+        let mut sr_st = SeatUiState::new();
+        sr_st.set_screen_reader(true);
+        sr_st.screen_reader_scroll = 9;
+        let mut sr_open = handle_seat_key(
+            &obs,
+            sr_st,
+            PassKind::SubPassA,
+            None,
+            vp_80,
+            key(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+        );
+        assert!(sr_open.state.help_open());
+        assert_eq!(sr_open.state.screen_reader_scroll(), 0);
+        assert!(
+            sr_open
+                .view
+                .plain_text()
+                .contains("=== ACTIVE MODAL: KEYBINDINGS & HELP ===")
+        );
+        let help_sr_max = render::help_modal_total_rows();
+        for _ in 0..8 {
+            sr_open = handle_seat_key(
+                &obs,
+                sr_open.state,
+                PassKind::SubPassA,
+                None,
+                vp_80,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            );
+        }
+        assert_eq!(sr_open.state.screen_reader_scroll(), help_sr_max);
+        let sr_close = handle_seat_key(
+            &obs,
+            sr_open.state,
+            PassKind::SubPassA,
+            None,
+            vp_80,
+            key(SeatKeyCode::Esc, SeatKeyModifiers::NONE),
+        );
+        assert!(!sr_close.state.help_open());
+        assert_eq!(
+            sr_close.intent.as_ref().map(|i| i.kind),
+            Some(SeatIntentKind::CloseHelpModal)
+        );
     }
 }

@@ -58,8 +58,8 @@ impl Default for ReserveParams {
 }
 
 impl ReserveParams {
-    /// Parse `reserve_base_xrp` / `reserve_inc_xrp` (or drop equivalents) from an XRPL
-    /// `server_info` JSON payload, falling back to [`Self::default`] when omitted.
+    /// Parse `reserve_base_xrp`, `reserve_inc_xrp`, and `base_fee_xrp` (or drop equivalents) from
+    /// an XRPL `server_info` JSON payload, falling back to [`Self::default`] when omitted.
     #[must_use]
     pub fn from_server_info_json(info_root: &Value) -> Self {
         let mut params = Self::default();
@@ -76,7 +76,25 @@ impl ReserveParams {
         if let Some(inc_drops) = parse_xrp_or_drops(vl, "reserve_inc_xrp", "reserve_inc") {
             params.owner_reserve_drops = inc_drops;
         }
+        if let Some(fee_drops) = parse_xrp_or_drops(vl, "base_fee_xrp", "base_fee") {
+            params.base_fee_drops = fee_drops.max(1);
+        }
         params
+    }
+
+    pub(crate) fn from_server_info_with_presence(info_root: &Value) -> (Self, bool, bool) {
+        let params = Self::from_server_info_json(info_root);
+        let validated = info_root
+            .get("info")
+            .and_then(|i| i.get("validated_ledger"))
+            .or_else(|| info_root.get("validated_ledger"));
+        let has_base = validated
+            .and_then(|vl| parse_xrp_or_drops(vl, "reserve_base_xrp", "reserve_base"))
+            .is_some();
+        let has_inc = validated
+            .and_then(|vl| parse_xrp_or_drops(vl, "reserve_inc_xrp", "reserve_inc"))
+            .is_some();
+        (params, has_base, has_inc)
     }
 }
 
@@ -461,11 +479,13 @@ mod tests {
         let direct = ReserveParams::from_server_info_json(&json!({
             "validated_ledger": {
                 "reserve_base": 2_000_000,
-                "reserve_inc": 500_000
+                "reserve_inc": 500_000,
+                "base_fee_xrp": 0.0005
             }
         }));
         assert_eq!(direct.base_reserve_drops, 2_000_000);
         assert_eq!(direct.owner_reserve_drops, 500_000);
+        assert_eq!(direct.base_fee_drops, 500);
 
         let fallback = ReserveParams::from_server_info_json(&json!({}));
         assert_eq!(fallback, ReserveParams::default());

@@ -165,15 +165,51 @@ pub fn map_local_ureq_error(err: ureq::Error) -> TransportError {
 /// Live OpenRouter HTTPS transport backed by `ureq`.
 ///
 /// Requires a [`LiveGate`] so it cannot be constructed unless `--live`,
-/// `--cap-credits`, and `OPENROUTER_API_KEY` were all verified.
+/// `--cap-credits`, and `OPENROUTER_API_KEY` were all verified. Enforces
+/// HTTPS-only endpoints, disables HTTP redirects (`max_redirects(0)`), and
+/// bounds connect timeouts so `Authorization: Bearer` never leaves over plain
+/// HTTP or follows a redirect.
 pub struct UreqTransport {
     gate: LiveGate,
+    agent: Agent,
+    #[cfg(test)]
+    https_only: bool,
 }
 
 impl UreqTransport {
     /// Build a live `ureq` transport from a verified [`LiveGate`].
     pub fn new(gate: LiveGate) -> Self {
-        Self { gate }
+        let agent: Agent = Agent::config_builder()
+            .http_status_as_error(false)
+            .https_only(true)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(180)))
+            .build()
+            .into();
+        Self {
+            gate,
+            agent,
+            #[cfg(test)]
+            https_only: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_allow_http_for_loopback_test(gate: LiveGate) -> Self {
+        let agent: Agent = Agent::config_builder()
+            .http_status_as_error(false)
+            .https_only(false)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(180)))
+            .build()
+            .into();
+        Self {
+            gate,
+            agent,
+            https_only: false,
+        }
     }
 }
 
@@ -192,14 +228,37 @@ impl Transport for UreqTransport {
         body: &str,
         timeout: Duration,
     ) -> Result<RawHttpResponse, TransportError> {
-        let agent: Agent = Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let parsed = url::Url::parse(url).map_err(|e| {
+            TransportError::Network(redact_secrets(&e.to_string(), Some(self.gate.api_key())))
+        })?;
+        let enforce_https = {
+            #[cfg(test)]
+            {
+                self.https_only
+            }
+            #[cfg(not(test))]
+            {
+                true
+            }
+        };
+        if enforce_https && !parsed.scheme().eq_ignore_ascii_case("https") {
+            return Err(TransportError::Network(format!(
+                "live OpenRouter transport refuses non-https endpoint scheme '{}'",
+                parsed.scheme()
+            )));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(TransportError::Network(
+                "live OpenRouter transport refuses userinfo credentials in endpoint URL".to_owned(),
+            ));
+        }
         let auth = format!("Bearer {}", self.gate.api_key().secret_str());
-        let resp = agent
+        let resp = self
+            .agent
             .post(url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
             .header("Authorization", &auth)
             .header("Content-Type", "application/json")
             .send(body)
@@ -808,5 +867,149 @@ mod tests {
         );
         let _ = handle.join();
         assert!(tx.apply_template(&tpl_url, "{}", timeout).is_err());
+    }
+
+    #[test]
+    fn ureq_transport_enforces_https_only_no_redirects_and_timeout_without_leaking_key() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let secret = "sk-or-v1-liveTransportTestSecret99";
+        let acquire_gate = || {
+            let key_res = ApiKey::from_env_reader(|_| Some(secret.to_owned()));
+            match LiveGate::acquire(true, Some(2.5), key_res) {
+                Ok(g) => g,
+                Err(e) => panic!("LiveGate::acquire: {e}"),
+            }
+        };
+        let tx = UreqTransport::new(acquire_gate());
+        assert!(!format!("{tx:?}").contains(secret));
+
+        // Plain http:// and userinfo@ are refused before touching the wire.
+        let plain_listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => panic!("bind plain_listener: {e}"),
+        };
+        let plain_addr = match plain_listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => panic!("plain local_addr: {e}"),
+        };
+        let _ = plain_listener.set_nonblocking(true);
+
+        let err_http = tx
+            .post_chat_completions(
+                &format!("http://{plain_addr}/v1/chat/completions"),
+                "{}",
+                Duration::from_secs(1),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("http:// endpoint must be rejected"));
+        assert!(!err_http.to_string().contains(secret));
+        assert!(plain_listener.accept().is_err());
+
+        let err_userinfo = tx
+            .post_chat_completions(
+                &format!("https://user:pass@{plain_addr}/v1/chat/completions"),
+                "{}",
+                Duration::from_secs(1),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("userinfo endpoint must be rejected"));
+        assert!(!err_userinfo.to_string().contains(secret));
+
+        // 302 redirect target is never contacted because max_redirects(0) is enforced.
+        let target_listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => panic!("bind target: {e}"),
+        };
+        let target_addr = match target_listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => panic!("target local_addr: {e}"),
+        };
+        let _ = target_listener.set_nonblocking(true);
+        let target_hit = Arc::new(AtomicBool::new(false));
+        let target_hit_bg = Arc::clone(&target_hit);
+        let target_stop = Arc::new(AtomicBool::new(false));
+        let target_stop_bg = Arc::clone(&target_stop);
+        let target_th = thread::spawn(move || {
+            while !target_stop_bg.load(Ordering::SeqCst) {
+                match target_listener.accept() {
+                    Ok((mut s, _)) => {
+                        target_hit_bg.store(true, Ordering::SeqCst);
+                        let _ = s.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        );
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let src_listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => panic!("bind src: {e}"),
+        };
+        let src_addr = match src_listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => panic!("src local_addr: {e}"),
+        };
+        let src_th = thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = match src_listener.accept() {
+                    Ok(pair) => pair,
+                    Err(e) => panic!("src accept: {e}"),
+                };
+                let mut tmp = [0_u8; 512];
+                let mut buf = Vec::new();
+                while !buf.ends_with(b"}") {
+                    match stream.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    }
+                }
+                let wire = if idx == 0 {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_owned()
+                };
+                let _ = stream.write_all(wire.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+        });
+
+        let loopback_tx = UreqTransport::new_allow_http_for_loopback_test(acquire_gate());
+        let redir_resp = match loopback_tx.post_chat_completions(
+            &format!("http://{src_addr}/v1/chat/completions"),
+            r#"{"ping":1}"#,
+            Duration::from_secs(2),
+        ) {
+            Ok(r) => r,
+            Err(e) => panic!("expected non-followed 302 response: {e}"),
+        };
+        assert_eq!(redir_resp.status, 302);
+        assert!(!target_hit.load(Ordering::SeqCst));
+
+        let ok_resp = match loopback_tx.post_chat_completions(
+            &format!("http://{src_addr}/v1/chat/completions"),
+            r#"{"ping":2}"#,
+            Duration::from_secs(2),
+        ) {
+            Ok(r) => r,
+            Err(e) => panic!("expected 200 ok on reused agent: {e}"),
+        };
+        assert_eq!(ok_resp.status, 200);
+        assert_eq!(ok_resp.body, "{}");
+
+        target_stop.store(true, Ordering::SeqCst);
+        let _ = src_th.join();
+        let _ = target_th.join();
     }
 }

@@ -191,15 +191,18 @@ pub fn to_sorted_pretty_json<T: Serialize>(value: &T) -> Result<String, ScorerEr
     Ok(s)
 }
 
-/// Counterfactual peer policy posture (`§4.2`, `§5.2`). S1 implements [`PostureKind::Standard`] only.
+/// Counterfactual peer policy posture (`§4.2`, `§5.2`), implemented in [`crate::postures`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PostureKind {
-    /// Unmodified `ClubBot::decide_full_turn` (`§4.2`).
+    /// Unmodified `ClubBot::decide_full_turn` baseline (`§4.2`).
     Standard,
-    /// Liquidity/converter-active posture (`§4.2`, deferred to S2).
+    /// Liquidity-providing posture that crosses wide public non-self bids above
+    /// `parity_spread_threshold_bps` using excess commodity balances above recipe and
+    /// `upkeep_cover_turns` reserves (`§4.2`).
     Active,
-    /// Conservative upkeep-first posture (`§4.2`, deferred to S2).
+    /// Upkeep-first defensive posture that filters Pass-A market offers and caps voluntary
+    /// `debt_repayment_cred` to preserve `upkeep_cover_turns` of upkeep goods and CRED (`§4.2`).
     Conservative,
 }
 
@@ -685,7 +688,7 @@ pub struct BlindScoringRequest {
 pub fn parse_blind_scoring_request_strict(
     bytes: &[u8],
 ) -> Result<BlindScoringRequest, ScorerError> {
-    let raw_val: serde_json::Value = serde_json::from_slice(bytes)
+    let raw_val: serde_json::Value = parse_strict_json_value("blind_scoring_request", bytes)
         .map_err(|e| ScorerError::Json(format!("parse BlindScoringRequest JSON: {e}")))?;
     let parsed: BlindScoringRequest = serde_json::from_value(raw_val.clone())
         .map_err(|e| ScorerError::Json(format!("parse BlindScoringRequest schema: {e}")))?;

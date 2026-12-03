@@ -124,17 +124,17 @@ impl crate::ToStructuredError for LedgerError {
             Self::NotTestnet(e) => e.to_structured_error(),
             Self::Transport(msg) => crate::StructuredError::new(
                 self.code(),
-                self.to_string(),
+                "could not reach the Testnet",
                 "check Testnet connectivity and retry once the JSON-RPC endpoint is reachable",
                 true,
             )
             .with_cause(msg),
-            Self::Rpc { error, .. } => {
+            Self::Rpc { method, error } => {
                 let retryable =
                     matches!(error.as_str(), "tooBusy" | "slowDown" | "noCurrent" | "noNetwork");
                 crate::StructuredError::new(
                     self.code(),
-                    self.to_string(),
+                    format!("{method} failed"),
                     "inspect the XRPL Testnet RPC method parameters and error code; retry only on transient server load",
                     retryable,
                 )
@@ -142,14 +142,14 @@ impl crate::ToStructuredError for LedgerError {
             }
             Self::Reply(msg) => crate::StructuredError::new(
                 self.code(),
-                self.to_string(),
+                "unexpected reply",
                 "verify the XRPL Testnet server_info, faucet, or transaction response matches rippled JSON-RPC format",
                 false,
             )
             .with_cause(msg),
             Self::Build(msg) => crate::StructuredError::new(
                 self.code(),
-                self.to_string(),
+                "could not build the transaction",
                 "check the ed25519 seed encoding and transaction fields before signing",
                 false,
             )
@@ -821,8 +821,10 @@ impl<T: Transport> Testnet<T> {
         let current = self.call("ledger_current", json!({}))?["ledger_current_index"]
             .as_u64()
             .ok_or_else(|| LedgerError::Reply("ledger_current: no index".into()))?;
-        let last = u32::try_from(current + EXPIRY_LEDGERS)
-            .map_err(|_| LedgerError::Reply("ledger index too large".into()))?;
+        let last = current
+            .checked_add(EXPIRY_LEDGERS)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| LedgerError::Reply("ledger index too large".into()))?;
         let fee_needed = tx.get_common_fields().fee.is_none();
         let fee = if fee_needed {
             let reply = self.call("fee", json!({}))?;
@@ -1220,6 +1222,28 @@ mod tests {
     }
 
     #[test]
+    fn a_submit_rejects_ledger_current_overflow_without_panicking() -> Result<(), LedgerError> {
+        let account = Account::from_seed(&test_seed())?;
+        for current_index in [u64::MAX, u64::from(u32::MAX)] {
+            let fake = Fake::new()
+                .on("server_info", testnet_info())
+                .on(
+                    "account_info",
+                    ok(json!({ "account_data": { "Sequence": 1 } })),
+                )
+                .on(
+                    "ledger_current",
+                    ok(json!({ "ledger_current_index": current_index })),
+                );
+            assert!(matches!(
+                connect(fake)?.submit(&account, &mut account_set(&account)),
+                Err(LedgerError::Reply(_))
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn the_faucet_seed_must_be_ed25519_and_derive_to_the_reported_address()
     -> Result<(), LedgerError> {
         let seed = test_seed();
@@ -1406,6 +1430,43 @@ mod tests {
                 assert!(!text.contains("tok_abc"), "leaked bearer token: {text}");
                 assert!(!text.contains("sk-or-secret123"), "leaked api key: {text}");
             }
+        }
+
+        let no_dup_cases = [
+            (
+                LedgerError::Transport("connection reset by peer".into()),
+                "connection reset by peer",
+            ),
+            (
+                LedgerError::Rpc {
+                    method: "server_info".into(),
+                    error: "tooBusy".into(),
+                },
+                "tooBusy",
+            ),
+            (
+                LedgerError::Reply("missing result.info".into()),
+                "missing result.info",
+            ),
+            (
+                LedgerError::Build("malformed destination".into()),
+                "malformed destination",
+            ),
+        ];
+        for (err, sentinel) in no_dup_cases {
+            let se = err.to_structured_error();
+            assert_eq!(se.cause.as_deref(), Some(sentinel));
+            assert!(
+                !se.message.contains(sentinel),
+                "message duplicated cause `{sentinel}`: {}",
+                se.message
+            );
+            assert_eq!(
+                se.format_text().matches(sentinel).count(),
+                1,
+                "formatted error repeated cause `{sentinel}`: {}",
+                se.format_text()
+            );
         }
     }
 

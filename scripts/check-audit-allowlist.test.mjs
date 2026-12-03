@@ -257,6 +257,15 @@ test('an exception naming another package fails', () => {
   assert.ok(res.stderr.includes('the exception names micromatch'), res.stderr);
 });
 
+test('an advisory naming another package fails with advisory.name in the diagnostic', () => {
+  const rep = allowedReport();
+  rep.vulnerabilities.picomatch.via[0].name = 'micromatch';
+  const res = run(rep, 1);
+  assert.notEqual(res.code, 0);
+  assert.ok(res.stderr.includes('the advisory names micromatch'), res.stderr);
+  assert.ok(!res.stderr.includes('the exception names'), res.stderr);
+});
+
 test('an exception without a range does not apply', () => {
   const res = run(allowedReport(), 1, { allow: allowlist({ range: null }) });
   assert.notEqual(res.code, 0);
