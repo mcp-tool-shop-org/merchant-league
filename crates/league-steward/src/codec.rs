@@ -1833,10 +1833,23 @@ pub fn submit_escrow_create<C: StewardLedgerClient>(
 pub fn submit_escrow_finish<C: StewardLedgerClient>(
     client: &C,
     signer: &StandAloneAccount,
-    mut fields: Value,
+    fields: Value,
     fee_drops: &str,
     ticket: Option<u32>,
 ) -> Result<String, StewardError> {
+    let (_hash, result) =
+        submit_escrow_finish_with_hash(client, signer, fields, fee_drops, ticket)?;
+    Ok(result)
+}
+
+/// Submit an `EscrowFinish` and return `(tx_hash, validated_transaction_result)`.
+pub(crate) fn submit_escrow_finish_with_hash<C: StewardLedgerClient>(
+    client: &C,
+    signer: &StandAloneAccount,
+    mut fields: Value,
+    fee_drops: &str,
+    ticket: Option<u32>,
+) -> Result<(String, String), StewardError> {
     let obj = fields
         .as_object_mut()
         .ok_or_else(|| StewardError::Protocol("EscrowFinish fields must be JSON object".into()))?;
@@ -1849,8 +1862,8 @@ pub fn submit_escrow_finish<C: StewardLedgerClient>(
         Value::String(signer.address().to_string()),
     );
     let floor = fee_drops.parse::<u64>().unwrap_or(500).max(500);
-    let (_hash, reply) = client.submit_raw_signed_tx(signer, fields, Some(floor), ticket, false)?;
-    Ok(reply_transaction_result(&reply))
+    let (hash, reply) = client.submit_raw_signed_tx(signer, fields, Some(floor), ticket, false)?;
+    Ok((hash, reply_transaction_result(&reply)))
 }
 
 /// Submit an `EscrowCancel` and return its validated `TransactionResult`.
@@ -1986,7 +1999,7 @@ pub fn publish_oracle_prices<C: StewardLedgerClient>(
     Ok(tx_hashes)
 }
 
-fn reply_transaction_result(reply: &Value) -> String {
+pub(crate) fn reply_transaction_result(reply: &Value) -> String {
     reply
         .get("meta")
         .and_then(|m| m.get("TransactionResult"))

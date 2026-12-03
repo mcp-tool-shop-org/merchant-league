@@ -21,10 +21,10 @@ use league_core::{
     XRPL_RIPPLE_EPOCH_UNIX, drand_quicknet_round_timestamp,
 };
 use league_error::{ToStructuredError as _, scrub_secret_text};
-use league_ledger::client::{Testnet, Transport, Ureq};
+use league_ledger::client::{LedgerError, Testnet, Transport, Ureq};
 use league_ledger::{TESTNET_NETWORK_ID, TESTNET_REQUIRED_AMENDMENTS};
 use league_seat_types::TurnPacePreset;
-use league_standalone::client::{StandAlone, StandAloneAccount};
+use league_standalone::client::{StandAlone, StandAloneAccount, StandAloneError};
 use league_standalone::{
     GENESIS_ACCOUNT_ADDRESS, STANDALONE_NETWORK_ID, require_loopback_http_url,
 };
@@ -49,13 +49,18 @@ use crate::ledger_client::{
     TreasuryPrewarmPolicy, TreasuryPrewarmReport, UreqFaucetTransport, load_ephemeral_treasury,
     prewarm_testnet_treasury, save_ephemeral_treasury, validate_treasury_file_outside_dirs,
 };
-use crate::reconcile::{ReconcileOutcome, ReconcileRequest, reconcile_on_startup};
+use crate::reconcile::{
+    ReconcileOutcome, ReconcileRequest, expected_account_lines_snapshot_from_archivist,
+    reconcile_on_startup,
+};
 use crate::reserve::{
     DEFAULT_BASE_RESERVE_DROPS, DEFAULT_OWNER_RESERVE_DROPS, DEFAULT_TESTNET_FAUCET_GRANT_DROPS,
     DROPS_PER_XRP, ReserveParams, StewardReservePool,
 };
 use crate::steward::{GameTableSteward, StewardKeyRing};
-use crate::store::{PinnedLedgerRecordKind, STEWARD_STORE_SCHEMA_VERSION, StewardStore};
+use crate::store::{
+    PinnedLedgerRecordKind, STEWARD_STORE_SCHEMA_VERSION, StewardStore, TableClockPhase,
+};
 use crate::table_server::{
     ARCHIVIST_SNAPSHOT_KEY, ArchivistStoreSnapshot, StewardLoopbackServer, StewardTableConfig,
     StewardTableCoordinator, TableHealthStatus,
@@ -1205,6 +1210,59 @@ fn generate_and_save_steward_keyring(
     })
 }
 
+const MAX_CONSECUTIVE_TRANSIENT_POLL_ERRORS: u32 = 120;
+
+fn is_transient_poll_error(err: &StewardError) -> bool {
+    match err {
+        StewardError::Ledger(LedgerError::Transport(_) | LedgerError::Reply(_))
+        | StewardError::StandAlone(StandAloneError::Transport(_) | StandAloneError::Reply(_))
+        | StewardError::DrandRelayFailed(_)
+        | StewardError::DrandAnchorFailed(_)
+        | StewardError::HistoryGap { .. } => true,
+        StewardError::Ledger(LedgerError::Rpc { error, .. })
+        | StewardError::StandAlone(StandAloneError::Rpc { error, .. }) => !matches!(
+            error.as_str(),
+            "actNotFound" | "invalidParams" | "unknownCmd"
+        ),
+        StewardError::StandAlone(StandAloneError::TxFailed { result, .. }) => {
+            result.starts_with("tel")
+                || result.starts_with("ter")
+                || matches!(result.as_str(), "tefMAX_LEDGER" | "max_attempts_exhausted")
+        }
+        StewardError::Protocol(msg) => {
+            msg.contains("did not reach")
+                || msg.contains("future round")
+                || msg.contains("HTTP timeout")
+                || msg.contains("rate limit")
+                || msg.contains("temporarily unavailable")
+                || msg.contains("timed out")
+        }
+        _ => false,
+    }
+}
+
+fn sleep_with_stop_check(
+    total: Duration,
+    stop_flag: Option<&AtomicBool>,
+    stop_file: Option<&Path>,
+) {
+    let slice = Duration::from_millis(25);
+    let mut remaining = total;
+    while !remaining.is_zero() {
+        if stop_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            break;
+        }
+        if let Some(path) = stop_file
+            && path.exists()
+        {
+            break;
+        }
+        let step = remaining.min(slice);
+        std::thread::sleep(step);
+        remaining = remaining.saturating_sub(step);
+    }
+}
+
 fn load_steward_keyring(
     path: &Path,
     data_dir: &Path,
@@ -1480,6 +1538,7 @@ where
             StewardError::Storage(format!("read {} failed: {e}", archivist_path.display()))
         })?;
         let disk_archivist = ArchivistMirror::from_json_slice(&disk_archivist_bytes)?;
+        let mut effective_archivist = disk_archivist.clone();
         let mut archivist_bytes = disk_archivist_bytes;
         let mut snapshot_reserve_pool: Option<StewardReservePool> = None;
         let mut recovered_from_snapshot = false;
@@ -1504,6 +1563,7 @@ where
                     ));
                 }
                 archivist_bytes = snapshot.archivist.to_json_bytes()?;
+                effective_archivist = snapshot.archivist;
                 snapshot_reserve_pool = Some(snapshot.reserve_pool);
                 recovered_from_snapshot = true;
             }
@@ -1550,6 +1610,18 @@ where
             });
         let mut effective_genesis = meta_opt.as_ref().and_then(|m| m.last_genesis_hash.clone());
         let steward_addr = keyring.steward_account.address().to_owned();
+        let (expected_post_sweep_balances, season_closes_after_turn) =
+            if clock_before.phase == TableClockPhase::Settling {
+                match expected_account_lines_snapshot_from_archivist(
+                    &effective_archivist,
+                    clock_before.turn,
+                )? {
+                    Some((snapshot, season_closes)) => (Some(snapshot), season_closes),
+                    None => (None, false),
+                }
+            } else {
+                (None, false)
+            };
 
         let reconcile_outcome = reconcile_on_startup(
             client,
@@ -1559,9 +1631,9 @@ where
                 expected_network_id: network_id,
                 previous_genesis_hash: effective_genesis.clone(),
                 preset: cfg.preset,
-                expected_post_sweep_balances: None,
+                expected_post_sweep_balances,
                 auto_resubmit_in_flight: false,
-                season_closes_after_turn: false,
+                season_closes_after_turn,
             },
         )?;
 
@@ -1750,6 +1822,7 @@ where
     let mut last_turn = srv.coordinator().steward().turn();
     let mut last_event_len = srv.coordinator().steward().archivist().len();
     let mut was_completed = srv.coordinator().completed().is_some();
+    let mut consecutive_poll_errors = 0_u32;
 
     loop {
         if stop_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -1760,7 +1833,50 @@ where
         {
             break;
         }
-        let did_work = srv.poll_once()?;
+        let did_work = match srv.poll_once() {
+            Ok(worked) => {
+                consecutive_poll_errors = 0;
+                worked
+            }
+            Err(err) if is_transient_poll_error(&err) => {
+                consecutive_poll_errors = consecutive_poll_errors.saturating_add(1);
+                let cur_event_len = srv.coordinator().steward().archivist().len();
+                if cur_event_len != last_event_len {
+                    persist_daemon_state(
+                        &cfg.data_dir,
+                        srv.coordinator().steward(),
+                        cfg,
+                        boot_ledger_index,
+                        last_genesis_hash.clone(),
+                    )?;
+                    last_event_len = cur_event_len;
+                }
+                let err_msg = scrub_secret_text(&err.to_string());
+                emit_json_line(
+                    stdout,
+                    &json!({
+                        "event": "poll_error_retry",
+                        "table_id": srv.coordinator().steward().table_id().0,
+                        "turn": srv.coordinator().steward().turn(),
+                        "attempt": consecutive_poll_errors,
+                        "max_attempts": MAX_CONSECUTIVE_TRANSIENT_POLL_ERRORS,
+                        "error": err_msg,
+                    }),
+                );
+                if consecutive_poll_errors >= MAX_CONSECUTIVE_TRANSIENT_POLL_ERRORS {
+                    return Err(err);
+                }
+                let shift = consecutive_poll_errors.saturating_sub(1).min(5);
+                let delay_ms = 25_u64.saturating_mul(1_u64 << shift).min(1_000);
+                sleep_with_stop_check(
+                    Duration::from_millis(delay_ms),
+                    stop_flag,
+                    cfg.stop_file.as_deref(),
+                );
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
         let cur_turn = srv.coordinator().steward().turn();
         let cur_event_len = srv.coordinator().steward().archivist().len();
         let is_completed = srv.coordinator().completed().is_some();
@@ -4981,5 +5097,408 @@ mod tests {
             "parse recovered archivist",
         );
         assert_eq!(recovered_arch.events().len(), newer_events_len);
+    }
+
+    #[test]
+    fn serve_survives_transient_poll_errors_during_settlement_and_writes_no_zero_hash_intents() {
+        let tmp = TempDirGuard::new("transient_poll_retry");
+        let data_dir = tmp.path().join("data");
+        let secrets_dir = tmp.path().join("secrets");
+        let keyring_file = secrets_dir.join("keyring.json");
+        let treasury_file = secrets_dir.join("treasury.json");
+
+        let treasury = must(StandAloneAccount::generate_ed25519(), "treasury");
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX + 12 - 600) - XRPL_RIPPLE_EPOCH_UNIX);
+        let testnet = must(
+            Testnet::with_transport(node, "https://s.altnet", "https://faucet"),
+            "testnet",
+        );
+        let ledger_client = TestnetLedgerClient::with_config(
+            &testnet,
+            must(treasury.clone_ed25519(), "clone treasury"),
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 4,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 4,
+                ..TestnetFundingConfig::default()
+            },
+        );
+
+        let probe_sock = must(TcpListener::bind(("127.0.0.1", 0)), "port");
+        let port = must(probe_sock.local_addr(), "port").port();
+        drop(probe_sock);
+
+        let cfg = ServeConfig {
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port,
+            backend: DaemonBackend::Testnet,
+            rpc_url: None,
+            table_id: 4057,
+            seats: 4,
+            human_seats: vec![0, 1],
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 1,
+            layout_seed: 29,
+            data_dir: data_dir.clone(),
+            keyring_file,
+            treasury_file,
+            auto_prewarm_xrp: 400,
+            max_turns: Some(1),
+            stop_file: None,
+        };
+
+        let base_url = format!("http://127.0.0.1:{port}");
+        let client_dir = tmp.path().join("clients");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let driver = std::thread::spawn(move || {
+            let _guard = StopOnDrop(stop_bg);
+            let dl = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < dl {
+                if run_healthcheck(&HealthcheckConfig {
+                    url: base_url.clone(),
+                    retries: 1,
+                    retry_delay_ms: 0,
+                    timeout_secs: 2,
+                })
+                .is_ok()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let cli = must(
+                GameTableLoopbackClient::connect_loopback(&base_url),
+                "connect driver",
+            );
+            for s in 0..4_u8 {
+                let mut ks = must(LocalKeyStore::open(&client_dir.join(format!("s{s}"))), "ks");
+                let id = if s < 2 {
+                    SeatIdentity::Human
+                } else {
+                    SeatIdentity::AiSyndicate
+                };
+                must(cli.join_seat(&mut ks, TableId(4057), s, id), "join");
+            }
+            for s in 0..4_u8 {
+                let mut ks = must(LocalKeyStore::open(&client_dir.join(format!("s{s}"))), "ks");
+                // Seat 3's HTTP submit triggers settlement and receives HTTP 500 when the beacon
+                // fails transiently; daemon loop poll_once retries until settlement succeeds.
+                let _ = cli.submit_turn_bundle(
+                    &mut ks,
+                    TableId(4057),
+                    1,
+                    s,
+                    SealedOrderBundle::default(),
+                );
+            }
+            // Wait for daemon loop to finish settling via `poll_once` retries (or shut down).
+            let done_dl = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < done_dl {
+                match run_healthcheck(&HealthcheckConfig {
+                    url: base_url.clone(),
+                    retries: 1,
+                    retry_delay_ms: 0,
+                    timeout_secs: 1,
+                }) {
+                    Ok(h) if h.turn >= 2 => break,
+                    Ok(_) => std::thread::sleep(Duration::from_millis(20)),
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let beacon_attempts = std::sync::atomic::AtomicU32::new(0);
+        let mut out = Vec::new();
+        let sum = must(
+            run_serve_with_client(
+                &ledger_client,
+                &cfg,
+                |round| {
+                    let n = beacon_attempts.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n <= 3 {
+                        return Err(StewardError::DrandRelayFailed(format!(
+                            "simulated transient drand failure attempt {n}"
+                        )));
+                    }
+                    vendored_exact_quicknet_sig(round)
+                },
+                Some(&stop),
+                &mut out,
+            ),
+            "serve transient retry",
+        );
+        must(driver.join().map_err(|_| "driver panicked"), "driver join");
+        assert_eq!(sum.final_turn, 2);
+
+        let out_txt = String::from_utf8_lossy(&out);
+        assert!(out_txt.contains("\"event\":\"poll_error_retry\""));
+        assert!(out_txt.contains("\"event\":\"turn_settled\""));
+
+        let store = must(StewardStore::open(&data_dir.join(SQLITE_FILENAME)), "store");
+        let intents = must(store.list_tx_intents_for_turn(1), "turn 1 intents");
+        assert!(!intents.is_empty());
+        assert!(intents.iter().all(|row| {
+            row.status == TxIntentStatus::ValidatedSuccess
+                && row.precomputed_outer_hash != "00".repeat(32)
+                && !row.candidate_outer_hashes.is_empty()
+        }));
+    }
+
+    #[test]
+    fn serve_resumes_cleanly_across_settling_post_sweep_and_pre_commit_crashes() {
+        let tmp = TempDirGuard::new("settling_resume_e2e");
+        let data_dir = tmp.path().join("data");
+        let secrets_dir = tmp.path().join("secrets");
+        let keyring_file = secrets_dir.join("keyring.json");
+        let treasury_file = secrets_dir.join("treasury.json");
+
+        let treasury = must(StandAloneAccount::generate_ed25519(), "treasury");
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX + 12 - 600) - XRPL_RIPPLE_EPOCH_UNIX);
+        let testnet = must(
+            Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet"),
+            "testnet",
+        );
+        let ledger_client = TestnetLedgerClient::with_config(
+            &testnet,
+            must(treasury.clone_ed25519(), "clone treasury"),
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 4,
+                max_attempts: 2,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 4,
+                ..TestnetFundingConfig::default()
+            },
+        );
+
+        let alloc_port = || {
+            let probe = must(TcpListener::bind(("127.0.0.1", 0)), "port");
+            let p = must(probe.local_addr(), "port").port();
+            drop(probe);
+            p
+        };
+
+        // 1. Settle Turn 1 cleanly.
+        let p1 = alloc_port();
+        let base_cfg = ServeConfig {
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: p1,
+            backend: DaemonBackend::Testnet,
+            rpc_url: None,
+            table_id: 4058,
+            seats: 4,
+            human_seats: vec![0, 1],
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 1,
+            layout_seed: 37,
+            data_dir: data_dir.clone(),
+            keyring_file,
+            treasury_file,
+            auto_prewarm_xrp: 400,
+            max_turns: Some(1),
+            stop_file: None,
+        };
+        let url1 = format!("http://127.0.0.1:{p1}");
+        let client_dir = tmp.path().join("clients");
+        let client_dir_1 = client_dir.clone();
+        let stop1 = Arc::new(AtomicBool::new(false));
+        let stop1_bg = Arc::clone(&stop1);
+        let d1 = std::thread::spawn(move || {
+            let _guard = StopOnDrop(stop1_bg);
+            let dl = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < dl {
+                if run_healthcheck(&HealthcheckConfig {
+                    url: url1.clone(),
+                    retries: 1,
+                    retry_delay_ms: 0,
+                    timeout_secs: 2,
+                })
+                .is_ok()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let cli = must(
+                GameTableLoopbackClient::connect_loopback(&url1),
+                "connect d1",
+            );
+            for s in 0..4_u8 {
+                let mut ks = must(
+                    LocalKeyStore::open(&client_dir_1.join(format!("s{s}"))),
+                    "ks",
+                );
+                let id = if s < 2 {
+                    SeatIdentity::Human
+                } else {
+                    SeatIdentity::AiSyndicate
+                };
+                must(cli.join_seat(&mut ks, TableId(4058), s, id), "join");
+            }
+            for s in 0..4_u8 {
+                let mut ks = must(
+                    LocalKeyStore::open(&client_dir_1.join(format!("s{s}"))),
+                    "ks",
+                );
+                must(
+                    cli.submit_turn_bundle(
+                        &mut ks,
+                        TableId(4058),
+                        1,
+                        s,
+                        SealedOrderBundle::default(),
+                    ),
+                    "submit t1",
+                );
+            }
+        });
+        let mut out1 = Vec::new();
+        let sum1 = must(
+            run_serve_with_client(
+                &ledger_client,
+                &base_cfg,
+                vendored_exact_quicknet_sig,
+                Some(&stop1),
+                &mut out1,
+            ),
+            "serve 1",
+        );
+        must(d1.join().map_err(|_| "d1 panicked"), "d1 join");
+        assert_eq!(sum1.final_turn, 2);
+
+        // 2. Simulate post-sweep crash: Archivist + Sweep intent reflect Turn 1 settled, while
+        // SQLite `table_clock_state` remained on `Turn 1 Settling`.
+        {
+            let store = must(
+                StewardStore::open(&data_dir.join(SQLITE_FILENAME)),
+                "open db",
+            );
+            let mut post_sweep_clock = TableClockStateRow::new_turn(
+                TableId(4058),
+                1,
+                TurnPacePreset::LiveClub,
+                50,
+                815_000_000 - XRPL_RIPPLE_EPOCH_UNIX,
+                String::new(),
+            );
+            post_sweep_clock.phase = TableClockPhase::Settling;
+            must(
+                store.save_table_clock_state(&post_sweep_clock),
+                "rewind clock to Settling Turn 1",
+            );
+        }
+
+        // Restarting daemon must reconcile post-sweep parity cleanly (Turn 1 -> Turn 2), NOT fail Step 5,
+        // then accept Turn 2 bundles and interrupt right before CommitWave (`pre-commit` crash).
+        node.set_fail_after_submits(0, 50);
+        let p2 = alloc_port();
+        let cfg2 = ServeConfig {
+            port: p2,
+            max_turns: Some(2),
+            ..base_cfg.clone()
+        };
+        let url2 = format!("http://127.0.0.1:{p2}");
+        let client_dir_2 = client_dir;
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let stop2_bg = Arc::clone(&stop2);
+        let d2 = std::thread::spawn(move || {
+            let _guard = StopOnDrop(Arc::clone(&stop2_bg));
+            let dl = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < dl {
+                if run_healthcheck(&HealthcheckConfig {
+                    url: url2.clone(),
+                    retries: 1,
+                    retry_delay_ms: 0,
+                    timeout_secs: 2,
+                })
+                .is_ok()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let cli = must(
+                GameTableLoopbackClient::connect_loopback(&url2),
+                "connect d2",
+            );
+            for s in 0..3_u8 {
+                let mut ks = must(
+                    LocalKeyStore::open(&client_dir_2.join(format!("s{s}"))),
+                    "ks",
+                );
+                must(
+                    cli.submit_turn_bundle(
+                        &mut ks,
+                        TableId(4058),
+                        2,
+                        s,
+                        SealedOrderBundle::default(),
+                    ),
+                    "submit t2 early seats",
+                );
+            }
+            let mut ks3 = must(LocalKeyStore::open(&client_dir_2.join("s3")), "ks3");
+            let _ =
+                cli.submit_turn_bundle(&mut ks3, TableId(4058), 2, 3, SealedOrderBundle::default());
+            stop2_bg.store(true, Ordering::Relaxed);
+        });
+        let mut out2 = Vec::new();
+        let sum2 = must(
+            run_serve_with_client(
+                &ledger_client,
+                &cfg2,
+                vendored_exact_quicknet_sig,
+                Some(&stop2),
+                &mut out2,
+            ),
+            "serve 2 post-sweep recover + pre-commit stop",
+        );
+        must(d2.join().map_err(|_| "d2 panicked"), "d2 join");
+        assert!(sum2.resumed);
+        assert_eq!(sum2.final_turn, 2);
+
+        {
+            let store = must(
+                StewardStore::open(&data_dir.join(SQLITE_FILENAME)),
+                "open db 2",
+            );
+            let clock = must(store.load_table_clock_state(), "load clock")
+                .unwrap_or_else(|| panic!("missing clock"));
+            assert_eq!(clock.turn, 2);
+            assert_eq!(clock.phase, TableClockPhase::Settling);
+            assert!(must(store.list_tx_intents_for_turn(2), "t2 intents").is_empty());
+        }
+
+        // 3. Clear simulated XRPL outage and restart from Turn 2 `Settling` (`pre-commit`):
+        // must resume Turn 2 settlement cleanly through Turn 3!
+        node.set_fail_after_submits(0, 0);
+        let cfg3 = ServeConfig {
+            port: 0,
+            max_turns: Some(2),
+            ..base_cfg
+        };
+        let mut out3 = Vec::new();
+        let sum3 = must(
+            run_serve_with_client(
+                &ledger_client,
+                &cfg3,
+                vendored_exact_quicknet_sig,
+                None,
+                &mut out3,
+            ),
+            "serve 3 pre-commit resume",
+        );
+        assert!(sum3.resumed);
+        assert_eq!(sum3.final_turn, 3);
     }
 }
