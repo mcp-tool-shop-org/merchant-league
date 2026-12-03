@@ -7,7 +7,11 @@ use league_seat_types::{
     WhisperDraftPayload,
 };
 
-use crate::render::{center_tab_total_rows, private_drawer_total_rows, public_ledger_total_rows};
+use crate::render::{
+    center_tab_prefix_len, center_tab_total_rows, chronicle_modal_total_rows,
+    end_of_season_total_rows, ledger_drawer_total_rows, private_drawer_total_rows,
+    public_ledger_total_rows,
+};
 use crate::state::{
     ALL_DIPLOMATIC_INTENTS, ALL_MARKET_KINDS, BundleComposerFields, BundleSection, CenterTab,
     FocusZone, MarketActionKind, MarketComposerFields, SeatUiState, visible_bundle_sections,
@@ -336,49 +340,25 @@ fn apply_seat_key_body(
     }
 }
 
+fn scroll_down_clamped(scroll: &mut usize, delta: usize, max_scroll: usize) {
+    *scroll = scroll.saturating_add(delta).min(max_scroll);
+}
+
 fn handle_chronicle_key(
     obs: &SeatObservation,
     state: &mut SeatUiState,
     key: SeatKeyEvent,
 ) -> Option<SeatIntent> {
-    if key.is_repeat {
-        match key.code {
-            SeatKeyCode::Left | SeatKeyCode::Char('[') => {
-                state.chronicle_receipt_idx = state.chronicle_receipt_idx.saturating_sub(1);
-                state.chronicle_scroll = 0;
-            }
-            SeatKeyCode::Right | SeatKeyCode::Char(']') => {
-                let max_idx = obs.public_receipts.len().saturating_sub(1);
-                state.chronicle_receipt_idx = (state.chronicle_receipt_idx + 1).min(max_idx);
-                state.chronicle_scroll = 0;
-            }
-            SeatKeyCode::Up => {
-                state.chronicle_scroll = state.chronicle_scroll.saturating_sub(1);
-            }
-            SeatKeyCode::Down => {
-                state.chronicle_scroll = state.chronicle_scroll.saturating_add(1);
-            }
-            SeatKeyCode::PageUp => {
-                state.chronicle_scroll = state.chronicle_scroll.saturating_sub(6);
-            }
-            SeatKeyCode::PageDown => {
-                state.chronicle_scroll = state.chronicle_scroll.saturating_add(6);
-            }
-            SeatKeyCode::Home => {
-                state.chronicle_scroll = 0;
-            }
-            _ => {}
-        }
-        return None;
-    }
-
+    let max_scroll = chronicle_modal_total_rows(obs, state).saturating_sub(1);
     match key.code {
-        SeatKeyCode::Char('c') if key.modifiers.ctrl => Some(SeatIntent::quit()),
-        SeatKeyCode::Char('l') | SeatKeyCode::Char('L') if key.modifiers.ctrl => {
+        SeatKeyCode::Char('c') if !key.is_repeat && key.modifiers.ctrl => Some(SeatIntent::quit()),
+        SeatKeyCode::Char('l') | SeatKeyCode::Char('L') if !key.is_repeat && key.modifiers.ctrl => {
             state.set_chronicle_open(false);
             Some(SeatIntent::lock_and_hand_off())
         }
-        SeatKeyCode::Esc | SeatKeyCode::Char('q') | SeatKeyCode::Char('r') | SeatKeyCode::F(2) => {
+        SeatKeyCode::Esc | SeatKeyCode::Char('q') | SeatKeyCode::Char('r') | SeatKeyCode::F(2)
+            if !key.is_repeat =>
+        {
             state.set_chronicle_open(false);
             Some(SeatIntent::close_chronicle_modal())
         }
@@ -398,7 +378,7 @@ fn handle_chronicle_key(
             None
         }
         SeatKeyCode::Down => {
-            state.chronicle_scroll = state.chronicle_scroll.saturating_add(1);
+            scroll_down_clamped(&mut state.chronicle_scroll, 1, max_scroll);
             None
         }
         SeatKeyCode::PageUp => {
@@ -406,14 +386,14 @@ fn handle_chronicle_key(
             None
         }
         SeatKeyCode::PageDown => {
-            state.chronicle_scroll = state.chronicle_scroll.saturating_add(6);
+            scroll_down_clamped(&mut state.chronicle_scroll, 6, max_scroll);
             None
         }
         SeatKeyCode::Home => {
             state.chronicle_scroll = 0;
             None
         }
-        SeatKeyCode::Char('c') => {
+        SeatKeyCode::Char('c') if !key.is_repeat => {
             state.plain_codes = !state.plain_codes;
             None
         }
@@ -422,35 +402,16 @@ fn handle_chronicle_key(
 }
 
 fn handle_ledger_drawer_key(state: &mut SeatUiState, key: SeatKeyEvent) -> Option<SeatIntent> {
-    if key.is_repeat {
-        match key.code {
-            SeatKeyCode::Up => {
-                state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_sub(1);
-            }
-            SeatKeyCode::Down => {
-                state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_add(1);
-            }
-            SeatKeyCode::PageUp => {
-                state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_sub(6);
-            }
-            SeatKeyCode::PageDown => {
-                state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_add(6);
-            }
-            SeatKeyCode::Home => {
-                state.ledger_drawer_scroll = 0;
-            }
-            _ => {}
-        }
-        return None;
-    }
-
+    let max_scroll = ledger_drawer_total_rows(state).saturating_sub(1);
     match key.code {
-        SeatKeyCode::Char('c') if key.modifiers.ctrl => Some(SeatIntent::quit()),
-        SeatKeyCode::Char('l') | SeatKeyCode::Char('L') if key.modifiers.ctrl => {
+        SeatKeyCode::Char('c') if !key.is_repeat && key.modifiers.ctrl => Some(SeatIntent::quit()),
+        SeatKeyCode::Char('l') | SeatKeyCode::Char('L') if !key.is_repeat && key.modifiers.ctrl => {
             state.set_ledger_drawer_open(false);
             Some(SeatIntent::lock_and_hand_off())
         }
-        SeatKeyCode::Esc | SeatKeyCode::Char('q') | SeatKeyCode::Char('v') | SeatKeyCode::F(3) => {
+        SeatKeyCode::Esc | SeatKeyCode::Char('q') | SeatKeyCode::Char('v') | SeatKeyCode::F(3)
+            if !key.is_repeat =>
+        {
             state.set_ledger_drawer_open(false);
             Some(SeatIntent::close_ledger_drawer())
         }
@@ -459,7 +420,7 @@ fn handle_ledger_drawer_key(state: &mut SeatUiState, key: SeatKeyEvent) -> Optio
             None
         }
         SeatKeyCode::Down => {
-            state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_add(1);
+            scroll_down_clamped(&mut state.ledger_drawer_scroll, 1, max_scroll);
             None
         }
         SeatKeyCode::PageUp => {
@@ -467,7 +428,7 @@ fn handle_ledger_drawer_key(state: &mut SeatUiState, key: SeatKeyEvent) -> Optio
             None
         }
         SeatKeyCode::PageDown => {
-            state.ledger_drawer_scroll = state.ledger_drawer_scroll.saturating_add(6);
+            scroll_down_clamped(&mut state.ledger_drawer_scroll, 6, max_scroll);
             None
         }
         SeatKeyCode::Home => {
@@ -705,6 +666,7 @@ fn handle_market_tab_key(
     let kind = ALL_MARKET_KINDS[state.selection.market_kind_idx % kind_len];
     let field_count = market_field_count(kind);
     let n = obs.spec.seat_count.max(1);
+    let prefix = center_tab_prefix_len(obs, state);
     let header_rows = 1 + usize::from(obs.cancel_locked && kind == MarketActionKind::CancelOffer);
     let total = center_tab_total_rows(obs, state);
     let bh = center_body_height(viewport);
@@ -729,7 +691,7 @@ fn handle_market_tab_key(
             } else {
                 state.selection.market_field_idx -= 1;
                 ensure_row_visible(
-                    header_rows + state.selection.market_field_idx,
+                    prefix + header_rows + state.selection.market_field_idx,
                     &mut state.center_scroll,
                     bh,
                     total,
@@ -741,16 +703,13 @@ fn handle_market_tab_key(
             if state.selection.market_field_idx + 1 < field_count {
                 state.selection.market_field_idx += 1;
                 ensure_row_visible(
-                    header_rows + state.selection.market_field_idx,
+                    prefix + header_rows + state.selection.market_field_idx,
                     &mut state.center_scroll,
                     bh,
                     total,
                 );
             } else {
-                state.center_scroll = state
-                    .center_scroll
-                    .saturating_add(1)
-                    .min(total.saturating_sub(1));
+                scroll_down_clamped(&mut state.center_scroll, 1, total.saturating_sub(1));
             }
             None
         }
@@ -818,6 +777,7 @@ fn handle_bundle_tab_key(
     let section = sections[sec_idx];
     let field_count = bundle_field_count(section);
     let n = obs.spec.seat_count.max(1);
+    let prefix = center_tab_prefix_len(obs, state);
     let total = center_tab_total_rows(obs, state);
     let bh = center_body_height(viewport);
 
@@ -840,7 +800,7 @@ fn handle_bundle_tab_key(
             } else {
                 state.selection.bundle_field_idx -= 1;
                 ensure_row_visible(
-                    1 + state.selection.bundle_field_idx,
+                    prefix + 1 + state.selection.bundle_field_idx,
                     &mut state.center_scroll,
                     bh,
                     total,
@@ -852,16 +812,13 @@ fn handle_bundle_tab_key(
             if state.selection.bundle_field_idx + 1 < field_count {
                 state.selection.bundle_field_idx += 1;
                 ensure_row_visible(
-                    1 + state.selection.bundle_field_idx,
+                    prefix + 1 + state.selection.bundle_field_idx,
                     &mut state.center_scroll,
                     bh,
                     total,
                 );
             } else {
-                state.center_scroll = state
-                    .center_scroll
-                    .saturating_add(1)
-                    .min(total.saturating_sub(1));
+                scroll_down_clamped(&mut state.center_scroll, 1, total.saturating_sub(1));
             }
             None
         }
@@ -941,6 +898,7 @@ fn handle_what_if_tab_key(
         .collect();
     let check_ids: Vec<u64> = obs.checks.keys().copied().collect();
     let row_total = 5 + offer_ids.len() + check_ids.len();
+    let prefix = center_tab_prefix_len(obs, state);
     let total = center_tab_total_rows(obs, state);
     let bh = center_body_height(viewport);
 
@@ -951,7 +909,7 @@ fn handle_what_if_tab_key(
             } else {
                 state.selection.what_if_row_idx -= 1;
                 ensure_row_visible(
-                    state.selection.what_if_row_idx,
+                    prefix + state.selection.what_if_row_idx,
                     &mut state.center_scroll,
                     bh,
                     total,
@@ -963,16 +921,13 @@ fn handle_what_if_tab_key(
             if state.selection.what_if_row_idx + 1 < row_total {
                 state.selection.what_if_row_idx += 1;
                 ensure_row_visible(
-                    state.selection.what_if_row_idx,
+                    prefix + state.selection.what_if_row_idx,
                     &mut state.center_scroll,
                     bh,
                     total,
                 );
             } else {
-                state.center_scroll = state
-                    .center_scroll
-                    .saturating_add(1)
-                    .min(total.saturating_sub(1));
+                scroll_down_clamped(&mut state.center_scroll, 1, total.saturating_sub(1));
             }
             None
         }
@@ -1014,6 +969,7 @@ fn handle_diplomatic_tab_key(
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> Option<SeatIntent> {
+    let prefix = center_tab_prefix_len(obs, state);
     let total = center_tab_total_rows(obs, state);
     let bh = center_body_height(viewport);
     let kind_len = ALL_DIPLOMATIC_INTENTS.len();
@@ -1049,7 +1005,7 @@ fn handle_diplomatic_tab_key(
             } else {
                 state.whisper_fields.field_idx -= 1;
                 ensure_row_visible(
-                    1 + state.whisper_fields.field_idx,
+                    prefix + 1 + state.whisper_fields.field_idx,
                     &mut state.center_scroll,
                     bh,
                     total,
@@ -1061,16 +1017,13 @@ fn handle_diplomatic_tab_key(
             if state.whisper_fields.field_idx + 1 < field_count {
                 state.whisper_fields.field_idx += 1;
                 ensure_row_visible(
-                    1 + state.whisper_fields.field_idx,
+                    prefix + 1 + state.whisper_fields.field_idx,
                     &mut state.center_scroll,
                     bh,
                     total,
                 );
             } else {
-                state.center_scroll = state
-                    .center_scroll
-                    .saturating_add(1)
-                    .min(total.saturating_sub(1));
+                scroll_down_clamped(&mut state.center_scroll, 1, total.saturating_sub(1));
             }
             None
         }
@@ -1808,6 +1761,7 @@ pub(crate) fn apply_awaiting_reveal_key(key: SeatKeyEvent) -> Option<SeatIntent>
 }
 
 pub(crate) fn apply_end_of_season_key(
+    data: &league_seat_types::EndOfSeasonData,
     state: &mut crate::state::EndOfSeasonUiState,
     key: SeatKeyEvent,
 ) -> Option<SeatIntent> {
@@ -1833,6 +1787,7 @@ pub(crate) fn apply_end_of_season_key(
         }
     }
 
+    let max_scroll = end_of_season_total_rows(data, state).saturating_sub(1);
     match key.code {
         SeatKeyCode::Char('1') => {
             state.active_tab = EndOfSeasonTab::Scoreboard;
@@ -1862,13 +1817,13 @@ pub(crate) fn apply_end_of_season_key(
             state.scroll = state.scroll.saturating_sub(1);
         }
         SeatKeyCode::Down => {
-            state.scroll = state.scroll.saturating_add(1);
+            scroll_down_clamped(&mut state.scroll, 1, max_scroll);
         }
         SeatKeyCode::PageUp => {
             state.scroll = state.scroll.saturating_sub(8);
         }
         SeatKeyCode::PageDown => {
-            state.scroll = state.scroll.saturating_add(8);
+            scroll_down_clamped(&mut state.scroll, 8, max_scroll);
         }
         SeatKeyCode::Home => {
             state.scroll = 0;

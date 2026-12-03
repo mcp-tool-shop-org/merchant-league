@@ -1070,6 +1070,12 @@ impl SeatUiState {
         self.resume_digest_open
     }
 
+    /// Returns `true` while personal scratchpad note editing (`n`) is active.
+    #[must_use]
+    pub const fn notes_edit_active(&self) -> bool {
+        self.notes_edit_active
+    }
+
     /// Returns the vertical scroll offset used by `--screen-reader` linear turn views.
     #[must_use]
     pub const fn screen_reader_scroll(&self) -> usize {

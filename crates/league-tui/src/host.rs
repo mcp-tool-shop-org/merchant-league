@@ -460,7 +460,9 @@ impl ToStructuredError for TuiError {
             Self::PostSeasonExportFailed(err) => {
                 if matches!(
                     err.code,
-                    "TUI_REPLAY_EXPORT_FAILED" | "REPLAY_TARGET_EXISTS"
+                    "TUI_REPLAY_EXPORT_FAILED"
+                        | "REPLAY_TARGET_EXISTS"
+                        | "TUI_TRANSCRIPT_EXPORT_FAILED"
                 ) {
                     StructuredError {
                         code: err.code,
@@ -3438,17 +3440,22 @@ impl TuiHostSession {
                 };
                 let bundle = build_scrubbed_transcript_bundle(&src, None);
                 if let Err(io_err) = write_scrubbed_transcript_file(&tx_path, &bundle) {
-                    if let Some(eos) = &mut self.end_of_season {
-                        eos.data.transcript_export_state = TranscriptExportState::Failed;
-                    }
-                    return Err(host_error(
+                    let err = host_error(
                         "TUI_TRANSCRIPT_EXPORT_FAILED",
                         &scrub_tui_diagnostic_text(&io_err.to_string()),
                         Some("Verify `--save-dir` permissions and retry `t`."),
-                    ));
+                    );
+                    if let Some(eos) = &mut self.end_of_season {
+                        eos.data.transcript_export_state = TranscriptExportState::Failed;
+                        eos.export_error = Some(err.clone());
+                    }
+                    return Err(err);
                 }
                 if let Some(eos) = &mut self.end_of_season {
                     eos.data.transcript_export_state = TranscriptExportState::Exported;
+                    if eos.data.export_state != ReplayExportState::Failed {
+                        eos.export_error = None;
+                    }
                 }
                 Ok(())
             }
@@ -4468,6 +4475,7 @@ pub(crate) struct RemoteTuiSession {
     export_transcript_path: Option<PathBuf>,
     no_color: bool,
     screen_reader: bool,
+    last_persisted_swept_turns: u8,
     quit_requested: bool,
 }
 
@@ -4538,7 +4546,11 @@ impl RemoteTuiSession {
         let resume = load_remote_resume_state(save_dir, info.table_id, seat)
             .map_err(|e| TuiError::SaveLoadFailed(e.to_structured_error()))?;
 
+        let initial_swept_turns = resume.as_ref().map_or(0, |r| r.last_seen_swept_turns);
+
         let mut seat_state = SeatUiState::default();
+        seat_state.set_no_color(no_color);
+        seat_state.set_screen_reader(screen_reader);
         seat_state.set_clock_display(snapshot.clock);
         seat_state.set_whisper_inbox(snapshot.whisper_inbox.clone());
         seat_state.set_ledger_proof(Some(snapshot.ledger_proof.clone()));
@@ -4598,6 +4610,7 @@ impl RemoteTuiSession {
             export_transcript_path,
             no_color,
             screen_reader,
+            last_persisted_swept_turns: initial_swept_turns,
             quit_requested: false,
         };
         session.maybe_auto_export_transcript();
@@ -4774,6 +4787,8 @@ impl RemoteTuiSession {
         }
         if self.transcript_exported {
             out.transcript_export_state = TranscriptExportState::Exported;
+        } else if self.transcript_export_error.is_some() {
+            out.transcript_export_state = TranscriptExportState::Failed;
         }
         out
     }
@@ -4808,9 +4823,40 @@ impl RemoteTuiSession {
                         &scrub_secret_text(&tx_path.display().to_string()),
                         74,
                     );
+                } else if let Some(tx_err) = &self.transcript_export_error {
+                    let tx_path = self.default_transcript_path();
+                    push_wrapped_plain_rows(
+                        &mut panel.rows,
+                        "Transcript path",
+                        &scrub_secret_text(&tx_path.display().to_string()),
+                        74,
+                    );
+                    panel.rows.push(ViewRow::from_plain(format!(
+                        "Export error [{}]",
+                        tx_err.code
+                    )));
+                    push_wrapped_plain_rows(
+                        &mut panel.rows,
+                        "Reason",
+                        &scrub_secret_text(&tx_err.message),
+                        74,
+                    );
+                    if !tx_err.hint.is_empty() {
+                        push_wrapped_plain_rows(
+                            &mut panel.rows,
+                            "Hint",
+                            &scrub_secret_text(tx_err.hint),
+                            74,
+                        );
+                    }
                 }
             }
-            Self::attach_alert_if_err(&mut view, self.last_error.as_ref());
+            Self::attach_alert_if_err(
+                &mut view,
+                self.last_error
+                    .as_ref()
+                    .or(self.transcript_export_error.as_ref()),
+            );
             return Ok(league_seat_ui::apply_accessibility(
                 view,
                 self.no_color || self.screen_reader,
@@ -4828,6 +4874,19 @@ impl RemoteTuiSession {
                 viewport,
             );
             Self::attach_alert_if_err(&mut view, self.last_error.as_ref());
+            if self.last_error.is_none()
+                && self.snapshot.seat_submitted_this_turn
+                && let Some(status) = &mut view.status_line
+            {
+                let seat_count = obs.spec.seat_count;
+                let ready = self.snapshot.submitted_seat_count;
+                status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                    format!(
+                        "= Turn bundle submitted — waiting for sweep ({ready}/{seat_count} seats ready)"
+                    ),
+                    ViewStyle::plain().with_fg(ViewColor::Cyan).bold(),
+                )]));
+            }
             return Ok(league_seat_ui::apply_accessibility(
                 view,
                 self.no_color || self.screen_reader,
@@ -4873,6 +4932,30 @@ impl RemoteTuiSession {
         })
     }
 
+    pub(crate) fn persist_resume_state(&mut self) -> Result<(), StructuredError> {
+        if self.snapshot.end_of_season.is_some() {
+            return Ok(());
+        }
+        let Some(ref env) = self.snapshot.observation else {
+            return Ok(());
+        };
+        let seen_swept = if self.seat_state.resume_digest_open() {
+            self.last_persisted_swept_turns
+        } else {
+            u8::try_from(env.public_receipts.len()).unwrap_or(u8::MAX)
+        };
+        save_remote_resume_state(
+            &self.save_dir,
+            self.snapshot.table_id,
+            self.seat,
+            seen_swept,
+            self.seat_state.notes_draft(),
+        )
+        .map_err(|e| e.to_structured_error())?;
+        self.last_persisted_swept_turns = seen_swept;
+        Ok(())
+    }
+
     fn submit_turn(&mut self) -> Result<(), StructuredError> {
         let Some(ref env) = self.snapshot.observation else {
             return Err(host_error(
@@ -4891,6 +4974,7 @@ impl RemoteTuiSession {
             self.seat_state.notes_draft(),
         )
         .map_err(|e| e.to_structured_error())?;
+        self.last_persisted_swept_turns = seen_swept;
 
         let snap = self
             .client
@@ -4934,6 +5018,19 @@ impl RemoteTuiSession {
         Ok(replay_path)
     }
 
+    fn transcript_export_error(raw: StructuredError) -> StructuredError {
+        StructuredError::new(
+            "TUI_TRANSCRIPT_EXPORT_FAILED",
+            scrub_secret_text(&format!(
+                "Season finalized cleanly, but transcript export failed: {}",
+                raw.message
+            )),
+            "Check `--save-dir` / `--export-transcript` directory permissions and path, then retry.",
+            raw.retryable,
+        )
+        .with_cause(raw.code)
+    }
+
     fn export_transcript(
         &mut self,
         override_path: Option<&Path>,
@@ -4948,14 +5045,15 @@ impl RemoteTuiSession {
         let src = self
             .client
             .fetch_transcript_source(&mut self.keystore, self.snapshot.table_id, self.seat)
-            .map_err(|e| e.to_structured_error())?;
+            .map_err(|e| Self::transcript_export_error(e.to_structured_error()))?;
         let turn = self.current_turn().max(1);
         let bundle =
             build_scrubbed_transcript_bundle(&src, Some((turn, self.seat_state.notes_draft())));
         let path = override_path
             .map(Path::to_path_buf)
             .unwrap_or_else(|| self.default_transcript_path());
-        write_scrubbed_transcript_file(&path, &bundle).map_err(|e| e.to_structured_error())?;
+        write_scrubbed_transcript_file(&path, &bundle)
+            .map_err(|e| Self::transcript_export_error(e.to_structured_error()))?;
         self.transcript_exported = true;
         Ok(path)
     }
@@ -4965,8 +5063,9 @@ impl RemoteTuiSession {
         key: SeatKeyEvent,
         viewport: ViewportSize,
     ) -> Result<(), StructuredError> {
-        self.last_error = None;
-        self.poll_alert_active = false;
+        if !self.poll_alert_active {
+            self.last_error = None;
+        }
         if let Some(eos) = self.snapshot.end_of_season.clone() {
             let eos_eff = self.effective_end_of_season(&eos);
             let step = league_seat_ui::handle_end_of_season_key(
@@ -5014,6 +5113,8 @@ impl RemoteTuiSession {
             return Ok(());
         };
         let obs = ClubHost::observe_remote_seat(env).map_err(|err| scrub_engine_error(&err))?;
+        let prev_notes_edit = self.seat_state.notes_edit_active();
+        let prev_digest_open = self.seat_state.resume_digest_open();
         let step = league_seat_ui::handle_seat_key(
             &obs,
             self.seat_state.clone(),
@@ -5023,6 +5124,14 @@ impl RemoteTuiSession {
             key,
         );
         self.seat_state = step.state;
+        let notes_finished = prev_notes_edit && !self.seat_state.notes_edit_active();
+        let digest_toggled = prev_digest_open != self.seat_state.resume_digest_open();
+        if (notes_finished || digest_toggled)
+            && let Err(err) = self.persist_resume_state()
+        {
+            self.last_error = Some(err.clone());
+            return Err(err);
+        }
         if let Some(intent) = step.intent
             && let Err(err) = self.apply_remote_intent(&obs, intent)
         {
@@ -5232,6 +5341,9 @@ impl RemoteTuiSession {
             }
             SeatIntentKind::LockAndHandOff => self.submit_turn(),
             SeatIntentKind::Quit => {
+                if let Err(err) = self.persist_resume_state() {
+                    self.last_error = Some(err);
+                }
                 self.quit_requested = true;
                 Ok(())
             }
@@ -5492,6 +5604,7 @@ pub(crate) fn run_remote_scripted_session(
         }
     }
 
+    let _ = session.persist_resume_state();
     if export_transcript && session.is_completed() && !session.transcript_exported {
         session
             .export_transcript(export_transcript_path)
@@ -12765,6 +12878,663 @@ mod tests {
                 .is_some_and(|s| s.is_error && s.message.contains("Whisper relay unavailable"))
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transcript_export_failures_preserve_error_code_and_surface_banners() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering as AtomicOrdering},
+        };
+
+        // 1. TuiError::PostSeasonExportFailed preserves TUI_TRANSCRIPT_EXPORT_FAILED without .seal misattribution.
+        let tx_tui_err = TuiError::PostSeasonExportFailed(host_error(
+            "TUI_TRANSCRIPT_EXPORT_FAILED",
+            "permission denied",
+            Some("Check `--save-dir` permissions."),
+        ));
+        let structured_tx = tx_tui_err.to_structured_error();
+        assert_eq!(structured_tx.code, "TUI_TRANSCRIPT_EXPORT_FAILED");
+        assert!(!structured_tx.message.contains("replay"));
+        assert!(!structured_tx.hint.contains(".seal"));
+
+        // 2. Local TuiHostSession `t` failure records `eos.export_error` and displays banner in Tab 4.
+        let dir = std::env::temp_dir().join(format!("ml_tx_export_err_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let local_dir = dir.join("local");
+        let remote_dir = dir.join("remote");
+        must_ok(std::fs::create_dir_all(&local_dir), "mkdir local");
+        must_ok(std::fs::create_dir_all(&remote_dir), "mkdir remote");
+        let vp = ViewportSize::new(100, 30);
+        let mut terminal = must_ok(Terminal::new(TestBackend::new(100, 30)), "create terminal");
+
+        let ring = dev_ring_table(1);
+        let deal_seed = distinct_mandate_deal_seed(&ring, &[0]);
+        let (mut local_sess, _headless, _) =
+            build_explicit_sessions(&ring, TableId(81_639), &[0], deal_seed, [0x77; 32], 67);
+        local_sess.enable_autosave(
+            local_dir.join("club-81639.save.json"),
+            local_dir.join("club-81639.seal"),
+        );
+        while local_sess.phase() == TurnPhase::TalkAndMarket {
+            if local_sess.is_curtain_open() {
+                local_sess.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+                must_ok(local_sess.handle_key_event(key(' '), vp), "space");
+                must_ok(
+                    local_sess.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+                    "enter",
+                );
+                local_sess.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+            }
+            must_ok(local_sess.handle_key_event(ctrl_key('l'), vp), "advance");
+        }
+        for _ in 0..local_sess.seat_count() {
+            must_ok(
+                local_sess.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+                "reveal",
+            );
+        }
+        assert_eq!(local_sess.phase(), TurnPhase::Completed);
+
+        // Block `club-81639.transcript.json` with a directory so ExportTranscript fails cleanly.
+        must_ok(
+            std::fs::create_dir_all(local_dir.join("club-81639.transcript.json/blocking")),
+            "block tx target",
+        );
+        must_ok(local_sess.handle_key_event(key('4'), vp), "eos tab 4");
+        let local_err = must_err(
+            local_sess.handle_key_event(key('t'), vp),
+            "failing local transcript export must return error",
+        );
+        assert_eq!(local_err.code, "TUI_TRANSCRIPT_EXPORT_FAILED");
+        assert!(local_sess.has_partial_post_season_failure());
+        let local_term_err = must_some(local_sess.terminal_tui_error(), "local terminal error");
+        assert_eq!(
+            local_term_err.to_structured_error().code,
+            "TUI_TRANSCRIPT_EXPORT_FAILED"
+        );
+        must_ok(
+            terminal.draw(|f| must_ok(local_sess.render_current_frame(f), "draw local tx err")),
+            "draw local tx err",
+        );
+        let local_screen = screen_text(&terminal);
+        assert!(local_screen.contains("Opt-in Export Failed"));
+        assert!(local_screen.contains("TUI_TRANSCRIPT_EXPORT_FAILED"));
+
+        // 3. RemoteTuiSession failed transcript export updates effective_end_of_season + banner + code.
+        let eos = league_seat_types::EndOfSeasonData {
+            table_id: TableId(98_320),
+            closed_turn: Turn(32),
+            scoreboard: league_core::FinalScoreboard {
+                table_id: TableId(98_320),
+                closed_turn: 32,
+                standings: Vec::new(),
+            },
+            revealed_mandates: Vec::new(),
+            close_predicates: Vec::new(),
+            season_metrics: Vec::new(),
+            export_state: league_seat_types::ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        };
+        let eos_snap = RemoteTableSnapshot {
+            table_id: TableId(98_320),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: TurnClockDisplay::timed(0, 43_200),
+            seat_submitted_this_turn: true,
+            submitted_seat_count: 4,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: LedgerProofView::default(),
+            whisper_inbox: WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: None,
+            end_of_season: Some(eos),
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(98_320),
+            mode: TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 32,
+            phase: TurnPhase::Completed,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = must_ok(
+            league_relay::encode_remote_table_info_json(&info),
+            "encode info",
+        );
+        let snap_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&eos_snap),
+            "encode eos snap",
+        );
+
+        let listener = must_ok(TcpListener::bind("127.0.0.1:0"), "bind");
+        let addr = must_ok(listener.local_addr(), "addr");
+        must_ok(listener.set_nonblocking(true), "nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(AtomicOrdering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req = String::new();
+                        if reader.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("");
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = reader.read_exact(&mut buf);
+                        }
+                        let (status, reason, body): (u16, &str, &[u8]) = match path {
+                            "/v1/table-info" => (200, "OK", &info_bytes),
+                            "/v1/transcript-source/0" => (
+                                500,
+                                "Internal Server Error",
+                                br#"{"error":"transcript unavailable"}"#,
+                            ),
+                            _ => (200, "OK", &snap_bytes),
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let mut remote = must_ok(
+            RemoteTuiSession::connect(&url, false, 0, &remote_dir, None, true, None, false, false),
+            "connect remote eos",
+        );
+        must_ok(remote.handle_key_event(key('4'), vp), "remote eos tab 4");
+        let remote_view = must_ok(remote.build_current_view(vp), "remote eos view");
+        let remote_text = remote_view.plain_text();
+        assert!(
+            remote_text.contains("Transcript: Opt-in Export Failed"),
+            "view:\n{remote_text}"
+        );
+        assert!(
+            remote_text.contains("TUI_TRANSCRIPT_EXPORT_FAILED"),
+            "view:\n{remote_text}"
+        );
+        let remote_term = must_some(remote.terminal_tui_error(), "remote terminal_tui_error");
+        let remote_structured = remote_term.to_structured_error();
+        assert_eq!(remote_structured.code, "TUI_TRANSCRIPT_EXPORT_FAILED");
+        assert!(!remote_structured.hint.contains(".seal"));
+
+        stop.store(true, AtomicOrdering::SeqCst);
+        let _ = th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_session_persists_notes_and_digest_state_without_submitting_turn() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering as AtomicOrdering},
+        };
+
+        let dir =
+            std::env::temp_dir().join(format!("ml_remote_resume_notes_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save0 = dir.join("s0");
+        must_ok(std::fs::create_dir_all(&save0), "mkdir s0");
+        let vp = ViewportSize::new(100, 30);
+
+        let mut base_sess = must_ok(
+            TuiHostSession::from_standard_setup(TableId(98_310), 4, 1, 7),
+            "base sess",
+        );
+        must_ok(
+            base_sess.commit_reveal_and_sweep(&BTreeMap::new()),
+            "sweep turn 1",
+        );
+        let obs0 = must_ok(base_sess.host.observe_seat(Seat(0)), "observe s0");
+        let env0 = league_seat_types::RemoteSeatObservationEnvelope {
+            preview: obs0.to_public_preview_state(),
+            public_forecasts: obs0.public_forecasts.clone(),
+            auditor_hints: obs0.auditor_hints().to_vec(),
+            public_receipts: obs0.public_receipts.clone(),
+            mandate_commitment: league_seat_types::DEALT_MANDATE_COMMIT_SENTINEL,
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+        };
+        let snap = RemoteTableSnapshot {
+            table_id: TableId(98_310),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: TurnClockDisplay::timed(43_200, 43_200),
+            seat_submitted_this_turn: false,
+            submitted_seat_count: 0,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: LedgerProofView::default(),
+            whisper_inbox: WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: Some(env0),
+            end_of_season: None,
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(98_310),
+            mode: TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 2,
+            phase: TurnPhase::TalkAndMarket,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = must_ok(
+            league_relay::encode_remote_table_info_json(&info),
+            "encode info",
+        );
+        let snap_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&snap),
+            "encode snap",
+        );
+
+        let listener = must_ok(TcpListener::bind("127.0.0.1:0"), "bind");
+        let addr = must_ok(listener.local_addr(), "addr");
+        must_ok(listener.set_nonblocking(true), "nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(AtomicOrdering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req = String::new();
+                        if reader.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("");
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = reader.read_exact(&mut buf);
+                        }
+                        let body = if path == "/v1/table-info" {
+                            &info_bytes
+                        } else {
+                            &snap_bytes
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        must_ok(
+            league_relay::save_remote_resume_state(&save0, TableId(98_310), 0, 0, ""),
+            "seed resume 0 swept",
+        );
+
+        let mut r1 = must_ok(
+            RemoteTuiSession::connect(&url, false, 0, &save0, None, false, None, false, false),
+            "connect r1",
+        );
+        assert!(r1.seat_state.resume_digest_open());
+
+        // Finishing private note edits persists notes while keeping `last_seen_swept_turns == 0`
+        // because the resume digest is still open.
+        must_ok(r1.handle_key_event(key('n'), vp), "start note edit");
+        must_ok(r1.handle_key_event(key('O'), vp), "note O");
+        must_ok(r1.handle_key_event(key('k'), vp), "note k");
+        must_ok(
+            r1.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+            "finish note edit",
+        );
+        let after_note = must_some(
+            must_ok(
+                league_relay::load_remote_resume_state(&save0, TableId(98_310), 0),
+                "load after note",
+            ),
+            "resume sidecar exists",
+        );
+        assert_eq!(after_note.vault_notes, "Ok");
+        assert_eq!(after_note.last_seen_swept_turns, 0);
+
+        let mut r2 = must_ok(
+            RemoteTuiSession::connect(&url, false, 0, &save0, None, false, None, false, false),
+            "reconnect r2",
+        );
+        assert_eq!(r2.seat_state.notes_draft(), "Ok");
+        assert!(r2.seat_state.resume_digest_open());
+
+        // Dismissing the digest (`d`) updates `last_seen_swept_turns = 1` on disk cleanly.
+        must_ok(r2.handle_key_event(key('d'), vp), "dismiss digest");
+        assert!(!r2.seat_state.resume_digest_open());
+        let after_digest = must_some(
+            must_ok(
+                league_relay::load_remote_resume_state(&save0, TableId(98_310), 0),
+                "load after d",
+            ),
+            "resume after d",
+        );
+        assert_eq!(after_digest.vault_notes, "Ok");
+        assert_eq!(after_digest.last_seen_swept_turns, 1);
+
+        // Editing mid-note and quitting via Ctrl+C persists partial note on Quit.
+        must_ok(r2.handle_key_event(key('n'), vp), "re-enter note edit");
+        must_ok(r2.handle_key_event(key('!'), vp), "note !");
+        must_ok(r2.handle_key_event(ctrl_key('c'), vp), "ctrl-c quit");
+        assert!(r2.quit_requested());
+        let after_quit = must_some(
+            must_ok(
+                league_relay::load_remote_resume_state(&save0, TableId(98_310), 0),
+                "load after quit",
+            ),
+            "resume after quit",
+        );
+        assert_eq!(after_quit.vault_notes, "Ok!");
+
+        let r3 = must_ok(
+            RemoteTuiSession::connect(&url, false, 0, &save0, None, false, None, false, false),
+            "reconnect r3",
+        );
+        assert_eq!(r3.seat_state.notes_draft(), "Ok!");
+        assert!(!r3.seat_state.resume_digest_open());
+
+        stop.store(true, AtomicOrdering::SeqCst);
+        let _ = th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_session_propagates_screen_reader_no_color_submitted_badge_and_poll_alert_persistence()
+    {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU8, Ordering as AtomicOrdering},
+        };
+
+        let dir =
+            std::env::temp_dir().join(format!("ml_remote_sr_status_alert_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save0 = dir.join("s0");
+        must_ok(std::fs::create_dir_all(&save0), "mkdir s0");
+        let vp = ViewportSize::new(100, 30);
+
+        let mut base_sess = must_ok(
+            TuiHostSession::from_standard_setup(TableId(98_311), 4, 1, 7),
+            "base sess",
+        );
+        must_ok(base_sess.advance_bots_without_curtain(), "advance bots");
+        let obs0 = must_ok(base_sess.host.observe_seat(Seat(0)), "observe s0");
+        let env0 = league_seat_types::RemoteSeatObservationEnvelope {
+            preview: obs0.to_public_preview_state(),
+            public_forecasts: obs0.public_forecasts.clone(),
+            auditor_hints: obs0.auditor_hints().to_vec(),
+            public_receipts: obs0.public_receipts.clone(),
+            mandate_commitment: league_seat_types::DEALT_MANDATE_COMMIT_SENTINEL,
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+        };
+        let submitted_snap = RemoteTableSnapshot {
+            table_id: TableId(98_311),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: TurnClockDisplay::timed(43_200, 43_200),
+            seat_submitted_this_turn: true,
+            submitted_seat_count: 3,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: LedgerProofView::default(),
+            whisper_inbox: WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: Some(env0),
+            end_of_season: None,
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(98_311),
+            mode: TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 1,
+            phase: TurnPhase::TalkAndMarket,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = must_ok(
+            league_relay::encode_remote_table_info_json(&info),
+            "encode info",
+        );
+        let snap_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&submitted_snap),
+            "encode snap",
+        );
+
+        let listener = must_ok(TcpListener::bind("127.0.0.1:0"), "bind");
+        let addr = must_ok(listener.local_addr(), "addr");
+        must_ok(listener.set_nonblocking(true), "nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let fail_mode = Arc::new(AtomicU8::new(0));
+        let fail_mode_bg = Arc::clone(&fail_mode);
+
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(AtomicOrdering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req = String::new();
+                        if reader.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("");
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = reader.read_exact(&mut buf);
+                        }
+                        let (status, reason, body): (u16, &str, &[u8]) = match path {
+                            "/v1/table-info" => (200, "OK", &info_bytes),
+                            "/v1/state/0" if fail_mode_bg.load(AtomicOrdering::SeqCst) == 1 => {
+                                (503, "Service Unavailable", br#"{"error":"relay offline"}"#)
+                            }
+                            _ => (200, "OK", &snap_bytes),
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let mut remote = must_ok(
+            RemoteTuiSession::connect(&url, false, 0, &save0, None, false, None, true, true),
+            "connect remote sr+no_color",
+        );
+        assert!(remote.seat_state.no_color());
+        assert!(remote.seat_state.screen_reader());
+
+        let sr_view = must_ok(remote.build_current_view(vp), "sr build view");
+        let sr_text = sr_view.plain_text();
+        assert!(sr_text.contains("=== MERCHANT LEAGUE: SCREEN READER TURN VIEW ==="));
+        assert!(!sr_text.contains('┌'));
+        assert!(
+            sr_text.contains("Turn bundle submitted — waiting for sweep (3/4 seats ready)"),
+            "expected waiting badge in view:\n{sr_text}"
+        );
+
+        must_ok(
+            remote.handle_key_event(key_code(SeatKeyCode::PageDown), vp),
+            "sr PageDown",
+        );
+        assert!(remote.seat_state.screen_reader_scroll() > 0);
+
+        // Transient poll error persists across navigation keys until sync_from_snapshot recovers.
+        fail_mode.store(1, AtomicOrdering::SeqCst);
+        remote.last_poll_attempt_at = std::time::Instant::now() - Duration::from_secs(1);
+        assert!(matches!(
+            remote.refresh_state_if_due(),
+            RemotePollOutcome::Failed { .. }
+        ));
+        assert!(remote.poll_alert_active);
+        assert!(remote.last_error.is_some());
+
+        must_ok(
+            remote.handle_key_event(key_code(SeatKeyCode::Tab), vp),
+            "nav Tab during poll alert",
+        );
+        must_ok(
+            remote.handle_key_event(key_code(SeatKeyCode::Down), vp),
+            "nav Down during poll alert",
+        );
+        assert!(remote.poll_alert_active);
+        assert!(remote.last_error.is_some());
+        let alert_view = must_ok(remote.build_current_view(vp), "alert view");
+        let alert_line = alert_view
+            .status_line
+            .as_ref()
+            .and_then(|s| s.alert.as_ref())
+            .map(ViewRow::plain_text)
+            .unwrap_or_default();
+        assert!(alert_line.contains("REFUSED"), "alert={alert_line}");
+
+        fail_mode.store(0, AtomicOrdering::SeqCst);
+        remote.last_poll_attempt_at = std::time::Instant::now() - Duration::from_secs(2);
+        assert!(matches!(
+            remote.refresh_state_if_due(),
+            RemotePollOutcome::UpToDate {
+                recovered_from_failures: 1
+            }
+        ));
+        assert!(!remote.poll_alert_active);
+        assert!(remote.last_error.is_none());
+        let recovered_view = must_ok(remote.build_current_view(vp), "recovered view");
+        let recovered_alert = recovered_view
+            .status_line
+            .as_ref()
+            .and_then(|s| s.alert.as_ref())
+            .map(ViewRow::plain_text)
+            .unwrap_or_default();
+        assert!(
+            recovered_alert.contains("3/4 seats ready"),
+            "recovered_alert={recovered_alert}"
+        );
+
+        stop.store(true, AtomicOrdering::SeqCst);
+        let _ = th.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
