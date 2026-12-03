@@ -388,7 +388,9 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         )
     }
 
-    fn bootstrap_with_ripple_turn_span_and_keyring(
+    /// Variant of [`Self::bootstrap_with_keyring`] accepting an explicit per-turn `xrpld`
+    /// `close_time` span (`turn_span_ripple_secs`) and optional pre-funded [`StewardKeyRing`].
+    pub fn bootstrap_with_ripple_turn_span_and_keyring(
         client: &'a C,
         spec: TableSpec,
         layout_seed: u64,
@@ -641,6 +643,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
 
         // Mint starting CRED balances across all seats atomically via BatchV1_1.
         let mut mint_legs = Vec::new();
+        let mut mint_targets = Vec::new();
         for (s_idx, seat_acc) in seat_accounts.iter().enumerate() {
             let init_cred = spec.seats[s_idx].initial_cred;
             if init_cred > 0 {
@@ -651,15 +654,16 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     &cred_currency,
                     init_cred,
                 )?);
+                mint_targets.push((s_idx, init_cred));
             }
         }
-        if mint_legs.len() == 1 {
-            let init_cred = spec.seats[0].initial_cred;
+        if mint_targets.len() == 1 {
+            let (s_idx, init_cred) = mint_targets[0];
             let t = steward_tickets.pop();
             submit_single_payment(
                 client,
                 &steward_account,
-                seat_accounts[0].address(),
+                seat_accounts[s_idx].address(),
                 steward_account.address(),
                 &cred_currency,
                 init_cred,
@@ -1256,6 +1260,95 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
     #[must_use]
     pub fn current_window(&self) -> StewardTurnWindow {
         self.window
+    }
+
+    /// Configured per-turn `xrpld` ledger `close_time` span in Ripple seconds.
+    #[must_use]
+    pub const fn turn_span_ripple_secs(&self) -> u64 {
+        self.turn_span_ripple_secs
+    }
+
+    /// Whether `seat` has already submitted an accepted Phase-2 commitment on the active turn.
+    #[must_use]
+    pub fn has_seat_commitment(&self, seat: u8) -> bool {
+        self.turn_commitments.contains_key(&seat)
+    }
+
+    /// Whether `seat` has already submitted an accepted Phase-2 reveal on the active turn.
+    #[must_use]
+    pub fn has_seat_reveal(&self, seat: u8) -> bool {
+        self.turn_reveals.contains_key(&seat)
+    }
+
+    /// Re-anchors Turn 1's XRPL window and optional `drand` Turn-1 cutoff once all seats finish
+    /// joining, preserving any Turn-1 mandate commits and market actions while syncing `ArchivistMirror`.
+    pub fn sync_turn_1_anchor(
+        &mut self,
+        anchored_ledger_index: u64,
+        anchored_ripple_close: u64,
+        anchored_turn_1_close_unix: Option<u64>,
+    ) -> Result<(), StewardError> {
+        let state_now = self.engine.state();
+        if state_now.turn != 1
+            || state_now.phase != TurnPhase::TalkAndMarket
+            || !self.turn_commitments.is_empty()
+            || !self.logged_turns.is_empty()
+        {
+            return Err(StewardError::Protocol(
+                "sync_turn_1_anchor requires un-committed Turn 1 in TalkAndMarket".into(),
+            ));
+        }
+        let mut schedule = state_now.spec.drand_schedule.ok_or_else(|| {
+            StewardError::Protocol("missing drand_schedule on active Game engine".into())
+        })?;
+        if let Some(t1_close) = anchored_turn_1_close_unix {
+            schedule.turn_1_close_unix = t1_close;
+            schedule.validate()?;
+            let mut new_spec = state_now.spec.clone();
+            new_spec.drand_schedule = Some(schedule);
+            let n = usize::from(new_spec.seat_count);
+            let mut rebuilt = TurnEngine::new(new_spec)?;
+            for (s_idx, commit_opt) in self.mandate_commits.iter().enumerate().take(n) {
+                if let Some(commit) = commit_opt {
+                    rebuilt.submit_mandate_commitment(Seat(s_idx as u8), *commit)?;
+                } else if let Some(reveal) = self.sealed_deal.seat_reveals.get(s_idx) {
+                    let computed = compute_mandate_commitment(
+                        rebuilt.state().table_id,
+                        Seat(s_idx as u8),
+                        reveal,
+                    )?;
+                    rebuilt.submit_mandate_commitment(Seat(s_idx as u8), computed)?;
+                }
+            }
+            for (idx, act) in self.turn_market_actions.iter().enumerate() {
+                if self.turn_cancel_lock_at == Some(idx as u32) && !rebuilt.state().cancel_locked {
+                    rebuilt.begin_cancel_lock()?;
+                }
+                let _ = rebuilt.apply_market_action(act.clone());
+            }
+            if self.turn_cancel_lock_at == Some(self.turn_market_actions.len() as u32)
+                && !rebuilt.state().cancel_locked
+            {
+                rebuilt.begin_cancel_lock()?;
+            }
+            self.engine = rebuilt;
+        }
+        let window = build_turn_window(
+            1,
+            anchored_ripple_close,
+            self.turn_span_ripple_secs,
+            self.engine.state().spec.cancel_lock_bps,
+            schedule,
+        )?;
+        self.window = window;
+        self.last_observed_ledger = self.last_observed_ledger.max(anchored_ledger_index);
+        self.archivist.append(ArchivistEvent::Turn1Anchored {
+            turn: 1,
+            turn_1_close_unix: anchored_turn_1_close_unix,
+            window,
+            ledger_index: anchored_ledger_index,
+        })?;
+        Ok(())
     }
 
     /// Whether `cancel_lock` is currently engaged on `TurnEngine`.
@@ -1970,7 +2063,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             .seat_accounts
             .get(s_idx)
             .ok_or(StewardError::Engine(EngineError::InvalidSeat(seat)))?;
-        if let Some(commit_escrow) = self.active_commit_escrows.remove(&seat) {
+        if let Some(commit_escrow) = self.active_commit_escrows.get(&seat).cloned() {
             self.seat_tickets[s_idx].ensure_headroom(
                 self.client,
                 seat_acc,
@@ -1996,6 +2089,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     result,
                 }));
             }
+            self.active_commit_escrows.remove(&seat);
         }
         let turn = self.engine.state().turn;
         self.engine
@@ -2091,7 +2185,19 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             prepared_meta.push((seat, ticket, cond_hex, fulfil_hex));
         }
 
-        let wave_replies = self.client.submit_raw_tx_wave(wave_items)?;
+        let wave_replies = match self.client.submit_raw_tx_wave(wave_items) {
+            Ok(replies) => replies,
+            Err(err) => {
+                for &(seat, _, _, _) in &prepared_meta {
+                    let s_idx = usize::from(seat);
+                    if let Some(acc) = self.seat_accounts.get(s_idx) {
+                        let _ = self.seat_tickets[s_idx]
+                            .refresh_from_ledger(self.client, acc.address());
+                    }
+                }
+                return Err(err);
+            }
+        };
         let tx_close_ripple = self
             .client
             .validated_close_time()
@@ -2156,12 +2262,13 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         }
 
         let mut finish_items = Vec::new();
+        let mut finished_escrow_seats = Vec::new();
         for &(seat, _) in &reveals {
             let s_idx = usize::from(seat);
             if s_idx >= self.seat_accounts.len() {
                 return Err(StewardError::Engine(EngineError::InvalidSeat(seat)));
             }
-            if let Some(commit_escrow) = self.active_commit_escrows.remove(&seat) {
+            if let Some(commit_escrow) = self.active_commit_escrows.get(&seat).cloned() {
                 let ticket = self.seat_tickets[s_idx].pop();
                 let seat_acc = &self.seat_accounts[s_idx];
                 finish_items.push(WaveTxItem {
@@ -2178,10 +2285,23 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     ticket_sequence: ticket,
                     require_tes_success: true,
                 });
+                finished_escrow_seats.push(seat);
             }
         }
-        if !finish_items.is_empty() {
-            let _ = self.client.submit_raw_tx_wave(finish_items)?;
+        if !finish_items.is_empty()
+            && let Err(err) = self.client.submit_raw_tx_wave(finish_items)
+        {
+            for &seat in &finished_escrow_seats {
+                let s_idx = usize::from(seat);
+                if let Some(acc) = self.seat_accounts.get(s_idx) {
+                    let _ =
+                        self.seat_tickets[s_idx].refresh_from_ledger(self.client, acc.address());
+                }
+            }
+            return Err(err);
+        }
+        for seat in finished_escrow_seats {
+            self.active_commit_escrows.remove(&seat);
         }
 
         let turn = self.engine.state().turn;
@@ -2320,6 +2440,8 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             }
         }
         let turn_beacon = derive_drand_beacon(drand_signature)?;
+        let prev_engine = self.engine.clone();
+        let prev_digests_len = self.live_state_digests.len();
         let receipt = if let Some(anchor_proof) = anchor {
             self.engine.sweep_turn_with_anchored_drand(
                 anchor_proof,
@@ -2332,158 +2454,19 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         };
         self.live_state_digests.push(receipt.post_state_digest);
 
-        // 1. Settle native XRPL conditional escrows unlocked or expired in Step 2.
-        for &eid in &receipt.escrows_finished {
-            if let Some(rec) = self.native_escrows.remove(&eid)
-                && let Some(secret) = preimage_by_escrow.get(&eid)
-            {
-                if let Some(fa) = rec.finish_after_ripple {
-                    let (_, now_close) = self.client.validated_close_time()?;
-                    if now_close <= fa {
-                        let _ = self.client.wait_until_close_time(fa.saturating_add(1))?;
-                    }
+        let (batch_hashes, batch_inner_legs_verified, oracle_tx_hashes) =
+            match self.sweep_xrpl_steps_and_parity(&receipt, &preimage_by_escrow, turn_beacon) {
+                Ok(res) => res,
+                Err(err) => {
+                    // Preserve retryability in `TurnPhase::Reveal` if any XRPL sweep step fails transiently.
+                    self.engine = prev_engine;
+                    self.live_state_digests.truncate(prev_digests_len);
+                    return Err(err);
                 }
-                let fulfil_hex = vault_preimage_fulfillment_hex(secret);
-                let res = submit_escrow_finish(
-                    self.client,
-                    &self.seat_accounts[usize::from(rec.dest_seat)],
-                    json!({
-                        "Owner": self.seat_accounts[usize::from(rec.owner_seat)].address(),
-                        "OfferSequence": rec.xrpl_sequence,
-                        "Condition": rec.condition_hex,
-                        "Fulfillment": fulfil_hex
-                    }),
-                    "500",
-                    None,
-                )?;
-                if res != "tesSUCCESS" {
-                    return Err(StewardError::StandAlone(StandAloneError::TxFailed {
-                        tx_type: "EscrowFinish(vault)".to_string(),
-                        result: res,
-                    }));
-                }
-            } else {
-                self.custody_escrows.remove(&eid);
-            }
-        }
-        for &eid in &receipt.escrows_cancelled_or_forfeited {
-            if let Some(rec) = self.native_escrows.remove(&eid) {
-                let (_, now_close) = self.client.validated_close_time()?;
-                if now_close <= rec.cancel_after_ripple {
-                    let _ = self
-                        .client
-                        .wait_until_close_time(rec.cancel_after_ripple.saturating_add(1))?;
-                }
-                let res = submit_escrow_cancel(
-                    self.client,
-                    &self.seat_accounts[usize::from(rec.owner_seat)],
-                    self.seat_accounts[usize::from(rec.owner_seat)].address(),
-                    rec.xrpl_sequence,
-                    None,
-                )?;
-                if res != "tesSUCCESS" {
-                    return Err(StewardError::StandAlone(StandAloneError::TxFailed {
-                        tx_type: "EscrowCancel(vault)".to_string(),
-                        result: res,
-                    }));
-                }
-            } else {
-                self.custody_escrows.remove(&eid);
-            }
-        }
-
-        // 2. Execute Step-3 native CheckCash on `xrpld` (recording cashes and bounces).
-        for &cid in &receipt.checks_cashed {
-            if let Some(rec) = self.native_checks.remove(&cid) {
-                let drawer_bal = self
-                    .read_seat_balances_milli(rec.drawer_seat)?
-                    .get(&self.cred_currency)
-                    .copied()
-                    .unwrap_or(0);
-                if drawer_bal < rec.amount_milli {
-                    let deficit = rec.amount_milli - drawer_bal;
-                    submit_single_payment(
-                        self.client,
-                        &self.steward_account,
-                        self.seat_accounts[usize::from(rec.drawer_seat)].address(),
-                        self.steward_account.address(),
-                        &self.cred_currency,
-                        deficit,
-                        None,
-                    )?;
-                }
-                let res = submit_check_cash(
-                    self.client,
-                    &self.seat_accounts[usize::from(rec.payee_seat)],
-                    &rec.check_id,
-                    self.steward_account.address(),
-                    &self.cred_currency,
-                    rec.amount_milli,
-                )?;
-                if res != "tesSUCCESS" {
-                    return Err(StewardError::StandAlone(StandAloneError::TxFailed {
-                        tx_type: "CheckCash".to_string(),
-                        result: res,
-                    }));
-                }
-            }
-        }
-        for &cid in &receipt.checks_bounced {
-            if let Some(rec) = self.native_checks.remove(&cid) {
-                let drawer_bal = self
-                    .read_seat_balances_milli(rec.drawer_seat)?
-                    .get(&self.cred_currency)
-                    .copied()
-                    .unwrap_or(0);
-                if drawer_bal >= rec.amount_milli {
-                    let excess = drawer_bal - rec.amount_milli + 1;
-                    submit_single_clawback(
-                        self.client,
-                        &self.steward_account,
-                        self.seat_accounts[usize::from(rec.drawer_seat)].address(),
-                        &self.cred_currency,
-                        excess,
-                        None,
-                    )?;
-                }
-                let res = submit_check_cash(
-                    self.client,
-                    &self.seat_accounts[usize::from(rec.payee_seat)],
-                    &rec.check_id,
-                    self.steward_account.address(),
-                    &self.cred_currency,
-                    rec.amount_milli,
-                )?;
-                if res == "tesSUCCESS" {
-                    return Err(StewardError::Protocol(format!(
-                        "check {cid} cashed on xrpld after TurnEngine recorded bounce"
-                    )));
-                }
-            }
-        }
-
-        // 3. Synchronize on-ledger Credentials (credit tiers, AI conversions, charters) and Cartel Domains.
-        self.sync_credentials_and_domains(&receipt)?;
-
-        // 4. Publish OracleSet (`PriceOracle`) whenever shock state changes or on election/cadence turns.
-        let oracle_tx_hashes = if !receipt.newly_drawn_shocks.is_empty()
-            || !receipt.public_forecasts.is_empty()
-            || !receipt.newly_activated_shocks.is_empty()
-            || turn == 1
-        {
-            self.publish_turn_oracle_update(turn, turn_beacon)?
-        } else {
-            Vec::new()
-        };
-
-        // 5. Reconcile all seat balances on `xrpld` via `BatchV1_1` (`tfAllOrNothing`) + `Clawback`.
-        let (batch_hashes, batch_inner_legs_verified) = self.reconcile_balances_via_batch()?;
+            };
         let batch_count = batch_hashes.len();
         self.total_batches_verified += batch_count;
         self.total_inner_legs_verified += batch_inner_legs_verified;
-
-        // 6. Assert strict `0` milli-unit parity across every seat & Steward trust line.
-        self.assert_account_lines_parity()?;
 
         // 7. Record LoggedTurn for offline `replay_season` verification (`#51` + Card 4a.2 `L_anchor`).
         let public_receipt = public_sweep_receipt_from_turn_engine_receipt(&receipt);
@@ -2562,6 +2545,171 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             cancel_lock_engaged,
             settled_ledger_index,
         })
+    }
+
+    fn sweep_xrpl_steps_and_parity(
+        &mut self,
+        receipt: &league_core::SweepReceipt,
+        preimage_by_escrow: &BTreeMap<u64, [u8; 32]>,
+        turn_beacon: [u8; 32],
+    ) -> Result<(Vec<String>, usize, Vec<String>), StewardError> {
+        let turn = receipt.turn;
+
+        // 1. Settle native XRPL conditional escrows unlocked or expired in Step 2.
+        for &eid in &receipt.escrows_finished {
+            if let Some(rec) = self.native_escrows.get(&eid).cloned()
+                && let Some(secret) = preimage_by_escrow.get(&eid)
+            {
+                if let Some(fa) = rec.finish_after_ripple {
+                    let (_, now_close) = self.client.validated_close_time()?;
+                    if now_close <= fa {
+                        let _ = self.client.wait_until_close_time(fa.saturating_add(1))?;
+                    }
+                }
+                let fulfil_hex = vault_preimage_fulfillment_hex(secret);
+                let res = submit_escrow_finish(
+                    self.client,
+                    &self.seat_accounts[usize::from(rec.dest_seat)],
+                    json!({
+                        "Owner": self.seat_accounts[usize::from(rec.owner_seat)].address(),
+                        "OfferSequence": rec.xrpl_sequence,
+                        "Condition": rec.condition_hex,
+                        "Fulfillment": fulfil_hex
+                    }),
+                    "500",
+                    None,
+                )?;
+                if res != "tesSUCCESS" {
+                    return Err(StewardError::StandAlone(StandAloneError::TxFailed {
+                        tx_type: "EscrowFinish(vault)".to_string(),
+                        result: res,
+                    }));
+                }
+                self.native_escrows.remove(&eid);
+            } else {
+                self.custody_escrows.remove(&eid);
+            }
+        }
+        for &eid in &receipt.escrows_cancelled_or_forfeited {
+            if let Some(rec) = self.native_escrows.get(&eid).cloned() {
+                let (_, now_close) = self.client.validated_close_time()?;
+                if now_close <= rec.cancel_after_ripple {
+                    let _ = self
+                        .client
+                        .wait_until_close_time(rec.cancel_after_ripple.saturating_add(1))?;
+                }
+                let res = submit_escrow_cancel(
+                    self.client,
+                    &self.seat_accounts[usize::from(rec.owner_seat)],
+                    self.seat_accounts[usize::from(rec.owner_seat)].address(),
+                    rec.xrpl_sequence,
+                    None,
+                )?;
+                if res != "tesSUCCESS" {
+                    return Err(StewardError::StandAlone(StandAloneError::TxFailed {
+                        tx_type: "EscrowCancel(vault)".to_string(),
+                        result: res,
+                    }));
+                }
+                self.native_escrows.remove(&eid);
+            } else {
+                self.custody_escrows.remove(&eid);
+            }
+        }
+
+        // 2. Execute Step-3 native CheckCash on `xrpld` (recording cashes and bounces).
+        for &cid in &receipt.checks_cashed {
+            if let Some(rec) = self.native_checks.get(&cid).cloned() {
+                let drawer_bal = self
+                    .read_seat_balances_milli(rec.drawer_seat)?
+                    .get(&self.cred_currency)
+                    .copied()
+                    .unwrap_or(0);
+                if drawer_bal < rec.amount_milli {
+                    let deficit = rec.amount_milli - drawer_bal;
+                    submit_single_payment(
+                        self.client,
+                        &self.steward_account,
+                        self.seat_accounts[usize::from(rec.drawer_seat)].address(),
+                        self.steward_account.address(),
+                        &self.cred_currency,
+                        deficit,
+                        None,
+                    )?;
+                }
+                let res = submit_check_cash(
+                    self.client,
+                    &self.seat_accounts[usize::from(rec.payee_seat)],
+                    &rec.check_id,
+                    self.steward_account.address(),
+                    &self.cred_currency,
+                    rec.amount_milli,
+                )?;
+                if res != "tesSUCCESS" {
+                    return Err(StewardError::StandAlone(StandAloneError::TxFailed {
+                        tx_type: "CheckCash".to_string(),
+                        result: res,
+                    }));
+                }
+                self.native_checks.remove(&cid);
+            }
+        }
+        for &cid in &receipt.checks_bounced {
+            if let Some(rec) = self.native_checks.get(&cid).cloned() {
+                let drawer_bal = self
+                    .read_seat_balances_milli(rec.drawer_seat)?
+                    .get(&self.cred_currency)
+                    .copied()
+                    .unwrap_or(0);
+                if drawer_bal >= rec.amount_milli {
+                    let excess = drawer_bal - rec.amount_milli + 1;
+                    submit_single_clawback(
+                        self.client,
+                        &self.steward_account,
+                        self.seat_accounts[usize::from(rec.drawer_seat)].address(),
+                        &self.cred_currency,
+                        excess,
+                        None,
+                    )?;
+                }
+                let res = submit_check_cash(
+                    self.client,
+                    &self.seat_accounts[usize::from(rec.payee_seat)],
+                    &rec.check_id,
+                    self.steward_account.address(),
+                    &self.cred_currency,
+                    rec.amount_milli,
+                )?;
+                if res == "tesSUCCESS" {
+                    return Err(StewardError::Protocol(format!(
+                        "check {cid} cashed on xrpld after TurnEngine recorded bounce"
+                    )));
+                }
+                self.native_checks.remove(&cid);
+            }
+        }
+
+        // 3. Synchronize on-ledger Credentials (credit tiers, AI conversions, charters) and Cartel Domains.
+        self.sync_credentials_and_domains(receipt)?;
+
+        // 4. Publish OracleSet (`PriceOracle`) whenever shock state changes or on election/cadence turns.
+        let oracle_tx_hashes = if !receipt.newly_drawn_shocks.is_empty()
+            || !receipt.public_forecasts.is_empty()
+            || !receipt.newly_activated_shocks.is_empty()
+            || turn == 1
+        {
+            self.publish_turn_oracle_update(turn, turn_beacon)?
+        } else {
+            Vec::new()
+        };
+
+        // 5. Reconcile all seat balances on `xrpld` via `BatchV1_1` (`tfAllOrNothing`) + `Clawback`.
+        let (batch_hashes, batch_inner_legs_verified) = self.reconcile_balances_via_batch()?;
+
+        // 6. Assert strict `0` milli-unit parity across every seat & Steward trust line.
+        self.assert_account_lines_parity()?;
+
+        Ok((batch_hashes, batch_inner_legs_verified, oracle_tx_hashes))
     }
 
     /// Reveal all Turn-1 Private Charter Mandates after close, compute `FinalScoreboard`, run
@@ -3703,6 +3851,10 @@ pub(crate) mod tests {
         txs: BTreeMap<String, Value>,
         credentials: BTreeSet<(String, String, String)>,
         obj_seq: u64,
+        enable_consensus_headers: bool,
+        ledger_history: BTreeMap<u64, u64>,
+        fail_submit_skip: usize,
+        fail_next_submits: usize,
     }
 
     #[derive(Clone)]
@@ -3712,10 +3864,13 @@ pub(crate) mod tests {
 
     impl ScriptedXrplNode {
         pub(crate) fn new() -> Self {
+            let mut ledger_history = BTreeMap::new();
+            ledger_history.insert(2, 815_000_000);
             Self {
                 state: std::rc::Rc::new(RefCell::new(SimState {
                     ledger_seq: 2,
                     close_time: 815_000_000,
+                    ledger_history,
                     ..SimState::default()
                 })),
             }
@@ -3724,6 +3879,8 @@ pub(crate) mod tests {
         pub(crate) fn new_testnet_mode(treasury_addr: &str) -> Self {
             let mut funded = BTreeSet::new();
             funded.insert(treasury_addr.to_owned());
+            let mut ledger_history = BTreeMap::new();
+            ledger_history.insert(50, 815_000_000);
             Self {
                 state: std::rc::Rc::new(RefCell::new(SimState {
                     ledger_seq: 50,
@@ -3731,19 +3888,47 @@ pub(crate) mod tests {
                     testnet_mode: true,
                     testnet_check_funded: true,
                     funded_accounts: funded,
+                    ledger_history,
                     ..SimState::default()
                 })),
             }
         }
 
         pub(crate) fn set_close_time(&self, close_time: u64) {
-            self.state.borrow_mut().close_time = close_time;
+            let mut st = self.state.borrow_mut();
+            st.close_time = close_time;
+            let seq = st.ledger_seq;
+            st.ledger_history.insert(seq, close_time);
+        }
+
+        pub(crate) fn set_consensus_headers_enabled(&self, enabled: bool) {
+            let mut st = self.state.borrow_mut();
+            st.enable_consensus_headers = enabled;
+            let seq = st.ledger_seq;
+            let ct = st.close_time;
+            st.ledger_history.insert(seq, ct);
+        }
+
+        pub(crate) fn set_fail_next_submits(&self, count: usize) {
+            let mut st = self.state.borrow_mut();
+            st.fail_submit_skip = 0;
+            st.fail_next_submits = count;
+        }
+
+        pub(crate) fn set_fail_after_submits(&self, skip: usize, count: usize) {
+            let mut st = self.state.borrow_mut();
+            st.fail_submit_skip = skip;
+            st.fail_next_submits = count;
         }
 
         pub(crate) fn wipe_to_fresh_testnet(&self, treasury_addr: &str) {
             let mut st = self.state.borrow_mut();
             st.ledger_seq = 2;
             st.close_time = 815_000_000;
+            st.ledger_history.clear();
+            st.ledger_history.insert(2, 815_000_000);
+            st.fail_submit_skip = 0;
+            st.fail_next_submits = 0;
             st.rewind_next = false;
             st.force_batch_inner_fail = false;
             st.testnet_check_funded = true;
@@ -3767,6 +3952,10 @@ pub(crate) mod tests {
             let mut st = self.state.borrow_mut();
             st.ledger_seq = 2;
             st.close_time = 815_000_000;
+            st.ledger_history.clear();
+            st.ledger_history.insert(2, 815_000_000);
+            st.fail_submit_skip = 0;
+            st.fail_next_submits = 0;
             st.rewind_next = false;
             st.force_batch_inner_fail = false;
             st.strict_accounts = true;
@@ -4194,6 +4383,9 @@ pub(crate) mod tests {
                     if st.testnet_mode {
                         st.ledger_seq += 1;
                         st.close_time += 4;
+                        let seq_now = st.ledger_seq;
+                        let ct_now = st.close_time;
+                        st.ledger_history.insert(seq_now, ct_now);
                         Ok(json!({
                             "result": {
                                 "status": "success",
@@ -4273,27 +4465,55 @@ pub(crate) mod tests {
                     }
                 })),
                 "ledger" => {
-                    if st.testnet_mode {
+                    let req_seq_opt = params.get("ledger_index").and_then(Value::as_u64);
+                    if st.testnet_mode && req_seq_opt.is_none() {
                         st.ledger_seq += 1;
                         st.close_time += 4;
+                        let seq_now = st.ledger_seq;
+                        let ct_now = st.close_time;
+                        st.ledger_history.insert(seq_now, ct_now);
                     }
-                    let seq = if st.rewind_next {
+                    let seq = if let Some(req_seq) = req_seq_opt {
+                        req_seq
+                    } else if st.rewind_next {
                         st.rewind_next = false;
                         1
                     } else {
                         st.ledger_seq
                     };
+                    let close_t = if st.enable_consensus_headers {
+                        if let Some(&recorded) = st.ledger_history.get(&seq) {
+                            recorded
+                        } else if req_seq_opt.is_some() {
+                            return Ok(json!({
+                                "result": {
+                                    "status": "error",
+                                    "error": "lgrNotFound"
+                                }
+                            }));
+                        } else {
+                            st.close_time
+                        }
+                    } else {
+                        st.close_time
+                    };
+                    let mut ledger_obj = json!({
+                        "ledger_index": seq,
+                        "close_time": close_t,
+                        "close_time_resolution": 10,
+                        "close_flags": 0
+                    });
+                    if st.enable_consensus_headers {
+                        ledger_obj["ledger_hash"] = Value::String(format!("{seq:064X}"));
+                        ledger_obj["parent_hash"] =
+                            Value::String(format!("{:064X}", seq.saturating_sub(1)));
+                    }
                     Ok(json!({
                         "result": {
                             "status": "success",
                             "validated": true,
                             "ledger_index": seq,
-                            "ledger": {
-                                "ledger_index": seq,
-                                "close_time": st.close_time,
-                                "close_time_resolution": 10,
-                                "close_flags": 0
-                            }
+                            "ledger": ledger_obj
                         }
                     }))
                 }
@@ -4303,6 +4523,9 @@ pub(crate) mod tests {
                     }
                     st.ledger_seq += 1;
                     st.close_time += 10;
+                    let seq_now = st.ledger_seq;
+                    let ct_now = st.close_time;
+                    st.ledger_history.insert(seq_now, ct_now);
                     if st.strict_accounts {
                         let mut pending = std::mem::take(&mut st.pending_open_txs);
                         pending.sort_by(|a, b| {
@@ -4565,6 +4788,12 @@ pub(crate) mod tests {
                     }
                 }
                 "submit" => {
+                    if st.fail_submit_skip > 0 {
+                        st.fail_submit_skip -= 1;
+                    } else if st.fail_next_submits > 0 {
+                        st.fail_next_submits -= 1;
+                        return Err("simulated transient XRPL submit error".to_owned());
+                    }
                     let blob = params
                         .get("tx_blob")
                         .and_then(Value::as_str)
@@ -4584,6 +4813,9 @@ pub(crate) mod tests {
                         }
                         st.ledger_seq += 1;
                         st.close_time += 4;
+                        let seq_now = st.ledger_seq;
+                        let ct_now = st.close_time;
+                        st.ledger_history.insert(seq_now, ct_now);
                     }
                     let tx_type = decoded
                         .get("TransactionType")
@@ -6906,5 +7138,45 @@ mod steward_proof_tests {
 
         let sat = build_ledger_proof_view(u64::MAX, 1, "rA", "d", 0, 0, 0);
         assert_eq!(sat.validated_ledger_index, u32::MAX);
+    }
+
+    #[test]
+    fn single_non_zero_initial_cred_mints_to_actual_target_seat() {
+        let schedule = league_core::DrandSchedule {
+            turn_1_close_unix: league_core::DRAND_QUICKNET_GENESIS_UNIX + 60,
+            turn_period_secs: 60,
+        };
+        let (mut spec, deal) = league_core::TableSpec::standard_game_chiral_ring_with_mandates(
+            league_core::TableId(4102),
+            4,
+            19,
+            schedule,
+        )
+        .unwrap_or_else(|e| panic!("spec: {e}"));
+        for (idx, s) in spec.seats.iter_mut().enumerate() {
+            s.initial_cred = if idx == 2 { 5_000 } else { 0 };
+        }
+        let node = super::tests::ScriptedXrplNode::new();
+        let client =
+            league_standalone::client::StandAlone::with_transport("http://127.0.0.1:5005", node)
+                .unwrap_or_else(|e| panic!("client: {e}"));
+        let steward = super::GameTableSteward::bootstrap_with_ripple_turn_span_and_keyring(
+            &client, spec, 19, deal, 180, None,
+        )
+        .unwrap_or_else(|e| panic!("bootstrap single non-seat0 mint: {e}"));
+        steward
+            .assert_account_lines_parity()
+            .unwrap_or_else(|e| panic!("parity: {e}"));
+        let cred_code = crate::amount::asset_currency_code(league_core::AssetId::Cred)
+            .unwrap_or_else(|e| panic!("cred code: {e}"));
+        let bal0 = steward
+            .read_seat_balances_milli(0)
+            .unwrap_or_else(|e| panic!("bal0: {e}"));
+        let bal2 = steward
+            .read_seat_balances_milli(2)
+            .unwrap_or_else(|e| panic!("bal2: {e}"));
+        assert_eq!(bal0.get(&cred_code).copied().unwrap_or(0), 0);
+        assert_eq!(bal2.get(&cred_code).copied().unwrap_or(0), 5_000);
+        assert_eq!(steward.turn_span_ripple_secs(), 180);
     }
 }

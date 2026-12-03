@@ -821,8 +821,10 @@ impl<T: Transport> Testnet<T> {
         let current = self.call("ledger_current", json!({}))?["ledger_current_index"]
             .as_u64()
             .ok_or_else(|| LedgerError::Reply("ledger_current: no index".into()))?;
-        let last = u32::try_from(current + EXPIRY_LEDGERS)
-            .map_err(|_| LedgerError::Reply("ledger index too large".into()))?;
+        let last = current
+            .checked_add(EXPIRY_LEDGERS)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| LedgerError::Reply("ledger index too large".into()))?;
         let fee_needed = tx.get_common_fields().fee.is_none();
         let fee = if fee_needed {
             let reply = self.call("fee", json!({}))?;
@@ -1216,6 +1218,28 @@ mod tests {
             connect(fake)?.submit(&account, &mut account_set(&account)),
             Err(LedgerError::Reply(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_submit_rejects_ledger_current_overflow_without_panicking() -> Result<(), LedgerError> {
+        let account = Account::from_seed(&test_seed())?;
+        for current_index in [u64::MAX, u64::from(u32::MAX)] {
+            let fake = Fake::new()
+                .on("server_info", testnet_info())
+                .on(
+                    "account_info",
+                    ok(json!({ "account_data": { "Sequence": 1 } })),
+                )
+                .on(
+                    "ledger_current",
+                    ok(json!({ "ledger_current_index": current_index })),
+                );
+            assert!(matches!(
+                connect(fake)?.submit(&account, &mut account_set(&account)),
+                Err(LedgerError::Reply(_))
+            ));
+        }
         Ok(())
     }
 

@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use league_core::{
     DRAND_QUICKNET_GENESIS_UNIX, DrandSchedule, SeatIdentity, TableId, TableSpec,
-    XRPL_RIPPLE_EPOCH_UNIX,
+    XRPL_RIPPLE_EPOCH_UNIX, drand_quicknet_round_timestamp,
 };
 use league_error::{ToStructuredError as _, scrub_secret_text};
 use league_ledger::client::{Testnet, Transport, Ureq};
@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use xrpl::constants::CryptoAlgorithm;
 use xrpl::wallet::Wallet;
 
+use crate::archivist::ArchivistMirror;
 use crate::cleanup::{
     CleanupCredentialTarget, CleanupDelegationTarget, CleanupEscrowTarget,
     DEFAULT_RECYCLE_BUFFER_DROPS, SeasonCleanupPlan, SeasonCleanupReport,
@@ -54,9 +55,10 @@ use crate::reserve::{
     DROPS_PER_XRP, ReserveParams, StewardReservePool,
 };
 use crate::steward::{GameTableSteward, StewardKeyRing};
-use crate::store::{STEWARD_STORE_SCHEMA_VERSION, StewardStore};
+use crate::store::{PinnedLedgerRecordKind, STEWARD_STORE_SCHEMA_VERSION, StewardStore};
 use crate::table_server::{
-    StewardLoopbackServer, StewardTableConfig, StewardTableCoordinator, TableHealthStatus,
+    ARCHIVIST_SNAPSHOT_KEY, ArchivistStoreSnapshot, StewardLoopbackServer, StewardTableConfig,
+    StewardTableCoordinator, TableHealthStatus,
 };
 use crate::testnet_submit::{SubmitPolicy, TestnetSubmitter, XrplRpcClient};
 
@@ -79,6 +81,10 @@ pub const DEFAULT_KEYRING_FILE: &str = "/etc/merchant-league/keyring.json";
 pub const DEFAULT_TREASURY_FILE: &str = "/etc/merchant-league/treasury.json";
 /// Default Master Treasury pre-warm target on live public XRPL Testnet (`400 XRP`).
 pub const DEFAULT_AUTO_PREWARM_XRP: u64 = DEFAULT_TARGET_TREASURY_DROPS / DROPS_PER_XRP;
+/// Default XRPL finality slack added to `turn_period_secs` for Steward turn windows.
+pub const TURN_COMMIT_FINALITY_SLACK_SECS: u64 = 120;
+/// Maximum future wait budget (in seconds) permitted for blocking live `drand quicknet` fetches.
+pub const MAX_DRAND_FUTURE_WAIT_SECS: u64 = 60;
 
 const SQLITE_FILENAME: &str = "steward.sqlite3";
 const ARCHIVIST_FILENAME: &str = "archivist.json";
@@ -1284,38 +1290,68 @@ fn emit_json_line(out: &mut dyn Write, value: &Value) {
     let _ = out.flush();
 }
 
-fn persist_daemon_state<C: StewardLedgerClient>(
+#[derive(Clone)]
+struct DaemonStaticMeta {
+    table_id: u64,
+    network_id: u32,
+    preset: TurnPacePreset,
+    clock_scale: u32,
+    layout_seed: u64,
+    seat_count: u8,
+    human_seats: Vec<u8>,
+    steward_address: String,
+    seat_addresses: Vec<String>,
+}
+
+impl DaemonStaticMeta {
+    fn from_steward<C: StewardLedgerClient>(
+        steward: &GameTableSteward<'_, C>,
+        cfg: &ServeConfig,
+        network_id: u32,
+    ) -> Self {
+        let seat_addresses: Vec<String> = (0..steward.seat_count())
+            .filter_map(|s| steward.seat_account(s).map(|a| a.address().to_owned()))
+            .collect();
+        Self {
+            table_id: steward.table_id().0,
+            network_id,
+            preset: cfg.preset,
+            clock_scale: cfg.clock_scale,
+            layout_seed: cfg.layout_seed,
+            seat_count: steward.seat_count(),
+            human_seats: cfg.human_seats.clone(),
+            steward_address: steward.steward_account().address().to_owned(),
+            seat_addresses,
+        }
+    }
+}
+
+fn persist_daemon_state_parts(
     data_dir: &Path,
-    steward: &GameTableSteward<'_, C>,
-    cfg: &ServeConfig,
+    archivist: &ArchivistMirror,
+    reserve_pool: &StewardReservePool,
+    static_meta: &DaemonStaticMeta,
     boot_ledger_index: u64,
+    last_observed_ledger: u64,
     last_genesis_hash: Option<String>,
 ) -> Result<(), StewardError> {
-    let archivist_bytes = steward.archivist().to_json_bytes()?;
+    let archivist_bytes = archivist.to_json_bytes()?;
     atomic_write_public_json_bytes(&data_dir.join(ARCHIVIST_FILENAME), &archivist_bytes)?;
 
-    let reserve_bytes = serde_json::to_vec_pretty(steward.reserve_pool())
+    let reserve_bytes = serde_json::to_vec_pretty(reserve_pool)
         .map_err(|e| StewardError::Storage(format!("serialize reserve pool failed: {e}")))?;
     atomic_write_public_json_bytes(&data_dir.join(RESERVE_POOL_FILENAME), &reserve_bytes)?;
 
-    let seat_addresses: Vec<String> = (0..steward.seat_count())
-        .filter_map(|s| steward.seat_account(s).map(|a| a.address().to_owned()))
-        .collect();
-    let last_observed_ledger = u64::from(
-        steward
-            .ledger_proof_view(cfg.backend.expected_network_id())
-            .validated_ledger_index,
-    );
     let meta = DaemonMetaJson {
-        table_id: steward.table_id().0,
-        network_id: cfg.backend.expected_network_id(),
-        preset: cfg.preset,
-        clock_scale: cfg.clock_scale,
-        layout_seed: cfg.layout_seed,
-        seat_count: steward.seat_count(),
-        human_seats: cfg.human_seats.clone(),
-        steward_address: steward.steward_account().address().to_owned(),
-        seat_addresses,
+        table_id: static_meta.table_id,
+        network_id: static_meta.network_id,
+        preset: static_meta.preset,
+        clock_scale: static_meta.clock_scale,
+        layout_seed: static_meta.layout_seed,
+        seat_count: static_meta.seat_count,
+        human_seats: static_meta.human_seats.clone(),
+        steward_address: static_meta.steward_address.clone(),
+        seat_addresses: static_meta.seat_addresses.clone(),
         boot_ledger_index,
         last_observed_ledger,
         last_genesis_hash,
@@ -1324,6 +1360,52 @@ fn persist_daemon_state<C: StewardLedgerClient>(
         .map_err(|e| StewardError::Storage(format!("serialize meta.json failed: {e}")))?;
     atomic_write_public_json_bytes(&data_dir.join(META_FILENAME), &meta_bytes)?;
     Ok(())
+}
+
+fn attach_daemon_state_persister<C: StewardLedgerClient, B>(
+    coord: &mut StewardTableCoordinator<'_, C, B>,
+    data_dir: PathBuf,
+    cfg: &ServeConfig,
+    boot_ledger_index: u64,
+    last_genesis_hash: Option<String>,
+) where
+    B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
+{
+    let network_id = cfg.backend.expected_network_id();
+    let static_meta = DaemonStaticMeta::from_steward(coord.steward(), cfg, network_id);
+    coord.set_state_persister(move |archivist, reserve_pool, observed_ledger| {
+        persist_daemon_state_parts(
+            &data_dir,
+            archivist,
+            reserve_pool,
+            &static_meta,
+            boot_ledger_index,
+            observed_ledger,
+            last_genesis_hash.clone(),
+        )
+    });
+}
+
+fn persist_daemon_state<C: StewardLedgerClient>(
+    data_dir: &Path,
+    steward: &GameTableSteward<'_, C>,
+    cfg: &ServeConfig,
+    boot_ledger_index: u64,
+    last_genesis_hash: Option<String>,
+) -> Result<(), StewardError> {
+    let network_id = cfg.backend.expected_network_id();
+    let static_meta = DaemonStaticMeta::from_steward(steward, cfg, network_id);
+    let last_observed_ledger =
+        u64::from(steward.ledger_proof_view(network_id).validated_ledger_index);
+    persist_daemon_state_parts(
+        data_dir,
+        steward.archivist(),
+        steward.reserve_pool(),
+        &static_meta,
+        boot_ledger_index,
+        last_observed_ledger,
+        last_genesis_hash,
+    )
 }
 
 /// Runs the `serve` startup, crash-recovery / 3-wave Phoenix rehydration, loopback HTTP server,
@@ -1394,10 +1476,42 @@ where
         }
 
         let keyring = load_steward_keyring(&cfg.keyring_file, &cfg.data_dir, network_id)?;
-        let archivist_bytes = fs::read(&archivist_path).map_err(|e| {
+        let disk_archivist_bytes = fs::read(&archivist_path).map_err(|e| {
             StewardError::Storage(format!("read {} failed: {e}", archivist_path.display()))
         })?;
-        let reserve_pool: StewardReservePool = if reserve_path.exists() {
+        let disk_archivist = ArchivistMirror::from_json_slice(&disk_archivist_bytes)?;
+        let mut archivist_bytes = disk_archivist_bytes;
+        let mut snapshot_reserve_pool: Option<StewardReservePool> = None;
+        let mut recovered_from_snapshot = false;
+
+        if let Some(pinned) = store.load_pinned_ledger_record(
+            PinnedLedgerRecordKind::ArchivistSnapshot,
+            ARCHIVIST_SNAPSHOT_KEY,
+        )? {
+            let snapshot: ArchivistStoreSnapshot = serde_json::from_str(&pinned.payload_json)
+                .map_err(|e| {
+                    StewardError::Storage(format!(
+                        "parse SQLite ArchivistSnapshot record failed: {e}"
+                    ))
+                })?;
+            snapshot.archivist.verify_hash_chain()?;
+            let disk_len = disk_archivist.events().len();
+            if snapshot.archivist.events().len() > disk_len {
+                if snapshot.archivist.events()[..disk_len] != *disk_archivist.events() {
+                    return Err(StewardError::ArchivistIntegrity(
+                        "SQLite ArchivistSnapshot diverges from on-disk archivist.json prefix"
+                            .to_owned(),
+                    ));
+                }
+                archivist_bytes = snapshot.archivist.to_json_bytes()?;
+                snapshot_reserve_pool = Some(snapshot.reserve_pool);
+                recovered_from_snapshot = true;
+            }
+        }
+
+        let reserve_pool: StewardReservePool = if let Some(pool) = snapshot_reserve_pool {
+            pool
+        } else if reserve_path.exists() {
             let raw = fs::read(&reserve_path).map_err(|e| {
                 StewardError::Storage(format!("read {} failed: {e}", reserve_path.display()))
             })?;
@@ -1425,7 +1539,7 @@ where
                 "cannot resume steward: missing table_clock_state row in SQLite WAL".to_owned(),
             )
         })?;
-        let boot_ledger = meta_opt
+        let mut effective_boot_ledger = meta_opt
             .as_ref()
             .map_or(clock_before.open_ledger_index, |m| m.boot_ledger_index);
         let prev_ledger = meta_opt
@@ -1434,7 +1548,7 @@ where
                 m.last_observed_ledger
                     .max(clock_before.last_validated_ledger_index)
             });
-        let prev_genesis = meta_opt.as_ref().and_then(|m| m.last_genesis_hash.clone());
+        let mut effective_genesis = meta_opt.as_ref().and_then(|m| m.last_genesis_hash.clone());
         let steward_addr = keyring.steward_account.address().to_owned();
 
         let reconcile_outcome = reconcile_on_startup(
@@ -1443,7 +1557,7 @@ where
             &ReconcileRequest {
                 steward_address: steward_addr,
                 expected_network_id: network_id,
-                previous_genesis_hash: prev_genesis.clone(),
+                previous_genesis_hash: effective_genesis.clone(),
                 preset: cfg.preset,
                 expected_post_sweep_balances: None,
                 auto_resubmit_in_flight: false,
@@ -1469,13 +1583,9 @@ where
                     ))
                 })?;
                 did_phoenix = true;
-                persist_daemon_state(
-                    &cfg.data_dir,
-                    &steward,
-                    cfg,
-                    report.phoenix.rehydrated_ledger,
-                    None,
-                )?;
+                effective_boot_ledger = report.phoenix.rehydrated_ledger;
+                effective_genesis = None;
+                persist_daemon_state(&cfg.data_dir, &steward, cfg, effective_boot_ledger, None)?;
                 // Update the ledger watermark in SQLite while preserving turn deadlines verbatim!
                 let mut updated_clock = clock_before;
                 updated_clock.last_validated_ledger_index = report.phoenix.rehydrated_ledger;
@@ -1495,7 +1605,17 @@ where
                     }),
                 );
             }
-            ReconcileOutcome::IdleReady { .. } | ReconcileOutcome::TurnCompleted { .. } => {}
+            ReconcileOutcome::IdleReady { .. } | ReconcileOutcome::TurnCompleted { .. } => {
+                if recovered_from_snapshot {
+                    persist_daemon_state(
+                        &cfg.data_dir,
+                        &steward,
+                        cfg,
+                        effective_boot_ledger,
+                        effective_genesis.clone(),
+                    )?;
+                }
+            }
             ReconcileOutcome::NeedsAction {
                 turn,
                 step_idx,
@@ -1519,13 +1639,26 @@ where
             }
         }
 
-        let coord = StewardTableCoordinator::restore_from_store(
+        let mut coord = StewardTableCoordinator::restore_from_store(
             steward,
             table_cfg,
             beacon_provider,
             store,
         )?;
-        (coord, true, did_phoenix, boot_ledger, prev_genesis)
+        attach_daemon_state_persister(
+            &mut coord,
+            cfg.data_dir.clone(),
+            cfg,
+            effective_boot_ledger,
+            effective_genesis.clone(),
+        );
+        (
+            coord,
+            true,
+            did_phoenix,
+            effective_boot_ledger,
+            effective_genesis,
+        )
     } else if has_db || has_archivist {
         return Err(StewardError::Storage(format!(
             "incomplete persisted state in {}: steward.sqlite3={}, archivist.json={}, keyring={}; refusing to overwrite existing data",
@@ -1577,12 +1710,21 @@ where
             )?
         };
 
-        let steward =
-            GameTableSteward::bootstrap_with_keyring(client, spec, cfg.layout_seed, deal, keyring)?;
+        let turn_span_ripple_secs =
+            turn_period_secs.saturating_add(TURN_COMMIT_FINALITY_SLACK_SECS);
+        let steward = GameTableSteward::bootstrap_with_ripple_turn_span_and_keyring(
+            client,
+            spec,
+            cfg.layout_seed,
+            deal,
+            turn_span_ripple_secs,
+            Some(keyring),
+        )?;
         persist_daemon_state(&cfg.data_dir, &steward, cfg, boot_ledger, None)?;
         let store = StewardStore::open(&db_path)?;
-        let coord =
+        let mut coord =
             StewardTableCoordinator::with_store(steward, table_cfg, beacon_provider, store)?;
+        attach_daemon_state_persister(&mut coord, cfg.data_dir.clone(), cfg, boot_ledger, None);
         (coord, false, false, boot_ledger, None)
     };
 
@@ -2282,6 +2424,34 @@ fn resolve_testnet_treasury_account<T: Transport, F: FaucetTransport>(
     }
 }
 
+fn ensure_drand_round_within_wait_budget(
+    round: u64,
+    now_unix: u64,
+    max_future_wait_secs: u64,
+) -> Result<(), StewardError> {
+    let round_unix = drand_quicknet_round_timestamp(round)?;
+    let wait_secs = round_unix.saturating_sub(now_unix);
+    if wait_secs > max_future_wait_secs {
+        return Err(StewardError::Protocol(format!(
+            "refusing blocking drand fetch for future round {round} ({wait_secs}s ahead > {max_future_wait_secs}s max wait)"
+        )));
+    }
+    Ok(())
+}
+
+fn fetch_live_drand_signature_bounded(
+    drand: &DrandQuicknetClient,
+    round: u64,
+    max_future_wait_secs: u64,
+) -> Result<Vec<u8>, StewardError> {
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    ensure_drand_round_within_wait_budget(round, now_unix, max_future_wait_secs)?;
+    drand.fetch_round(round).map(|p| p.signature)
+}
+
 fn run_serve_live(cfg: &ServeConfig, stdout: &mut dyn Write) -> Result<(), StewardError> {
     match cfg.backend {
         DaemonBackend::Standalone => {
@@ -2293,7 +2463,9 @@ fn run_serve_live(cfg: &ServeConfig, stdout: &mut dyn Write) -> Result<(), Stewa
             let _ = run_serve_with_client(
                 &client,
                 cfg,
-                |round| drand.fetch_round(round).map(|p| p.signature),
+                |round| {
+                    fetch_live_drand_signature_bounded(&drand, round, MAX_DRAND_FUTURE_WAIT_SECS)
+                },
                 None,
                 stdout,
             )?;
@@ -2309,7 +2481,9 @@ fn run_serve_live(cfg: &ServeConfig, stdout: &mut dyn Write) -> Result<(), Stewa
             let _ = run_serve_with_client(
                 &ledger_client,
                 cfg,
-                |round| drand.fetch_round(round).map(|p| p.signature),
+                |round| {
+                    fetch_live_drand_signature_bounded(&drand, round, MAX_DRAND_FUTURE_WAIT_SECS)
+                },
                 None,
                 stdout,
             )?;
@@ -3424,11 +3598,11 @@ mod tests {
 
         let treasury = must(StandAloneAccount::generate_ed25519(), "treasury");
         let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
-        // Anchor open_ripple_close so LiveClub (600s) Turn 1 maps cleanly to authentic vendored
-        // `drand quicknet` round 1000 (`DRAND_QUICKNET_GENESIS_UNIX + 999 * 3`, compensating for
-        // `ScriptedXrplNode`'s +6s close_time increment across initial RPC probes).
+        // Anchor initial close_time so after bootstrap + 4 joins (~60-75 RPC probes at +4s each)
+        // `handle_join`'s synced LiveClub (600s) Turn 1 close lands cleanly inside vendored
+        // `drand quicknet` rounds 1..=160 (`DRAND_QUICKNET_GENESIS_UNIX + 0..=477`).
         let turn1_round1000_open_ripple =
-            (DRAND_QUICKNET_GENESIS_UNIX + 997 * 3 - 600) - XRPL_RIPPLE_EPOCH_UNIX;
+            (DRAND_QUICKNET_GENESIS_UNIX + 12 - 600) - XRPL_RIPPLE_EPOCH_UNIX;
         node.set_close_time(turn1_round1000_open_ripple);
         let testnet = must(
             Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet"),
@@ -4417,5 +4591,393 @@ mod tests {
                 "API key prefix found in {name}"
             );
         }
+    }
+
+    #[test]
+    fn serve_bootstrap_turn_span_with_slack_handle_join_sync_and_drand_wait_budget() {
+        use crate::archivist::ArchivistEvent;
+
+        let base_unix = DRAND_QUICKNET_GENESIS_UNIX + 60;
+        assert!(
+            ensure_drand_round_within_wait_budget(25, base_unix, MAX_DRAND_FUTURE_WAIT_SECS)
+                .is_ok()
+        );
+        assert!(
+            ensure_drand_round_within_wait_budget(1_000, base_unix, MAX_DRAND_FUTURE_WAIT_SECS)
+                .is_err()
+        );
+
+        let tmp = TempDirGuard::new("turn_span_sync");
+        let data_dir = tmp.path().join("data");
+        let secrets_dir = tmp.path().join("secrets");
+        let keyring_file = secrets_dir.join("keyring.json");
+        let treasury_file = secrets_dir.join("treasury.json");
+
+        let treasury = must(StandAloneAccount::generate_ed25519(), "treasury");
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX + 12 - 600) - XRPL_RIPPLE_EPOCH_UNIX);
+        let testnet = must(
+            Testnet::with_transport(node, "https://s.altnet", "https://faucet"),
+            "testnet",
+        );
+        let ledger_client = TestnetLedgerClient::with_config(
+            &testnet,
+            must(treasury.clone_ed25519(), "clone treasury"),
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 4,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 4,
+                ..TestnetFundingConfig::default()
+            },
+        );
+
+        let probe_sock = must(TcpListener::bind(("127.0.0.1", 0)), "port");
+        let port = must(probe_sock.local_addr(), "port").port();
+        drop(probe_sock);
+
+        let cfg = ServeConfig {
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port,
+            backend: DaemonBackend::Testnet,
+            rpc_url: None,
+            table_id: 4055,
+            seats: 4,
+            human_seats: vec![0, 1],
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 1,
+            layout_seed: 19,
+            data_dir: data_dir.clone(),
+            keyring_file,
+            treasury_file,
+            auto_prewarm_xrp: 400,
+            max_turns: None,
+            stop_file: None,
+        };
+
+        let base_url = format!("http://127.0.0.1:{port}");
+        let client_dir = tmp.path().join("clients");
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop_flag);
+        let driver = std::thread::spawn(move || {
+            let _guard = StopOnDrop(Arc::clone(&stop_bg));
+            let dl = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < dl {
+                if run_healthcheck(&HealthcheckConfig {
+                    url: base_url.clone(),
+                    retries: 1,
+                    retry_delay_ms: 0,
+                    timeout_secs: 2,
+                })
+                .is_ok()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let cli = must(
+                GameTableLoopbackClient::connect_loopback(&base_url),
+                "connect cli",
+            );
+            for s in 0..4_u8 {
+                let mut ks = must(LocalKeyStore::open(&client_dir.join(format!("s{s}"))), "ks");
+                let id = if s < 2 {
+                    SeatIdentity::Human
+                } else {
+                    SeatIdentity::AiSyndicate
+                };
+                must(cli.join_seat(&mut ks, TableId(4055), s, id), "join");
+            }
+            stop_bg.store(true, Ordering::Relaxed);
+        });
+
+        let mut out = Vec::new();
+        let sum = must(
+            run_serve_with_client(
+                &ledger_client,
+                &cfg,
+                vendored_exact_quicknet_sig,
+                Some(&stop_flag),
+                &mut out,
+            ),
+            "serve bootstrap turn span",
+        );
+        must(driver.join().map_err(|_| "driver panicked"), "driver join");
+        assert_eq!(sum.seats_joined, 4);
+        assert_eq!(sum.final_turn, 1);
+
+        let arch_bytes = must(
+            fs::read(data_dir.join(ARCHIVIST_FILENAME)),
+            "read archivist",
+        );
+        let archivist = must(
+            ArchivistMirror::from_json_slice(&arch_bytes),
+            "parse archivist",
+        );
+        let mat = must(archivist.materialize(), "materialize archivist");
+        let expected_span = u64::from(TurnPacePreset::LiveClub.turn_secs())
+            .saturating_add(TURN_COMMIT_FINALITY_SLACK_SECS);
+        assert_eq!(mat.turn_span_ripple_secs, expected_span);
+
+        let anchored = archivist.events().iter().find_map(|ev| match ev {
+            ArchivistEvent::Turn1Anchored {
+                turn,
+                turn_1_close_unix,
+                window,
+                ..
+            } => Some((*turn, *turn_1_close_unix, *window)),
+            _ => None,
+        });
+        let Some((anchored_turn, turn_1_close_unix, window)) = anchored else {
+            panic!("expected ArchivistEvent::Turn1Anchored after all 4 seats joined");
+        };
+        assert_eq!(anchored_turn, 1);
+        assert_eq!(
+            window
+                .commit_close_ripple
+                .saturating_sub(window.open_ripple_close),
+            expected_span
+        );
+        assert_eq!(
+            mat.engine
+                .state()
+                .spec
+                .drand_schedule
+                .map(|s| s.turn_1_close_unix),
+            Some(turn_1_close_unix)
+        );
+        assert_eq!(
+            turn_1_close_unix,
+            window
+                .open_ripple_close
+                .saturating_add(XRPL_RIPPLE_EPOCH_UNIX)
+                .saturating_add(u64::from(TurnPacePreset::LiveClub.turn_secs()))
+        );
+    }
+
+    #[test]
+    fn serve_resume_recovers_newer_sqlite_archivist_snapshot_for_market_seq() {
+        use league_core::UNIT_SCALE;
+        use league_seat_types::{AssetId, MarketAction, OfferProposal, OfferSide};
+
+        let tmp = TempDirGuard::new("market_crash_recover");
+        let data_dir = tmp.path().join("data");
+        let secrets_dir = tmp.path().join("secrets");
+        let keyring_file = secrets_dir.join("keyring.json");
+        let treasury_file = secrets_dir.join("treasury.json");
+
+        let treasury = must(StandAloneAccount::generate_ed25519(), "treasury");
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX + 12 - 600) - XRPL_RIPPLE_EPOCH_UNIX);
+        let testnet = must(
+            Testnet::with_transport(node, "https://s.altnet", "https://faucet"),
+            "testnet",
+        );
+        let ledger_client = TestnetLedgerClient::with_config(
+            &testnet,
+            must(treasury.clone_ed25519(), "clone treasury"),
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 4,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 4,
+                ..TestnetFundingConfig::default()
+            },
+        );
+
+        let alloc_port = || {
+            let probe = must(TcpListener::bind(("127.0.0.1", 0)), "port");
+            let port = must(probe.local_addr(), "port").port();
+            drop(probe);
+            port
+        };
+
+        let port1 = alloc_port();
+        let base_cfg = ServeConfig {
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: port1,
+            backend: DaemonBackend::Testnet,
+            rpc_url: None,
+            table_id: 4056,
+            seats: 4,
+            human_seats: vec![0, 1],
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 1,
+            layout_seed: 23,
+            data_dir: data_dir.clone(),
+            keyring_file,
+            treasury_file,
+            auto_prewarm_xrp: 400,
+            max_turns: None,
+            stop_file: None,
+        };
+
+        let client_dir = tmp.path().join("clients");
+        let client_dir_1 = client_dir.clone();
+        let stop1 = Arc::new(AtomicBool::new(false));
+        let stop1_bg = Arc::clone(&stop1);
+        let url1 = format!("http://127.0.0.1:{port1}");
+        let d1 = std::thread::spawn(move || {
+            let _guard = StopOnDrop(Arc::clone(&stop1_bg));
+            let dl = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < dl {
+                if run_healthcheck(&HealthcheckConfig {
+                    url: url1.clone(),
+                    retries: 1,
+                    retry_delay_ms: 0,
+                    timeout_secs: 2,
+                })
+                .is_ok()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let cli = must(
+                GameTableLoopbackClient::connect_loopback(&url1),
+                "connect 1",
+            );
+            for s in 0..4_u8 {
+                let mut ks = must(
+                    LocalKeyStore::open(&client_dir_1.join(format!("s{s}"))),
+                    "ks",
+                );
+                let id = if s < 2 {
+                    SeatIdentity::Human
+                } else {
+                    SeatIdentity::AiSyndicate
+                };
+                must(cli.join_seat(&mut ks, TableId(4056), s, id), "join");
+            }
+            stop1_bg.store(true, Ordering::Relaxed);
+        });
+        let mut out1 = Vec::new();
+        must(
+            run_serve_with_client(
+                &ledger_client,
+                &base_cfg,
+                vendored_exact_quicknet_sig,
+                Some(&stop1),
+                &mut out1,
+            ),
+            "serve 1",
+        );
+        must(d1.join().map_err(|_| "d1 panicked"), "d1 join");
+
+        let arch_path = data_dir.join(ARCHIVIST_FILENAME);
+        let stale_archivist_bytes = must(fs::read(&arch_path), "read pre-market archivist");
+        let stale_events_len = must(
+            ArchivistMirror::from_json_slice(&stale_archivist_bytes),
+            "parse stale archivist",
+        )
+        .events()
+        .len();
+
+        let port2 = alloc_port();
+        let cfg2 = ServeConfig {
+            port: port2,
+            ..base_cfg.clone()
+        };
+        let client_dir_2 = client_dir.clone();
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let stop2_bg = Arc::clone(&stop2);
+        let url2 = format!("http://127.0.0.1:{port2}");
+        let action = MarketAction::PostOffer {
+            seat: 0,
+            order: OfferProposal {
+                side: OfferSide::Buy,
+                good: AssetId::Raw(1),
+                amount: UNIT_SCALE,
+                price_per_unit_cred: UNIT_SCALE,
+                domain_id: None,
+                is_hybrid: false,
+            },
+        };
+        let d2 = std::thread::spawn(move || {
+            let _guard = StopOnDrop(Arc::clone(&stop2_bg));
+            let dl = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < dl {
+                if run_healthcheck(&HealthcheckConfig {
+                    url: url2.clone(),
+                    retries: 1,
+                    retry_delay_ms: 0,
+                    timeout_secs: 2,
+                })
+                .is_ok()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let cli = must(
+                GameTableLoopbackClient::connect_loopback(&url2),
+                "connect 2",
+            );
+            let mut ks0 = must(LocalKeyStore::open(&client_dir_2.join("s0")), "ks0");
+            must(
+                cli.submit_market_action(&mut ks0, TableId(4056), 1, 0, 1, action),
+                "submit market action seq 1",
+            );
+            stop2_bg.store(true, Ordering::Relaxed);
+        });
+        let mut out2 = Vec::new();
+        let sum2 = must(
+            run_serve_with_client(
+                &ledger_client,
+                &cfg2,
+                vendored_exact_quicknet_sig,
+                Some(&stop2),
+                &mut out2,
+            ),
+            "serve 2",
+        );
+        must(d2.join().map_err(|_| "d2 panicked"), "d2 join");
+        assert!(sum2.resumed);
+
+        let newer_bytes = must(fs::read(&arch_path), "read post-market archivist");
+        let newer_events_len = must(
+            ArchivistMirror::from_json_slice(&newer_bytes),
+            "parse newer archivist",
+        )
+        .events()
+        .len();
+        assert!(newer_events_len > stale_events_len);
+
+        // Simulate crash right after SQLite committed `market_seq + ArchivistSnapshot` and before
+        // `archivist.json` flushed to disk.
+        must(
+            fs::write(&arch_path, &stale_archivist_bytes),
+            "rewind disk archivist",
+        );
+
+        let stop3 = AtomicBool::new(true);
+        let cfg3 = ServeConfig {
+            port: 0,
+            ..base_cfg
+        };
+        let mut out3 = Vec::new();
+        let sum3 = must(
+            run_serve_with_client(
+                &ledger_client,
+                &cfg3,
+                vendored_exact_quicknet_sig,
+                Some(&stop3),
+                &mut out3,
+            ),
+            "serve 3 crash recover",
+        );
+        assert!(sum3.resumed);
+        let recovered_bytes = must(fs::read(&arch_path), "read recovered archivist");
+        let recovered_arch = must(
+            ArchivistMirror::from_json_slice(&recovered_bytes),
+            "parse recovered archivist",
+        );
+        assert_eq!(recovered_arch.events().len(), newer_events_len);
     }
 }

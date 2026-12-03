@@ -520,6 +520,8 @@ pub enum PinnedLedgerRecordKind {
     PreStepAccountLines,
     /// Post-sweep validated `account_lines` snapshot pinned after `0`-divergence parity verification.
     AccountLinesSnapshot,
+    /// Crash-consistent snapshot of [`crate::ArchivistMirror`] and [`crate::StewardReservePool`].
+    ArchivistSnapshot,
 }
 
 impl PinnedLedgerRecordKind {
@@ -532,6 +534,7 @@ impl PinnedLedgerRecordKind {
             Self::LedgerHeader => "LedgerHeader",
             Self::PreStepAccountLines => "PreStepAccountLines",
             Self::AccountLinesSnapshot => "AccountLinesSnapshot",
+            Self::ArchivistSnapshot => "ArchivistSnapshot",
         }
     }
 
@@ -543,6 +546,7 @@ impl PinnedLedgerRecordKind {
             "LedgerHeader" => Ok(Self::LedgerHeader),
             "PreStepAccountLines" => Ok(Self::PreStepAccountLines),
             "AccountLinesSnapshot" => Ok(Self::AccountLinesSnapshot),
+            "ArchivistSnapshot" => Ok(Self::ArchivistSnapshot),
             other => Err(StewardError::Storage(format!(
                 "unknown archivist_pinned_ledgers.record_kind `{other}`"
             ))),
@@ -917,6 +921,27 @@ impl StewardStore {
         self.advance_seq_column(seat_id, new_market_seq, true)
     }
 
+    /// Atomically advances `seq_watermarks.market_seq` for `seat_id` AND (when provided)
+    /// commits `snapshot` into `archivist_pinned_ledgers` inside the **same** SQLite `COMMIT`.
+    pub fn advance_market_seq_with_snapshot(
+        &self,
+        seat_id: u8,
+        new_market_seq: u64,
+        snapshot: Option<&PinnedLedgerRow>,
+    ) -> Result<(), StewardError> {
+        if let Some(rec) = snapshot {
+            reject_secret_material("archivist_pinned_ledgers.record_key", &rec.record_key)?;
+            reject_secret_material("archivist_pinned_ledgers.payload_json", &rec.payload_json)?;
+        }
+        self.with_immediate_tx("advance_market_seq_with_snapshot", |tx| {
+            advance_seq_column_in_tx(tx, seat_id, new_market_seq, true)?;
+            if let Some(rec) = snapshot {
+                pin_ledger_record_in_tx(tx, rec)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Atomically advances `seq_watermarks.envelope_seq` for `seat_id`, rejecting zero or
     /// non-monotonic (`new_envelope_seq <= current`) values.
     pub fn advance_envelope_seq(
@@ -933,48 +958,8 @@ impl StewardStore {
         new_seq: u64,
         is_market: bool,
     ) -> Result<(), StewardError> {
-        let label = if is_market {
-            "market_seq"
-        } else {
-            "envelope_seq"
-        };
-        if new_seq == 0 {
-            return Err(StewardError::Storage(format!(
-                "{label} must be >= 1 for monotonic watermark enforcement"
-            )));
-        }
-        let new_i64 = u64_to_i64(new_seq, label)?;
-        let (select_sql, update_sql, insert_sql) = if is_market {
-            (
-                "SELECT market_seq FROM seq_watermarks WHERE seat_id = ?1",
-                "UPDATE seq_watermarks SET market_seq = ?1 WHERE seat_id = ?2",
-                "INSERT INTO seq_watermarks (seat_id, market_seq, envelope_seq) VALUES (?1, ?2, 0)",
-            )
-        } else {
-            (
-                "SELECT envelope_seq FROM seq_watermarks WHERE seat_id = ?1",
-                "UPDATE seq_watermarks SET envelope_seq = ?1 WHERE seat_id = ?2",
-                "INSERT INTO seq_watermarks (seat_id, market_seq, envelope_seq) VALUES (?1, 0, ?2)",
-            )
-        };
         self.with_immediate_tx("advance_seq_watermark", |tx| {
-            let cur: Option<i64> = tx
-                .query_row(select_sql, params![i64::from(seat_id)], |row| row.get(0))
-                .optional()
-                .map_err(storage_err("read seq_watermarks"))?;
-            if let Some(prev) = cur {
-                if new_i64 <= prev {
-                    return Err(StewardError::Storage(format!(
-                        "non-monotonic {label} {new_seq} <= persisted {prev} for seat {seat_id}"
-                    )));
-                }
-                tx.execute(update_sql, params![new_i64, i64::from(seat_id)])
-                    .map_err(storage_err("update seq_watermarks"))?;
-            } else {
-                tx.execute(insert_sql, params![i64::from(seat_id), new_i64])
-                    .map_err(storage_err("insert seq_watermarks"))?;
-            }
-            Ok(())
+            advance_seq_column_in_tx(tx, seat_id, new_seq, is_market)
         })
     }
 
@@ -1577,6 +1562,55 @@ fn pin_ledger_record_in_tx(
         ],
     )
     .map_err(storage_err("upsert archivist_pinned_ledgers"))?;
+    Ok(())
+}
+
+fn advance_seq_column_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    seat_id: u8,
+    new_seq: u64,
+    is_market: bool,
+) -> Result<(), StewardError> {
+    let label = if is_market {
+        "market_seq"
+    } else {
+        "envelope_seq"
+    };
+    if new_seq == 0 {
+        return Err(StewardError::Storage(format!(
+            "{label} must be >= 1 for monotonic watermark enforcement"
+        )));
+    }
+    let new_i64 = u64_to_i64(new_seq, label)?;
+    let (select_sql, update_sql, insert_sql) = if is_market {
+        (
+            "SELECT market_seq FROM seq_watermarks WHERE seat_id = ?1",
+            "UPDATE seq_watermarks SET market_seq = ?1 WHERE seat_id = ?2",
+            "INSERT INTO seq_watermarks (seat_id, market_seq, envelope_seq) VALUES (?1, ?2, 0)",
+        )
+    } else {
+        (
+            "SELECT envelope_seq FROM seq_watermarks WHERE seat_id = ?1",
+            "UPDATE seq_watermarks SET envelope_seq = ?1 WHERE seat_id = ?2",
+            "INSERT INTO seq_watermarks (seat_id, market_seq, envelope_seq) VALUES (?1, 0, ?2)",
+        )
+    };
+    let cur: Option<i64> = tx
+        .query_row(select_sql, params![i64::from(seat_id)], |row| row.get(0))
+        .optional()
+        .map_err(storage_err("read seq_watermarks"))?;
+    if let Some(prev) = cur {
+        if new_i64 <= prev {
+            return Err(StewardError::Storage(format!(
+                "non-monotonic {label} {new_seq} <= persisted {prev} for seat {seat_id}"
+            )));
+        }
+        tx.execute(update_sql, params![new_i64, i64::from(seat_id)])
+            .map_err(storage_err("update seq_watermarks"))?;
+    } else {
+        tx.execute(insert_sql, params![i64::from(seat_id), new_i64])
+            .map_err(storage_err("insert seq_watermarks"))?;
+    }
     Ok(())
 }
 
@@ -2316,6 +2350,7 @@ mod tests {
             PinnedLedgerRecordKind::LedgerHeader,
             PinnedLedgerRecordKind::PreStepAccountLines,
             PinnedLedgerRecordKind::AccountLinesSnapshot,
+            PinnedLedgerRecordKind::ArchivistSnapshot,
         ] {
             assert_eq!(
                 must(PinnedLedgerRecordKind::parse(pk.as_str()), "parse pk"),
@@ -2389,6 +2424,45 @@ mod tests {
                     payload_json: "{}".to_owned(),
                 })
                 .is_err()
+        );
+
+        let snap_row = PinnedLedgerRow {
+            record_kind: PinnedLedgerRecordKind::ArchivistSnapshot,
+            record_key: "latest".to_owned(),
+            turn: 1,
+            ledger_index: 5,
+            payload_json: "{\"events\":1}".to_owned(),
+        };
+        must(
+            store.advance_market_seq_with_snapshot(0, 1, Some(&snap_row)),
+            "atomic market seq + snapshot",
+        );
+        assert_eq!(must(store.list_seq_watermarks(), "wm")[0].market_seq, 1);
+        assert_eq!(
+            must(
+                store
+                    .load_pinned_ledger_record(PinnedLedgerRecordKind::ArchivistSnapshot, "latest"),
+                "load snap"
+            )
+            .map(|r| r.payload_json),
+            Some("{\"events\":1}".to_owned())
+        );
+        // Secret rejection rolls back market_seq too!
+        let bad_snap = PinnedLedgerRow {
+            record_kind: PinnedLedgerRecordKind::ArchivistSnapshot,
+            record_key: "latest".to_owned(),
+            turn: 1,
+            ledger_index: 6,
+            payload_json: "{\"seed\":\"sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ\"}".to_owned(),
+        };
+        assert!(
+            store
+                .advance_market_seq_with_snapshot(0, 2, Some(&bad_snap))
+                .is_err()
+        );
+        assert_eq!(
+            must(store.list_seq_watermarks(), "wm unchanged")[0].market_seq,
+            1
         );
     }
 }

@@ -266,7 +266,12 @@ pub fn reconcile_on_startup(
 
     // Step 2: Audit `candidate_outer_hashes` for the first incomplete `step_idx`.
     let intents = store.list_tx_intents_for_turn(clock.turn)?;
-    if intents.is_empty() && clock.phase != TableClockPhase::Settling {
+    if (intents.is_empty() && clock.phase != TableClockPhase::Settling)
+        || (clock.phase == TableClockPhase::Completed
+            && intents
+                .iter()
+                .all(|intent| intent.status == TxIntentStatus::ValidatedSuccess))
+    {
         return Ok(ReconcileOutcome::IdleReady {
             turn: clock.turn,
             phase: clock.phase,
