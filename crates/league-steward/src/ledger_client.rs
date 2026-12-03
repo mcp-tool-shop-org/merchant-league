@@ -28,7 +28,10 @@ use crate::codec::{
 };
 use crate::error::StewardError;
 use crate::reserve::{DEFAULT_BASE_RESERVE_DROPS, DEFAULT_OWNER_RESERVE_DROPS, DROPS_PER_XRP};
-use crate::testnet_submit::{BatchSubmitRequest, SubmitPolicy, TestnetSubmitter, XrplRpcClient};
+use crate::testnet_submit::{
+    BatchRetrySeed, BatchSubmitRequest, RawTxRetrySeed, RawTxSubmitSpec, SubmitPolicy,
+    TestnetSubmitter, TicketSelection, XrplRpcClient,
+};
 
 /// Default target Master Treasury balance in drops for live Testnet qualification (`400 XRP`).
 pub const DEFAULT_TARGET_TREASURY_DROPS: u64 = 400 * DROPS_PER_XRP;
@@ -915,106 +918,36 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
         ticket_sequence: Option<u32>,
         require_tes_success: bool,
     ) -> Result<(String, Value), StewardError> {
-        if tx_json.get("Delegate").is_some() {
-            let seat_addr = tx_json
-                .get("Account")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StewardError::Protocol("delegated tx missing Account".into()))?
-                .to_string();
-            return self.submit_regent_delegated_tx(
-                &seat_addr,
+        self.submit_raw_signed_tx_seeded(
+            &WaveTxItem {
                 signer,
                 tx_json,
                 fee_floor_drops,
                 ticket_sequence,
                 require_tes_success,
-            );
-        }
-        let effective_floor = self.effective_fee_floor(&tx_json, fee_floor_drops);
-        let mut single_ticket = TicketPool::default();
-        let pool_opt = if let Some(t) = ticket_sequence {
-            single_ticket.push_front(t);
-            Some(&mut single_ticket)
-        } else {
-            None
-        };
-        let receipt = self.submitter.submit_raw_json_reliable(
-            self.testnet,
-            signer,
-            tx_json,
-            pool_opt,
-            effective_floor,
-            require_tes_success,
-        )?;
-        let reply = json!({
-            "hash": receipt.tx_hash,
-            "validated": true,
-            "ledger_index": receipt.ledger_index,
-            "meta": receipt.meta
-        });
-        Ok((receipt.tx_hash, reply))
+            },
+            None,
+        )
     }
 
     fn submit_regent_delegated_tx(
         &self,
         seat_address: &str,
         regent: &StandAloneAccount,
-        mut tx_json: Value,
+        tx_json: Value,
         fee_floor_drops: Option<u64>,
         ticket_sequence: Option<u32>,
         require_tes_success: bool,
     ) -> Result<(String, Value), StewardError> {
-        let mut single_ticket = TicketPool::default();
-        let pool_opt = if let Some(t) = ticket_sequence {
-            single_ticket.push_front(t);
-            Some(&mut single_ticket)
-        } else {
-            None
-        };
-        let receipt = if require_tes_success && fee_floor_drops.is_none() {
-            self.submitter.submit_regent_delegated_reliable(
-                self.testnet,
-                seat_address,
-                regent,
-                tx_json,
-                pool_opt,
-            )?
-        } else {
-            {
-                let obj = tx_json.as_object_mut().ok_or_else(|| {
-                    StewardError::RegentPolicyViolation(
-                        "delegated transaction must be a JSON object".into(),
-                    )
-                })?;
-                obj.insert(
-                    "Account".to_string(),
-                    Value::String(seat_address.to_string()),
-                );
-                obj.insert(
-                    "Delegate".to_string(),
-                    Value::String(regent.address().to_string()),
-                );
-            }
-            validate_regent_delegated_tx(&tx_json)?;
-            let fee_snap = query_fee_snapshot_rpc(self);
-            let regent_floor = regent_delegated_fee_drops(fee_snap.base_fee_drops, &fee_snap)
-                .max(fee_floor_drops.unwrap_or(0));
-            self.submitter.submit_raw_json_reliable(
-                self.testnet,
-                regent,
-                tx_json,
-                pool_opt,
-                Some(regent_floor),
-                require_tes_success,
-            )?
-        };
-        let reply = json!({
-            "hash": receipt.tx_hash,
-            "validated": true,
-            "ledger_index": receipt.ledger_index,
-            "meta": receipt.meta
-        });
-        Ok((receipt.tx_hash, reply))
+        self.submit_regent_delegated_tx_seeded(
+            seat_address,
+            regent,
+            tx_json,
+            fee_floor_drops,
+            ticket_sequence,
+            require_tes_success,
+            None,
+        )
     }
 
     fn submit_batch_all_or_nothing(
@@ -1048,6 +981,118 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
             extra_signers,
             outer_ticket,
         )
+    }
+
+    fn submit_raw_signed_tx_seeded(
+        &self,
+        item: &WaveTxItem<'_>,
+        seed: Option<RawTxRetrySeed>,
+    ) -> Result<(String, Value), StewardError> {
+        if item.tx_json.get("Delegate").is_some() {
+            let seat_addr = item
+                .tx_json
+                .get("Account")
+                .and_then(Value::as_str)
+                .ok_or_else(|| StewardError::Protocol("delegated tx missing Account".into()))?
+                .to_string();
+            return self.submit_regent_delegated_tx_seeded(
+                &seat_addr,
+                item.signer,
+                item.tx_json.clone(),
+                item.fee_floor_drops,
+                item.ticket_sequence,
+                item.require_tes_success,
+                seed,
+            );
+        }
+        let effective_floor = self.effective_fee_floor(&item.tx_json, item.fee_floor_drops);
+        let selection = match item.ticket_sequence {
+            Some(t) => TicketSelection::FixedSingle(t),
+            None => TicketSelection::None,
+        };
+        let receipt = self.submitter.submit_raw_json_reliable_with_selection(
+            self.testnet,
+            RawTxSubmitSpec {
+                signer: item.signer,
+                tx_template: item.tx_json.clone(),
+                base_drops_override: effective_floor,
+                require_tes_success: item.require_tes_success,
+                seed,
+            },
+            selection,
+        )?;
+        let reply = json!({
+            "hash": receipt.tx_hash,
+            "validated": true,
+            "ledger_index": receipt.ledger_index,
+            "meta": receipt.meta
+        });
+        Ok((receipt.tx_hash, reply))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_regent_delegated_tx_seeded(
+        &self,
+        seat_address: &str,
+        regent: &StandAloneAccount,
+        mut tx_json: Value,
+        fee_floor_drops: Option<u64>,
+        ticket_sequence: Option<u32>,
+        require_tes_success: bool,
+        seed: Option<RawTxRetrySeed>,
+    ) -> Result<(String, Value), StewardError> {
+        let selection = match ticket_sequence {
+            Some(t) => TicketSelection::FixedSingle(t),
+            None => TicketSelection::None,
+        };
+        let receipt = if require_tes_success && fee_floor_drops.is_none() {
+            self.submitter.submit_regent_delegated_with_selection(
+                self.testnet,
+                seat_address,
+                regent,
+                tx_json,
+                selection,
+                seed,
+            )?
+        } else {
+            {
+                let obj = tx_json.as_object_mut().ok_or_else(|| {
+                    StewardError::RegentPolicyViolation(
+                        "delegated transaction must be a JSON object".into(),
+                    )
+                })?;
+                obj.insert(
+                    "Account".to_string(),
+                    Value::String(seat_address.to_string()),
+                );
+                obj.insert(
+                    "Delegate".to_string(),
+                    Value::String(regent.address().to_string()),
+                );
+            }
+            validate_regent_delegated_tx(&tx_json)?;
+            let fee_snap = query_fee_snapshot_rpc(self);
+            let regent_floor = regent_delegated_fee_drops(fee_snap.base_fee_drops, &fee_snap)
+                .max(fee_floor_drops.unwrap_or(0));
+            self.submitter.submit_raw_json_reliable_with_selection(
+                self.testnet,
+                RawTxSubmitSpec {
+                    signer: regent,
+                    tx_template: tx_json,
+                    base_drops_override: Some(regent_floor),
+                    require_tes_success,
+                    seed,
+                },
+                selection,
+            )?
+        };
+        let reply = json!({
+            "hash": receipt.tx_hash,
+            "validated": true,
+            "ledger_index": receipt.ledger_index,
+            "meta": receipt.meta
+        });
+        Ok((receipt.tx_hash, reply))
     }
 
     fn submit_raw_tx_wave(
@@ -1087,15 +1132,24 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                 hash: String,
                 tx_type: String,
                 require_tes_success: bool,
+                seq_or_ticket: SeqOrTicket,
+                fee_drops: u64,
+            }
+            struct RawFallbackEntry {
+                global_idx: usize,
+                seed: Option<RawTxRetrySeed>,
             }
             let mut pending = Vec::<PendingWaveTx>::new();
-            let mut fallback_indices = Vec::<usize>::new();
+            let mut fallback_entries = Vec::<RawFallbackEntry>::new();
 
             for (local_i, item) in chunk.iter().enumerate() {
                 let global_idx = offset + local_i;
                 if item.tx_json.get("Delegate").is_some() {
                     // Delegated Regent txs are always submitted standalone via reliable Regent path.
-                    fallback_indices.push(global_idx);
+                    fallback_entries.push(RawFallbackEntry {
+                        global_idx,
+                        seed: None,
+                    });
                     continue;
                 }
                 let acct = item
@@ -1145,9 +1199,21 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                         hash: prepared.local_hash,
                         tx_type: prepared.tx_type,
                         require_tes_success: item.require_tes_success,
+                        seq_or_ticket,
+                        fee_drops,
                     });
                 } else if is_retryable_prelim(prelim) {
-                    fallback_indices.push(global_idx);
+                    fallback_entries.push(RawFallbackEntry {
+                        global_idx,
+                        seed: Some(RawTxRetrySeed {
+                            candidate_hashes: vec![prepared.local_hash],
+                            seq_or_ticket: Some(seq_or_ticket),
+                            submitted_at_ledger_a: validated_a,
+                            last_ledger_seq: lls,
+                            last_fee_drops: Some(fee_drops),
+                            confirmed_expired: true,
+                        }),
+                    });
                 } else {
                     return Err(StewardError::StandAlone(StandAloneError::TxFailed {
                         tx_type: prepared.tx_type,
@@ -1231,7 +1297,17 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                             });
                         }
                         for e in expired {
-                            fallback_indices.push(e.global_idx);
+                            fallback_entries.push(RawFallbackEntry {
+                                global_idx: e.global_idx,
+                                seed: Some(RawTxRetrySeed {
+                                    candidate_hashes: vec![e.hash],
+                                    seq_or_ticket: Some(e.seq_or_ticket),
+                                    submitted_at_ledger_a: validated_a,
+                                    last_ledger_seq: lls,
+                                    last_fee_drops: Some(e.fee_drops),
+                                    confirmed_expired: true,
+                                }),
+                            });
                         }
                     }
                     break;
@@ -1241,22 +1317,29 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                 }
             }
             for e in pending {
-                fallback_indices.push(e.global_idx);
+                // Wave timed out before `val_seq > lls`: preserve candidate hash, ticket/seq,
+                // and `confirmed_expired = false` so fallback polls until finality/expiry
+                // before attempting any replacement submission.
+                fallback_entries.push(RawFallbackEntry {
+                    global_idx: e.global_idx,
+                    seed: Some(RawTxRetrySeed {
+                        candidate_hashes: vec![e.hash],
+                        seq_or_ticket: Some(e.seq_or_ticket),
+                        submitted_at_ledger_a: validated_a,
+                        last_ledger_seq: lls,
+                        last_fee_drops: Some(e.fee_drops),
+                        confirmed_expired: false,
+                    }),
+                });
             }
 
             // Retry any expired/deferred items individually via full TestnetSubmitter state machine.
-            fallback_indices.sort_unstable();
-            fallback_indices.dedup();
-            for idx in fallback_indices {
-                let item = &items[idx];
-                let res = self.submit_raw_signed_tx(
-                    item.signer,
-                    item.tx_json.clone(),
-                    item.fee_floor_drops,
-                    item.ticket_sequence,
-                    item.require_tes_success,
-                )?;
-                results[idx] = Some(res);
+            fallback_entries.sort_by_key(|entry| entry.global_idx);
+            fallback_entries.dedup_by_key(|entry| entry.global_idx);
+            for entry in fallback_entries {
+                let item = &items[entry.global_idx];
+                let res = self.submit_raw_signed_tx_seeded(item, entry.seed)?;
+                results[entry.global_idx] = Some(res);
             }
             offset = end;
         }
@@ -1301,9 +1384,43 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                 inner_hashes: Vec<String>,
                 outer_ticket: u32,
                 inner_tickets: Vec<(String, u32)>,
+                fee_drops: u64,
             }
+            struct BatchRetryEntry {
+                global_idx: usize,
+                seed: BatchRetrySeed,
+            }
+            let make_batch_seed = |outer_ticket: Option<u32>,
+                                   inner_tickets: Vec<(String, u32)>,
+                                   outer_hash: String,
+                                   inner_hashes: Vec<String>,
+                                   reverted: bool,
+                                   fee_drops: u64,
+                                   confirmed_expired: bool| {
+                let (inner_accounts, inner_ticket_seqs): (Vec<String>, Vec<u32>) =
+                    inner_tickets.into_iter().unzip();
+                let mut inner_hashes_by_outer = BTreeMap::new();
+                inner_hashes_by_outer.insert(outer_hash.clone(), inner_hashes);
+                let reverted_outer_hashes = if reverted {
+                    vec![outer_hash.clone()]
+                } else {
+                    Vec::new()
+                };
+                BatchRetrySeed {
+                    outer_ticket,
+                    inner_accounts,
+                    inner_tickets: inner_ticket_seqs,
+                    candidate_outer_hashes: vec![outer_hash],
+                    reverted_outer_hashes,
+                    inner_hashes_by_outer,
+                    submitted_at_ledger_a: validated_a,
+                    last_ledger_seq: lls,
+                    last_fee_drops: Some(fee_drops),
+                    confirmed_expired,
+                }
+            };
             let mut pending = Vec::<PendingWaveBatch>::new();
-            let mut retry_restore = Vec::<(usize, Option<u32>, Vec<(String, u32)>)>::new();
+            let mut retry_entries = Vec::<BatchRetryEntry>::new();
 
             for (local_i, item) in chunk.iter().enumerate() {
                 let global_idx = offset + local_i;
@@ -1386,9 +1503,21 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                         inner_hashes: prepared.inner_hashes,
                         outer_ticket,
                         inner_tickets: allocated_inners,
+                        fee_drops,
                     });
                 } else if is_retryable_prelim(prelim) {
-                    retry_restore.push((global_idx, Some(outer_ticket), allocated_inners));
+                    retry_entries.push(BatchRetryEntry {
+                        global_idx,
+                        seed: make_batch_seed(
+                            Some(outer_ticket),
+                            allocated_inners,
+                            prepared.outer_hash,
+                            prepared.inner_hashes,
+                            false,
+                            fee_drops,
+                            true,
+                        ),
+                    });
                 } else {
                     return Err(StewardError::StandAlone(StandAloneError::TxFailed {
                         tx_type: "Batch".to_string(),
@@ -1432,11 +1561,18 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                                 }
                                 Err(StewardError::BatchInnerFailed { .. }) => {
                                     // Outer ticket burned; inner tickets unconsumed -> preserve inner tickets!
-                                    retry_restore.push((
-                                        entry.global_idx,
-                                        None,
-                                        entry.inner_tickets,
-                                    ));
+                                    retry_entries.push(BatchRetryEntry {
+                                        global_idx: entry.global_idx,
+                                        seed: make_batch_seed(
+                                            None,
+                                            entry.inner_tickets,
+                                            entry.outer_hash,
+                                            entry.inner_hashes,
+                                            true,
+                                            entry.fee_drops,
+                                            true,
+                                        ),
+                                    });
                                 }
                                 Err(err) => return Err(err),
                             }
@@ -1477,11 +1613,18 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                                         });
                                     }
                                     Err(StewardError::BatchInnerFailed { .. }) => {
-                                        retry_restore.push((
-                                            entry.global_idx,
-                                            None,
-                                            entry.inner_tickets,
-                                        ));
+                                        retry_entries.push(BatchRetryEntry {
+                                            global_idx: entry.global_idx,
+                                            seed: make_batch_seed(
+                                                None,
+                                                entry.inner_tickets,
+                                                entry.outer_hash,
+                                                entry.inner_hashes,
+                                                true,
+                                                entry.fee_drops,
+                                                true,
+                                            ),
+                                        });
                                     }
                                     Err(err) => return Err(err),
                                 }
@@ -1500,11 +1643,18 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                             });
                         }
                         for e in expired {
-                            retry_restore.push((
-                                e.global_idx,
-                                Some(e.outer_ticket),
-                                e.inner_tickets,
-                            ));
+                            retry_entries.push(BatchRetryEntry {
+                                global_idx: e.global_idx,
+                                seed: make_batch_seed(
+                                    Some(e.outer_ticket),
+                                    e.inner_tickets,
+                                    e.outer_hash,
+                                    e.inner_hashes,
+                                    false,
+                                    e.fee_drops,
+                                    true,
+                                ),
+                            });
                         }
                     }
                     break;
@@ -1514,31 +1664,33 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                 }
             }
             for e in pending {
-                retry_restore.push((e.global_idx, Some(e.outer_ticket), e.inner_tickets));
+                // Poll timed out with `val_seq <= lls`: keep candidate outer + inner hashes,
+                // allocated tickets, and `confirmed_expired = false` so fallback waits for
+                // prior candidate finality/expiry before submitting a replacement Batch.
+                retry_entries.push(BatchRetryEntry {
+                    global_idx: e.global_idx,
+                    seed: make_batch_seed(
+                        Some(e.outer_ticket),
+                        e.inner_tickets,
+                        e.outer_hash,
+                        e.inner_hashes,
+                        false,
+                        e.fee_drops,
+                        false,
+                    ),
+                });
             }
 
-            // Re-submit any retried batch individually via TestnetSubmitter::submit_batch_reliable,
-            // preserving unconsumed tickets on the front of the pools!
-            for (idx, outer_opt, inner_list) in retry_restore {
+            // Re-submit or finish polling any deferred batches via seeded `submit_batch_reliable_seeded`,
+            // preserving unconsumed tickets and prior candidate outer hashes!
+            for retry in retry_entries {
+                let idx = retry.global_idx;
                 let item = &items[idx];
                 let outer_addr = item.outer_signer.address();
                 let outer_uses_inner_map = inner_ticket_pools.contains_key(outer_addr);
-                for (acct, t) in inner_list.into_iter().rev() {
-                    if let Some(pool) = inner_ticket_pools.get_mut(&acct) {
-                        pool.push_front(t);
-                    } else if (!outer_uses_inner_map && acct == outer_addr)
-                        || (outer_uses_inner_map
-                            && item.extra_signers.iter().any(|s| s.address() == acct))
-                    {
-                        outer_ticket_pool.push_front(t);
-                    }
-                }
                 let receipt = if outer_uses_inner_map {
                     let mut seat_outer_pool =
                         inner_ticket_pools.remove(outer_addr).unwrap_or_default();
-                    if let Some(ot) = outer_opt {
-                        seat_outer_pool.push_front(ot);
-                    }
                     let fallback_extra_addr = item
                         .extra_signers
                         .iter()
@@ -1548,7 +1700,7 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                         inner_ticket_pools
                             .insert(extra_addr.clone(), std::mem::take(outer_ticket_pool));
                     }
-                    let retry_res = self.submitter.submit_batch_reliable(
+                    let retry_res = self.submitter.submit_batch_reliable_seeded(
                         self.testnet,
                         BatchSubmitRequest {
                             outer_signer: item.outer_signer,
@@ -1558,6 +1710,7 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                         },
                         &mut seat_outer_pool,
                         inner_ticket_pools,
+                        Some(retry.seed),
                     );
                     if let Some(extra_addr) = fallback_extra_addr
                         && let Some(restored) = inner_ticket_pools.remove(&extra_addr)
@@ -1567,10 +1720,7 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                     inner_ticket_pools.insert(outer_addr.to_owned(), seat_outer_pool);
                     retry_res?
                 } else {
-                    if let Some(ot) = outer_opt {
-                        outer_ticket_pool.push_front(ot);
-                    }
-                    self.submitter.submit_batch_reliable(
+                    self.submitter.submit_batch_reliable_seeded(
                         self.testnet,
                         BatchSubmitRequest {
                             outer_signer: item.outer_signer,
@@ -1580,6 +1730,7 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                         },
                         outer_ticket_pool,
                         inner_ticket_pools,
+                        Some(retry.seed),
                     )?
                 };
                 results[idx] = Some(receipt.batch);
@@ -4772,5 +4923,136 @@ mod tests {
         assert_eq!(sa_res.len(), 1);
         assert_eq!(sa_seat_pools[seat0.address()].remaining(), 0);
         assert_eq!(sa_steward_pool.remaining(), 1);
+    }
+
+    #[test]
+    fn wave_poll_timeout_preserves_candidate_hashes_and_tickets_until_late_validation() {
+        let steward = must(StandAloneAccount::generate_ed25519(), "steward");
+        let seat0 = must(StandAloneAccount::generate_ed25519(), "seat0");
+        let rpc = MockTestnetRpc::new(steward.address(), 100 * DROPS_PER_XRP);
+        rpc.set_account(seat0.address(), 20 * DROPS_PER_XRP, 1, vec![101, 102, 103]);
+        rpc.set_account(
+            steward.address(),
+            100 * DROPS_PER_XRP,
+            10,
+            vec![501, 502, 503, 504],
+        );
+
+        let testnet = must(
+            Testnet::with_transport(rpc.clone(), "https://s.altnet", "https://faucet"),
+            "testnet",
+        );
+        let client = TestnetLedgerClient::with_config(
+            &testnet,
+            must(steward.clone_ed25519(), "clone"),
+            SubmitPolicy {
+                lls_offset: 8,
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 1,
+                max_attempts: 2,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig::default(),
+        );
+
+        // 1. Raw tx wave with `ticket_sequence = Some(...)` times out after 1 poll (while
+        // val_seq <= lls) because tx lookup is delayed (`hide_tx_lookups_remaining = 3`).
+        // Fallback must keep the original candidate hash and poll until it validates cleanly
+        // WITHOUT submitting duplicate txs or pulling fresh pool tickets!
+        rpc.state.borrow_mut().hide_tx_lookups_remaining = 3;
+        let raw_replies = must(
+            client.submit_raw_tx_wave(vec![
+                WaveTxItem {
+                    signer: &steward,
+                    tx_json: json!({
+                        "TransactionType": "Payment",
+                        "Account": steward.address(),
+                        "Destination": seat0.address(),
+                        "Amount": "100"
+                    }),
+                    fee_floor_drops: None,
+                    ticket_sequence: Some(501),
+                    require_tes_success: true,
+                },
+                WaveTxItem {
+                    signer: &seat0,
+                    tx_json: json!({
+                        "TransactionType": "Payment",
+                        "Account": seat0.address(),
+                        "Destination": steward.address(),
+                        "Amount": "100"
+                    }),
+                    fee_floor_drops: None,
+                    ticket_sequence: Some(101),
+                    require_tes_success: true,
+                },
+            ]),
+            "raw wave timeout preserves candidate hashes",
+        );
+        assert_eq!(raw_replies.len(), 2);
+        assert_eq!(
+            rpc.state.borrow().submitted_decoded.len(),
+            2,
+            "fallback must recover the original wave submissions without re-submitting"
+        );
+
+        // 2. Batch wave times out after 1 poll while `val_seq <= lls` (`hide_tx_lookups_remaining = 2`).
+        // Fallback `submit_batch_reliable_seeded` must resolve the original `outer_hash` without
+        // re-submitting a second Batch or burning extra spare tickets!
+        let cred_cur = must(
+            crate::amount::asset_currency_code(league_core::AssetId::Cred),
+            "cred",
+        );
+        let batch_legs = vec![
+            json!({
+                "TransactionType": "TrustSet",
+                "Account": seat0.address(),
+                "LimitAmount": {
+                    "currency": cred_cur,
+                    "issuer": steward.address(),
+                    "value": "1000000"
+                }
+            }),
+            must(
+                payment_iou_json(
+                    steward.address(),
+                    seat0.address(),
+                    steward.address(),
+                    &cred_cur,
+                    UNIT_SCALE,
+                ),
+                "leg",
+            ),
+        ];
+        let mut outer_pool = TicketPool::default();
+        outer_pool.replace_tickets(vec![502, 503, 504]);
+        let mut inner_pools = BTreeMap::new();
+        let mut seat_pool = TicketPool::default();
+        seat_pool.replace_tickets(vec![102, 103]);
+        inner_pools.insert(seat0.address().to_owned(), seat_pool);
+
+        rpc.state.borrow_mut().submitted_decoded.clear();
+        rpc.state.borrow_mut().hide_tx_lookups_remaining = 2;
+        let batch_res = must(
+            client.submit_batch_wave(
+                vec![WaveBatchItem {
+                    outer_signer: &steward,
+                    inner_templates: batch_legs,
+                    extra_signers: vec![&seat0],
+                }],
+                &mut outer_pool,
+                &mut inner_pools,
+            ),
+            "batch wave timeout preserves candidate batch hash",
+        );
+        assert_eq!(batch_res.len(), 1);
+        assert_eq!(
+            rpc.state.borrow().submitted_decoded.len(),
+            1,
+            "seeded batch fallback must validate original Batch without double-submission"
+        );
+        // Only 1 outer (502) + 1 inner (503) popped for steward and 1 inner (102) for seat0.
+        assert_eq!(outer_pool.remaining(), 1);
+        assert_eq!(inner_pools[seat0.address()].remaining(), 1);
     }
 }

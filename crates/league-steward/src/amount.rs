@@ -138,8 +138,10 @@ pub fn parse_iou_milli_exact(text: &str) -> Result<Units, StewardError> {
                 .ok_or_else(|| StewardError::Protocol(format!("IOU scale overflow in {text:?}")))?;
         }
     } else {
-        let drop_right = usize::try_from(-net_pow10)
-            .map_err(|_| StewardError::Protocol(format!("negative shift error in {text:?}")))?;
+        let drop_right = net_pow10
+            .checked_neg()
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| StewardError::Protocol(format!("negative shift error in {text:?}")))?;
         if drop_right > digits.len() {
             // Every digit sits below 10^-3, and we already checked not all digits are zero.
             return Err(StewardError::Protocol(format!(
@@ -218,5 +220,19 @@ mod tests {
         );
         assert!(parse_iou_milli_exact("").is_err());
         assert!(parse_iou_milli_exact("abc").is_err());
+    }
+
+    #[test]
+    fn extreme_negative_exponent_never_panics_on_checked_neg() {
+        // `3 + (-2147483647) - 4 == i32::MIN`, which previously overflowed unary `-net_pow10`.
+        assert!(matches!(
+            parse_iou_milli_exact("0.0001e-2147483647"),
+            Err(StewardError::Protocol(_))
+        ));
+        assert!(matches!(
+            parse_iou_milli_exact("-0.0001e-2147483647"),
+            Err(StewardError::Protocol(_))
+        ));
+        assert_eq!(parse_iou_milli_exact("0.0000e-2147483647"), Ok(0));
     }
 }

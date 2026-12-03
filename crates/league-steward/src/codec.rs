@@ -87,6 +87,22 @@ impl TicketPool {
         }
     }
 
+    /// Whether ticket sequence `seq` is currently present in the local pool.
+    #[must_use]
+    pub fn contains(&self, seq: u32) -> bool {
+        self.available.contains(&seq)
+    }
+
+    /// Remove and return `true` if ticket sequence `seq` was present in the local pool.
+    pub fn remove_ticket(&mut self, seq: u32) -> bool {
+        if let Some(idx) = self.available.iter().position(|&s| s == seq) {
+            self.available.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Replace the cached queue with a freshly queried, sorted, deduplicated ticket list.
     pub fn replace_tickets(&mut self, mut seqs: Vec<u32>) {
         seqs.sort_unstable();
