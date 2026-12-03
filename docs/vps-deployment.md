@@ -130,7 +130,7 @@ sudo systemctl enable --now league-steward-backup.timer
 Verify readiness locally and through Caddy 2 HTTPS:
 
 ```bash
-/usr/local/bin/league-steward healthcheck --url http://127.0.0.1:8470
+/usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}"
 sudo -u merchant-league /usr/local/bin/league-steward status --data-dir /var/lib/merchant-league
 curl -fsS "https://<your-domain>/v1/healthz"
 ```
@@ -192,7 +192,7 @@ Public XRPL Testnet resets periodically. On restart (or after a reset is detecte
 3. Automatically executes 3-Wave Phoenix Rehydration (`rehydrate_if_wiped`) from `archivist.json` and `/etc/merchant-league/keyring.json`, recreating Authority flags, tickets, domains, credentials, delegations, per-seat outer-signed trust lines, exact milli-unit balances, open native escrows, open checks, and `OracleSet` prices.
 4. Persists the updated `archivist.json` + `reserve-pool.json` atomically, restores `StewardTableCoordinator` with **zero turn-timer resets**, and emits `{"event":"phoenix_rehydrated",...}`.
 
-If the Master Treasury itself was wiped during a Testnet reset, run `league-steward preflight --treasury-file /etc/merchant-league/treasury.json --prewarm-xrp 400` first to fund a fresh Master Treasury before starting `league-steward.service`.
+If the Master Treasury itself was wiped during a Testnet reset, run `sudo -u merchant-league /usr/local/bin/league-steward preflight --treasury-file /etc/merchant-league/treasury.json --prewarm-xrp 400` first so the recovered `treasury.json` retains `0600` `merchant-league:merchant-league` ownership before starting `league-steward.service`.
 
 ---
 
@@ -208,4 +208,4 @@ sudo -u merchant-league /usr/local/bin/league-steward cleanup \
   --treasury-file /etc/merchant-league/treasury.json
 ```
 
-This cancels expired escrows and seat-signed checks (Wave 1), deletes credentials, oracles, permissioned domains, and Standing Regent delegations (Wave 2), zeroes IOU trust lines via `Clawback` and sweeps excess liquid Testnet XRP from seats, Regents, and Steward back to the Master Treasury while preserving the `2 XRP` recycle buffer (Wave 3). To start the next season on the same recycled seat accounts, archive `/var/lib/merchant-league/*`, bump `STEWARD_TABLE_ID` in `/etc/merchant-league/league-steward.env`, and bootstrap the new season keeping `/etc/merchant-league/keyring.json` intact.
+This cancels expired escrows and seat-signed checks (Wave 1), deletes credentials, oracles, permissioned domains, and Standing Regent delegations (Wave 2), zeroes IOU trust lines via `Clawback` and sweeps excess liquid Testnet XRP from seats, Regents, and Steward back to the Master Treasury while preserving the `2 XRP` recycle buffer (Wave 3). To start the next season on the same recycled seat accounts, archive only the files inside `/var/lib/merchant-league/` (preserving the directory itself and its `0750` `merchant-league:merchant-league` ownership/permissions), bump `STEWARD_TABLE_ID` in `/etc/merchant-league/league-steward.env`, and run `sudo systemctl start league-steward.service` directly to initialize the new season while keeping `/etc/merchant-league/keyring.json` intact (no one-time bootstrap pass is needed because `keyring.json` already exists).
