@@ -1450,6 +1450,7 @@ pub struct WhisperLoopbackServer {
 }
 
 const MAX_LOOPBACK_BODY_BYTES: usize = 64 * 1024;
+const MAX_LOOPBACK_HEADER_LINE_BYTES: usize = 8 * 1024;
 const MAX_LOOPBACK_ACTIVE_CONNS: usize = 64;
 const MAX_LOOPBACK_HEADER_LINES: usize = 256;
 
@@ -1544,7 +1545,7 @@ impl WhisperLoopbackServer {
         let active_conns = Arc::new(AtomicUsize::new(0));
         let (done_tx, done_rx): (Sender<()>, Receiver<()>) = std::sync::mpsc::channel();
 
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("ml-whisper-loopback".to_owned())
             .spawn(move || {
                 while !stop_thread.load(Ordering::Relaxed) {
@@ -1560,8 +1561,18 @@ impl WhisperLoopbackServer {
                                 );
                                 continue;
                             };
+                            let Ok(mut err_stream) = stream.try_clone() else {
+                                let _ = stream.set_nonblocking(false);
+                                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                                write_http_json_response(
+                                    &mut stream,
+                                    503,
+                                    "{\"error\":\"loopback connection setup failed\"}",
+                                );
+                                continue;
+                            };
                             let state_ref = Arc::clone(&state);
-                            let spawn_res = std::thread::Builder::new()
+                            if let Err(err) = std::thread::Builder::new()
                                 .name("ml-whisper-conn".to_owned())
                                 .spawn(move || {
                                     let _guard = conn_guard;
@@ -1576,8 +1587,17 @@ impl WhisperLoopbackServer {
                                             &state_ref,
                                         );
                                     }
-                                });
-                            let _ = spawn_res;
+                                })
+                            {
+                                let _ = err_stream.set_nonblocking(false);
+                                let _ =
+                                    err_stream.set_write_timeout(Some(Duration::from_millis(500)));
+                                let err_body = serde_json::json!({
+                                    "error": format!("loopback connection worker spawn failed: {err}")
+                                })
+                                .to_string();
+                                write_http_json_response(&mut err_stream, 503, &err_body);
+                            }
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(10));
@@ -1586,7 +1606,12 @@ impl WhisperLoopbackServer {
                     }
                 }
                 let _ = done_tx.send(());
-            });
+            })
+            .map_err(|e| {
+                RelayError::Io(format!(
+                    "failed to spawn whisper loopback accept thread: {e}"
+                ))
+            })?;
 
         Ok(Self {
             base_url,
@@ -1616,20 +1641,58 @@ impl Drop for WhisperLoopbackServer {
     }
 }
 
+enum BoundedLineRead {
+    Eof,
+    Line(String),
+    IncompleteEof,
+    TooLong,
+}
+
+fn read_bounded_http_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLineRead> {
+    use std::io::Read as _;
+    let mut raw = Vec::new();
+    let n = reader
+        .by_ref()
+        .take((max_bytes + 1) as u64)
+        .read_until(b'\n', &mut raw)?;
+    if n == 0 {
+        return Ok(BoundedLineRead::Eof);
+    }
+    if raw.len() > max_bytes {
+        return Ok(BoundedLineRead::TooLong);
+    }
+    if !raw.ends_with(b"\n") {
+        return Ok(BoundedLineRead::IncompleteEof);
+    }
+    let line = String::from_utf8(raw)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    Ok(BoundedLineRead::Line(line))
+}
+
 fn handle_loopback_http_conn<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     state: &Arc<Mutex<LoopbackRelayState>>,
 ) {
-    let mut request_line = String::new();
-    match reader.read_line(&mut request_line) {
-        Ok(0) | Err(_) => return,
-        Ok(_) => {}
-    }
-    if !request_line.ends_with('\n') {
-        write_http_json_response(writer, 400, "{\"error\":\"premature EOF in request line\"}");
-        return;
-    }
+    let request_line = match read_bounded_http_line(reader, MAX_LOOPBACK_HEADER_LINE_BYTES) {
+        Ok(BoundedLineRead::Line(line)) => line,
+        Ok(BoundedLineRead::TooLong) => {
+            write_http_json_response(writer, 400, "{\"error\":\"request line too long\"}");
+            return;
+        }
+        Ok(BoundedLineRead::IncompleteEof) => {
+            write_http_json_response(writer, 400, "{\"error\":\"premature EOF in request line\"}");
+            return;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            write_http_json_response(writer, 400, "{\"error\":\"invalid UTF-8 in request line\"}");
+            return;
+        }
+        Ok(BoundedLineRead::Eof) | Err(_) => return,
+    };
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
@@ -1641,15 +1704,22 @@ fn handle_loopback_http_conn<R: BufRead, W: Write>(
     let mut content_length: Option<usize> = None;
     let mut header_count = 0usize;
     loop {
-        let mut header_line = String::new();
-        match reader.read_line(&mut header_line) {
-            Ok(0) => {
+        let header_line = match read_bounded_http_line(reader, MAX_LOOPBACK_HEADER_LINE_BYTES) {
+            Ok(BoundedLineRead::Line(line)) => line,
+            Ok(BoundedLineRead::TooLong) => {
+                write_http_json_response(writer, 431, "{\"error\":\"header line too large\"}");
+                return;
+            }
+            Ok(BoundedLineRead::Eof | BoundedLineRead::IncompleteEof) => {
                 write_http_json_response(writer, 400, "{\"error\":\"premature EOF in headers\"}");
                 return;
             }
-            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                write_http_json_response(writer, 400, "{\"error\":\"invalid UTF-8 in headers\"}");
+                return;
+            }
             Err(_) => return,
-        }
+        };
         let trimmed = header_line.trim();
         if trimmed.is_empty() {
             break;
@@ -1770,6 +1840,7 @@ fn write_http_json_response<W: Write>(stream: &mut W, status: u16, json_body: &s
         409 => "Conflict",
         413 => "Payload Too Large",
         422 => "Unprocessable Entity",
+        431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
@@ -3086,6 +3157,58 @@ mod tests {
             .unwrap_or_else(|e| panic!("fetch_stats with slow peer: {e}"));
         assert_eq!(stats.table_id, TableId(77));
         drop(slow_peer);
+        srv.shutdown();
+    }
+
+    #[test]
+    fn loopback_server_bounds_oversized_request_and_header_lines_without_blocking() {
+        use std::io::Read as _;
+
+        let srv = WhisperLoopbackServer::bind_loopback(test_config(), 0)
+            .unwrap_or_else(|e| panic!("bind: {e}"));
+        let addr_str = srv
+            .base_url()
+            .strip_prefix("http://")
+            .unwrap_or_else(|| panic!("base_url prefix"));
+
+        // Oversized request line without `\n` hits bounded cap immediately (400).
+        let mut s_req =
+            std::net::TcpStream::connect(addr_str).unwrap_or_else(|e| panic!("connect req: {e}"));
+        let big_req = format!(
+            "GET /{} HTTP/1.1\r\n",
+            "a".repeat(MAX_LOOPBACK_HEADER_LINE_BYTES + 128)
+        );
+        let _ = s_req.write_all(big_req.as_bytes());
+        let _ = s_req.flush();
+        let mut resp_req = String::new();
+        let _ = s_req.read_to_string(&mut resp_req);
+        assert!(
+            resp_req.starts_with("HTTP/1.1 400"),
+            "expected 400 for oversized request line, got `{resp_req}`"
+        );
+
+        // Oversized header line hits 431 Request Header Fields Too Large.
+        let mut s_hdr =
+            std::net::TcpStream::connect(addr_str).unwrap_or_else(|e| panic!("connect hdr: {e}"));
+        let big_hdr = format!(
+            "GET /v1/stats HTTP/1.1\r\nX-Large: {}\r\n\r\n",
+            "b".repeat(MAX_LOOPBACK_HEADER_LINE_BYTES + 128)
+        );
+        let _ = s_hdr.write_all(big_hdr.as_bytes());
+        let _ = s_hdr.flush();
+        let mut resp_hdr = String::new();
+        let _ = s_hdr.read_to_string(&mut resp_hdr);
+        assert!(
+            resp_hdr.starts_with("HTTP/1.1 431"),
+            "expected 431 for oversized header line, got `{resp_hdr}`"
+        );
+
+        let cli = WhisperLoopbackClient::connect_loopback(srv.base_url())
+            .unwrap_or_else(|e| panic!("connect client: {e}"));
+        let stats = cli
+            .fetch_stats()
+            .unwrap_or_else(|e| panic!("fetch_stats after oversized line probes: {e}"));
+        assert_eq!(stats.table_id, TableId(77));
         srv.shutdown();
     }
 }

@@ -1970,7 +1970,11 @@ where
             let effective_log_level = resolve_log_level(j.log_level, env_reader)?;
             *resolved_log_level = effective_log_level;
             set_panic_hook_log_level(effective_log_level);
-            return run_remote_ai_join(j, redaction_keys, stdout, effective_log_level);
+            let diag_sink = RelayDiagSink::new(effective_log_level);
+            let res =
+                run_remote_ai_join(j, redaction_keys, stdout, effective_log_level, &diag_sink);
+            diag_lines.extend(diag_sink.drain_redacted(redaction_keys));
+            return res;
         }
         CliCommand::Turn(t) => t,
     };
@@ -2242,11 +2246,67 @@ fn select_legal_ai_bundle(
     SealedOrderBundle::default()
 }
 
+fn fetch_remote_state_with_backoff(
+    client: &GameTableLoopbackClient,
+    keystore: &mut LocalKeyStore,
+    table_id: league_seat_types::TableId,
+    seat: u8,
+    deadline: Instant,
+    diag_sink: &RelayDiagSink,
+) -> Result<crate::RemoteTableSnapshot, RelayError> {
+    let mut backoff = Duration::from_millis(25);
+    let max_backoff = Duration::from_secs(2);
+    let mut attempt: u32 = 0;
+    loop {
+        match client.fetch_state(keystore, table_id, seat) {
+            Ok(snap) => {
+                if attempt > 0 {
+                    diag_sink.record(LogLevel::Verbose, || {
+                        format!(
+                            "remote_join fetch_state_recovered table={} seat={} attempts={}",
+                            table_id.0,
+                            seat,
+                            attempt + 1
+                        )
+                    });
+                }
+                return Ok(snap);
+            }
+            Err(RelayError::Io(detail)) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(RelayError::Io(format!(
+                        "timed out waiting for remote table {} after transient poll errors: {detail}",
+                        table_id.0
+                    )));
+                }
+                attempt = attempt.saturating_add(1);
+                if attempt == 1 || attempt.is_multiple_of(5) {
+                    diag_sink.record(LogLevel::Verbose, || {
+                        format!(
+                            "remote_join fetch_state_retry table={} seat={} attempt={} delay_ms={} err={detail}",
+                            table_id.0,
+                            seat,
+                            attempt,
+                            backoff.as_millis()
+                        )
+                    });
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(backoff.min(remaining));
+                backoff = backoff.saturating_mul(2).min(max_backoff);
+            }
+            Err(non_retryable) => return Err(non_retryable),
+        }
+    }
+}
+
 fn run_remote_ai_join(
     args: RemoteJoinArgs,
     redaction_keys: &[ApiKey],
     stdout: &mut dyn Write,
     log_level: LogLevel,
+    diag_sink: &RelayDiagSink,
 ) -> Result<CliRunOutcome, RelayError> {
     let redact_ref = redaction_keys.first();
     let client =
@@ -2283,6 +2343,7 @@ fn run_remote_ai_join(
 
     let mut sent_intro_whisper = false;
     let mut seq_by_pair: BTreeMap<(u8, u8), u64> = BTreeMap::new();
+    let mut last_logged_progress: Option<(u8, TurnPhase, bool)> = None;
     let deadline = Instant::now() + Duration::from_secs(2_700);
 
     while snap.end_of_season.is_none() {
@@ -2293,14 +2354,42 @@ fn run_remote_ai_join(
             )));
         }
         let Some(ref env) = snap.observation else {
-            snap = client.fetch_state(&mut keystore, info.table_id, args.seat)?;
             std::thread::sleep(Duration::from_millis(15));
+            snap = fetch_remote_state_with_backoff(
+                &client,
+                &mut keystore,
+                info.table_id,
+                args.seat,
+                deadline,
+                diag_sink,
+            )?;
             continue;
         };
         let active_turn = env.preview.turn;
+        let progress = (
+            active_turn,
+            env.preview.phase,
+            snap.seat_submitted_this_turn,
+        );
+        if last_logged_progress != Some(progress) {
+            last_logged_progress = Some(progress);
+            diag_sink.record(LogLevel::Verbose, || {
+                format!(
+                    "remote_join progress table={} seat={} turn={} phase={:?} submitted={}",
+                    info.table_id.0, args.seat, progress.0, progress.1, progress.2
+                )
+            });
+        }
         if env.preview.phase != TurnPhase::TalkAndMarket {
             std::thread::sleep(Duration::from_millis(15));
-            snap = client.fetch_state(&mut keystore, info.table_id, args.seat)?;
+            snap = fetch_remote_state_with_backoff(
+                &client,
+                &mut keystore,
+                info.table_id,
+                args.seat,
+                deadline,
+                diag_sink,
+            )?;
             continue;
         }
         if !sent_intro_whisper && active_turn == 1 && info.seat_count >= 2 {
@@ -2330,8 +2419,18 @@ fn run_remote_ai_join(
                 ),
             };
             let signed = keystore.sign_whisper(&unsigned)?;
-            if client.submit_whisper(&signed).is_ok() {
-                seq_by_pair.insert((args.seat, recipient), seq);
+            match client.submit_whisper(&signed) {
+                Ok(()) => {
+                    seq_by_pair.insert((args.seat, recipient), seq);
+                }
+                Err(err) => {
+                    diag_sink.record(LogLevel::Verbose, || {
+                        format!(
+                            "remote_join intro_whisper_failed table={} seat={} recipient={} err={err}",
+                            info.table_id.0, args.seat, recipient
+                        )
+                    });
+                }
             }
             sent_intro_whisper = true;
         }
@@ -2347,13 +2446,26 @@ fn run_remote_ai_join(
             continue;
         }
         std::thread::sleep(Duration::from_millis(15));
-        snap = client.fetch_state(&mut keystore, info.table_id, args.seat)?;
+        snap = fetch_remote_state_with_backoff(
+            &client,
+            &mut keystore,
+            info.table_id,
+            args.seat,
+            deadline,
+            diag_sink,
+        )?;
     }
 
     let eos = snap
         .end_of_season
         .as_ref()
         .ok_or_else(|| RelayError::Io("remote season ended without EndOfSeasonData".to_owned()))?;
+    diag_sink.record(LogLevel::Verbose, || {
+        format!(
+            "remote_join completed table={} seat={} closed_turn={}",
+            info.table_id.0, args.seat, eos.closed_turn.0
+        )
+    });
 
     let mut transcript_out = None;
     if args.export_transcript {
@@ -2656,6 +2768,268 @@ mod silent_flag_tests {
             );
             assert_ne!(code, EXIT_OK);
         }
+        let _ = th.join();
+    }
+
+    #[test]
+    fn remote_ai_join_retries_transient_poll_errors_and_surfaces_non_retryable_errors() {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering},
+        };
+
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let save_ok = tmp.path().join("save_ok");
+        let save_err = tmp.path().join("save_err");
+        fs::create_dir_all(&save_ok).unwrap_or_else(|e| panic!("mkdir save_ok: {e}"));
+        fs::create_dir_all(&save_err).unwrap_or_else(|e| panic!("mkdir save_err: {e}"));
+
+        let tid = league_seat_types::TableId(771);
+        let info = crate::RemoteTableInfo {
+            table_id: tid,
+            mode: league_seat_types::TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 1,
+            phase: TurnPhase::TalkAndMarket,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let obs1 = league_core::ClubHost::from_standard_setup(tid, 4, 1, 7)
+            .and_then(|h| h.observe_seat(league_core::Seat(1)))
+            .unwrap_or_else(|e| panic!("observe_seat: {e}"));
+        let env1 = league_seat_types::RemoteSeatObservationEnvelope {
+            preview: obs1.to_public_preview_state(),
+            public_forecasts: obs1.public_forecasts.clone(),
+            auditor_hints: obs1.auditor_hints().to_vec(),
+            public_receipts: obs1.public_receipts.clone(),
+            mandate_commitment: league_seat_types::DEALT_MANDATE_COMMIT_SENTINEL,
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+        };
+        let base_snap = crate::RemoteTableSnapshot {
+            table_id: tid,
+            seat: 1,
+            seat_identity: SeatIdentity::AiSyndicate,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: league_seat_types::TurnClockDisplay::timed(43_200, 43_200),
+            seat_submitted_this_turn: false,
+            submitted_seat_count: 0,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: league_seat_types::LedgerProofView::default(),
+            whisper_inbox: league_seat_types::WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: Some(env1),
+            end_of_season: None,
+        };
+        let mut submitted_snap = base_snap.clone();
+        submitted_snap.seat_submitted_this_turn = true;
+        let eos_snap = crate::RemoteTableSnapshot {
+            observation: None,
+            seat_submitted_this_turn: true,
+            end_of_season: Some(league_seat_types::EndOfSeasonData {
+                table_id: tid,
+                closed_turn: league_seat_types::Turn(32),
+                scoreboard: league_seat_types::FinalScoreboard {
+                    table_id: tid,
+                    closed_turn: 32,
+                    standings: Vec::new(),
+                },
+                revealed_mandates: Vec::new(),
+                close_predicates: Vec::new(),
+                season_metrics: Vec::new(),
+                export_state: league_seat_types::ReplayExportState::Ready,
+                transcript_export_state: league_seat_types::TranscriptExportState::OffByDefault,
+                public_receipts: Vec::new(),
+                predicate_turns: Vec::new(),
+            }),
+            ..base_snap.clone()
+        };
+
+        let info_bytes = crate::encode_remote_table_info_json(&info).unwrap_or_default();
+        let base_bytes = crate::encode_remote_snapshot_json(&base_snap).unwrap_or_default();
+        let sub_bytes = crate::encode_remote_snapshot_json(&submitted_snap).unwrap_or_default();
+        let eos_bytes = crate::encode_remote_snapshot_json(&eos_snap).unwrap_or_default();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+        let addr = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("addr: {e}"));
+        listener
+            .set_nonblocking(true)
+            .unwrap_or_else(|e| panic!("nonblocking: {e}"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let state_hits = Arc::new(AtomicUsize::new(0));
+        let state_hits_bg = Arc::clone(&state_hits);
+        let fail_fast_403 = Arc::new(AtomicBool::new(false));
+        let fail_fast_bg = Arc::clone(&fail_fast_403);
+
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(AtomicOrdering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let mut rdr = BufReader::new(&s);
+                        let mut req_line = String::new();
+                        if rdr.read_line(&mut req_line).is_err() {
+                            continue;
+                        }
+                        let path = req_line.split_whitespace().nth(1).unwrap_or("").to_owned();
+                        let mut cl = 0usize;
+                        loop {
+                            let mut l = String::new();
+                            if rdr.read_line(&mut l).is_err() || l.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = l.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = rdr.read_exact(&mut buf);
+                        }
+                        if path == "/v1/state/1" {
+                            let n = state_hits_bg.fetch_add(1, AtomicOrdering::SeqCst);
+                            if fail_fast_bg.load(AtomicOrdering::SeqCst) {
+                                let body = br#"{"error":"seat revoked"}"#;
+                                let hdr = format!(
+                                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = s.write_all(hdr.as_bytes());
+                                let _ = s.write_all(body);
+                                let _ = s.flush();
+                                continue;
+                            }
+                            if n == 0 {
+                                // Immediate TCP close to simulate transient EOF/reset (`RelayError::Io`).
+                                drop(s);
+                                continue;
+                            }
+                            if n == 1 {
+                                let body = br#"{"error":"temporary 503 outage"}"#;
+                                let hdr = format!(
+                                    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = s.write_all(hdr.as_bytes());
+                                let _ = s.write_all(body);
+                                let _ = s.flush();
+                                continue;
+                            }
+                        }
+                        let (status, reason, body): (u16, &str, &[u8]) = match path.as_str() {
+                            "/v1/table-info" => (200, "OK", &info_bytes),
+                            "/v1/join" => (200, "OK", &base_bytes),
+                            "/v1/whisper/submit" => (
+                                422,
+                                "Unprocessable Entity",
+                                br#"{"error":"intro rejected"}"#,
+                            ),
+                            "/v1/submit-turn" => (200, "OK", &sub_bytes),
+                            "/v1/state/1" => (200, "OK", &eos_bytes),
+                            _ => (404, "Not Found", b"{}"),
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = s.write_all(hdr.as_bytes());
+                        let _ = s.write_all(body);
+                        let _ = s.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let mut out_ok = Vec::new();
+        let mut err_ok = Vec::new();
+        let code_ok = execute_cli(
+            [
+                "--join",
+                &url,
+                "--seat",
+                "1",
+                "--save-dir",
+                &save_ok.to_string_lossy(),
+                "--verbose",
+            ],
+            |_| None,
+            &mut out_ok,
+            &mut err_ok,
+        );
+        assert_eq!(code_ok, EXIT_OK);
+        let out_str = String::from_utf8_lossy(&out_ok);
+        let err_str = String::from_utf8_lossy(&err_ok);
+        assert!(out_str.contains("REMOTE_JOIN_OK"), "stdout={out_str}");
+        assert!(err_str.contains("remote_join progress"), "stderr={err_str}");
+        assert!(
+            err_str.contains("remote_join intro_whisper_failed"),
+            "stderr={err_str}"
+        );
+        assert!(
+            err_str.contains("remote_join fetch_state_retry"),
+            "stderr={err_str}"
+        );
+        assert!(
+            err_str.contains("remote_join fetch_state_recovered"),
+            "stderr={err_str}"
+        );
+        assert!(
+            err_str.contains("remote_join completed"),
+            "stderr={err_str}"
+        );
+        assert_eq!(state_hits.load(AtomicOrdering::SeqCst), 3);
+
+        // Non-retryable 403 (`RelayError::SeatConfig`) fails immediately without poll backoff retry.
+        fail_fast_403.store(true, AtomicOrdering::SeqCst);
+        state_hits.store(0, AtomicOrdering::SeqCst);
+        let mut out_fail = Vec::new();
+        let mut err_fail = Vec::new();
+        let code_fail = execute_cli(
+            [
+                "--join",
+                &url,
+                "--seat",
+                "1",
+                "--save-dir",
+                &save_err.to_string_lossy(),
+                "--verbose",
+            ],
+            |_| None,
+            &mut out_fail,
+            &mut err_fail,
+        );
+        assert_eq!(code_fail, EXIT_USER_ERROR);
+        assert_eq!(state_hits.load(AtomicOrdering::SeqCst), 1);
+        let err_fail_str = String::from_utf8_lossy(&err_fail);
+        assert!(!err_fail_str.contains("fetch_state_retry"));
+
+        stop.store(true, AtomicOrdering::SeqCst);
         let _ = th.join();
     }
 }

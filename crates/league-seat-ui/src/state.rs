@@ -943,6 +943,11 @@ impl SeatUiState {
         self.whisper_inbox = inbox;
     }
 
+    /// Updates only the whisper desk status banner without clearing previously fetched inbox messages.
+    pub fn set_whisper_status(&mut self, status: Option<WhisperDeskStatus>) {
+        self.whisper_inbox.last_status = status;
+    }
+
     /// Sets public verified ledger metadata displayed only on request inside the ledger drawer.
     pub fn set_ledger_proof(&mut self, proof: Option<LedgerProofView>) {
         self.ledger_proof = proof;
