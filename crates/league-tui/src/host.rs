@@ -12710,7 +12710,7 @@ mod tests {
         assert!(!session.is_curtain_open());
         assert_eq!(session.seat_states[0].whisper_inbox().messages.len(), 1);
         assert_eq!(
-            session.seat_states[0].whisper_inbox().messages[0].body,
+            session.seat_states[0].whisper_inbox().messages[0].body_escaped,
             "Whisper one before curtain lift."
         );
 
@@ -12740,7 +12740,7 @@ mod tests {
         );
         assert_eq!(session.seat_states[0].whisper_inbox().messages.len(), 2);
         assert_eq!(
-            session.seat_states[0].whisper_inbox().messages[1].body,
+            session.seat_states[0].whisper_inbox().messages[1].body_escaped,
             "Whisper two across turn sweep."
         );
 

@@ -113,22 +113,22 @@
     "fileCounts": {
       "added": 0,
       "assigned": 0,
-      "changed": 9,
+      "changed": 5,
       "moved": 0,
-      "parts": 5,
+      "parts": 3,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
         "kind": "counts",
-        "sentence": "Nothing structural changed since 2026-12-03; 9 files changed content.",
+        "sentence": "Nothing structural changed since 2026-12-03; 5 files changed content.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "7d7b5d2a5d6cf2b82a7477269ff6b12960cb5cef",
-      "generatedAt": "2026-12-03T07:08:29.405Z"
+      "commit": "f5ec7e77f34c6f795135b7650aa2930ff0afa47b",
+      "generatedAt": "2026-12-03T07:26:39.970Z"
     },
     "unchanged": true
   },
@@ -179,21 +179,6 @@
       "shared": 6
     },
     {
-      "a": "crates/league-eval/src/freeze_gate.rs",
-      "b": "crates/league-eval/tests/scorer_s3a_pipeline.rs",
-      "either": 5,
-      "partLabels": [
-        "league-eval",
-        "league-eval"
-      ],
-      "parts": [
-        "league-eval",
-        "league-eval"
-      ],
-      "relation": "inside",
-      "shared": 5
-    },
-    {
       "a": "crates/league-eval/src/cli.rs",
       "b": "crates/league-eval/src/lib.rs",
       "either": 9,
@@ -207,6 +192,21 @@
       ],
       "relation": "inside",
       "shared": 8
+    },
+    {
+      "a": "crates/league-seat-ui/src/composer.rs",
+      "b": "crates/league-seat-ui/src/lib.rs",
+      "either": 8,
+      "partLabels": [
+        "league-seat-ui",
+        "league-seat-ui"
+      ],
+      "parts": [
+        "league-seat-ui",
+        "league-seat-ui"
+      ],
+      "relation": "inside",
+      "shared": 7
     }
   ],
   "changesTogetherNote": [
@@ -214,7 +214,7 @@
     "Window: 180 days; a pair counts from 3 shared commits, since 19 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "f5ec7e77f34c6f795135b7650aa2930ff0afa47b",
+  "commit": "ae85b5eee2caced850aa4501756ae0bf0b20ccdf",
   "defaultBranch": "main",
   "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
@@ -946,13 +946,13 @@
   ],
   "engine": "1.27.0",
   "generated": [],
-  "generatedAt": "2026-12-03T07:26:39.970Z",
+  "generatedAt": "2026-12-03T08:13:55.760Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
     "66 writes and 87 reads use paths built at run time and are not named here.",
     "1 write goes to places this repository does not track, so it is not listed as generated.",
-    "34 writes and 100 reads go to a path their caller passes, not to this repository.",
+    "33 writes and 100 reads go to a path their caller passes, not to this repository.",
     "3 writes and 1 read go to a temporary directory, not to this repository.",
     "4 commands are built at run time and not followed.",
     "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",

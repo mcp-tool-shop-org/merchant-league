@@ -1,6 +1,6 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-03 from commit f5ec7e7 by Atlas 1.27.0.
+Mapped at 2026-12-03 from commit ae85b5e by Atlas 1.27.0.
 
 ## What this is
 
@@ -8,9 +8,9 @@ Merchant League: a slow-turn trading game for 2 to 6 players, played only on the
 
 20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-12-03 (7d7b5d2)
+## What changed since 2026-12-03 (f5ec7e7)
 
-Nothing structural changed since 2026-12-03; 9 files changed content.
+Nothing structural changed since 2026-12-03; 5 files changed content.
 
 ## What comes in
 
@@ -77,8 +77,8 @@ CI writes only to site/audit-report.json, which is not tracked.
 - **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 9 of 9 commits, inside the league-eval part.
 - **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/render.rs** changed together in 7 of 7 commits, inside the league-seat-ui part.
 - **crates/league-scorer/src/error.rs** and **crates/league-scorer/src/rollout.rs** changed together in 6 of 6 commits, inside the league-scorer part.
-- **crates/league-eval/src/freeze_gate.rs** and **crates/league-eval/tests/scorer_s3a_pipeline.rs** changed together in 5 of 5 commits, inside the league-eval part.
 - **crates/league-eval/src/cli.rs** and **crates/league-eval/src/lib.rs** changed together in 8 of 9 commits, inside the league-eval part.
+- **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/lib.rs** changed together in 7 of 8 commits, inside the league-seat-ui part.
 
 Confidence is low: fewer than 25 source files reach 10 revisions in the window.
 
@@ -120,7 +120,7 @@ Read those in order to follow one run of league-steward end to end. This path fo
 - 1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.
 - 66 writes and 87 reads use paths built at run time and are not named here.
 - 1 write goes to places this repository does not track, so it is not listed as generated.
-- 34 writes and 100 reads go to a path their caller passes, not to this repository.
+- 33 writes and 100 reads go to a path their caller passes, not to this repository.
 - 3 writes and 1 read go to a temporary directory, not to this repository.
 - 4 commands are built at run time and not followed.
 - There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.
