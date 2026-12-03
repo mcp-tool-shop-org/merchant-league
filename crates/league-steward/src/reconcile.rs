@@ -3054,13 +3054,13 @@ mod tests {
             1,
             TurnPacePreset::LiveClub,
             100,
-            815_000_000 - XRPL_RIPPLE_EPOCH_UNIX,
+            815_000_000,
             "AA".repeat(32),
         );
         clock.phase = TableClockPhase::Settling;
         must(store.save_table_clock_state(&clock), "save settling clock");
 
-        let snap = sample_snapshot();
+        let snap = sample_balances(30_000, 0);
         let rpc_ok = ScriptedRpc(RefCell::new(move |_u: &str, m: &str, p: &Value| match m {
             "server_info" => Ok(testnet_info(105, "1-105")),
             "account_info" => {

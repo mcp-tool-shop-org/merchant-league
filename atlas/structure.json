@@ -20909,7 +20909,7 @@
               "line": 2686
             }
           ],
-          "hash": "6349995f346ccbe5e27c586a29ec7056b259cf1a2bb257e8cf3474156f5b5b87",
+          "hash": "fb583f67419306b82ede893dfb3c73048a4b1381a498cc9f454b103a1df8c51f",
           "importsFiles": [
             "crates/league-core/src/lib.rs",
             "crates/league-error/src/lib.rs",
@@ -24638,7 +24638,7 @@
               "line": 2710
             }
           ],
-          "hash": "507354b30c1c9d8675019dc1315259ed4e844fd9aeaaa2d09ff2802d2070e858",
+          "hash": "9ceee8400d133b4342f32618b56d13d31543f71f3228c13bc4b85d7f1d866b42",
           "importOrder": [
             "crates/league-ledger/src/client.rs",
             "crates/league-ledger/src/lib.rs",
@@ -24773,7 +24773,7 @@
               "line": 1967
             }
           ],
-          "hash": "747e4f153c82156b6963140df643a00eec5d6ed4c25b2f2293dc639a0a2c5505",
+          "hash": "d9343a21215d41ce96a54b93766be82bb22bd8115793ddda54b8438c18e4766b",
           "importOrder": [
             "crates/league-core/src/lib.rs",
             "crates/league-season/src/lib.rs",
@@ -24941,7 +24941,7 @@
               "line": 1062
             }
           ],
-          "hash": "85aff2512dbdc0ebde8d23f0d794638441468401f5820f733d17eb3c3fb6326d",
+          "hash": "5d14fbe2859fd9e6ad70d51b393d3532e926e8e6f2a5740f0d3ef62a9156e62b",
           "importOrder": [
             "crates/league-core/src/lib.rs",
             "crates/league-ledger/src/client.rs",
@@ -25179,22 +25179,17 @@
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
               "kind": "match-err",
-              "line": 2277
+              "line": 2279
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
               "kind": "err",
-              "line": 2282
+              "line": 2284
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
               "kind": "err",
-              "line": 2289
-            },
-            {
-              "in": "submit_seat_reveal_via_xrpld_inner",
-              "kind": "match-err",
-              "line": 2294
+              "line": 2290
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
@@ -25203,13 +25198,18 @@
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
+              "kind": "match-err",
+              "line": 2296
+            },
+            {
+              "in": "submit_seat_reveal_via_xrpld_inner",
               "kind": "err",
-              "line": 2300
+              "line": 2301
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
               "kind": "match-err",
-              "line": 2304
+              "line": 2305
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
@@ -25244,135 +25244,135 @@
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "match-err",
-              "line": 2597
+              "line": 2603
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "match-err",
-              "line": 2607
+              "line": 2613
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "match-err",
-              "line": 2626
+              "line": 2632
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "match-err",
-              "line": 2627
+              "line": 2633
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "match-err",
-              "line": 2634
+              "line": 2640
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "err",
-              "line": 2648
+              "line": 2654
             },
             {
               "in": "exercise_regent_delegation_on_xrpld",
               "kind": "err",
-              "line": 2700
+              "line": 2706
             },
             {
               "in": "sweep_turn_impl",
               "kind": "err",
-              "line": 2762
+              "line": 2768
             },
             {
               "in": "sweep_turn_impl",
               "kind": "match-err",
-              "line": 2797
+              "line": 2803
             },
             {
               "in": "sweep_turn_impl",
               "kind": "err",
-              "line": 2801
+              "line": 2807
             },
             {
               "in": "sweep_xrpl_steps_and_parity",
               "kind": "err",
-              "line": 2920
+              "line": 2926
             },
             {
               "in": "sweep_xrpl_steps_and_parity",
               "kind": "err",
-              "line": 2946
+              "line": 2952
             },
             {
               "in": "sweep_xrpl_steps_and_parity",
               "kind": "err",
-              "line": 2986
+              "line": 2992
             },
             {
               "in": "sweep_xrpl_steps_and_parity",
               "kind": "err",
-              "line": 3021
+              "line": 3027
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3056
+              "line": 3062
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3082
+              "line": 3088
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3087
+              "line": 3093
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3092
+              "line": 3098
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3102
+              "line": 3108
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3111
+              "line": 3117
             },
             {
               "in": "assert_account_lines_parity",
               "kind": "err",
-              "line": 3186
+              "line": 3192
             },
             {
               "in": "assert_account_lines_parity",
               "kind": "err",
-              "line": 3201
+              "line": 3207
             },
             {
               "in": "assert_account_lines_parity",
               "kind": "err",
-              "line": 3213
+              "line": 3219
             },
             {
               "in": "assert_account_lines_parity",
               "kind": "err",
-              "line": 3234
+              "line": 3240
             },
             {
               "in": "mirror_seat_free_delta_after_action",
               "kind": "err",
-              "line": 3279
+              "line": 3285
             },
             {
               "in": "reconcile_balances_via_batch",
               "kind": "err",
-              "line": 3348
+              "line": 3354
             }
           ],
-          "hash": "329f91a07c10419988d3cb322bfca2b5657b694c5d0d0b728ec832884a5f9a15",
+          "hash": "0bdc9237b9b1568c535fb6669f068b101b5dd4dd27451dbd198725de7d601983",
           "importOrder": [
             "crates/league-core/src/lib.rs",
             "crates/league-ledger/src/client.rs",
@@ -40162,7 +40162,7 @@
   ],
   "engine": "1.27.0",
   "generatedFrom": {
-    "commit": "841851cdbb17bf90a460ead9d17606073792f8e2",
+    "commit": "f07743cf84f405a9fca1e512c146fd1e56a9f963",
     "tracked": 739
   },
   "landings": [

@@ -5240,7 +5240,7 @@ mod tests {
         assert!(out_txt.contains("\"event\":\"poll_error_retry\""));
         assert!(out_txt.contains("\"event\":\"turn_settled\""));
 
-        let store = must(StewardStore::open(&data_dir.join(SQLITE_FILENAME)), "store");
+        let store = must(StewardStore::open(data_dir.join(SQLITE_FILENAME)), "store");
         let intents = must(store.list_tx_intents_for_turn(1), "turn 1 intents");
         assert!(!intents.is_empty());
         assert!(intents.iter().all(|row| {
@@ -5260,7 +5260,8 @@ mod tests {
 
         let treasury = must(StandAloneAccount::generate_ed25519(), "treasury");
         let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
-        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX + 12 - 600) - XRPL_RIPPLE_EPOCH_UNIX);
+        node.set_consensus_headers_enabled(true);
+        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX + 12) - XRPL_RIPPLE_EPOCH_UNIX);
         let testnet = must(
             Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet"),
             "testnet",
@@ -5380,7 +5381,7 @@ mod tests {
         // SQLite `table_clock_state` remained on `Turn 1 Settling`.
         {
             let store = must(
-                StewardStore::open(&data_dir.join(SQLITE_FILENAME)),
+                StewardStore::open(data_dir.join(SQLITE_FILENAME)),
                 "open db",
             );
             let mut post_sweep_clock = TableClockStateRow::new_turn(
@@ -5388,7 +5389,7 @@ mod tests {
                 1,
                 TurnPacePreset::LiveClub,
                 50,
-                815_000_000 - XRPL_RIPPLE_EPOCH_UNIX,
+                815_000_000,
                 String::new(),
             );
             post_sweep_clock.phase = TableClockPhase::Settling;
@@ -5469,7 +5470,7 @@ mod tests {
 
         {
             let store = must(
-                StewardStore::open(&data_dir.join(SQLITE_FILENAME)),
+                StewardStore::open(data_dir.join(SQLITE_FILENAME)),
                 "open db 2",
             );
             let clock = must(store.load_table_clock_state(), "load clock")

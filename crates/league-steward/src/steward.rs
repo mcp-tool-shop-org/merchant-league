@@ -2245,6 +2245,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         }
 
         if let Some(commit_escrow) = self.active_commit_escrows.get(&seat).cloned() {
+            let seat_addr = seat_acc.address().to_string();
             self.seat_tickets[s_idx].ensure_headroom(
                 self.client,
                 seat_acc,
@@ -2253,18 +2254,19 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             )?;
             let ticket = self.seat_tickets[s_idx].pop();
             let fields = json!({
-                "Owner": seat_acc.address(),
+                "Owner": seat_addr,
                 "OfferSequence": commit_escrow.sequence,
                 "Condition": commit_escrow.condition_hex,
                 "Fulfillment": commit_escrow.fulfillment_hex
             });
-            match submit_escrow_finish_with_hash(
+            let finish_res = submit_escrow_finish_with_hash(
                 self.client,
-                seat_acc,
+                &self.seat_accounts[s_idx],
                 fields,
                 PREIMAGE_32_FINISH_FEE_DROPS,
                 ticket,
-            ) {
+            );
+            match finish_res {
                 Ok((tx_hash, result)) if result == "tesSUCCESS" => {
                     self.record_validated_seat_reveal(seat, reveal)?;
                     return Ok(Some(tx_hash));
@@ -2277,15 +2279,14 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     if let Err(err) =
                         self.recover_consumed_commit_reveal(seat, reveal, &commit_escrow, tx_err)
                     {
-                        let _ = self.seat_tickets[s_idx]
-                            .refresh_from_ledger(self.client, seat_acc.address());
+                        let _ =
+                            self.seat_tickets[s_idx].refresh_from_ledger(self.client, &seat_addr);
                         return Err(err);
                     }
                     return Ok(None);
                 }
                 Ok((_, result)) => {
-                    let _ = self.seat_tickets[s_idx]
-                        .refresh_from_ledger(self.client, seat_acc.address());
+                    let _ = self.seat_tickets[s_idx].refresh_from_ledger(self.client, &seat_addr);
                     return Err(StewardError::StandAlone(StandAloneError::TxFailed {
                         tx_type: "EscrowFinish(commit)".to_string(),
                         result,
@@ -2295,15 +2296,14 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     if let Err(rec_err) =
                         self.recover_consumed_commit_reveal(seat, reveal, &commit_escrow, err)
                     {
-                        let _ = self.seat_tickets[s_idx]
-                            .refresh_from_ledger(self.client, seat_acc.address());
+                        let _ =
+                            self.seat_tickets[s_idx].refresh_from_ledger(self.client, &seat_addr);
                         return Err(rec_err);
                     }
                     return Ok(None);
                 }
                 Err(err) => {
-                    let _ = self.seat_tickets[s_idx]
-                        .refresh_from_ledger(self.client, seat_acc.address());
+                    let _ = self.seat_tickets[s_idx].refresh_from_ledger(self.client, &seat_addr);
                     return Err(err);
                 }
             }
@@ -2558,31 +2558,37 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             }
         }
 
-        let mut finish_items = Vec::new();
-        let mut finish_meta = Vec::new();
+        let mut escrow_pending = Vec::new();
         for (seat, reveal) in pending {
             if let Some(commit_escrow) = self.active_commit_escrows.get(&seat).cloned() {
                 let s_idx = usize::from(seat);
                 let ticket = self.seat_tickets[s_idx].pop();
-                let seat_acc = &self.seat_accounts[s_idx];
-                finish_items.push(WaveTxItem {
-                    signer: seat_acc,
-                    tx_json: json!({
-                        "TransactionType": "EscrowFinish",
-                        "Account": seat_acc.address(),
-                        "Owner": seat_acc.address(),
-                        "OfferSequence": commit_escrow.sequence,
-                        "Condition": commit_escrow.condition_hex,
-                        "Fulfillment": commit_escrow.fulfillment_hex
-                    }),
-                    fee_floor_drops: Some(500),
-                    ticket_sequence: ticket,
-                    require_tes_success: false,
-                });
-                finish_meta.push((seat, reveal, commit_escrow));
+                escrow_pending.push((seat, reveal, commit_escrow, ticket));
             } else {
                 self.record_validated_seat_reveal(seat, reveal)?;
             }
+        }
+
+        let mut finish_items = Vec::with_capacity(escrow_pending.len());
+        let mut finish_meta = Vec::with_capacity(escrow_pending.len());
+        for (seat, reveal, commit_escrow, ticket) in escrow_pending {
+            let s_idx = usize::from(seat);
+            let seat_acc = &self.seat_accounts[s_idx];
+            finish_items.push(WaveTxItem {
+                signer: seat_acc,
+                tx_json: json!({
+                    "TransactionType": "EscrowFinish",
+                    "Account": seat_acc.address(),
+                    "Owner": seat_acc.address(),
+                    "OfferSequence": commit_escrow.sequence,
+                    "Condition": commit_escrow.condition_hex,
+                    "Fulfillment": commit_escrow.fulfillment_hex
+                }),
+                fee_floor_drops: Some(500),
+                ticket_sequence: ticket,
+                require_tes_success: false,
+            });
+            finish_meta.push((seat, reveal, commit_escrow));
         }
 
         if !finish_items.is_empty() {

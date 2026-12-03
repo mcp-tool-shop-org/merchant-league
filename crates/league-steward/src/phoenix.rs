@@ -901,7 +901,7 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
             last_ledger,
         )?;
         remapped_commit_sequences.insert(seat, qtx.effective_sequence);
-        remapped_commit_create_hashes.insert(seat, qtx.local_hash.clone());
+        remapped_commit_create_hashes.insert(seat, qtx.hash.clone());
         wave3_txs.push(qtx);
     }
 

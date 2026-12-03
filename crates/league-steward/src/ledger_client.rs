@@ -5165,7 +5165,9 @@ mod tests {
         let steward = must(StandAloneAccount::generate_ed25519(), "steward");
         let seat0 = must(StandAloneAccount::generate_ed25519(), "seat0");
         let seat1 = must(StandAloneAccount::generate_ed25519(), "seat1");
-        let rpc = ScriptedWaveTimeoutRpc::new();
+        let rpc = MockTestnetRpc::new(steward.address(), 100 * DROPS_PER_XRP);
+        rpc.set_account(seat0.address(), 20 * DROPS_PER_XRP, 1, vec![101]);
+        rpc.set_account(seat1.address(), 20 * DROPS_PER_XRP, 1, vec![102]);
         let tn = must(
             Testnet::with_transport(rpc.clone(), "https://s.altnet", "https://faucet"),
             "testnet",
