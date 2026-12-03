@@ -3789,4 +3789,166 @@ mod tests {
         );
         assert_eq!(eos_up.state.scroll(), max_eos - 1);
     }
+
+    #[test]
+    fn screen_reader_scroll_clamps_pagedown_and_drives_open_modals() {
+        let mut obs = sample_seat_observation();
+        for t in 1..=2u8 {
+            obs.public_receipts.push(PublicSweepReceipt {
+                turn: t,
+                non_reveal_seats: Vec::new(),
+                regent_acted_seats: Vec::new(),
+                converted_to_ai: Vec::new(),
+                escrows_finished: Vec::new(),
+                escrows_cancelled_or_forfeited: Vec::new(),
+                atomic_swaps_settled: 0,
+                converter_batches_run: 0,
+                converter_orders_clamped: 0,
+                checks_cashed: Vec::new(),
+                checks_bounced: Vec::new(),
+                cartel_evictions: Vec::new(),
+                projects_completed: 0,
+                project_orders_clamped: 0,
+                total_upkeep_shortfall_debt: 0,
+                total_spoilage_clawed_back: 0,
+                broken_promises: Vec::new(),
+                elected_officers: None,
+                charters_awarded: Vec::new(),
+                public_forecasts: Vec::new(),
+                newly_activated_shocks: Vec::new(),
+                cred_debt_repaid: 0,
+                charter_cred_burned: 0,
+                town_import_cred_spent: 0,
+                works_stipend_cred_minted: 0,
+                batch_trades_cleared: 0,
+                fills: Vec::new(),
+                wash_freeze_settlements: Vec::new(),
+                season_closed: false,
+                pbrs_deltas: vec![0; 4],
+            });
+        }
+        let compact_vp = ViewportSize::new(80, 24);
+        let mut st = SeatUiState::default();
+        st.set_screen_reader(true);
+
+        // 1. PageDown clamps to total_rows - 1 cleanly (zero invisible overshoot).
+        let sr_total = render::screen_reader_target_and_total(&obs, &st).1;
+        for _ in 0..20 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                compact_vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(st.screen_reader_scroll(), sr_total.saturating_sub(1));
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert_eq!(st.screen_reader_scroll(), sr_total.saturating_sub(2));
+
+        // 2. Opening Chronicle (`r`) resets `screen_reader_scroll` to 0 and scrolls/clamps within modal.
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Char('r'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert!(st.chronicle_open());
+        assert_eq!(st.screen_reader_scroll(), 0);
+
+        let chron_max = render::chronicle_modal_total_rows(&obs, &st);
+        assert!(chron_max > 25);
+        for _ in 0..8 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                compact_vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(st.screen_reader_scroll(), chron_max);
+        let chron_up = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(chron_up.state.screen_reader_scroll(), chron_max - 1);
+        assert_eq!(
+            chron_up.view.zones[0].panel.scroll.map(|s| s.offset),
+            Some(chron_max - 1)
+        );
+        let chron_switch = handle_seat_key(
+            &obs,
+            chron_up.state,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+        );
+        assert_eq!(chron_switch.state.screen_reader_scroll(), 0);
+        st = handle_seat_key(
+            &obs,
+            chron_switch.state,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Esc, SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert!(!st.chronicle_open());
+
+        // 3. Ledger drawer (`v`) also scrolls `screen_reader_scroll` cleanly and clamps without overshoot.
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Char('v'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert!(st.ledger_drawer_open());
+        assert_eq!(st.screen_reader_scroll(), 0);
+        let drawer_max = render::ledger_drawer_total_rows(&st);
+        for _ in 0..4 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                compact_vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(st.screen_reader_scroll(), drawer_max);
+        let drawer_up = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(drawer_up.state.screen_reader_scroll(), drawer_max - 1);
+    }
 }

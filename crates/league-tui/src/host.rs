@@ -678,6 +678,21 @@ fn push_wrapped_plain_rows(rows: &mut Vec<ViewRow>, label: &str, value: &str, ma
     }
 }
 
+fn push_wrapped_export_error_rows(
+    rows: &mut Vec<ViewRow>,
+    header_label: &str,
+    err: &StructuredError,
+) {
+    rows.push(ViewRow::from_plain(format!(
+        "{header_label} [{}]",
+        err.code
+    )));
+    push_wrapped_plain_rows(rows, "Reason", &scrub_secret_text(&err.message), 74);
+    if !err.hint.is_empty() {
+        push_wrapped_plain_rows(rows, "Hint", &scrub_secret_text(err.hint), 74);
+    }
+}
+
 /// Converts a host `crossterm` [`KeyEvent`] into a pure seat key event value, dropping
 /// `KeyEventKind::Release` and blocking `KeyEventKind::Repeat` on commit/lock/quit keys.
 #[must_use]
@@ -1233,6 +1248,15 @@ struct EndOfSeasonSessionState {
     ui_state: EndOfSeasonUiState,
     replay_log: SeasonReplayLog,
     export_error: Option<StructuredError>,
+    transcript_export_error: Option<StructuredError>,
+}
+
+impl EndOfSeasonSessionState {
+    fn active_export_error(&self) -> Option<&StructuredError> {
+        self.export_error
+            .as_ref()
+            .or(self.transcript_export_error.as_ref())
+    }
 }
 
 /// Host session bridging a [`ClubHost`] table to seat-isolated `league-seat-ui` views and
@@ -1437,6 +1461,7 @@ impl TuiHostSession {
                 ui_state: EndOfSeasonUiState::new(),
                 replay_log,
                 export_error: None,
+                transcript_export_error: None,
             });
         }
         if let Some(cursor) = ckpt.pause_cursor {
@@ -1686,7 +1711,7 @@ impl TuiHostSession {
         }
         if self.has_partial_post_season_failure() {
             if let Some(eos) = &self.end_of_season
-                && let Some(err) = &eos.export_error
+                && let Some(err) = eos.active_export_error()
             {
                 return Some(TuiError::PostSeasonExportFailed(err.clone()));
             }
@@ -2301,7 +2326,7 @@ impl TuiHostSession {
             && self
                 .end_of_season
                 .as_ref()
-                .is_some_and(|eos| eos.export_error.is_some())
+                .is_some_and(|eos| eos.active_export_error().is_some())
     }
 
     fn resolve_replay_and_seal_paths(&self) -> (PathBuf, PathBuf) {
@@ -2464,26 +2489,17 @@ impl TuiHostSession {
                             74,
                         );
                         if let Some(err) = &eos.export_error {
-                            panel
-                                .rows
-                                .push(ViewRow::from_plain(format!("Export error [{}]", err.code)));
-                            push_wrapped_plain_rows(
+                            push_wrapped_export_error_rows(&mut panel.rows, "Export error", err);
+                        }
+                        if let Some(tx_err) = &eos.transcript_export_error {
+                            push_wrapped_export_error_rows(
                                 &mut panel.rows,
-                                "Reason",
-                                &scrub_secret_text(&err.message),
-                                74,
+                                "Transcript error",
+                                tx_err,
                             );
-                            if !err.hint.is_empty() {
-                                push_wrapped_plain_rows(
-                                    &mut panel.rows,
-                                    "Hint",
-                                    &scrub_secret_text(err.hint),
-                                    74,
-                                );
-                            }
                         }
                     }
-                    if let Some(err) = &eos.export_error
+                    if let Some(err) = eos.active_export_error()
                         && let Some(status) = &mut view.status_line
                     {
                         let banner = scrub_player_alert_jargon(&format!(
@@ -3263,6 +3279,7 @@ impl TuiHostSession {
                         ui_state: eos_ui_state,
                         replay_log,
                         export_error: None,
+                        transcript_export_error: None,
                     });
                     self.maybe_autosave()?;
                 }
@@ -3447,15 +3464,13 @@ impl TuiHostSession {
                     );
                     if let Some(eos) = &mut self.end_of_season {
                         eos.data.transcript_export_state = TranscriptExportState::Failed;
-                        eos.export_error = Some(err.clone());
+                        eos.transcript_export_error = Some(err.clone());
                     }
                     return Err(err);
                 }
                 if let Some(eos) = &mut self.end_of_season {
                     eos.data.transcript_export_state = TranscriptExportState::Exported;
-                    if eos.data.export_state != ReplayExportState::Failed {
-                        eos.export_error = None;
-                    }
+                    eos.transcript_export_error = None;
                 }
                 Ok(())
             }
@@ -4468,6 +4483,7 @@ pub(crate) struct RemoteTuiSession {
     last_poll_attempt_at: std::time::Instant,
     consecutive_poll_failures: u32,
     replay_exported: bool,
+    replay_export_error: Option<StructuredError>,
     transcript_exported: bool,
     export_transcript_on_complete: bool,
     auto_transcript_attempted: bool,
@@ -4603,6 +4619,7 @@ impl RemoteTuiSession {
             last_poll_attempt_at: connected_at,
             consecutive_poll_failures: 0,
             replay_exported: false,
+            replay_export_error: None,
             transcript_exported: false,
             export_transcript_on_complete: export_transcript_flag,
             auto_transcript_attempted: false,
@@ -4717,12 +4734,17 @@ impl RemoteTuiSession {
 
     #[must_use]
     pub(crate) fn terminal_tui_error(&self) -> Option<TuiError> {
-        if self.export_transcript_on_complete
-            && self.is_completed()
-            && !self.transcript_exported
-            && let Some(err) = &self.transcript_export_error
-        {
-            return Some(TuiError::PostSeasonExportFailed(err.clone()));
+        if self.is_completed() {
+            if !self.replay_exported
+                && let Some(err) = &self.replay_export_error
+            {
+                return Some(TuiError::PostSeasonExportFailed(err.clone()));
+            }
+            if !self.transcript_exported
+                && let Some(err) = &self.transcript_export_error
+            {
+                return Some(TuiError::PostSeasonExportFailed(err.clone()));
+            }
         }
         None
     }
@@ -4784,6 +4806,8 @@ impl RemoteTuiSession {
         let mut out = eos.clone();
         if self.replay_exported {
             out.export_state = ReplayExportState::Exported;
+        } else if self.replay_export_error.is_some() {
+            out.export_state = ReplayExportState::Failed;
         }
         if self.transcript_exported {
             out.transcript_export_state = TranscriptExportState::Exported;
@@ -4815,6 +4839,11 @@ impl RemoteTuiSession {
                     &scrub_secret_text(&replay_path.display().to_string()),
                     74,
                 );
+                if !self.replay_exported
+                    && let Some(rp_err) = &self.replay_export_error
+                {
+                    push_wrapped_export_error_rows(&mut panel.rows, "Export error", rp_err);
+                }
                 if self.transcript_exported {
                     let tx_path = self.default_transcript_path();
                     push_wrapped_plain_rows(
@@ -4831,30 +4860,14 @@ impl RemoteTuiSession {
                         &scrub_secret_text(&tx_path.display().to_string()),
                         74,
                     );
-                    panel.rows.push(ViewRow::from_plain(format!(
-                        "Export error [{}]",
-                        tx_err.code
-                    )));
-                    push_wrapped_plain_rows(
-                        &mut panel.rows,
-                        "Reason",
-                        &scrub_secret_text(&tx_err.message),
-                        74,
-                    );
-                    if !tx_err.hint.is_empty() {
-                        push_wrapped_plain_rows(
-                            &mut panel.rows,
-                            "Hint",
-                            &scrub_secret_text(tx_err.hint),
-                            74,
-                        );
-                    }
+                    push_wrapped_export_error_rows(&mut panel.rows, "Export error", tx_err);
                 }
             }
             Self::attach_alert_if_err(
                 &mut view,
                 self.last_error
                     .as_ref()
+                    .or(self.replay_export_error.as_ref())
                     .or(self.transcript_export_error.as_ref()),
             );
             return Ok(league_seat_ui::apply_accessibility(
@@ -4990,6 +5003,19 @@ impl RemoteTuiSession {
         Ok(())
     }
 
+    fn remote_replay_export_error(raw: StructuredError) -> StructuredError {
+        StructuredError::new(
+            "TUI_REPLAY_EXPORT_FAILED",
+            scrub_secret_text(&format!(
+                "Season finalized cleanly, but replay export failed: {}",
+                raw.message
+            )),
+            "Check `--save-dir` directory permissions and path, then retry replay export (`e` / `Enter`).",
+            raw.retryable,
+        )
+        .with_cause(raw.code)
+    }
+
     fn export_replay(&mut self) -> Result<PathBuf, StructuredError> {
         let Some(ref eos) = self.snapshot.end_of_season else {
             return Err(host_error(
@@ -5001,20 +5027,23 @@ impl RemoteTuiSession {
         let bytes = self
             .client
             .fetch_replay_bytes()
-            .map_err(|e| e.to_structured_error())?;
-        let parsed =
-            SeasonReplayLog::from_json_slice(&bytes).map_err(|err| scrub_engine_error(&err))?;
-        let outcome = replay_season(&parsed).map_err(|err| scrub_engine_error(&err))?;
+            .map_err(|e| Self::remote_replay_export_error(e.to_structured_error()))?;
+        let parsed = SeasonReplayLog::from_json_slice(&bytes)
+            .map_err(|err| Self::remote_replay_export_error(scrub_engine_error(&err)))?;
+        let outcome = replay_season(&parsed)
+            .map_err(|err| Self::remote_replay_export_error(scrub_engine_error(&err)))?;
         if outcome.scoreboard != eos.scoreboard {
-            return Err(host_error(
+            return Err(Self::remote_replay_export_error(host_error(
                 "REPLAY_SCOREBOARD_DIVERGENCE",
                 "offline replay verification scoreboard differed from server scoreboard",
                 None,
-            ));
+            )));
         }
         let replay_path = self.default_replay_path();
-        write_atomic_bytes(&replay_path, &bytes).map_err(|e| e.to_structured_error())?;
+        write_atomic_bytes(&replay_path, &bytes)
+            .map_err(|e| Self::remote_replay_export_error(e.to_structured_error()))?;
         self.replay_exported = true;
+        self.replay_export_error = None;
         Ok(replay_path)
     }
 
@@ -5078,12 +5107,16 @@ impl RemoteTuiSession {
             self.eos_ui_state = step.state;
             if let Some(intent) = step.intent {
                 match intent.kind {
-                    SeatIntentKind::ExportReplay => {
-                        if let Err(err) = self.export_replay() {
+                    SeatIntentKind::ExportReplay => match self.export_replay() {
+                        Ok(_) => {
+                            self.replay_export_error = None;
+                        }
+                        Err(err) => {
                             self.last_error = Some(err.clone());
+                            self.replay_export_error = Some(err.clone());
                             return Err(err);
                         }
-                    }
+                    },
                     SeatIntentKind::ExportTranscript => match self.export_transcript(None) {
                         Ok(_) => {
                             self.transcript_export_error = None;
@@ -13531,6 +13564,270 @@ mod tests {
         assert!(
             recovered_alert.contains("3/4 seats ready"),
             "recovered_alert={recovered_alert}"
+        );
+
+        stop.store(true, AtomicOrdering::SeqCst);
+        let _ = th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_season_replay_and_interactive_transcript_failures_persist_separately() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering as AtomicOrdering},
+        };
+
+        let dir = std::env::temp_dir().join(format!("ml_eos_export_split_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let local_dir = dir.join("local");
+        let remote_dir = dir.join("remote");
+        must_ok(std::fs::create_dir_all(&local_dir), "mkdir local");
+        must_ok(std::fs::create_dir_all(&remote_dir), "mkdir remote");
+        let vp = ViewportSize::new(100, 30);
+        let mut terminal = must_ok(Terminal::new(TestBackend::new(100, 30)), "create terminal");
+
+        // 1. Local TuiHostSession: failing `t` persists `transcript_export_error` even after `e` succeeds!
+        let ring = dev_ring_table(1);
+        let deal_seed = distinct_mandate_deal_seed(&ring, &[0]);
+        let (mut local_sess, _headless, _) =
+            build_explicit_sessions(&ring, TableId(81_649), &[0], deal_seed, [0x77; 32], 67);
+        let local_seal = local_dir.join("club-81649.seal");
+        local_sess.enable_autosave(local_dir.join("club-81649.save.json"), local_seal.clone());
+        while local_sess.phase() == TurnPhase::TalkAndMarket {
+            if local_sess.is_curtain_open() {
+                local_sess.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+                must_ok(local_sess.handle_key_event(key(' '), vp), "space");
+                must_ok(
+                    local_sess.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+                    "enter",
+                );
+                local_sess.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+            }
+            must_ok(local_sess.handle_key_event(ctrl_key('l'), vp), "advance");
+        }
+        for _ in 0..local_sess.seat_count() {
+            must_ok(
+                local_sess.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+                "reveal",
+            );
+        }
+        assert_eq!(local_sess.phase(), TurnPhase::Completed);
+
+        let eos_snap_data = must_some(local_sess.end_of_season.as_ref(), "local eos")
+            .data
+            .clone();
+        let replay_json_bytes = must_ok(
+            must_some(local_sess.end_of_season.as_ref(), "local eos")
+                .replay_log
+                .to_json_pretty_bytes(),
+            "replay bytes",
+        );
+
+        must_ok(
+            std::fs::create_dir_all(local_dir.join("club-81649.transcript.json/blocking")),
+            "block local tx target",
+        );
+        must_ok(local_sess.handle_key_event(key('4'), vp), "local tab 4");
+        let local_tx_err = must_err(
+            local_sess.handle_key_event(key('t'), vp),
+            "blocked local transcript fails",
+        );
+        assert_eq!(local_tx_err.code, "TUI_TRANSCRIPT_EXPORT_FAILED");
+        // Now replay export succeeds and wipes .seal, yet transcript failure persists.
+        must_ok(
+            local_sess.handle_key_event(key('e'), vp),
+            "local replay succeeds",
+        );
+        assert!(!local_seal.exists());
+        assert!(local_sess.has_partial_post_season_failure());
+        let local_term = must_some(local_sess.terminal_tui_error(), "local term error kept");
+        assert_eq!(
+            local_term.to_structured_error().code,
+            "TUI_TRANSCRIPT_EXPORT_FAILED"
+        );
+        must_ok(
+            terminal.draw(|f| must_ok(local_sess.render_current_frame(f), "draw local split")),
+            "draw local split",
+        );
+        let local_screen = screen_text(&terminal);
+        assert!(local_screen.contains("Exported & Verified"));
+        assert!(local_screen.contains("Opt-in Export Failed"));
+        assert!(local_screen.contains("TUI_TRANSCRIPT_EXPORT_FAILED"));
+
+        // 2. RemoteTuiSession WITHOUT `--export-transcript`: tracks replay_export_error and
+        // interactive `t` transcript failures cleanly into `terminal_tui_error()` and Tab 4 UI.
+        let eos_snap = RemoteTableSnapshot {
+            table_id: TableId(81_649),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: TurnClockDisplay::timed(0, 43_200),
+            seat_submitted_this_turn: true,
+            submitted_seat_count: 4,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: LedgerProofView::default(),
+            whisper_inbox: WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: None,
+            end_of_season: Some(eos_snap_data),
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(81_649),
+            mode: TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: eos_snap
+                .end_of_season
+                .as_ref()
+                .map_or(32, |d| d.closed_turn.0),
+            phase: TurnPhase::Completed,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = must_ok(
+            league_relay::encode_remote_table_info_json(&info),
+            "encode info",
+        );
+        let snap_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&eos_snap),
+            "encode snap",
+        );
+
+        let listener = must_ok(TcpListener::bind("127.0.0.1:0"), "bind");
+        let addr = must_ok(listener.local_addr(), "addr");
+        must_ok(listener.set_nonblocking(true), "nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let fail_replay = Arc::new(AtomicBool::new(true));
+        let fail_replay_bg = Arc::clone(&fail_replay);
+
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(AtomicOrdering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req = String::new();
+                        if reader.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("");
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = reader.read_exact(&mut buf);
+                        }
+                        let (status, reason, body): (u16, &str, &[u8]) = match path {
+                            "/v1/table-info" => (200, "OK", &info_bytes),
+                            "/v1/replay-bytes" => {
+                                if fail_replay_bg.load(AtomicOrdering::SeqCst) {
+                                    (503, "Service Unavailable", br#"{"error":"replay offline"}"#)
+                                } else {
+                                    (200, "OK", &replay_json_bytes)
+                                }
+                            }
+                            "/v1/transcript-source/0" => (
+                                500,
+                                "Internal Server Error",
+                                br#"{"error":"transcript offline"}"#,
+                            ),
+                            _ => (200, "OK", &snap_bytes),
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let mut remote = must_ok(
+            RemoteTuiSession::connect(&url, false, 0, &remote_dir, None, false, None, false, false),
+            "connect remote eos no flag",
+        );
+        must_ok(remote.handle_key_event(key('4'), vp), "remote tab 4");
+        let rp_err = must_err(
+            remote.handle_key_event(key('e'), vp),
+            "remote replay failure",
+        );
+        assert_eq!(rp_err.code, "TUI_REPLAY_EXPORT_FAILED");
+        assert!(remote.replay_export_error.is_some());
+        let rp_term = must_some(remote.terminal_tui_error(), "remote replay terminal error");
+        assert_eq!(
+            rp_term.to_structured_error().code,
+            "TUI_REPLAY_EXPORT_FAILED"
+        );
+
+        // Navigating across tabs clears `last_error`, yet persistent replay error remains in Tab 4 & alert!
+        must_ok(remote.handle_key_event(key('1'), vp), "remote tab 1");
+        must_ok(remote.handle_key_event(key('4'), vp), "remote tab 4 back");
+        let rp_view = must_ok(remote.build_current_view(vp), "remote replay fail view");
+        let rp_text = rp_view.plain_text();
+        assert!(
+            rp_text.contains("Status: Export Failed"),
+            "view:\n{rp_text}"
+        );
+        assert!(
+            rp_text.contains("TUI_REPLAY_EXPORT_FAILED"),
+            "view:\n{rp_text}"
+        );
+
+        // Retry `e` succeeds cleanly and clears `replay_export_error` & terminal_tui_error.
+        fail_replay.store(false, AtomicOrdering::SeqCst);
+        must_ok(remote.handle_key_event(key('e'), vp), "remote replay retry");
+        assert!(remote.replay_exported);
+        assert!(remote.replay_export_error.is_none());
+        assert!(remote.terminal_tui_error().is_none());
+
+        // Interactive Tab 4 `t` failure WITHOUT `--export-transcript` also yields exit-3 PostSeasonExportFailed!
+        let tx_err = must_err(
+            remote.handle_key_event(key('t'), vp),
+            "interactive remote tx fail",
+        );
+        assert_eq!(tx_err.code, "TUI_TRANSCRIPT_EXPORT_FAILED");
+        let tx_term = must_some(
+            remote.terminal_tui_error(),
+            "interactive remote tx terminal error",
+        );
+        assert_eq!(
+            tx_term.to_structured_error().code,
+            "TUI_TRANSCRIPT_EXPORT_FAILED"
         );
 
         stop.store(true, AtomicOrdering::SeqCst);

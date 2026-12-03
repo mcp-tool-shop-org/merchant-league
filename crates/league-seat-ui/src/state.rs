@@ -1019,6 +1019,7 @@ impl SeatUiState {
         self.chronicle_open = open;
         if open {
             self.chronicle_scroll = 0;
+            self.screen_reader_scroll = 0;
             self.ledger_drawer_open = false;
         }
     }
