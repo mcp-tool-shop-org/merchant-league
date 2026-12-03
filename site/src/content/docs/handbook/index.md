@@ -21,7 +21,8 @@ Offline **Club Mode** (`league-tui`), automated **Evaluation Mode** (`league-eva
 | [Architecture](./architecture/) | All 13 crates, the Steward settlement and SQLite WAL pipeline, the two modes and quality gates |
 | [Security](./security/) | The Testnet-only guarantee, `.league/` keys, Ed25519 read auth, SSRF-safe `--join`, `MemoData` firewall, VPS secret isolation, and reporting |
 | [Reference](./reference/) | Design documents, VPS runbook, Phase 4a receipts, and `league-tui`, `league-steward`, `league-relay`, `league-eval`, and `league-scorer` CLI reference |
-| [Playing a Club Mode season](./playing-a-turn/) | Full walkthrough of hot-seat Club Mode, accessibility (`NO_COLOR`, `--screen-reader`), and replay export |
+| [Playing a season](./playing-a-turn/) | Walkthrough of offline hot-seat Club Mode and remote Game Mode (`--join`, `.league/` keystores, Diplomatic Desk, Ledger Proof drawer, `?`/`F1` help, and replay/transcript export) |
+| [VPS Steward operations](./vps-operations/) | Provisioning Ubuntu/Debian behind Caddy 2 Auto-TLS, `preflight`, first-boot bootstrap, `status`/`reconcile`, WAL backups, Phoenix wipe recovery, and 3-wave `cleanup` |
 
 ## Two ways to play
 

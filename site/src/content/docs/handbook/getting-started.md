@@ -101,4 +101,4 @@ cargo build --release -p league-steward --bin league-steward --locked
 
 The production runbook ([`docs/vps-deployment.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/vps-deployment.md)) and `deploy/vps/` pack cover idempotent Ubuntu 24.04 / Debian 12 provisioning (`provision-ubuntu.sh`), Caddy 2 Auto-TLS (`Caddyfile`), sandboxed `systemd` units (`league-steward.service`), hourly online SQLite WAL backups (`backup-wal.sh` with `InaccessiblePaths=/etc/merchant-league`), and end-of-season 3-wave cleanup.
 
-See the [Reference](../reference/) page for full CLI commands and options.
+See the [VPS Steward operations](../vps-operations/) guide for full operational procedures (`serve`, `healthcheck`, `status`, `reconcile`, WAL backups, Phoenix wipe recovery, and `cleanup`) and the [Reference](../reference/) page for complete CLI commands and options.

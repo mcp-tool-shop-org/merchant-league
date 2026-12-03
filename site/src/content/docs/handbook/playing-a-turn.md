@@ -1,6 +1,6 @@
 ---
-title: Playing a Club Mode season
-description: Complete guide to playing a Club Mode season in league-tui — Lobby setup, the four zones, ledger abbreviations, Privacy Curtains, dead time, save/resume, and end-of-season replay export.
+title: Playing a season
+description: Complete guide to playing offline hot-seat Club Mode and remote Game Mode in league-tui — Lobby setup, --join, .league/ session keys, the four zones, Diplomatic Desk, Ledger Proof drawer, Privacy Curtains, save/resume, and replay/transcript export.
 sidebar:
   order: 7
 ---
@@ -73,7 +73,28 @@ The compact five-column table inside **Public Table & Ledger Mirror** uses fixed
    - **Tab 4 — Diplomatic Desk (Disabled):** shown disabled only; whispers are not in Club Mode yet.
 4. **Private Vault & Diagnostics:** visible strictly while that human seat is unlocked — own dealt Turn-1 `PrivateMandate`, own active `OracleAuditor` hint (omitting magnitude until `realize_turn`), all five `SeatStatePredicates` gauges (`UpkeepAndDebt`, `SpoilageAndConversion`, `GoodScarcity`, `CoalitionReach`, `SeasonEndAndMarks`), and personal scratch notes (`n`).
 
-Press `r` or `F2` to open the **Sweep Chronicle** modal (the 30 seat-safe fields of `PublicSweepReceipt`, never `newly_drawn_shocks` or `post_state_digest`). Use `[` and `]` to browse turns and `Esc` or `r` to close.
+Press `r` or `F2` to open the **Sweep Chronicle** modal (the 30 seat-safe fields of `PublicSweepReceipt`, never `newly_drawn_shocks` or `post_state_digest`), `v` or `F3` in remote Game Mode to open the **Ledger Proof** drawer, or `?` / `F1` to open the in-app **Keybindings & Help** quick-reference modal. Use `[` and `]` to browse turns and `Esc` to close any open modal.
+
+## Joining a remote Game Mode table (`--join`)
+
+When a Steward daemon is hosting a live table behind Caddy 2 Auto-TLS (see [VPS Steward operations](../vps-operations/)) or on local loopback, connect directly to your assigned seat (`0..=5`) without passing through the offline Lobby:
+
+```bash
+# Public HTTPS Steward table (12-hour Season Mode turns by default)
+cargo run -p league-tui --locked -- \
+  --join https://table.example.invalid --seat 0 --preset season --save-dir ./saves-seat0
+
+# Local loopback testing (10-minute Live Club turns; --allow-loopback-http permits localhost)
+cargo run -p league-tui --locked -- \
+  --join http://127.0.0.1:8470 --seat 0 --preset live-club --save-dir ./saves-seat0
+```
+
+- **SSRF-safe URL guard:** Remote `--join` requires `https://` for non-loopback hosts, resolves DNS at connect time to block private/link-local/metadata IP rebinding, and forbids HTTP redirects and URL userinfo (`user:pass@`). Literal `http://127.0.0.1:<port>` and `http://[::1]:<port>` are permitted for local development (`--allow-loopback-http` additionally allows `http://localhost:<port>`).
+- **Local `.league/` Ed25519 session keystore:** On first join, `league-tui` generates a per-table, per-seat Ed25519 signing keypair inside `<save-dir>/.league/` (`0700` dir / `0600` key file on Unix; keep `<save-dir>` inside your private user profile folder on Windows) and registers its public key with the Steward. Every subsequent state poll (`X-Game-Table`, `X-Game-Seat`, `X-Game-Timestamp`, `X-Game-Nonce`, `X-Game-Signature`), market action, whisper, and sealed bundle submission is authenticated by that key; private notes and digest state persist locally in `<save-dir>/.league/remote-resume-<table>-seat-<n>.json`.
+- **Tab `4: Diplomatic Desk` & barrier ticks:** Unlike offline hot-seat Club Mode, Tab `4` is enabled in remote Game Mode. Compose structured bilateral whispers pairing a typed `IntentHeader` (`SpotOffer`, `SwapInvite`, `CoalitionPledge`, etc.) with bounded prose, or press `t` to advance your seat's whisper barrier sub-round (`ReleaseWhisperTick`). Incoming messages and relay connectivity status refresh automatically in the background with bounded backoff.
+- **`[Verified on XRPL Ledger #...]` drawer (`v` / `F3`):** Inspects the validated XRPL Testnet ledger index, `BatchV1_1` transaction hashes, and BLS12-381 `drand quicknet` round anchor for completed sweeps.
+- **Submitting & waiting for sweep:** Locking your turn (`Ctrl+l` / `Ctrl+L`) signs and submits your `SealedOrderBundle` to the Steward (`[SUBMITTED k/N]` appears in the status bar while waiting for remaining seats or the scheduled `drand` round). If transient settlement backoff occurs (`503` + `Retry-After: 1`), your persisted bundle is retained automatically without re-entry.
+- **Replay & opt-in scrubbed transcript export:** At `Completed` season close, End-of-Season Tab `4` exports both the verified `game-<id>.replay.json` (`e` / `Enter`) and, when requested via `t` (or `--export-transcript[=<file>]`), a separate PII- and path-scrubbed diplomatic transcript (`TranscriptExportState` stays `OffByDefault` unless explicitly opted in). Disclosed AI seats (`league-relay --join`) likewise support `--export-replay[=<file>]` and `--export-transcript[=<file>]`.
 
 ## Hand-offs, the Privacy Curtain, dead time & PINs
 
@@ -118,18 +139,19 @@ When Step 8 rolls a close (`Turns 24..=32`), the turn moves to `AwaitingMandateR
 | **Lobby** | `Left` / `Right` / `+` / `-` / `Space` | Adjust seats (`4–6`), toggle Human/Bot, adjust clock (`180–300 s`), toggle Untimed (`Space`) or PINs |
 | **Lobby** | `0`–`9` / `Backspace` | Edit clear `SeedPool::Dev` seed (`0..=9999`) on Seed row |
 | **Lobby** | `Enter` | Start Club Mode table (`Start Club Mode Table` row) |
-| **Turn** | `1`, `2`, `3`, `Tab`, `BackTab` | Switch enabled centre tabs (`4` stays disabled) |
+| **Turn** | `1`–`4`, `Tab`, `BackTab` | Switch enabled centre tabs (`4` enabled in remote `--join`, disabled in offline Club Mode) |
+| **Turn** | `?` / `F1` | Open or close the Keybindings & Help quick-reference modal |
 | **Turn** | `F6` | Cycle focus across Ledger, Centre Tabs, and Private Vault |
 | **Turn** | `[` / `]` | Cycle action kind, bundle section, or Chronicle receipt turn |
-| **Turn** | `Up` / `Down` / `PageUp` / `PageDown` / `Home` | Select row or scroll focused panel |
+| **Turn** | `Up` / `Down` / `PageUp` / `PageDown` / `Home` | Select row or scroll focused panel / active modal |
 | **Turn** | `Left` / `Right` / `+` / `-` / `Space` | Adjust field or toggle What-If assumption |
-| **Turn** | `e` / `n` | Edit free-text composer override (`e`) or Private Vault note (`n`), `Enter`/`Esc` finishes |
+| **Turn** | `e` / `n` / `t` | Edit composer override (`e`), Private Vault note (`n`), or release whisper tick (`t` in `--join`) |
 | **Turn** | `Enter` / `p` / `Del` / `Backspace` / `X` | Submit action, stage bundle, run What-If (`p`), or clear staged entries (`X` clears all) |
 | **Turn / EOS** | `c` | Toggle in-world guild commodity names + `[CODE]` vs plain `[CODE]` |
 | **Turn** | `d` | Expand or collapse the deterministic **Previously This Season** resume digest |
-| **Turn** | `r` / `F2` | Open or close the Sweep Chronicle modal |
-| **Turn** | `Ctrl+l` / `Ctrl+L` | Lock active pass, clear drafts, and raise the Privacy Curtain |
+| **Turn** | `r` / `F2`, `v` / `F3` | Open or close Sweep Chronicle (`r`/`F2`) or XRPL Ledger Proof drawer (`v`/`F3`) |
+| **Turn** | `Ctrl+l` / `Ctrl+L` | Lock active pass / submit remote turn bundle |
 | **Curtain** | `Space` then `Enter` (+ 4 digits + `Enter` if PINs on) | Lift Privacy Curtain after `400 ms` dead time |
 | **Post-Season** | `Enter` / `Space` | Submit next mandate reveal during `AwaitingMandateReveal` |
-| **End of Season** | `1`–`4`, `Tab`, `Left`/`Right`, `e`/`Enter` | Switch End-of-Season tabs or export `club-<id>.replay.json` & wipe `.seal` |
+| **End of Season** | `1`–`4`, `Tab`, `Left`/`Right`, `e`/`Enter`, `t` | Switch End-of-Season tabs, export verified replay (`e`/`Enter`), or export opt-in transcript (`t` in `--join`) |
 | **Global** | `q` / `Esc` / `Ctrl+c` | Quit cleanly (inert during `400 ms` Curtain dead time) |
