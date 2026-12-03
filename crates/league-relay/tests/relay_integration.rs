@@ -34202,8 +34202,8 @@ fn eval_local_apply_template_body_matches_chat_body_without_generation_fields() 
                     "model": "Qwen/Qwen3-14B",
                     "temperature": 0.2,
                     "max_output_tokens": 128,
-                    "timeout_secs": 10.0,
-                    "max_gpu_secs_per_call": 10.0,
+                    "timeout_secs": 3.0,
+                    "max_gpu_secs_per_call": 5.0,
                     "scratchpad": false,
                     "reasoning": {
                         "effort": "medium",
