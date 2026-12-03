@@ -3085,7 +3085,7 @@
           "path": "crates/league-eval/Cargo.toml"
         },
         {
-          "hash": "97e6cadf50e1a8176012b8e0df13bcbf8e75b530bccbab36f5b0d6a209d7979d",
+          "hash": "cb95346625b4d1a3975a989bf6e5cd6dc9a4271cf6f0b6bfd0e352697bd0adec",
           "path": "crates/league-eval/README.md"
         },
         {
@@ -32060,23 +32060,23 @@
           "path": ".gitignore"
         },
         {
-          "hash": "b2949e0518895323ce95aea511e1bff88855f6ce108ba5db87a4121f4d8c6fe1",
+          "hash": "88b61b068b287475cd3cba00e68d0c809535966cacd2f683a1e02acb655eed76",
           "path": ".polyglot-pins.json"
         },
         {
-          "hash": "6c360668504e7b2fe25c7cfa79052d5f5cea24ce1af087c7c77d9c67475d7dab",
+          "hash": "a5a5aacbe4c3221db462a33c79c4f74e1552af6b97bcdcd362cf7bef66723032",
           "path": "CHANGELOG.md"
         },
         {
-          "hash": "94c5f20beac79a62d9527233b645c7b1af0f1fd7827bfc4948e0255dcd743142",
+          "hash": "dcc7594c400180f9a4b57687cebb22582f36972975b71e25209b4860b4f526bf",
           "path": "CLAUDE.md"
         },
         {
-          "hash": "71ff69c5354383adf86ff631867fa8c76a10d4a8652111f9fd9da33557450ce8",
+          "hash": "3a3674aa8946a76b9892049cf01bb80fc0aeb79de6e2c312f0ec7c7a31ccd489",
           "path": "Cargo.lock"
         },
         {
-          "hash": "17534c3b659194ed1876572e156b0a45d52dd1324c4b533062ecf77dffcbf795",
+          "hash": "9ea4baad6ca37b2eb58a0028163ef5cf84345ac94fa427a322560d4d1c566c48",
           "path": "Cargo.toml"
         },
         {
@@ -32088,35 +32088,35 @@
           "path": "LICENSE"
         },
         {
-          "hash": "3762670057c79431878f44160c58e7b6bb036f453c1a92f6d137e799630d2387",
+          "hash": "05ea8cc871121e9b5bf17ab76344d9855f05315a7ba97c80ddd91618d52e42dc",
           "path": "README.es.md"
         },
         {
-          "hash": "25208bb85e931910dc05bb2d59c3caad8f41c0ecfa6a285984274589bdc17cc5",
+          "hash": "5e7140d9e522989990ce8a5741a23a85a5b11adc57400d4c8c2b7e645949bb9d",
           "path": "README.fr.md"
         },
         {
-          "hash": "ca4ff6ce7514a8ce231dbb57f4c2b805875ad4ff0c12f5e93206115ee0eefde6",
+          "hash": "916d3ac343d4ee4a2a361947429bbc3aeedf7835bc36266deebfe69d8b745d02",
           "path": "README.hi.md"
         },
         {
-          "hash": "8a69bdb184e26d4ba8bf6b8889b73b83c6879a5ad598c4717edc23077fa61209",
+          "hash": "d5bcf8144f9584c04613f5f914b2871702a3adb85f6539d46aa94e52df111ee5",
           "path": "README.it.md"
         },
         {
-          "hash": "026b978c1d3b8072616ce42e5ccef929f6e4c3f36c9ceeb4bf09bef987f63ca4",
+          "hash": "6875855f7b8d11b4a4422ac68843d446f4872040c06a9d2abdba216469d27c04",
           "path": "README.ja.md"
         },
         {
-          "hash": "f36e56ef88b2c2c20cbd0d4efdf4ad46088c9617c1bc86e685abc1001ad50cd9",
+          "hash": "20d27829b537fe8215a79ecd3501436c2b2c69b99a2eb027084bd5dde7375a48",
           "path": "README.md"
         },
         {
-          "hash": "ee2a9ea560f578b8c4a0ec37af841691a68a8f3c5c3465ced0254e8d58cde553",
+          "hash": "ef1acaf57f91224cc42599e66563b233a18a769c3e278fc0210e046861bd0157",
           "path": "README.pt-BR.md"
         },
         {
-          "hash": "a2a827d9d09f66814fd6ef00ba6075ac6050e3b06618474b1b453ff00c8117c5",
+          "hash": "bb23731bc93507aa1b2d250bc93d569043c08105fd6e756c8d2e61fc59906cd3",
           "path": "README.zh.md"
         },
         {
@@ -32124,7 +32124,7 @@
           "path": "SECURITY.md"
         },
         {
-          "hash": "5a5ae7f6614ab2f958ce41ab0cce3e5c7623e77593b46a102b9d9bdd8e0ad1f5",
+          "hash": "269d5969829d195b7662c5cdd2ac06f8f06a42d9b1ac32a27d103076e88f6fa9",
           "path": "SHIP_GATE.md"
         },
         {
@@ -32425,7 +32425,7 @@
           "path": "site/src/content/docs/handbook/playing-a-turn.md"
         },
         {
-          "hash": "512aebbe29ecdff23646bf178a6bbcd999b9d99ce3abae1598be88184d2072c8",
+          "hash": "78d84828fd6c74df940a08e48996b011409d8e0d41f9638163ac9863dab0a64c",
           "path": "site/src/content/docs/handbook/reference.md"
         },
         {
@@ -32546,7 +32546,7 @@
         },
         {
           "constantOnly": true,
-          "hash": "8dd1e02000b93910f2b637b7688bc32cd21e11b62ded04ead53f2002782dd490",
+          "hash": "3076d9797005b26620c51bdd6e77dddff0e24facf1110a7db17cfa2c3d0b1c8c",
           "importNames": [
             {
               "form": "import",
@@ -42767,7 +42767,7 @@
   ],
   "engine": "1.27.0",
   "generatedFrom": {
-    "commit": "4f55ed80ff627e80a068d3a7b45930f4c1c3e73a",
+    "commit": "ae573effc823ac4ca3bde084364caaad1d9ad955",
     "tracked": 740
   },
   "landings": [
