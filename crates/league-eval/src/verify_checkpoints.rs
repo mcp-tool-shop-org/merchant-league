@@ -169,10 +169,14 @@ fn collect_checkpoint_pairs(
             )));
         }
     }
-    let missing_save_stem = seals.keys().next().cloned().unwrap_or_default();
-    Err(layout_error(format!(
-        "checkpoint `{missing_save_stem}.seal` is missing companion `{missing_save_stem}.save.json`"
-    )))
+    if let Some(missing_save_stem) = seals.keys().find(|stem| !saves.contains_key(stem.as_str())) {
+        return Err(layout_error(format!(
+            "checkpoint `{missing_save_stem}.seal` is missing companion `{missing_save_stem}.save.json`"
+        )));
+    }
+    Err(layout_error(
+        "incompatible checkpoint layout in --checkpoints directory",
+    ))
 }
 
 fn pair_content_addressed_checkpoints(
@@ -468,4 +472,42 @@ pub fn run_verify_checkpoints(
         verified_checkpoints_sha256,
         engine_build_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_checkpoint_pairs_reports_actual_orphan_seal_stem()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("ml_vc_orphan_seal_{}_{stamp}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+
+        fs::write(dir.join("day-01-pre-act.save.json"), b"{}")?;
+        fs::write(dir.join("day-01-pre-act.seal"), b"{}")?;
+        fs::write(dir.join("day-02-pre-act.seal"), b"{}")?;
+
+        let err = collect_checkpoint_pairs(&dir)
+            .err()
+            .ok_or("expected orphan seal layout error")?;
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(err.code(), "INVALID_CHECKPOINTS_LAYOUT");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("day-02-pre-act.seal") && msg.contains("day-02-pre-act.save.json"),
+            "expected orphan stem `day-02-pre-act`, got `{msg}`"
+        );
+        assert!(
+            !msg.contains("day-01-pre-act"),
+            "error falsely blamed complete pair `day-01-pre-act`: `{msg}`"
+        );
+        Ok(())
+    }
 }

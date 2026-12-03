@@ -26,13 +26,15 @@ const HELP_TEXT: &str = "\
 Merchant League blind decision scorer
 
 USAGE:
-  league-scorer [--error-format text|json] score --blind-inputs <dir> --checkpoints <dir> --config <file> --out <dir> [--freeze <file>] [--verified-checkpoints <file>] [--scorer-crate-dir <dir>]
-  league-scorer [--error-format text|json] candidates --checkpoints <dir> --save-sha256 <hex> --seal-sha256 <hex> --focal-seat <n> --state-id <id> --config <file> --scorer-seed <u64> --out <dir> [--verified-checkpoints <file>]
-  league-scorer --help | -h
-  league-scorer --version | -V
+  league-scorer [--error-format[=text|json]] score --blind-inputs <dir> --checkpoints <dir> --config <file> --out <dir> [--freeze <file>] [--verified-checkpoints <file>] [--scorer-crate-dir <dir>]
+  league-scorer [--error-format[=text|json]] candidates --checkpoints <dir> --save-sha256 <hex> --seal-sha256 <hex> --focal-seat <n> --state-id <id> --config <file> --scorer-seed <u64> --out <dir> [--verified-checkpoints <file>]
+  league-scorer [<COMMAND>] --help | -h
+  league-scorer [<COMMAND>] --version | -V
 
 NOTES:
-  --scorer-crate-dir hashes the given crate source tree on disk, not the running binary.
+  `--freeze <file>` strictly requires `--verified-checkpoints <file>` (`MISSING_VERIFIED_CHECKPOINTS` if omitted); `--verified-checkpoints <file>` may also be passed without `--freeze`.
+  `--scorer-crate-dir <dir>` hashes the given crate source tree on disk, not the running binary (with `--freeze`, defaults to the build-time `crates/league-scorer` path when omitted).
+  `--error-format` defaults to `text` and accepts `text` or `json` via `--error-format <val>` or `--error-format=<val>`, before or after the subcommand.
 ";
 
 /// CLI error output mode (`--error-format text|json`).
@@ -849,7 +851,7 @@ fn execute_score_command(
         .any(|entry| entry.path().extension() == Some(OsStr::new("json")))
     {
         return Err(ScorerError::Io(sanitize_error_text(
-            "output scores directory already contains existing JSON files",
+            "output scores directory already contains existing JSON files; pass a fresh empty --out directory",
             &[&scores_dir],
         )));
     }

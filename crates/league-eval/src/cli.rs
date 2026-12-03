@@ -34,7 +34,8 @@ const HELP_TEXT: &str = "\
 Merchant League Evaluation Mode harness
 
 USAGE:
-  league-eval [--error-format text|json] <COMMAND> [OPTIONS]
+  league-eval [--error-format[=text|json]] <COMMAND> [OPTIONS]
+  league-eval <COMMAND> --help | -h
   league-eval --help | -h
   league-eval --version | -V
 
@@ -48,7 +49,232 @@ COMMANDS:
   freeze              Write write-once `scorer_freeze.json` on a clean worktree before scoring or joining
   join                Enforce the freeze gate and join blind scores with `arm_map/` (descriptive only)
   report              Summarize branch runs with paired seed-level sign-flip p-values, studentized cluster CIs, and voided-game counts
+
+Run `league-eval <COMMAND> --help` for per-subcommand flags, defaults, and multi-value syntax.
 ";
+
+const PLAY_HELP_TEXT: &str = "\
+Play or resume an Evaluation Mode game
+
+USAGE:
+  league-eval play --game-dir <dir> --seats <file> --wrapper <file> --arm <off|control|on> --seed <u64> [OPTIONS]
+
+REQUIRED:
+  --game-dir <dir>              Game directory to create or resume
+  --seats <file>                4-seat JSON configuration file
+  --wrapper <file>              Pinned seat-brief markdown wrapper (`r3` talk / `silent_r1` silent)
+  --arm <off|control|on>        Evaluation preview arm
+  --seed <u64>                  Table layout seed
+
+OPTIONS:
+  --wrapper-version <label>     Explicit pinned wrapper version check
+  --serving-manifest <file>     Serving manifest JSON (required whenever any model seat is configured)
+  --communication <talk|silent> Communication condition (default: `talk`)
+  --table-id <u64>              Table identifier (default: `1`)
+  --turns <1..=32>              Maximum turns to play (default: `32`)
+  --memory-mode <mode>          Memory policy: `snapshot` | `emc` | `full` (default: `snapshot`)
+  --mock-dir <dir>              Offline mock fixture directory instead of HTTP transport
+  --live                        Authorize live transport calls (default: `false`)
+  --cap-credits <f64>           Credit budget cap for live API calls
+  --cap-gpu-secs <f64>          GPU seconds cap for `--live` local/VM inference
+  --allow-vm-host <host>        Non-loopback local host allowance (repeatable: pass flag multiple times)
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-eval` version
+";
+
+const BRANCH_HELP_TEXT: &str = "\
+Replay frozen pre-act checkpoints across arms holding peer actions fixed
+
+USAGE:
+  league-eval branch (--checkpoint <prefix> --seat <guild|0..3> | --list <file>) --seats <file> --wrapper <file> --out <dir> [OPTIONS]
+
+REQUIRED TARGET (choose exactly one mode):
+  --checkpoint <prefix>         Pre-act checkpoint prefix (`.../checkpoints/day-DD-pre-act`); requires `--seat`
+  --seat <guild|0..3>           Focal guild name or seat index `0..3` when using `--checkpoint`
+  --list <file>                 Selection list JSON written by `league-eval select`
+
+REQUIRED INPUTS:
+  --seats <file>                4-seat JSON configuration matching source `setup.json`
+  --wrapper <file>              Pinned seat-brief markdown wrapper matching source `setup.json`
+  --out <dir>                   Output directory for branch artifacts
+
+OPTIONS:
+  --serving-manifest <file>     Serving manifest JSON (required whenever any model seat is configured)
+  --communication <talk|silent> Communication condition matching source game (default: `talk`)
+  --arm | --arms <list>         Arms to evaluate: comma-separated and/or repeatable without duplicates (default: `off,control,on`)
+  --memory-mode <mode>          Memory policy matching source `setup.json`: `snapshot` | `emc` | `full` (default: `snapshot`)
+  --mock-dir <dir>              Offline mock fixture directory instead of HTTP transport
+  --live                        Authorize live transport calls (default: `false`)
+  --cap-credits <f64>           Credit budget cap for live API calls
+  --cap-gpu-secs <f64>          GPU seconds cap for `--live` local/VM inference
+  --allow-vm-host <host>        Non-loopback local host allowance (repeatable: pass flag multiple times)
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-eval` version
+";
+
+const SELECT_HELP_TEXT: &str = "\
+Deterministically select stratified early/mid/late pre-act checkpoints across games
+
+USAGE:
+  league-eval select --games <dir[,dir...]> --selection-seed <u64> --out <file> [OPTIONS]
+
+REQUIRED:
+  --games <dir[,dir...]>        Game directories (comma-separated and/or repeatable `--games`)
+  --selection-seed <u64>        Deterministic RNG seed for stratified state selection
+  --out <file>                  Output selection list JSON path
+
+OPTIONS:
+  --per-game <usize>            States selected per game (default: `6`, must be > 0 and equal sum of `--strata`)
+  --strata <early,mid,late>     Three comma-separated counts summing to `--per-game` (default: `2,2,2`)
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-eval` version
+";
+
+const SEED_BLOCK_HELP_TEXT: &str = "\
+Generate a deterministic 4-seat Latin-square rotational seed-block manifest
+
+USAGE:
+  league-eval seed-block --seeds <u64[,u64...]> --seats <file> --out <dir> [OPTIONS]
+
+REQUIRED:
+  --seeds <u64[,u64...]>        Unique table layout seeds (comma-separated and/or repeatable `--seeds`)
+  --seats <file>                Base 4-seat JSON defining the 4 entrants
+  --out <dir>                   Output directory for `seed_block_manifest.json` and `seeds/...`
+
+OPTIONS:
+  --arm <off|control|on>        Evaluation preview arm recorded in manifest (default: `off`)
+  --communication <talk|silent> Communication condition (default: `talk`)
+  --turns <1..=32>              Turn cap recorded per block (default: `32`)
+  --table-id-base <u64>         Starting table identifier incremented per seed (default: `1`)
+  --block-seed <u64>            Deterministic RNG seed for Latin squares (default: `20261127`)
+  --allow-vm-host <host>        Non-loopback local host allowance forwarded to seat validation (repeatable)
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-eval` version
+";
+
+const BUILD_BLIND_INPUTS_HELP_TEXT: &str = "\
+Build anonymized `blind_inputs/` and disjoint `arm_map/` from run directories
+
+USAGE:
+  league-eval build-blind-inputs --run <dir...> --out-blind <dir> --out-arm-map <dir> --config <file> --scorer-seed <u64> [OPTIONS]
+
+REQUIRED:
+  --run <dir...>                Evaluation run directories (multi-arg `--run d1 d2`, comma-separated `--run d1,d2`, and/or repeatable)
+  --out-blind <dir>             Output directory for anonymized `<state_id>.json` requests (must be disjoint from `--out-arm-map`)
+  --out-arm-map <dir>           Output directory for disjoint `<state_id>.json` arm provenance files
+  --config <file>               Frozen `ScorerConfig` JSON file
+  --scorer-seed <u64>           Deterministic scorer scenario RNG seed
+
+OPTIONS:
+  --out-checkpoints <dir>       Optional directory to export content-addressed `<sha256>.{save.json,seal}` pairs
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-eval` version
+";
+
+const VERIFY_CHECKPOINTS_HELP_TEXT: &str = "\
+Verify pre-act checkpoints causally and atomically write read-only `verified_checkpoints.json`
+
+USAGE:
+  league-eval verify-checkpoints --checkpoints <dir> --out <file> [OPTIONS]
+
+REQUIRED:
+  --checkpoints <dir>           Directory containing matched `<stem>.{save.json,seal}` or content-addressed `<sha256>.{save.json,seal}` pairs
+  --out <file>                  Write-once read-only output path for `verified_checkpoints.json`
+
+OPTIONS:
+  --blind <dir>                 Optional `blind_inputs/` directory to cross-check against verified checkpoints
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-eval` version
+";
+
+const FREEZE_HELP_TEXT: &str = "\
+Write write-once `scorer_freeze.json` on a clean worktree before scoring or joining
+
+USAGE:
+  league-eval freeze --blind <dir> --config <file> --control-wording-arm <label> --out <file> --verified-checkpoints <file> [OPTIONS]
+
+REQUIRED:
+  --blind <dir>                 Directory containing anonymized `blind_inputs/*.json` requests
+  --config <file>               Frozen `ScorerConfig` JSON file
+  --control-wording-arm <label> Exact control wording arm label used in pilot and main runs
+  --out <file>                  Write-once output path for `scorer_freeze.json`
+  --verified-checkpoints <file> Preflight `verified_checkpoints.json` written by `verify-checkpoints`
+
+CONDITION / PROVENANCE (at least one of `--communication` or `--arm-map`/`--run` required; must agree if both passed):
+  --communication <talk|silent> Explicit communication condition
+  --arm-map <dir>               Disjoint `arm_map/` directory used to verify homogeneous provenance condition
+  --run <dir>                   Evaluation run directory for provenance check (repeatable only: `--run d1 --run d2`)
+
+OPTIONS:
+  --scorer-crate-dir <dir>      Optional `crates/league-scorer` source directory (defaults to build-time crate path)
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-eval` version
+";
+
+const JOIN_HELP_TEXT: &str = "\
+Enforce the freeze gate and join blind scores with `arm_map/` (descriptive only)
+
+USAGE:
+  league-eval join --freeze <file> --arm-map <dir> --scores <dir> --out <dir> --verified-checkpoints <file> [OPTIONS]
+
+REQUIRED:
+  --freeze <file>               Pre-registered `scorer_freeze.json` written by `league-eval freeze`
+  --arm-map <dir>               Disjoint `arm_map/` directory written by `build-blind-inputs`
+  --scores <dir>                Directory containing `<state_id>.json` or `scores/<state_id>.json` from `league-scorer`
+  --out <dir>                   Output directory for descriptive joined tables
+  --verified-checkpoints <file> Preflight `verified_checkpoints.json` matching `scorer_freeze.json`
+
+OPTIONS:
+  --blind <dir>                 Optional `blind_inputs/` directory to cross-check directly on disk
+  --source-game <dir>           Source game directory for §7.2 mechanism extraction (repeatable only: pass flag multiple times)
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-eval` version
+";
+
+const REPORT_HELP_TEXT: &str = "\
+Summarize branch runs with paired seed-level sign-flip p-values, studentized cluster CIs, and voided-game counts
+
+USAGE:
+  league-eval report --branches <dir...> [OPTIONS]
+
+REQUIRED:
+  --branches <dir...>           Branch output directories (multi-arg `--branches d1 d2`, comma-separated `--branches d1,d2`, and/or repeatable)
+
+OPTIONS:
+  --joined <file>               Optional `joined_decisions.json` written by `league-eval join`
+  --bootstrap-seed <u64>        Deterministic RNG seed for bootstrap & sign-flips (default: `20261127`)
+  --bootstrap-samples <usize>   Bootstrap resample count >= 1 (default: `10000`)
+  --format <text|json>          Stdout summary format (default: `text`)
+  --out <dir>                   Optional output directory receiving `report.json` and `report.txt` (write-once)
+  --out-json <file>             Optional explicit write-once path for JSON report
+  --out-text <file>             Optional explicit write-once path for plain-text report
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-eval` version
+";
+
+fn subcommand_help_text(cmd: &str) -> Option<&'static str> {
+    match cmd {
+        "play" => Some(PLAY_HELP_TEXT),
+        "branch" => Some(BRANCH_HELP_TEXT),
+        "select" => Some(SELECT_HELP_TEXT),
+        "seed-block" => Some(SEED_BLOCK_HELP_TEXT),
+        "build-blind-inputs" => Some(BUILD_BLIND_INPUTS_HELP_TEXT),
+        "verify-checkpoints" => Some(VERIFY_CHECKPOINTS_HELP_TEXT),
+        "freeze" => Some(FREEZE_HELP_TEXT),
+        "join" => Some(JOIN_HELP_TEXT),
+        "report" => Some(REPORT_HELP_TEXT),
+        _ => None,
+    }
+}
 
 /// CLI error output mode (`--error-format text|json`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -234,10 +460,20 @@ fn run_cli_args(
     let subcmd = subcmd_os.to_string_lossy();
     let rest: Vec<OsString> = iter.collect();
     if rest.iter().any(|a| a == "--help" || a == "-h") {
-        writeln!(stdout, "{HELP_TEXT}").map_err(|e| EvalError::Io(format!("write help: {e}")))?;
+        let Some(help_text) = subcommand_help_text(subcmd.as_ref()) else {
+            return Err(EvalError::Usage(format!(
+                "unknown subcommand '{subcmd}'; expected `play`, `branch`, `select`, `seed-block`, `build-blind-inputs`, `verify-checkpoints`, `freeze`, `join`, or `report`"
+            )));
+        };
+        writeln!(stdout, "{help_text}").map_err(|e| EvalError::Io(format!("write help: {e}")))?;
         return Ok(());
     }
     if rest.iter().any(|a| a == "--version" || a == "-V") {
+        if subcommand_help_text(subcmd.as_ref()).is_none() {
+            return Err(EvalError::Usage(format!(
+                "unknown subcommand '{subcmd}'; expected `play`, `branch`, `select`, `seed-block`, `build-blind-inputs`, `verify-checkpoints`, `freeze`, `join`, or `report`"
+            )));
+        }
         writeln!(stdout, "league-eval {}", env!("CARGO_PKG_VERSION"))
             .map_err(|e| EvalError::Io(format!("write version: {e}")))?;
         return Ok(());
@@ -1380,5 +1616,151 @@ where
         action(&ureq, true, credits, cap_gpu_secs, redact_ref)
     } else {
         action(&NoopTransport, false, None, None, redact_ref)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subcommand_help_dispatches_per_command_usage_defaults_and_multivalue_syntax() {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(execute_cli(["--help".into()], &mut out, &mut err), 0);
+        let top_help = String::from_utf8_lossy(&out).into_owned();
+        assert!(top_help.contains("league-eval <COMMAND> --help"));
+
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "play",
+                &[
+                    "--game-dir",
+                    "--communication",
+                    "default: `talk`",
+                    "--table-id",
+                    "default: `1`",
+                    "--turns",
+                    "default: `32`",
+                    "--memory-mode",
+                    "default: `snapshot`",
+                    "repeatable",
+                ],
+            ),
+            (
+                "branch",
+                &[
+                    "--checkpoint",
+                    "--list",
+                    "--arm | --arms",
+                    "default: `off,control,on`",
+                    "comma-separated and/or repeatable",
+                    "--memory-mode",
+                ],
+            ),
+            (
+                "select",
+                &[
+                    "--games",
+                    "comma-separated and/or repeatable",
+                    "--per-game",
+                    "default: `6`",
+                    "--strata",
+                    "default: `2,2,2`",
+                ],
+            ),
+            (
+                "seed-block",
+                &[
+                    "--seeds",
+                    "comma-separated and/or repeatable",
+                    "--block-seed",
+                    "default: `20261127`",
+                    "--table-id-base",
+                    "default: `1`",
+                    "--turns",
+                    "default: `32`",
+                ],
+            ),
+            (
+                "build-blind-inputs",
+                &[
+                    "--run",
+                    "multi-arg",
+                    "comma-separated",
+                    "--out-blind",
+                    "--out-arm-map",
+                    "--out-checkpoints",
+                ],
+            ),
+            ("verify-checkpoints", &["--checkpoints", "--out", "--blind"]),
+            (
+                "freeze",
+                &[
+                    "--verified-checkpoints",
+                    "--control-wording-arm",
+                    "repeatable only",
+                    "--communication",
+                ],
+            ),
+            (
+                "join",
+                &[
+                    "--freeze",
+                    "--arm-map",
+                    "--scores",
+                    "--verified-checkpoints",
+                    "--source-game",
+                    "repeatable only",
+                ],
+            ),
+            (
+                "report",
+                &[
+                    "--branches",
+                    "multi-arg",
+                    "comma-separated",
+                    "--bootstrap-seed",
+                    "default: `20261127`",
+                    "--bootstrap-samples",
+                    "default: `10000`",
+                    "--format",
+                    "default: `text`",
+                ],
+            ),
+        ];
+
+        for (subcmd, expected_tokens) in cases {
+            for flag in ["--help", "-h"] {
+                out.clear();
+                err.clear();
+                assert_eq!(
+                    execute_cli([(*subcmd).into(), flag.into()], &mut out, &mut err),
+                    0,
+                    "`{subcmd} {flag}` failed: {}",
+                    String::from_utf8_lossy(&err)
+                );
+                assert!(err.is_empty(), "`{subcmd} {flag}` wrote stderr");
+                let text = String::from_utf8_lossy(&out).into_owned();
+                assert!(
+                    text.contains(&format!("league-eval {subcmd}")),
+                    "`{subcmd} {flag}` missing command synopsis:\n{text}"
+                );
+                for &token in *expected_tokens {
+                    assert!(
+                        text.contains(token),
+                        "`{subcmd} {flag}` help missing `{token}`:\n{text}"
+                    );
+                }
+            }
+        }
+
+        out.clear();
+        err.clear();
+        assert_eq!(
+            execute_cli(["unknowncmd".into(), "--help".into()], &mut out, &mut err),
+            1
+        );
+        assert!(String::from_utf8_lossy(&err).contains("INVALID_USAGE"));
     }
 }

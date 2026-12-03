@@ -323,7 +323,9 @@ impl ScorerError {
                 "Keep --checkpoints immutable while scoring runs and re-score the entire batch from verified checkpoint files."
             }
             Self::Engine(_) => "Inspect the checkpoint integrity and EvalHost phase prerequisites.",
-            Self::Io(_) => "Verify filesystem paths and permissions for inputs and outputs.",
+            Self::Io(_) => {
+                "Verify filesystem paths and permissions for inputs and outputs, and pass a fresh empty --out directory for new score runs."
+            }
         }
     }
 }

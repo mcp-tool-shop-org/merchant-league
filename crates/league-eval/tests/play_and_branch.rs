@@ -4466,24 +4466,27 @@ fn b4_b5_c2_c7_c11_end_to_end_contracts() {
 
     let setup_file_path = game_dir.join("setup.json");
     let orig_setup_bytes = must_ok(fs::read(&setup_file_path), "read original setup.json");
-    for (label, tamper_wrapper_sha, bad_seats, bad_mem) in [
+    for (label, tamper_wrapper_sha, bad_seats, bad_mem, expected_field) in [
         (
             "resume_bad_wrapper",
             true,
             two_model_path.clone(),
             league_relay::MemoryMode::Snapshot,
+            "--wrapper",
         ),
         (
             "resume_bad_seats",
             false,
             alt_seats_path.clone(),
             league_relay::MemoryMode::Snapshot,
+            "--seats",
         ),
         (
             "resume_bad_mem",
             false,
             two_model_path.clone(),
             league_relay::MemoryMode::Emc,
+            "--memory-mode",
         ),
     ] {
         if tamper_wrapper_sha {
@@ -4518,29 +4521,87 @@ fn b4_b5_c2_c7_c11_end_to_end_contracts() {
             fs::write(&setup_file_path, &orig_setup_bytes),
             "restore setup.json",
         );
+        let err = match e {
+            Err(err @ EvalError::IncompatibleEvalSetup(_)) => err,
+            other => panic!("{label}: expected INCOMPATIBLE_EVAL_SETUP, got {other:?}"),
+        };
         assert!(
-            matches!(e, Err(EvalError::IncompatibleEvalSetup(_))),
-            "{label}: expected INCOMPATIBLE_EVAL_SETUP, got {e:?}"
+            err.to_string().contains(expected_field),
+            "{label}: expected mismatched field `{expected_field}` in `{err}`"
         );
     }
-    for (label, tamper_wrapper_sha, bad_seats, bad_mem) in [
+
+    // Verify resume also identifies mismatched `--arm`, `--seed`, `--table-id`, and `--serving-manifest`.
+    {
+        let mut v: Value = must_ok(serde_json::from_slice(&orig_setup_bytes), "parse setup");
+        v["table_id"] = json!(999);
+        v["serving_manifest_sha256"] = json!("1".repeat(64));
+        must_ok(
+            fs::write(&setup_file_path, v.to_string()),
+            "tamper table_id and serving_manifest_sha256",
+        );
+        let e = run_play_with_transport(
+            &PlayOptions {
+                game_dir: game_dir.clone(),
+                seats_path: two_model_path.clone(),
+                wrapper_path: wrapper_path.clone(),
+                wrapper_version: None,
+                serving_manifest_path: Some(write_valid_serving_manifest(&tmp)),
+                arm: EvalArm::On,
+                table_id: 120,
+                seed: 99,
+                turns: 4,
+                memory_mode: league_relay::MemoryMode::Snapshot,
+                live: false,
+                cap_credits: None,
+                cap_gpu_secs: None,
+                allowed_vm_hosts: Vec::new(),
+            },
+            &NoopTransport,
+            None,
+        );
+        must_ok(
+            fs::write(&setup_file_path, &orig_setup_bytes),
+            "restore setup.json",
+        );
+        let err = match e {
+            Err(err @ EvalError::IncompatibleEvalSetup(_)) => err,
+            other => {
+                panic!("resume_multi_mismatch: expected INCOMPATIBLE_EVAL_SETUP, got {other:?}")
+            }
+        };
+        let msg = err.to_string();
+        for token in [
+            "--arm (setup='off', requested='on')",
+            "--table-id (setup=999, requested=120)",
+            "--seed (setup=7, requested=99)",
+            "--serving-manifest serving_manifest_sha256",
+        ] {
+            assert!(msg.contains(token), "missing `{token}` in `{msg}`");
+        }
+    }
+
+    for (label, tamper_wrapper_sha, bad_seats, bad_mem, expected_field) in [
         (
             "branch_bad_wrapper",
             true,
             two_model_path.clone(),
             league_relay::MemoryMode::Snapshot,
+            "--wrapper",
         ),
         (
             "branch_bad_seats",
             false,
             alt_seats_path,
             league_relay::MemoryMode::Snapshot,
+            "--seats",
         ),
         (
             "branch_bad_mem",
             false,
             two_model_path.clone(),
             league_relay::MemoryMode::Full,
+            "--memory-mode",
         ),
     ] {
         if tamper_wrapper_sha {
@@ -4574,9 +4635,60 @@ fn b4_b5_c2_c7_c11_end_to_end_contracts() {
             fs::write(&setup_file_path, &orig_setup_bytes),
             "restore setup.json",
         );
+        let err = match e {
+            Err(err @ EvalError::IncompatibleEvalSetup(_)) => err,
+            other => panic!("{label}: expected INCOMPATIBLE_EVAL_SETUP, got {other:?}"),
+        };
         assert!(
-            matches!(e, Err(EvalError::IncompatibleEvalSetup(_))),
-            "{label}: expected INCOMPATIBLE_EVAL_SETUP, got {e:?}"
+            err.to_string().contains(expected_field),
+            "{label}: expected mismatched field `{expected_field}` in `{err}`"
+        );
+    }
+
+    // Verify branch identifies `game_id` and `--table-id` mismatches explicitly.
+    {
+        let mut v: Value = must_ok(serde_json::from_slice(&orig_setup_bytes), "parse setup");
+        v["game_id"] = json!("tampered-game-id");
+        v["table_id"] = json!(999);
+        must_ok(
+            fs::write(&setup_file_path, v.to_string()),
+            "tamper branch game_id and table_id",
+        );
+        let e = run_branch_with_transport(
+            &BranchOptions {
+                checkpoint_prefix: Some(game_dir.join("checkpoints/day-02-pre-act")),
+                list_path: None,
+                focal_seat: Some("Foundry".to_owned()),
+                seats_path: two_model_path.clone(),
+                wrapper_path: wrapper_path.clone(),
+                serving_manifest_path: Some(write_valid_serving_manifest(&tmp)),
+                arms: vec![EvalArm::Off],
+                out_dir: tmp.join("out_branch_bad_ids"),
+                memory_mode: league_relay::MemoryMode::Snapshot,
+                live: false,
+                cap_credits: None,
+                cap_gpu_secs: None,
+                allowed_vm_hosts: Vec::new(),
+            },
+            &NoopTransport,
+            None,
+        );
+        must_ok(
+            fs::write(&setup_file_path, &orig_setup_bytes),
+            "restore setup.json",
+        );
+        let err = match e {
+            Err(err @ EvalError::IncompatibleEvalSetup(_)) => err,
+            other => panic!("branch_bad_ids: expected INCOMPATIBLE_EVAL_SETUP, got {other:?}"),
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("game_id (source_setup='tampered-game-id'"),
+            "missing game_id detail in `{msg}`"
+        );
+        assert!(
+            msg.contains("--table-id (source_setup=999, checkpoint=120)"),
+            "missing --table-id detail in `{msg}`"
         );
     }
 

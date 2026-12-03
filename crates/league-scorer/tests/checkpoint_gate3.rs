@@ -1425,7 +1425,12 @@ fn cli_score_and_candidates_atomic_writes_and_refuses_stale_scores() -> TestResu
         &mut err_stale,
     );
     assert_eq!(code_stale, EXIT_RUNTIME_ERROR);
-    assert!(String::from_utf8_lossy(&err_stale).contains("IO_ERROR"));
+    let err_stale_text = String::from_utf8_lossy(&err_stale);
+    assert!(err_stale_text.contains("IO_ERROR"));
+    assert!(
+        err_stale_text.contains("fresh empty --out"),
+        "expected fresh empty --out guidance in `{err_stale_text}`"
+    );
     assert_eq!(fs::read(&stale_file)?, b"{\"stale\":true}");
     assert_eq!(fs::read_dir(out_stale.join("scores"))?.count(), 1);
 
