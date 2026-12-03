@@ -12663,24 +12663,34 @@
               "line": 10085
             }
           ],
-          "hash": "29535bafc5c9476529b7a4e06e8cedeb1878f7220a5a901d2db0863ebfdcbcab",
+          "hash": "b1a799f335958a5ba07f2e10acf560868cf3d244ec4f42a4348d395f117cc5d2",
           "importOrder": [
             "crates/league-relay/src/error.rs",
             "crates/league-relay/src/seats.rs",
             "crates/league-relay/src/secret.rs",
             "crates/league-relay/src/transport.rs",
             "crates/league-relay/src/wording.rs",
-            "crates/league-core/src/lib.rs"
+            "crates/league-core/src/lib.rs",
+            "crates/league-relay/src/relay_stage_a_tests.rs"
           ],
           "importsFiles": [
             "crates/league-core/src/lib.rs",
             "crates/league-relay/src/error.rs",
+            "crates/league-relay/src/relay_stage_a_tests.rs",
             "crates/league-relay/src/seats.rs",
             "crates/league-relay/src/secret.rs",
             "crates/league-relay/src/transport.rs",
             "crates/league-relay/src/wording.rs"
           ],
           "path": "crates/league-relay/src/relay.rs",
+          "testsInside": true
+        },
+        {
+          "hash": "7d2817f60c8dd9d690d65c0fb0a7beb915ad5a55e7913caa1658318c419c272c",
+          "importsFiles": [
+            "crates/league-relay/src/relay.rs"
+          ],
+          "path": "crates/league-relay/src/relay_stage_a_tests.rs",
           "testsInside": true
         },
         {
@@ -14099,7 +14109,7 @@
           "where": [
             "caller"
           ],
-          "writes": 18
+          "writes": 20
         },
         {
           "reads": 0,
@@ -14110,12 +14120,12 @@
         }
       ],
       "outsideReads": 20,
-      "outsideWrites": 19,
+      "outsideWrites": 21,
       "role": "code",
       "testRunners": [
         "cargo test"
       ],
-      "testedBy": 20,
+      "testedBy": 21,
       "unresolvedSites": 0
     },
     {
@@ -16960,7 +16970,7 @@
           "testsInside": true
         },
         {
-          "hash": "46c069101cf14f92f5bbd4df0158290d31d07ac1bf28a1ab4f140fa261b98147",
+          "hash": "ed6ecbf807651a3d8e323bce7083aa041a6b4d480528f9ecf97fe049773a9037",
           "importsFiles": [
             "crates/league-core/src/eval/checkpoint_verify.rs",
             "crates/league-core/src/lib.rs",
@@ -25681,7 +25691,7 @@
               "line": 2992
             }
           ],
-          "hash": "fb4f367c4a6405e4cf34a4b48c233d2d6d5be3cb0b2b309dee7cd332161f17bd",
+          "hash": "9d44e74950dfa365cef822ba39d62e67b7d6c633566848c168e5482f610d17da",
           "importOrder": [
             "crates/league-steward/src/ledger_client.rs",
             "crates/league-core/src/lib.rs",
@@ -26512,7 +26522,7 @@
               "line": 5307
             }
           ],
-          "hash": "5981a398dd1889a4a0f46cc28fb31d8149792e80893a004998c49dd81ef01854",
+          "hash": "86d4469e312d07586d6eb924e6a51e6bb630ee3785ec4e21290ce7c959ac7eaf",
           "importsFiles": [
             "crates/league-core/src/club/host.rs",
             "crates/league-core/src/lib.rs",
@@ -37992,7 +38002,7 @@
         {
           "boundary": "league-relay",
           "depth": 0,
-          "files": 16
+          "files": 17
         },
         {
           "boundary": "league-scorer",
@@ -38408,6 +38418,13 @@
         {
           "job": "check",
           "matched": true,
+          "path": "crates/league-relay/src/relay_stage_a_tests.rs",
+          "runKind": "executes",
+          "via": "cargo test"
+        },
+        {
+          "job": "check",
+          "matched": true,
           "path": "crates/league-relay/src/remote_table.rs",
           "runKind": "executes",
           "via": "cargo test"
@@ -38787,7 +38804,7 @@
           "via": "astro build"
         }
       ],
-      "runsCount": 92,
+      "runsCount": 93,
       "secrets": [],
       "sends": {
         "deploysPages": false,
@@ -38802,14 +38819,14 @@
       "stages": [],
       "tests": [
         {
-          "files": 104,
+          "files": 105,
           "job": "check",
           "runner": "cargo test",
           "step": "Test (doc tests)"
         },
         {
           "coverage": true,
-          "files": 104,
+          "files": 105,
           "job": "check",
           "runner": "cargo test",
           "step": "Coverage"
@@ -39054,7 +39071,7 @@
             "file": "crates/league-relay/src/lib.rs",
             "from": "crates/league-eval/src/main.rs"
           },
-          "files": 11
+          "files": 12
         },
         {
           "boundary": "league-core",
@@ -39288,7 +39305,7 @@
         {
           "boundary": "league-relay",
           "depth": 0,
-          "files": 12
+          "files": 13
         },
         {
           "boundary": "league-core",
@@ -39462,7 +39479,7 @@
             "file": "crates/league-relay/src/lib.rs",
             "from": "crates/league-steward/src/daemon.rs"
           },
-          "files": 11
+          "files": 12
         },
         {
           "boundary": "league-seat-types",
@@ -39559,7 +39576,7 @@
             "file": "crates/league-relay/src/lib.rs",
             "from": "crates/league-steward/examples/testnet_qualification_drills.rs"
           },
-          "files": 11
+          "files": 12
         },
         {
           "boundary": "league-seat-types",
@@ -39664,7 +39681,7 @@
             "file": "crates/league-relay/src/lib.rs",
             "from": "crates/league-tui/src/main.rs"
           },
-          "files": 11
+          "files": 12
         },
         {
           "boundary": "league-seat-types",
@@ -39921,8 +39938,8 @@
   ],
   "engine": "1.27.0",
   "generatedFrom": {
-    "commit": "51ab515b28f2f27a4f49d4ac1bd1ee4bb7c77d70",
-    "tracked": 738
+    "commit": "8469faf675e32d77d39b30df50cf8be68402ee7c",
+    "tracked": 739
   },
   "landings": [
     {
@@ -41463,7 +41480,7 @@
   "packagesPublished": [],
   "submodules": [],
   "symlinks": [],
-  "testFiles": 386,
+  "testFiles": 387,
   "unassigned": [],
   "unseen": [
     {

@@ -4086,7 +4086,9 @@ fn parse_sec52_table(sec52: &str) -> Result<BTreeMap<String, String>, String> {
     let mut saw_separator = false;
     for raw_line in sec52.lines() {
         let line = raw_line.trim();
-        if line.starts_with("| Proposed Parameter (`ScorerConfig` field)") {
+        if line.starts_with("| Parameter (`ScorerConfig` field)")
+            || line.starts_with("| Proposed Parameter (`ScorerConfig` field)")
+        {
             in_table = true;
             continue;
         }
@@ -4525,12 +4527,14 @@ fn verify_sec52_table_matches_defaults(sec52: &str) -> Result<(), String> {
 
 fn parse_sec52_fixed_constants(sec52: &str) -> Result<BTreeMap<String, String>, String> {
     let para_start = sec52
-        .find("*Proposed fixed code constants")
+        .find("*Fixed code constants")
+        .or_else(|| sec52.find("*Proposed fixed code constants"))
         .ok_or("missing fixed constants paragraph in §5.2")?;
     let para_end = sec52[para_start..]
-        .find("**Build requirement:**")
+        .find("**Invariant:**")
+        .or_else(|| sec52[para_start..].find("**Build requirement:**"))
         .map(|off| para_start + off)
-        .ok_or("missing Build requirement end marker in §5.2")?;
+        .ok_or("missing Invariant/Build requirement end marker in §5.2")?;
     let para = &sec52[para_start..para_end];
 
     let mut map = BTreeMap::new();

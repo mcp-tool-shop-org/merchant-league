@@ -12090,10 +12090,12 @@ mod tests {
             session.apply_seat_intent(Seat(0), lock_intent()),
             "lock pass A",
         );
+        session.curtain = None;
         must_ok(
             session.apply_seat_intent(Seat(0), lock_intent()),
             "lock pass B sweep to turn 2",
         );
+        session.curtain = None;
         assert_eq!(session.turn(), 2);
         assert_eq!(
             session

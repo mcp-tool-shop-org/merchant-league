@@ -6027,7 +6027,7 @@ mod tests {
 
         let node = ScriptedXrplNode::new();
         node.set_consensus_headers_enabled(true);
-        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX + 12) - XRPL_RIPPLE_EPOCH_UNIX);
+        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX - 1_038) - XRPL_RIPPLE_EPOCH_UNIX);
         let client = must(
             StandAlone::with_transport("http://127.0.0.1:5005", node),
             "client",
