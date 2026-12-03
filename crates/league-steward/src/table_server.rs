@@ -29,6 +29,7 @@ use league_core::{
     SealedOrderBundle, SeasonReplayLog, Seat, SeatIdentity, TableId, Turn, TurnPhase,
     XRPL_RIPPLE_EPOCH_UNIX, XrplLedgerHeaderRef, compute_order_commitment,
 };
+use league_error::scrub_secret_text;
 use league_relay::{
     DeliveredWhisper, HEADER_GAME_NONCE, HEADER_GAME_SEAT, HEADER_GAME_SIGNATURE,
     HEADER_GAME_TABLE, HEADER_GAME_TIMESTAMP, HTTP_READ_AUTH_MAX_NONCES_PER_SEAT,
@@ -57,7 +58,7 @@ use crate::steward::{GameTableSteward, SeasonSettlementReport};
 use crate::store::{
     PinnedLedgerRecordKind, PinnedLedgerRow, SeatRow, StewardStore, TableClockPhase,
     TableClockStateRow, TurnBundleRow, TxIntentStatus, TxIntentTickets, WhisperPayloadUpdate,
-    WhisperRow, WhisperStatus, XrplTxIntentRow,
+    WhisperRow, WhisperStatus, XrplTxIntentRow, is_wal_checkpoint_busy_error,
 };
 use crate::testnet_submit::TESTNET_LAST_LEDGER_OFFSET;
 
@@ -69,6 +70,9 @@ pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Default maximum time allowed to receive a complete HTTP/1.1 request body (`10s`).
 pub const DEFAULT_BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Default maximum time waiting for the coordinator loop to respond to a queued request (`20s`).
+pub const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Default maximum concurrent in-flight HTTP request handlers (`8`).
 pub const DEFAULT_MAX_CONCURRENT_HANDLERS: usize = 8;
@@ -98,6 +102,8 @@ pub struct StewardHttpServerConfig {
     pub header_read_timeout: Duration,
     /// Maximum duration to finish reading an HTTP/1.1 request body before returning `408` (`10s`).
     pub body_read_timeout: Duration,
+    /// Maximum duration waiting for coordinator dispatch of a queued HTTP request before returning `503` (`20s`).
+    pub response_timeout: Duration,
     /// Hard request body byte cap (`65_536` bytes = `64 KiB`); overflow returns `413`.
     pub max_body_bytes: usize,
     /// Maximum concurrent in-flight HTTP request handlers (`8` default; excess returns `503`).
@@ -115,6 +121,7 @@ impl Default for StewardHttpServerConfig {
         Self {
             header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
             body_read_timeout: DEFAULT_BODY_READ_TIMEOUT,
+            response_timeout: DEFAULT_RESPONSE_TIMEOUT,
             max_body_bytes: MAX_HTTP_REQUEST_BODY_BYTES,
             max_concurrent_handlers: DEFAULT_MAX_CONCURRENT_HANDLERS,
             max_concurrent_connections: DEFAULT_MAX_CONCURRENT_HANDLERS.saturating_mul(4),
@@ -239,6 +246,15 @@ pub struct TableHealthStatus {
     pub seats_joined: usize,
     /// Configured total seat count (`4..=6`).
     pub seat_count: u8,
+    /// `true` while recent poll/settlement ticks hit transient RPC or `drand` errors (retried with backoff).
+    #[serde(default)]
+    pub degraded: bool,
+    /// Consecutive recent poll/settlement error count (`0` once a poll completes cleanly).
+    #[serde(default)]
+    pub consecutive_poll_errors: u32,
+    /// Scrubbed latest poll/settlement error while `degraded == true` (`None` when healthy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_poll_error: Option<String>,
 }
 
 /// Configuration for hosting a remote `--join` Game Mode table over loopback.
@@ -302,6 +318,9 @@ where
     early_advanced_turns: Vec<u8>,
     regent_timeout_turns: Vec<RegentTimeoutRecord>,
     completed: Option<(SeasonSettlementReport, Vec<u8>, EndOfSeasonData)>,
+    poll_consecutive_errors: u32,
+    last_poll_error: Option<String>,
+    pending_wal_warnings: Vec<serde_json::Value>,
 }
 
 impl<'a, C: StewardLedgerClient, B> StewardTableCoordinator<'a, C, B>
@@ -387,6 +406,9 @@ where
             early_advanced_turns: Vec::new(),
             regent_timeout_turns: Vec::new(),
             completed: None,
+            poll_consecutive_errors: 0,
+            last_poll_error: None,
+            pending_wal_warnings: Vec::new(),
         })
     }
 
@@ -721,6 +743,9 @@ where
             early_advanced_turns,
             regent_timeout_turns,
             completed,
+            poll_consecutive_errors: 0,
+            last_poll_error: None,
+            pending_wal_warnings: Vec::new(),
         };
         if post_sweep_already_applied {
             for seat_id in 0..seat_count {
@@ -981,6 +1006,25 @@ where
         self.registered_pubkeys.len()
     }
 
+    /// Updates transient poll/settlement health telemetry surfaced via `GET /v1/healthz`.
+    ///
+    /// Any error message is passed through [`scrub_secret_text`] so secrets never leak.
+    pub fn set_poll_error_status(&mut self, consecutive_errors: u32, last_error: Option<String>) {
+        if consecutive_errors == 0 {
+            self.poll_consecutive_errors = 0;
+            self.last_poll_error = None;
+        } else {
+            self.poll_consecutive_errors = consecutive_errors;
+            self.last_poll_error = last_error.map(|msg| scrub_secret_text(&msg));
+        }
+    }
+
+    /// Drains any non-fatal busy-reader WAL checkpoint telemetry queued during post-commit
+    /// turn transitions so daemon telemetry logs can emit them cleanly.
+    pub(crate) fn take_wal_warnings(&mut self) -> Vec<serde_json::Value> {
+        std::mem::take(&mut self.pending_wal_warnings)
+    }
+
     /// Unauthenticated public readiness payload for `GET /v1/healthz` (zero secrets or private state).
     #[must_use]
     pub fn health_status(&self) -> TableHealthStatus {
@@ -999,6 +1043,9 @@ where
             completed,
             seats_joined: self.registered_pubkeys.len(),
             seat_count: self.steward.seat_count(),
+            degraded: self.poll_consecutive_errors > 0,
+            consecutive_poll_errors: self.poll_consecutive_errors,
+            last_poll_error: self.last_poll_error.clone(),
         }
     }
 
@@ -2287,9 +2334,17 @@ where
                 .last_validated_ledger_index
                 .max(settled_ledger_idx);
             self.pin_archivist_and_flush()?;
-            if let Some(ref store) = self.store {
+            let wal_warning = if let Some(ref store) = self.store {
                 store.save_table_clock_state(&self.clock_state)?;
-                let _ = store.checkpoint_truncate()?;
+                checkpoint_truncate_non_fatal(store, table_id, turn)?
+            } else {
+                None
+            };
+            if let Some(warning) = wal_warning {
+                if self.pending_wal_warnings.len() >= 64 {
+                    self.pending_wal_warnings.remove(0);
+                }
+                self.pending_wal_warnings.push(warning);
             }
         } else {
             let next_turn = self.steward.turn();
@@ -2317,12 +2372,40 @@ where
                 WhisperTickSchedule::for_preset(self.config.preset, next_open_unix);
             let _ = self.whisper_coord.advance_window(next_turn, 1);
             self.pin_archivist_and_flush()?;
-            if let Some(ref store) = self.store {
+            let wal_warning = if let Some(ref store) = self.store {
                 store.save_table_clock_state(&self.clock_state)?;
-                let _ = store.checkpoint_truncate()?;
+                checkpoint_truncate_non_fatal(store, table_id, turn)?
+            } else {
+                None
+            };
+            if let Some(warning) = wal_warning {
+                if self.pending_wal_warnings.len() >= 64 {
+                    self.pending_wal_warnings.remove(0);
+                }
+                self.pending_wal_warnings.push(warning);
             }
         }
         Ok(())
+    }
+}
+
+fn checkpoint_truncate_non_fatal(
+    store: &StewardStore,
+    table_id: TableId,
+    turn: u8,
+) -> Result<Option<serde_json::Value>, StewardError> {
+    match store.checkpoint_truncate() {
+        Ok(_) => Ok(None),
+        Err(err) if is_wal_checkpoint_busy_error(&err) => {
+            let err_msg = scrub_secret_text(&err.to_string());
+            Ok(Some(serde_json::json!({
+                "event": "wal_checkpoint_deferred",
+                "table_id": table_id.0,
+                "turn": turn,
+                "error": err_msg,
+            })))
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -2600,6 +2683,29 @@ fn dispatch_steward_request_at<C: StewardLedgerClient, B>(
 where
     B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
 {
+    dispatch_steward_request_with_context(
+        coord,
+        method,
+        uri,
+        read_auth,
+        received_unix_ts,
+        body,
+        None,
+    )
+}
+
+fn dispatch_steward_request_with_context<C: StewardLedgerClient, B>(
+    coord: &mut StewardTableCoordinator<'_, C, B>,
+    method: &Method,
+    uri: &Uri,
+    read_auth: &ReadAuthHeaderExtract,
+    received_unix_ts: Option<i64>,
+    body: &[u8],
+    clock_degraded_err: Option<&str>,
+) -> HttpDispatchResponse
+where
+    B: FnMut(u64) -> Result<Vec<u8>, StewardError>,
+{
     let (route, raw_pq) = match parse_canonical_route(method, uri) {
         Ok(pair) => pair,
         Err(resp) => return resp,
@@ -2628,7 +2734,9 @@ where
             if let Err(resp) = coord.verify_read_auth(seat, &raw_pq, read_auth, received_unix_ts) {
                 return resp;
             }
-            let _ = coord.check_clock_and_maybe_advance();
+            if clock_degraded_err.is_none() {
+                let _ = coord.check_clock_and_maybe_advance();
+            }
             match coord.snapshot_for_seat(seat) {
                 Ok(snap) => HttpDispatchResponse::json_ok(
                     serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
@@ -2637,6 +2745,16 @@ where
             }
         }
         CanonicalRoute::MarketAction => {
+            if let Some(err_msg) = clock_degraded_err {
+                return HttpDispatchResponse::json_value(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Some("1"),
+                    &serde_json::json!({
+                        "error": "table settlement temporarily degraded; retry",
+                        "detail": scrub_secret_text(err_msg),
+                    }),
+                );
+            }
             match serde_json::from_slice::<SignedMarketActionRequest>(body) {
                 Ok(req) => match coord.handle_market_action(&req) {
                     Ok(snap) => HttpDispatchResponse::json_ok(
@@ -2651,6 +2769,16 @@ where
             }
         }
         CanonicalRoute::SubmitTurn => {
+            if let Some(err_msg) = clock_degraded_err {
+                return HttpDispatchResponse::json_value(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Some("1"),
+                    &serde_json::json!({
+                        "error": "table settlement temporarily degraded; retry",
+                        "detail": scrub_secret_text(err_msg),
+                    }),
+                );
+            }
             match serde_json::from_slice::<SignedTurnSubmissionRequest>(body) {
                 Ok(req) => match coord.handle_submit_turn(&req) {
                     Ok(snap) => HttpDispatchResponse::json_ok(
@@ -2823,17 +2951,27 @@ async fn handle_hyper_request(
         ));
     }
 
-    match race2(resp_rx, shutdown_rx.changed()).await {
-        Either2::First(Ok(resp)) => Ok(resp.into_hyper_response()),
-        Either2::First(Err(_)) => Ok(build_json_response(
+    let response_timeout = if cfg.response_timeout.is_zero() {
+        DEFAULT_RESPONSE_TIMEOUT
+    } else {
+        cfg.response_timeout
+    };
+    match tokio::time::timeout(response_timeout, race2(resp_rx, shutdown_rx.changed())).await {
+        Ok(Either2::First(Ok(resp))) => Ok(resp.into_hyper_response()),
+        Ok(Either2::First(Err(_))) => Ok(build_json_response(
             StatusCode::SERVICE_UNAVAILABLE,
             Some("1"),
             br#"{"error":"table server closed"}"#.to_vec(),
         )),
-        Either2::Second(_) => Ok(build_json_response(
+        Ok(Either2::Second(_)) => Ok(build_json_response(
             StatusCode::SERVICE_UNAVAILABLE,
             Some("1"),
             br#"{"error":"table server shutting down"}"#.to_vec(),
+        )),
+        Err(_) => Ok(build_json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("1"),
+            br#"{"error":"request dispatch timed out; retry"}"#.to_vec(),
         )),
     }
 }
@@ -3071,19 +3209,38 @@ where
     }
 
     /// Advances turn timers and dispatches up to 16 queued Hyper HTTP/1.1 requests without blocking.
+    ///
+    /// When the initial clock/settlement check returns an error, queued requests (`/v1/healthz`,
+    /// `/v1/table-info`, `/v1/state/<seat>`, `/v1/whisper/*`, etc.) are still drained and answered
+    /// BEFORE propagating the error so monitoring and read clients never stall during outages.
     pub fn poll_once(&mut self) -> Result<bool, StewardError> {
-        let mut did_work = self.coordinator.check_clock_and_maybe_advance()?;
+        let mut deferred_clock_err: Option<StewardError> = None;
+        let mut did_work = match self.coordinator.check_clock_and_maybe_advance() {
+            Ok(worked) => worked,
+            Err(err) => {
+                let next_errors = self.coordinator.poll_consecutive_errors.saturating_add(1);
+                let msg = err.to_string();
+                self.coordinator
+                    .set_poll_error_status(next_errors, Some(msg));
+                deferred_clock_err = Some(err);
+                false
+            }
+        };
+        let clock_err_msg = deferred_clock_err
+            .as_ref()
+            .map(|e| scrub_secret_text(&e.to_string()));
         for _ in 0..16 {
             match self.req_rx.try_recv() {
                 Ok(req) => {
                     did_work = true;
-                    let resp = dispatch_steward_request_at(
+                    let resp = dispatch_steward_request_with_context(
                         &mut self.coordinator,
                         &req.method,
                         &req.uri,
                         &req.read_auth,
                         req.received_unix_ts,
                         &req.body,
+                        clock_err_msg.as_deref(),
                     );
                     let _ = req.respond_to.send(resp);
                 }
@@ -3095,10 +3252,25 @@ where
                 }
             }
         }
-        if self.coordinator.check_clock_and_maybe_advance()? {
-            did_work = true;
+        if let Some(err) = deferred_clock_err {
+            return Err(err);
         }
-        Ok(did_work)
+        match self.coordinator.check_clock_and_maybe_advance() {
+            Ok(worked) => {
+                if worked {
+                    did_work = true;
+                }
+                self.coordinator.set_poll_error_status(0, None);
+                Ok(did_work)
+            }
+            Err(err) => {
+                let next_errors = self.coordinator.poll_consecutive_errors.saturating_add(1);
+                let msg = err.to_string();
+                self.coordinator
+                    .set_poll_error_status(next_errors, Some(msg));
+                Err(err)
+            }
+        }
     }
 }
 
@@ -6653,6 +6825,388 @@ mod tests {
             "ArchivistSnapshot must atomically carry TurnSwept whenever Sweep intent is ValidatedSuccess"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_once_serves_reads_and_whispers_while_poll_errors_and_times_out_stalled_responses() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let table_id = TableId(9811);
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 17, deal),
+            "bootstrap",
+        );
+        let fail_beacon = Arc::new(AtomicBool::new(true));
+        let fail_beacon_cb = Arc::clone(&fail_beacon);
+        let mut coord = must(
+            StewardTableCoordinator::new(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                move |round| {
+                    if fail_beacon_cb.load(Ordering::Relaxed) {
+                        return Err(StewardError::DrandRelayFailed(
+                            "simulated outage sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ".to_owned(),
+                        ));
+                    }
+                    vendored_quicknet_sig(round)
+                },
+            ),
+            "coord",
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "ml_degraded_http_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut keystores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(
+                LocalKeyStore::open(&dir.join(format!("s{seat}"))),
+                "open ks",
+            );
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            keystores.push(ks);
+        }
+        for (seat, ks) in keystores.iter_mut().enumerate() {
+            let seat_u8 = u8::try_from(seat).unwrap_or(0);
+            let bundle = SealedOrderBundle::default();
+            let payload = must(
+                remote_turn_bundle_signing_bytes(table_id, 1, seat_u8, &bundle),
+                "bundle payload",
+            );
+            let sig = must(
+                ks.sign_domain_bytes(table_id, seat_u8, REMOTE_TURN_BUNDLE_DOMAIN_TAG, &payload),
+                "bundle sig",
+            );
+            let req = SignedTurnSubmissionRequest {
+                table_id,
+                turn: 1,
+                seat: seat_u8,
+                bundle,
+                signature: sig,
+            };
+            let all = must(
+                coord
+                    .accept_turn_bundle_without_settling(&req)
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "accept bundle",
+            );
+            assert_eq!(all, seat_u8 == 3);
+        }
+
+        let mut srv = must(
+            StewardLoopbackServer::bind_loopback_ip(coord, IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            "bind server",
+        );
+        let base_url = srv.base_url().to_owned();
+        let ks0_dir = dir.join("s0");
+
+        let client_h = std::thread::spawn(move || {
+            let agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build()
+                .new_agent();
+            let mut h_resp = must(
+                agent.get(&format!("{base_url}/v1/healthz")).call(),
+                "healthz",
+            );
+            assert_eq!(h_resp.status().as_u16(), 200);
+            let h_body = must(h_resp.body_mut().read_to_string(), "healthz body");
+            assert!(!h_body.contains("sEd"), "healthz leaked secret material");
+            let health: TableHealthStatus = must(serde_json::from_str(&h_body), "parse healthz");
+            assert_eq!(health.status, "ok");
+            assert!(health.degraded);
+            assert!(health.consecutive_poll_errors >= 1);
+            assert!(health.last_poll_error.is_some());
+
+            let cli = must(
+                GameTableLoopbackClient::connect_loopback(&base_url),
+                "connect cli",
+            );
+            let info = must(cli.fetch_table_info(), "table-info while degraded");
+            assert_eq!(info.turn, 1);
+
+            let mut ks0 = must(LocalKeyStore::open(&ks0_dir), "reopen ks0");
+            let snap = must(
+                cli.fetch_state(&mut ks0, table_id, 0),
+                "state/0 while degraded",
+            );
+            assert_eq!(snap.submitted_seat_count, 4);
+
+            let env = must(
+                ks0.sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                    table_id,
+                    turn: 1,
+                    sub_round: snap.whisper_inbox.current_sub_round,
+                    sender_seat: 0,
+                    recipient_seat: 1,
+                    envelope_seq: 1,
+                    header: IntentHeader::SpotOffer {
+                        side: OfferSide::Buy,
+                        good: AssetId::Raw(0),
+                        whole_units: 1,
+                        unit_price_cred: UNIT_SCALE,
+                        domain_id: None,
+                    },
+                    untrusted_body: "ping while settlement degraded".to_owned(),
+                }),
+                "sign whisper",
+            );
+            must(cli.submit_whisper(&env), "whisper/submit while degraded");
+
+            let mut_resp = must(
+                agent
+                    .post(&format!("{base_url}/v1/submit-turn"))
+                    .send_json(&serde_json::json!({})),
+                "submit-turn while degraded",
+            );
+            assert_eq!(mut_resp.status().as_u16(), 503);
+            assert_eq!(
+                mut_resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok()),
+                Some("1")
+            );
+        });
+
+        let wait_dl = Instant::now() + Duration::from_secs(10);
+        while !client_h.is_finished() {
+            assert!(Instant::now() < wait_dl, "degraded client stalled");
+            let res = srv.poll_once();
+            assert!(matches!(res, Err(StewardError::DrandRelayFailed(_))));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(client_h.join().is_ok(), "client thread panicked");
+
+        // Clear transient outage and verify recovery clears `degraded` telemetry.
+        fail_beacon.store(false, Ordering::Relaxed);
+        assert!(must(srv.poll_once(), "recovery poll settles turn 1"));
+        assert_eq!(srv.coordinator().steward().turn(), 2);
+        let recovered_health = srv.coordinator().health_status();
+        assert!(!recovered_health.degraded);
+        assert_eq!(recovered_health.consecutive_poll_errors, 0);
+        assert!(recovered_health.last_poll_error.is_none());
+        drop(srv);
+
+        // Verify bounded `response_timeout` returns 503 + `Retry-After: 1` when poll_once never pumps.
+        let timeout_node = ScriptedXrplNode::new();
+        let timeout_client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", timeout_node),
+            "timeout client",
+        );
+        let (spec2, deal2) = setup_game_table(TableId(9812), &[0, 1]);
+        let steward2 = must(
+            GameTableSteward::bootstrap(&timeout_client, spec2, 19, deal2),
+            "timeout bootstrap",
+        );
+        let coord2 = must(
+            StewardTableCoordinator::new(
+                steward2,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+            ),
+            "coord2",
+        );
+        let timeout_cfg = StewardHttpServerConfig {
+            response_timeout: Duration::from_millis(40),
+            ..StewardHttpServerConfig::default()
+        };
+        let srv2 = must(
+            StewardLoopbackServer::bind_loopback_with_config(coord2, 0, timeout_cfg),
+            "bind timeout srv2",
+        );
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
+            .new_agent();
+        let stalled_resp = must(
+            agent.get(&format!("{}/v1/healthz", srv2.base_url())).call(),
+            "stalled healthz",
+        );
+        assert_eq!(stalled_resp.status().as_u16(), 503);
+        assert_eq!(
+            stalled_resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        drop(srv2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settle_active_turn_tolerates_busy_reader_wal_checkpoint_and_records_warning() {
+        let dir = std::env::temp_dir().join(format!(
+            "ml_wal_busy_settle_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        must(std::fs::create_dir_all(&dir), "mkdir");
+        let db_path = dir.join("steward.sqlite3");
+
+        let table_id = TableId(9819);
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 17, deal),
+            "bootstrap",
+        );
+        let store = must(StewardStore::open(&db_path), "open store");
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+                store,
+            ),
+            "coord with store",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(LocalKeyStore::open(&dir.join(format!("s{seat}"))), "ks");
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        // Pin a WAL read snapshot ahead of Turn 1 settlement commit so `wal_checkpoint(TRUNCATE)`
+        // returns `busy != 0` inside `settle_active_turn`.
+        let reader = must(rusqlite::Connection::open(&db_path), "open wal reader");
+        must(
+            reader.execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM table_clock_state;"),
+            "pin wal reader",
+        );
+
+        for seat in 0..4_u8 {
+            let ks = &mut stores[usize::from(seat)];
+            let bundle = SealedOrderBundle::default();
+            let payload = must(
+                remote_turn_bundle_signing_bytes(table_id, 1, seat, &bundle),
+                "bundle payload",
+            );
+            let sig = must(
+                ks.sign_domain_bytes(table_id, seat, REMOTE_TURN_BUNDLE_DOMAIN_TAG, &payload),
+                "bundle sig",
+            );
+            must(
+                coord
+                    .handle_submit_turn(&SignedTurnSubmissionRequest {
+                        table_id,
+                        turn: 1,
+                        seat,
+                        bundle,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "submit turn 1",
+            );
+        }
+
+        assert_eq!(
+            coord.steward().turn(),
+            2,
+            "committed Turn 1 transition MUST succeed despite busy WAL reader"
+        );
+        let warnings = coord.take_wal_warnings();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0]["event"], "wal_checkpoint_deferred");
+        assert_eq!(warnings[0]["turn"], 1);
+        assert!(coord.take_wal_warnings().is_empty());
+        assert!(
+            coord
+                .store()
+                .is_some_and(|st| st.checkpoint_truncate().is_err()),
+            "direct checkpoint_truncate remains strict while reader is pinned"
+        );
+
+        must(reader.execute_batch("COMMIT;"), "release reader");
+        drop(reader);
+        drop(coord);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -271,17 +271,30 @@ pub fn execute_three_wave_cleanup(
     }
 
     // --- Wave 3: Zero Steward-issued IOU trust lines via Clawback + sweep excess liquid XRP ---
+    const MAX_ACCOUNT_LINES_PAGES: usize = 64;
     for seat_acc in seat_accounts {
-        let lines_reply = client.rpc_call(
-            "account_lines",
-            json!({
+        let mut marker: Option<Value> = None;
+        let mut completed_pages = false;
+        for _ in 0..MAX_ACCOUNT_LINES_PAGES {
+            let mut params = json!({
                 "account": seat_acc.address(),
                 "peer": steward.address(),
                 "ledger_index": "validated",
                 "limit": 400
-            }),
-        )?;
-        if let Some(lines) = lines_reply.get("lines").and_then(Value::as_array) {
+            });
+            if let Some(m) = marker.take() {
+                params["marker"] = m;
+            }
+            let lines_reply = client.rpc_call("account_lines", params)?;
+            let lines = lines_reply
+                .get("lines")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    StewardError::Protocol(format!(
+                        "account_lines reply for {} missing `lines` array",
+                        seat_acc.address()
+                    ))
+                })?;
             for line in lines {
                 let Some(currency) = line.get("currency").and_then(Value::as_str) else {
                     continue;
@@ -298,6 +311,20 @@ pub fn execute_three_wave_cleanup(
                     report.trustlines_zeroed += 1;
                 }
             }
+            match lines_reply.get("marker") {
+                Some(m) if !m.is_null() => marker = Some(m.clone()),
+                _ => {
+                    completed_pages = true;
+                    break;
+                }
+            }
+        }
+        if !completed_pages {
+            return Err(StewardError::Protocol(format!(
+                "account_lines pagination for {} exceeded {} pages with remaining marker",
+                seat_acc.address(),
+                MAX_ACCOUNT_LINES_PAGES
+            )));
         }
     }
 
@@ -651,5 +678,134 @@ mod tests {
         let rep_rt: SeasonCleanupReport =
             serde_json::from_str(&rep_json).unwrap_or_else(|e| panic!("de rep: {e}"));
         assert_eq!(rep, rep_rt);
+    }
+
+    #[test]
+    fn wave3_account_lines_paginates_across_markers_and_fails_closed_at_page_cap() {
+        let steward = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("st: {e}"));
+        let seat0 = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("s0: {e}"));
+        let treasury = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("tr: {e}"));
+        let steward_addr = steward.address().to_owned();
+        let seat0_addr = seat0.address().to_owned();
+
+        let paginated_transport = CleanupTransport(RefCell::new(
+            move |method: &str, params: &Value| match method {
+                "server_info" => Ok(json!({
+                    "result": {
+                        "status": "success",
+                        "info": {
+                            "network_id": 1,
+                            "complete_ledgers": "1000-50000",
+                            "validated_ledger": { "seq": 50_000 }
+                        }
+                    }
+                })),
+                "fee" => Ok(json!({
+                    "result": {
+                        "drops": { "base_fee": "10", "open_ledger_fee": "10", "minimum_fee": "10" },
+                        "levels": { "reference_level": "256", "open_ledger_level": "256", "minimum_level": "256" }
+                    }
+                })),
+                "account_info" => Ok(json!({
+                    "result": {
+                        "account_data": {
+                            "Sequence": 10,
+                            "Balance": "3000000",
+                            "OwnerCount": 0
+                        }
+                    }
+                })),
+                "account_lines" => {
+                    assert_eq!(params["account"].as_str(), Some(seat0_addr.as_str()));
+                    if params.get("marker").and_then(Value::as_str) == Some("page-2") {
+                        Ok(json!({
+                            "result": {
+                                "lines": [
+                                    { "account": steward_addr, "currency": "R00", "balance": "42.5", "limit": "1000000" }
+                                ]
+                            }
+                        }))
+                    } else {
+                        assert!(params.get("marker").is_none());
+                        Ok(json!({
+                            "result": {
+                                "lines": [
+                                    { "account": steward_addr, "currency": "MKT", "balance": "0", "limit": "1000000" }
+                                ],
+                                "marker": "page-2"
+                            }
+                        }))
+                    }
+                }
+                "submit" => Ok(json!({ "result": { "engine_result": "tesSUCCESS" } })),
+                "tx" => Ok(json!({
+                    "result": {
+                        "validated": true,
+                        "ledger_index": 50_001,
+                        "meta": { "TransactionResult": "tesSUCCESS" }
+                    }
+                })),
+                _ => Err(format!("unexpected {method}")),
+            },
+        ));
+        let client =
+            Testnet::with_transport(paginated_transport, "https://s.altnet", "https://faucet")
+                .unwrap_or_else(|e| panic!("client: {e}"));
+        let submitter = TestnetSubmitter::new(SubmitPolicy {
+            poll_interval: Duration::ZERO,
+            max_polls_per_attempt: 2,
+            ..SubmitPolicy::default()
+        });
+        let plan = SeasonCleanupPlan::new(treasury.address());
+        let rep = execute_three_wave_cleanup(
+            &client,
+            &submitter,
+            &steward,
+            &[seat0.clone()],
+            &[None],
+            &plan,
+        )
+        .unwrap_or_else(|e| panic!("paginated wave 3: {e}"));
+        assert_eq!(
+            rep.trustlines_zeroed, 1,
+            "IOU on account_lines page 2 must be clawed back"
+        );
+
+        // If `account_lines` keeps returning a non-null marker past 64 pages, cleanup MUST fail closed.
+        let runaway_transport = CleanupTransport(RefCell::new(
+            move |method: &str, _params: &Value| match method {
+                "server_info" => Ok(json!({
+                    "result": {
+                        "status": "success",
+                        "info": {
+                            "network_id": 1,
+                            "complete_ledgers": "1000-50000",
+                            "validated_ledger": { "seq": 50_000 }
+                        }
+                    }
+                })),
+                "account_lines" => Ok(json!({
+                    "result": {
+                        "lines": [],
+                        "marker": "next-forever"
+                    }
+                })),
+                _ => Err(format!("unexpected {method}")),
+            },
+        ));
+        let runaway_client =
+            Testnet::with_transport(runaway_transport, "https://s.altnet", "https://faucet")
+                .unwrap_or_else(|e| panic!("runaway client: {e}"));
+        let Err(err) = execute_three_wave_cleanup(
+            &runaway_client,
+            &submitter,
+            &steward,
+            &[seat0],
+            &[None],
+            &plan,
+        ) else {
+            panic!("non-null account_lines marker past 64 pages must fail closed");
+        };
+        assert!(err.to_string().contains("exceeded 64 pages"));
     }
 }
