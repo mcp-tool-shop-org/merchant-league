@@ -1407,6 +1407,19 @@ fn storage_err<E: fmt::Display>(context: &'static str) -> impl FnOnce(E) -> Stew
     move |err| StewardError::Storage(format!("{context}: {err}"))
 }
 
+/// Returns `true` when `err` indicates `PRAGMA wal_checkpoint(TRUNCATE)` was deferred by a
+/// concurrent SQLite WAL reader (such as a live WAL backup snapshot).
+pub(crate) fn is_wal_checkpoint_busy_error(err: &StewardError) -> bool {
+    match err {
+        StewardError::Storage(msg) => {
+            msg.contains("blocked by busy reader")
+                || msg.contains("database is locked")
+                || msg.contains("database table is locked")
+        }
+        _ => false,
+    }
+}
+
 fn read_pragma_status(conn: &Connection) -> Result<StorePragmaStatus, StewardError> {
     let journal_mode: String = conn
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
@@ -2464,5 +2477,56 @@ mod tests {
             must(store.list_seq_watermarks(), "wm unchanged")[0].market_seq,
             1
         );
+    }
+
+    #[test]
+    fn wal_checkpoint_busy_reader_remains_strict_and_classifies_cleanly() {
+        let db_path = temp_db_path("wal_busy");
+        let store = must(StewardStore::open(&db_path), "open file store");
+        let clock = TableClockStateRow::new_turn(
+            TableId(4419),
+            1,
+            TurnPacePreset::LiveClub,
+            100,
+            815_000_000,
+            String::new(),
+        );
+        must(store.save_table_clock_state(&clock), "save clock");
+
+        // Second connection holds a WAL read snapshot with an uncommitted write ahead of it.
+        let reader = must(Connection::open(&db_path), "open reader");
+        must(
+            reader.execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM table_clock_state;"),
+            "pin reader",
+        );
+        let mut updated = clock;
+        updated.turn = 2;
+        must(
+            store.save_table_clock_state(&updated),
+            "advance clock in wal",
+        );
+
+        let Err(busy_err) = store.checkpoint_truncate() else {
+            panic!("checkpoint_truncate must fail strictly when busy reader pins WAL");
+        };
+        assert!(is_wal_checkpoint_busy_error(&busy_err));
+        assert!(!is_wal_checkpoint_busy_error(&StewardError::Storage(
+            "unrelated disk I/O error".to_owned(),
+        )));
+        assert!(!is_wal_checkpoint_busy_error(&StewardError::Protocol(
+            "blocked by busy reader".to_owned(),
+        )));
+
+        must(reader.execute_batch("COMMIT;"), "release reader");
+        drop(reader);
+        let ok_stats = must(
+            store.checkpoint_truncate(),
+            "checkpoint after reader releases",
+        );
+        assert_eq!(ok_stats.busy, 0);
+        drop(store);
+        if let Some(dir) = db_path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

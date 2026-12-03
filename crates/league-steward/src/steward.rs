@@ -3542,12 +3542,12 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                 if let Some(&prev_holder) = self.last_charter_holders.get(&role)
                     && let Some(prev_acc) = self.seat_accounts.get(usize::from(prev_holder))
                 {
-                    let _ = delete_credential(
+                    delete_credential_if_present(
                         self.client,
                         &self.steward_account,
                         prev_acc.address(),
                         cred_name,
-                    );
+                    )?;
                 }
                 let uri_hex =
                     hex::encode_upper(format!("turn:{}:seat:{winner}", receipt.turn).as_bytes());
@@ -3591,12 +3591,12 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     if !domain.members.contains(&evicted)
                         && let Some(acc) = self.seat_accounts.get(usize::from(evicted))
                     {
-                        let _ = delete_credential(
+                        delete_credential_if_present(
                             self.client,
                             &self.steward_account,
                             acc.address(),
                             &label,
-                        );
+                        )?;
                     }
                 }
             }
@@ -4108,6 +4108,23 @@ fn seat_identity_credential(identity: SeatIdentity) -> &'static str {
     }
 }
 
+fn delete_credential_if_present<C: StewardLedgerClient>(
+    client: &C,
+    issuer: &StandAloneAccount,
+    subject_address: &str,
+    credential_type_ascii: &str,
+) -> Result<(), StewardError> {
+    match delete_credential(client, issuer, subject_address, credential_type_ascii) {
+        Ok(()) => Ok(()),
+        Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
+            if result == "tecNO_ENTRY" =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn public_sweep_receipt_from_turn_engine_receipt(
     raw: &league_core::SweepReceipt,
 ) -> PublicSweepReceipt {
@@ -4196,6 +4213,9 @@ pub(crate) mod tests {
         obj_seq: u64,
         enable_consensus_headers: bool,
         strict_escrow_finish_target: bool,
+        strict_credential_delete_missing: bool,
+        fail_credential_delete_result: Option<String>,
+        fail_credential_delete_transport: bool,
         ledger_history: BTreeMap<u64, u64>,
         fail_submit_skip: usize,
         fail_next_submits: usize,
@@ -4263,6 +4283,18 @@ pub(crate) mod tests {
             self.state.borrow_mut().strict_escrow_finish_target = strict;
         }
 
+        pub(crate) fn set_strict_credential_delete_missing(&self, strict: bool) {
+            self.state.borrow_mut().strict_credential_delete_missing = strict;
+        }
+
+        pub(crate) fn set_fail_credential_delete_result(&self, result: Option<String>) {
+            self.state.borrow_mut().fail_credential_delete_result = result;
+        }
+
+        pub(crate) fn set_fail_credential_delete_transport(&self, fail: bool) {
+            self.state.borrow_mut().fail_credential_delete_transport = fail;
+        }
+
         pub(crate) fn wipe_to_fresh_testnet(&self, treasury_addr: &str) {
             let mut st = self.state.borrow_mut();
             st.ledger_seq = 2;
@@ -4274,6 +4306,9 @@ pub(crate) mod tests {
             st.rewind_next = false;
             st.force_batch_inner_fail = false;
             st.strict_escrow_finish_target = false;
+            st.strict_credential_delete_missing = false;
+            st.fail_credential_delete_result = None;
+            st.fail_credential_delete_transport = false;
             st.testnet_check_funded = true;
             st.funded_accounts.clear();
             st.funded_accounts.insert(treasury_addr.to_owned());
@@ -4302,6 +4337,9 @@ pub(crate) mod tests {
             st.rewind_next = false;
             st.force_batch_inner_fail = false;
             st.strict_escrow_finish_target = false;
+            st.strict_credential_delete_missing = false;
+            st.fail_credential_delete_result = None;
+            st.fail_credential_delete_transport = false;
             st.strict_accounts = true;
             st.funded_accounts.clear();
             st.funded_accounts
@@ -4674,7 +4712,14 @@ pub(crate) mod tests {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    st.credentials.remove(&(issuer, subj, ct));
+                    let removed = st.credentials.remove(&(issuer, subj, ct));
+                    if let Some(forced) = st.fail_credential_delete_result.clone() {
+                        result_code = forced.clone();
+                        meta = json!({ "TransactionResult": forced });
+                    } else if !removed && st.strict_credential_delete_missing {
+                        result_code = "tecNO_ENTRY".to_string();
+                        meta = json!({ "TransactionResult": "tecNO_ENTRY" });
+                    }
                 }
                 "PermissionedDomainSet" => {
                     st.obj_seq += 1;
@@ -5186,6 +5231,9 @@ pub(crate) mod tests {
                         .get("TransactionType")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
+                    if st.fail_credential_delete_transport && tx_type == "CredentialDelete" {
+                        return Err("simulated CredentialDelete RPC transport failure".to_owned());
+                    }
                     let outer_acct = decoded
                         .get("Account")
                         .and_then(Value::as_str)
@@ -7613,6 +7661,131 @@ pub(crate) mod tests {
             fabricated,
             Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
                 if result == "tecNO_TARGET"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn sync_credentials_ignores_only_tecnoentry_and_propagates_other_errors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ledger_client::{TestnetFundingConfig, TestnetLedgerClient};
+        use league_ledger::client::Testnet;
+        use std::time::Duration;
+        use xrpl::constants::CryptoAlgorithm;
+        use xrpl::wallet::Wallet;
+
+        let treasury_wallet = Wallet::create(Some(CryptoAlgorithm::ED25519))?;
+        let treasury = StandAloneAccount::from_ed25519_seed(&treasury_wallet.seed)?;
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        let testnet = Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet")?;
+        let client = TestnetLedgerClient::with_funding_config(
+            &testnet,
+            treasury,
+            TestnetFundingConfig {
+                poll_interval: Duration::ZERO,
+                max_polls: 3,
+                close_time_max_polls: 10,
+                ..TestnetFundingConfig::default()
+            },
+        );
+        let schedule = league_core::DrandSchedule {
+            turn_1_close_unix: league_core::DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let table_id = TableId(7415);
+        let (mut spec, deal) =
+            TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 31, schedule)?;
+        for seat in &mut spec.seats {
+            seat.initial_cred = 1_000 * UNIT_SCALE;
+        }
+        let mut steward = GameTableSteward::bootstrap(&client, spec, 31, deal)?;
+
+        let run_charter_turn =
+            |st: &mut GameTableSteward<'_, TestnetLedgerClient<ScriptedXrplNode>>,
+             turn: u8,
+             bidder: Option<u8>|
+             -> Result<TurnSettlementSummary, StewardError> {
+                st.advance_to_commit()?;
+                let mut commits = Vec::new();
+                let mut reveals = Vec::new();
+                for s in 0..4_u8 {
+                    let mut bundle = SealedOrderBundle::default();
+                    if bidder == Some(s) {
+                        bundle.charter_bids.push(CharterBidOrder {
+                            role: CharterRole::ClearinghouseBroker,
+                            bid_cred: UNIT_SCALE,
+                        });
+                    }
+                    let reveal = OrderReveal {
+                        bundle,
+                        salt: RevealSalt([s.wrapping_add(turn).wrapping_mul(7).max(1); 32]),
+                    };
+                    let ch = compute_order_commitment(table_id, Turn(turn), Seat(s), &reveal)?;
+                    commits.push((s, ch, [s.wrapping_add(turn).wrapping_add(3).max(1); 32]));
+                    reveals.push((s, reveal));
+                }
+                let _ = st.submit_seat_commits_wave(&commits)?;
+                st.advance_to_reveal()?;
+                st.submit_seat_reveals_wave(reveals)?;
+                let round = st.current_window().expected_drand_round;
+                st.sweep_turn(round, &quicknet_sig_for_round(round))
+            };
+
+        // Play Turns 1..=6; Turn 6 (`turn % 6 == 0`) awards ClearinghouseBroker to seat 0.
+        for t in 1..=5_u8 {
+            let _ = run_charter_turn(&mut steward, t, None)?;
+        }
+        let s6 = run_charter_turn(&mut steward, 6, Some(0))?;
+        assert!(
+            s6.public_receipt
+                .charters_awarded
+                .contains(&(CharterRole::ClearinghouseBroker, 0))
+        );
+
+        // Delete seat 0's credential ahead of Turn 12 handoff and enforce strict `tecNO_ENTRY`
+        // when missing on `CredentialDelete`: handoff to seat 1 MUST still succeed.
+        node.set_strict_credential_delete_missing(true);
+        let seat0_addr = steward
+            .seat_account(0)
+            .ok_or("missing seat 0")?
+            .address()
+            .to_owned();
+        delete_credential(
+            &client,
+            steward.steward_account(),
+            &seat0_addr,
+            "CHARTER_BROKER",
+        )?;
+        for t in 7..=11_u8 {
+            let _ = run_charter_turn(&mut steward, t, None)?;
+        }
+        let s12 = run_charter_turn(&mut steward, 12, Some(1))?;
+        assert!(
+            s12.public_receipt
+                .charters_awarded
+                .contains(&(CharterRole::ClearinghouseBroker, 1))
+        );
+
+        // Handoff to seat 2 while `CredentialDelete` fails with `tecINTERNAL` MUST propagate `TxFailed`.
+        let mut synthetic = s12.public_receipt;
+        synthetic.charters_awarded = vec![(CharterRole::ClearinghouseBroker, 2)];
+        node.set_fail_credential_delete_result(Some("tecINTERNAL".to_owned()));
+        let tx_err = steward.sync_credentials_and_domains(&synthetic);
+        assert!(matches!(
+            tx_err,
+            Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
+                if result == "tecINTERNAL"
+        ));
+
+        // Transport failure on `CredentialDelete` MUST also propagate (never silently ignored).
+        node.set_fail_credential_delete_result(None);
+        node.set_fail_credential_delete_transport(true);
+        let transport_err = steward.sync_credentials_and_domains(&synthetic);
+        assert!(transport_err.is_err());
+        assert!(!matches!(
+            transport_err,
+            Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
+                if result == "tecNO_ENTRY"
         ));
         Ok(())
     }

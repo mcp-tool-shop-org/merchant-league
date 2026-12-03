@@ -13,7 +13,10 @@ use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use league_core::{
@@ -60,6 +63,7 @@ use crate::reserve::{
 use crate::steward::{GameTableSteward, StewardKeyRing};
 use crate::store::{
     PinnedLedgerRecordKind, STEWARD_STORE_SCHEMA_VERSION, StewardStore, TableClockPhase,
+    is_wal_checkpoint_busy_error,
 };
 use crate::table_server::{
     ARCHIVIST_SNAPSHOT_KEY, ArchivistStoreSnapshot, StewardLoopbackServer, StewardTableConfig,
@@ -331,6 +335,21 @@ pub struct PreflightReport {
     pub treasury: Option<TreasuryStatusReport>,
 }
 
+/// Secret-free summary of a persisted XRPL settlement intent returned inside [`DaemonStatusReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonTxIntentSummary {
+    /// Settlement step index within the active turn (`0` CommitWave, `1` RevealWave, `10+seat` Delegate, `100` Sweep).
+    pub step_idx: u32,
+    /// XRPL transaction type or settlement step label (e.g. `"CommitWave"`, `"RevealWave"`, `"Delegate"`, `"Sweep"`).
+    pub tx_kind: String,
+    /// Current persisted intent lifecycle status (`"Prepared"`, `"Submitted"`, `"ValidatedSuccess"`, `"RejectedPermanent"`, ...).
+    pub status: String,
+    /// `LastLedgerSequence` upper bound recorded on this intent.
+    pub last_ledger_seq: u32,
+    /// Locally pre-computed uppercase 64-hex outer transaction hash (`precomputed_outer_hash`).
+    pub precomputed_outer_hash: String,
+}
+
 /// Secret-free JSON status report printed by `league-steward status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatusReport {
@@ -342,6 +361,9 @@ pub struct DaemonStatusReport {
     pub phase: String,
     /// Validated XRPL ledger index when the active turn opened.
     pub open_ledger_index: u64,
+    /// Highest validated XRPL ledger index observed by the persisted coordinator.
+    #[serde(default)]
+    pub last_validated_ledger_index: u64,
     /// Cancel-lock cutoff UTC Unix timestamp.
     pub t_cancel_lock_unix: u64,
     /// Commit-close cutoff UTC Unix timestamp.
@@ -358,6 +380,9 @@ pub struct DaemonStatusReport {
     pub bundles_for_turn: usize,
     /// Persisted XRPL settlement intents for the active turn.
     pub tx_intents_for_turn: usize,
+    /// Secret-free active-turn settlement intent summaries (`signed_blob` omitted).
+    #[serde(default)]
+    pub tx_intents: Vec<DaemonTxIntentSummary>,
 }
 
 /// Secret-free JSON summary printed by `league-steward cleanup`.
@@ -1835,10 +1860,17 @@ where
         }
         let did_work = match srv.poll_once() {
             Ok(worked) => {
+                for wal_warn in srv.coordinator_mut().take_wal_warnings() {
+                    emit_json_line(stdout, &wal_warn);
+                }
                 consecutive_poll_errors = 0;
+                srv.coordinator_mut().set_poll_error_status(0, None);
                 worked
             }
             Err(err) if is_transient_poll_error(&err) => {
+                for wal_warn in srv.coordinator_mut().take_wal_warnings() {
+                    emit_json_line(stdout, &wal_warn);
+                }
                 consecutive_poll_errors = consecutive_poll_errors.saturating_add(1);
                 let cur_event_len = srv.coordinator().steward().archivist().len();
                 if cur_event_len != last_event_len {
@@ -1852,6 +1884,8 @@ where
                     last_event_len = cur_event_len;
                 }
                 let err_msg = scrub_secret_text(&err.to_string());
+                srv.coordinator_mut()
+                    .set_poll_error_status(consecutive_poll_errors, Some(err_msg.clone()));
                 emit_json_line(
                     stdout,
                     &json!({
@@ -1875,7 +1909,12 @@ where
                 );
                 continue;
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                for wal_warn in srv.coordinator_mut().take_wal_warnings() {
+                    emit_json_line(stdout, &wal_warn);
+                }
+                return Err(err);
+            }
         };
         let cur_turn = srv.coordinator().steward().turn();
         let cur_event_len = srv.coordinator().steward().archivist().len();
@@ -1928,6 +1967,9 @@ where
         }
     }
 
+    for wal_warn in srv.coordinator_mut().take_wal_warnings() {
+        emit_json_line(stdout, &wal_warn);
+    }
     persist_daemon_state(
         &cfg.data_dir,
         srv.coordinator().steward(),
@@ -1935,8 +1977,24 @@ where
         boot_ledger_index,
         last_genesis_hash,
     )?;
-    if let Some(store) = srv.coordinator().store() {
-        let _ = store.checkpoint_truncate()?;
+    if let Some(store) = srv.coordinator().store()
+        && let Err(err) = store.checkpoint_truncate()
+    {
+        if is_wal_checkpoint_busy_error(&err) {
+            let err_msg = scrub_secret_text(&err.to_string());
+            emit_json_line(
+                stdout,
+                &json!({
+                    "event": "wal_checkpoint_deferred",
+                    "table_id": srv.coordinator().steward().table_id().0,
+                    "turn": srv.coordinator().steward().turn(),
+                    "stage": "shutdown",
+                    "error": err_msg,
+                }),
+            );
+        } else {
+            return Err(err);
+        }
     }
 
     let final_health = srv.coordinator().health_status();
@@ -2140,11 +2198,22 @@ pub fn run_status(cfg: &StatusConfig) -> Result<DaemonStatusReport, StewardError
         .count();
     let bundles = store.list_turn_bundles(clock.turn)?;
     let tx_intents = store.list_tx_intents_for_turn(clock.turn)?;
+    let tx_intent_summaries = tx_intents
+        .iter()
+        .map(|row| DaemonTxIntentSummary {
+            step_idx: row.step_idx,
+            tx_kind: row.tx_kind.clone(),
+            status: row.status.as_str().to_owned(),
+            last_ledger_seq: row.last_ledger_seq,
+            precomputed_outer_hash: row.precomputed_outer_hash.clone(),
+        })
+        .collect();
     Ok(DaemonStatusReport {
         table_id: clock.table_id.0,
         turn: clock.turn,
         phase: clock.phase.as_str().to_owned(),
         open_ledger_index: clock.open_ledger_index,
+        last_validated_ledger_index: clock.last_validated_ledger_index,
         t_cancel_lock_unix: clock.t_cancel_lock_unix,
         t_commit_close_unix: clock.t_commit_close_unix,
         effective_t_commit_close_unix: clock.effective_t_commit_close_unix,
@@ -2153,6 +2222,7 @@ pub fn run_status(cfg: &StatusConfig) -> Result<DaemonStatusReport, StewardError
         seat_count: seats.len(),
         bundles_for_turn: bundles.len(),
         tx_intents_for_turn: tx_intents.len(),
+        tx_intents: tx_intent_summaries,
     })
 }
 
@@ -2160,9 +2230,10 @@ fn fetch_all_account_objects(
     client: &dyn XrplRpcClient,
     address: &str,
 ) -> Result<Vec<Value>, StewardError> {
+    const MAX_ACCOUNT_OBJECTS_PAGES: usize = 64;
     let mut out = Vec::new();
     let mut marker: Option<Value> = None;
-    for _ in 0..32 {
+    for _ in 0..MAX_ACCOUNT_OBJECTS_PAGES {
         let mut params = json!({
             "account": address,
             "ledger_index": "validated",
@@ -2172,19 +2243,51 @@ fn fetch_all_account_objects(
             params["marker"] = m;
         }
         let reply = client.rpc_call("account_objects", params)?;
-        if let Some(arr) = reply.get("account_objects").and_then(Value::as_array) {
-            out.extend(arr.iter().cloned());
-        }
+        let arr = reply
+            .get("account_objects")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                StewardError::Protocol(format!(
+                    "account_objects reply for {address} missing `account_objects` array"
+                ))
+            })?;
+        out.extend(arr.iter().cloned());
         match reply.get("marker") {
             Some(m) if !m.is_null() => marker = Some(m.clone()),
-            _ => break,
+            _ => return Ok(out),
         }
     }
-    Ok(out)
+    Err(StewardError::Protocol(format!(
+        "account_objects pagination for {address} exceeded {MAX_ACCOUNT_OBJECTS_PAGES} pages with remaining marker"
+    )))
 }
 
-fn resolve_escrow_offer_sequence(client: &dyn XrplRpcClient, prev_tx_hash: &str) -> Option<u32> {
-    let tx = client.lookup_tx(prev_tx_hash).ok()?;
+fn is_missing_tx_rpc_code(code: &str) -> bool {
+    matches!(code, "txnNotFound" | "lgrNotFound")
+}
+
+fn resolve_escrow_offer_sequence(
+    client: &dyn XrplRpcClient,
+    prev_tx_hash: &str,
+) -> Result<Option<u32>, StewardError> {
+    let tx = match client.lookup_tx(prev_tx_hash) {
+        Ok(reply) => {
+            if let Some(err_code) = reply.get("error").and_then(Value::as_str) {
+                if is_missing_tx_rpc_code(err_code) {
+                    return Ok(None);
+                }
+                return Err(StewardError::Protocol(format!(
+                    "lookup_tx({prev_tx_hash}) failed with RPC error `{err_code}`"
+                )));
+            }
+            reply
+        }
+        Err(
+            StewardError::Ledger(LedgerError::Rpc { ref error, .. })
+            | StewardError::StandAlone(StandAloneError::Rpc { ref error, .. }),
+        ) if is_missing_tx_rpc_code(error) => return Ok(None),
+        Err(err) => return Err(err),
+    };
     let tx_obj = tx.get("tx_json").or_else(|| tx.get("tx")).unwrap_or(&tx);
     let seq = tx_obj
         .get("Sequence")
@@ -2192,13 +2295,13 @@ fn resolve_escrow_offer_sequence(client: &dyn XrplRpcClient, prev_tx_hash: &str)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(0);
     if seq > 0 {
-        return Some(seq);
+        return Ok(Some(seq));
     }
-    tx_obj
+    Ok(tx_obj
         .get("TicketSequence")
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
-        .filter(|&n| n > 0)
+        .filter(|&n| n > 0))
 }
 
 fn build_live_cleanup_plan(
@@ -2207,7 +2310,7 @@ fn build_live_cleanup_plan(
     seat_accounts: &[StandAloneAccount],
     regent_accounts: &[Option<StandAloneAccount>],
     treasury_address: &str,
-) -> SeasonCleanupPlan {
+) -> Result<SeasonCleanupPlan, StewardError> {
     let mut plan = SeasonCleanupPlan::new(treasury_address);
     let mut seen_escrows = BTreeSet::<(String, u32)>::new();
     let mut seen_checks = BTreeSet::<String>::new();
@@ -2220,26 +2323,32 @@ fn build_live_cleanup_plan(
         inspected_addresses.push(seat.address().to_owned());
     }
 
-    let now_ripple_close = client
-        .rpc_call(
-            "ledger",
-            json!({
-                "ledger_index": "validated",
-                "transactions": false,
-                "expand": false
-            }),
-        )
-        .ok()
-        .and_then(|r| {
-            r.get("ledger")
-                .and_then(|l| l.get("close_time"))
-                .and_then(Value::as_u64)
-        })
-        .unwrap_or(0);
+    let ledger_reply = client.rpc_call(
+        "ledger",
+        json!({
+            "ledger_index": "validated",
+            "transactions": false,
+            "expand": false
+        }),
+    )?;
+    let now_ripple_close = ledger_reply
+        .get("ledger")
+        .and_then(|l| l.get("close_time"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            StewardError::Protocol(
+                "validated ledger reply missing ledger.close_time during cleanup plan".to_owned(),
+            )
+        })?;
 
     for addr in inspected_addresses {
-        let Ok(objects) = fetch_all_account_objects(client, &addr) else {
-            continue;
+        let objects = match fetch_all_account_objects(client, &addr) {
+            Ok(objs) => objs,
+            Err(
+                StewardError::Ledger(LedgerError::Rpc { ref error, .. })
+                | StewardError::StandAlone(StandAloneError::Rpc { ref error, .. }),
+            ) if error == "actNotFound" => continue,
+            Err(err) => return Err(err),
         };
         for obj in objects {
             let entry_type = obj
@@ -2258,7 +2367,7 @@ fn build_live_cleanup_plan(
                         .unwrap_or(&addr)
                         .to_owned();
                     if let Some(prev_hash) = obj.get("PreviousTxnID").and_then(Value::as_str)
-                        && let Some(offer_seq) = resolve_escrow_offer_sequence(client, prev_hash)
+                        && let Some(offer_seq) = resolve_escrow_offer_sequence(client, prev_hash)?
                         && seen_escrows.insert((owner.clone(), offer_seq))
                     {
                         plan.escrows.push(CleanupEscrowTarget {
@@ -2331,7 +2440,7 @@ fn build_live_cleanup_plan(
             });
         }
     }
-    plan
+    Ok(plan)
 }
 
 fn sweep_steward_excess_xrp(
@@ -2376,12 +2485,14 @@ fn sweep_steward_excess_xrp(
         "Destination": treasury_address,
         "Amount": sweepable.to_string()
     });
-    let receipt = submitter.submit_raw_json_reliable(client, steward, tx, None, None, false)?;
-    if receipt.engine_result == "tesSUCCESS" {
-        Ok(sweepable)
-    } else {
-        Ok(0)
+    let receipt = submitter.submit_raw_json_reliable(client, steward, tx, None, None, true)?;
+    if receipt.engine_result != "tesSUCCESS" {
+        return Err(StewardError::StandAlone(StandAloneError::TxFailed {
+            tx_type: "Payment".to_owned(),
+            result: receipt.engine_result,
+        }));
     }
+    Ok(sweepable)
 }
 
 /// Executes ordered 3-wave between-season cleanup (`0` `AccountDelete`, seat-signed `CheckCancel`,
@@ -2398,7 +2509,7 @@ pub fn run_cleanup_with_client(
         &keyring.seat_accounts,
         &keyring.regent_accounts,
         treasury_address,
-    );
+    )?;
     let cleanup = execute_three_wave_cleanup(
         client,
         submitter,
@@ -2568,7 +2679,91 @@ fn fetch_live_drand_signature_bounded(
     drand.fetch_round(round).map(|p| p.signature)
 }
 
+struct SignalStopGuard {
+    stop_flag: Arc<AtomicBool>,
+    shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SignalStopGuard {
+    fn flag(&self) -> &AtomicBool {
+        &self.stop_flag
+    }
+}
+
+impl Drop for SignalStopGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(true);
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn spawn_signal_stop_watcher() -> Result<SignalStopGuard, StewardError> {
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let flag_bg = Arc::clone(&stop_flag);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| {
+            StewardError::Protocol(format!("failed starting Steward signal runtime: {e}"))
+        })?;
+    let handle = std::thread::Builder::new()
+        .name("steward-signal-watcher".to_owned())
+        .spawn(move || {
+            rt.block_on(async move {
+                use std::future::Future as _;
+                let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
+                let mut ctrl_c_done = false;
+                let mut shutdown_changed = std::pin::pin!(shutdown_rx.changed());
+                #[cfg(unix)]
+                let mut sigterm =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+                let triggered = std::future::poll_fn(|cx| {
+                    if shutdown_changed.as_mut().poll(cx).is_ready() {
+                        return std::task::Poll::Ready(false);
+                    }
+                    if !ctrl_c_done {
+                        match ctrl_c.as_mut().poll(cx) {
+                            std::task::Poll::Ready(Ok(())) => {
+                                return std::task::Poll::Ready(true);
+                            }
+                            std::task::Poll::Ready(Err(_)) => {
+                                ctrl_c_done = true;
+                            }
+                            std::task::Poll::Pending => {}
+                        }
+                    }
+                    #[cfg(unix)]
+                    if let Some(ref mut term) = sigterm
+                        && term.poll_recv(cx).is_ready()
+                    {
+                        return std::task::Poll::Ready(true);
+                    }
+                    std::task::Poll::Pending
+                })
+                .await;
+                if triggered {
+                    flag_bg.store(true, Ordering::Relaxed);
+                }
+            });
+        })
+        .map_err(|e| {
+            StewardError::Protocol(format!("failed spawning Steward signal watcher: {e}"))
+        })?;
+    Ok(SignalStopGuard {
+        stop_flag,
+        shutdown_tx: Some(shutdown_tx),
+        handle: Some(handle),
+    })
+}
+
 fn run_serve_live(cfg: &ServeConfig, stdout: &mut dyn Write) -> Result<(), StewardError> {
+    let signal_guard = spawn_signal_stop_watcher()?;
     match cfg.backend {
         DaemonBackend::Standalone => {
             let url = cfg.rpc_url.as_deref().ok_or_else(|| {
@@ -2582,7 +2777,7 @@ fn run_serve_live(cfg: &ServeConfig, stdout: &mut dyn Write) -> Result<(), Stewa
                 |round| {
                     fetch_live_drand_signature_bounded(&drand, round, MAX_DRAND_FUTURE_WAIT_SECS)
                 },
-                None,
+                Some(signal_guard.flag()),
                 stdout,
             )?;
             Ok(())
@@ -2600,7 +2795,7 @@ fn run_serve_live(cfg: &ServeConfig, stdout: &mut dyn Write) -> Result<(), Stewa
                 |round| {
                     fetch_live_drand_signature_bounded(&drand, round, MAX_DRAND_FUTURE_WAIT_SECS)
                 },
-                None,
+                Some(signal_guard.flag()),
                 stdout,
             )?;
             Ok(())
@@ -2720,7 +2915,6 @@ mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::io::{BufRead as _, BufReader, Read as _};
     use std::net::TcpListener;
-    use std::sync::Arc;
     use std::time::Instant;
 
     fn must<T, E: std::fmt::Display>(res: Result<T, E>, label: &str) -> T {
@@ -5501,5 +5695,524 @@ mod tests {
         );
         assert!(sum3.resumed);
         assert_eq!(sum3.final_turn, 3);
+    }
+
+    #[test]
+    fn status_report_surfaces_validated_ledger_index_and_secret_free_tx_intents() {
+        let tmp = TempDirGuard::new("status_intents");
+        let data_dir = tmp.path().join("data");
+        must(fs::create_dir_all(&data_dir), "mkdir data");
+        let db_path = data_dir.join(SQLITE_FILENAME);
+
+        let store = must(StewardStore::open(&db_path), "open store");
+        let mut clock = TableClockStateRow::new_turn(
+            TableId(5501),
+            3,
+            TurnPacePreset::LiveClub,
+            42_100,
+            815_000_000,
+            "CC".repeat(32),
+        );
+        clock.phase = TableClockPhase::Settling;
+        clock.last_validated_ledger_index = 42_123;
+        must(store.save_table_clock_state(&clock), "save clock");
+        must(
+            store.upsert_tx_intent(&XrplTxIntentRow {
+                turn: 3,
+                step_idx: 0,
+                tx_kind: "CommitWave".to_owned(),
+                tickets: TxIntentTickets::default(),
+                precomputed_outer_hash: "AA".repeat(32),
+                inner_hashes: Vec::new(),
+                candidate_outer_hashes: vec!["AA".repeat(32)],
+                reverted_outer_hashes: Vec::new(),
+                signed_blob: "DEADBEEF01020304".to_owned(),
+                submitted_at_ledger_a: 42_120,
+                last_ledger_seq: 42_130,
+                fee_drops: 20,
+                status: TxIntentStatus::ValidatedSuccess,
+            }),
+            "upsert commit intent",
+        );
+        must(
+            store.upsert_tx_intent(&XrplTxIntentRow {
+                turn: 3,
+                step_idx: 1,
+                tx_kind: "RevealWave".to_owned(),
+                tickets: TxIntentTickets::default(),
+                precomputed_outer_hash: "BB".repeat(32),
+                inner_hashes: Vec::new(),
+                candidate_outer_hashes: vec!["BB".repeat(32)],
+                reverted_outer_hashes: Vec::new(),
+                signed_blob: "CAFEBABE".to_owned(),
+                submitted_at_ledger_a: 42_122,
+                last_ledger_seq: 42_132,
+                fee_drops: 25,
+                status: TxIntentStatus::Submitted,
+            }),
+            "upsert reveal intent",
+        );
+        drop(store);
+
+        let report = must(run_status(&StatusConfig { data_dir }), "run_status");
+        assert_eq!(report.last_validated_ledger_index, 42_123);
+        assert_eq!(report.tx_intents_for_turn, 2);
+        assert_eq!(
+            report.tx_intents,
+            vec![
+                DaemonTxIntentSummary {
+                    step_idx: 0,
+                    tx_kind: "CommitWave".to_owned(),
+                    status: "ValidatedSuccess".to_owned(),
+                    last_ledger_seq: 42_130,
+                    precomputed_outer_hash: "AA".repeat(32),
+                },
+                DaemonTxIntentSummary {
+                    step_idx: 1,
+                    tx_kind: "RevealWave".to_owned(),
+                    status: "Submitted".to_owned(),
+                    last_ledger_seq: 42_132,
+                    precomputed_outer_hash: "BB".repeat(32),
+                },
+            ]
+        );
+        let serialized = must(serde_json::to_string(&report), "serialize status");
+        assert!(!serialized.contains("DEADBEEF01020304"));
+        assert!(!serialized.contains("CAFEBABE"));
+        assert!(!serialized.contains("sEd"));
+
+        // Backward compatibility with legacy status JSON lacking the new fields.
+        let legacy_json = json!({
+            "table_id": 5501,
+            "turn": 1,
+            "phase": "TalkAndMarket",
+            "open_ledger_index": 100,
+            "t_cancel_lock_unix": 200,
+            "t_commit_close_unix": 300,
+            "effective_t_commit_close_unix": null,
+            "next_whisper_tick": 1,
+            "seats_registered": 0,
+            "seat_count": 4,
+            "bundles_for_turn": 0,
+            "tx_intents_for_turn": 0
+        })
+        .to_string();
+        let legacy_parsed: DaemonStatusReport =
+            must(serde_json::from_str(&legacy_json), "legacy status");
+        assert_eq!(legacy_parsed.last_validated_ledger_index, 0);
+        assert!(legacy_parsed.tx_intents.is_empty());
+    }
+
+    #[test]
+    fn cleanup_fails_closed_on_rpc_pagination_lookup_and_steward_sweep_failures() {
+        #[derive(Clone, Copy)]
+        enum Mode {
+            LedgerRpcError,
+            LookupTransportError,
+            MissingTxOnlyIgnored,
+            ObjectsMarkerOverflow,
+            StewardSweepTecFail,
+        }
+
+        struct CleanupMock {
+            mode: Mode,
+            steward_addr: String,
+            seat0_addr: String,
+        }
+
+        impl Transport for CleanupMock {
+            fn post(&self, _url: &str, body: &Value) -> Result<Value, String> {
+                let method = body
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let params = body
+                    .get("params")
+                    .and_then(|p| p.get(0))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                match method {
+                    "server_info" => Ok(json!({
+                        "result": {
+                            "status": "success",
+                            "info": {
+                                "network_id": 1,
+                                "complete_ledgers": "1-999999",
+                                "validated_ledger": { "seq": 50_000 }
+                            }
+                        }
+                    })),
+                    "fee" => Ok(json!({
+                        "result": {
+                            "drops": { "base_fee": "10", "open_ledger_fee": "10", "minimum_fee": "10" },
+                            "levels": { "reference_level": "256", "open_ledger_level": "256", "minimum_level": "256" }
+                        }
+                    })),
+                    "ledger" => match self.mode {
+                        Mode::LedgerRpcError => Err("simulated ledger rpc down".to_owned()),
+                        _ => Ok(json!({
+                            "result": {
+                                "ledger": { "ledger_index": 50_000, "close_time": 800_000_500 }
+                            }
+                        })),
+                    },
+                    "account_objects" => {
+                        let acct = params["account"].as_str().unwrap_or_default();
+                        match self.mode {
+                            Mode::ObjectsMarkerOverflow => Ok(json!({
+                                "result": {
+                                    "account_objects": [],
+                                    "marker": "forever-page"
+                                }
+                            })),
+                            Mode::LookupTransportError | Mode::MissingTxOnlyIgnored
+                                if acct == self.seat0_addr =>
+                            {
+                                Ok(json!({
+                                    "result": {
+                                        "account_objects": [{
+                                            "LedgerEntryType": "Escrow",
+                                            "Account": self.seat0_addr,
+                                            "CancelAfter": 800_000_100,
+                                            "PreviousTxnID": "11".repeat(32)
+                                        }]
+                                    }
+                                }))
+                            }
+                            _ => Ok(json!({ "result": { "account_objects": [] } })),
+                        }
+                    }
+                    "tx" => match self.mode {
+                        Mode::LookupTransportError => Err("lookup tx transport timeout".to_owned()),
+                        Mode::MissingTxOnlyIgnored => Ok(json!({
+                            "result": { "status": "error", "error": "txnNotFound" }
+                        })),
+                        Mode::StewardSweepTecFail => Ok(json!({
+                            "result": {
+                                "validated": true,
+                                "ledger_index": 50_001,
+                                "meta": { "TransactionResult": "tecUNFUNDED_PAYMENT" }
+                            }
+                        })),
+                        _ => Ok(json!({
+                            "result": {
+                                "validated": true,
+                                "ledger_index": 50_001,
+                                "meta": { "TransactionResult": "tesSUCCESS" }
+                            }
+                        })),
+                    },
+                    "account_lines" => Ok(json!({ "result": { "lines": [] } })),
+                    "account_info" => {
+                        let acct = params["account"].as_str().unwrap_or_default();
+                        let bal = if acct == self.steward_addr
+                            && matches!(self.mode, Mode::StewardSweepTecFail)
+                        {
+                            "100000000"
+                        } else {
+                            "3000000"
+                        };
+                        Ok(json!({
+                            "result": {
+                                "account_data": {
+                                    "Sequence": 5,
+                                    "Balance": bal,
+                                    "OwnerCount": 0
+                                }
+                            }
+                        }))
+                    }
+                    "submit" => Ok(json!({ "result": { "engine_result": "tesSUCCESS" } })),
+                    _ => Err(format!("unexpected {method}")),
+                }
+            }
+        }
+
+        let steward = must(StandAloneAccount::generate_ed25519(), "steward");
+        let seat0 = must(StandAloneAccount::generate_ed25519(), "seat0");
+        let treasury = must(StandAloneAccount::generate_ed25519(), "treasury");
+        let submitter = TestnetSubmitter::new(SubmitPolicy {
+            poll_interval: Duration::ZERO,
+            max_polls_per_attempt: 2,
+            max_attempts: 1,
+            ..SubmitPolicy::default()
+        });
+
+        let make_client = |mode: Mode| {
+            let rpc = CleanupMock {
+                mode,
+                steward_addr: steward.address().to_owned(),
+                seat0_addr: seat0.address().to_owned(),
+            };
+            must(
+                Testnet::with_transport(rpc, "https://s.altnet", "https://faucet"),
+                "testnet mock",
+            )
+        };
+        let keyring = StewardKeyRing {
+            steward_account: steward
+                .clone_ed25519()
+                .unwrap_or_else(|e| panic!("st: {e}")),
+            seat_accounts: vec![seat0.clone_ed25519().unwrap_or_else(|e| panic!("s0: {e}"))],
+            regent_accounts: vec![None],
+        };
+
+        assert!(
+            run_cleanup_with_client(
+                &make_client(Mode::LedgerRpcError),
+                &submitter,
+                &keyring,
+                treasury.address()
+            )
+            .is_err(),
+            "validated ledger RPC error MUST fail closed in build_live_cleanup_plan"
+        );
+        assert!(
+            run_cleanup_with_client(
+                &make_client(Mode::LookupTransportError),
+                &submitter,
+                &keyring,
+                treasury.address()
+            )
+            .is_err(),
+            "lookup_tx transport error MUST propagate in resolve_escrow_offer_sequence"
+        );
+        let ok_missing_tx = must(
+            run_cleanup_with_client(
+                &make_client(Mode::MissingTxOnlyIgnored),
+                &submitter,
+                &keyring,
+                treasury.address(),
+            ),
+            "txnNotFound on previous tx must gracefully yield Ok(None)",
+        );
+        assert_eq!(ok_missing_tx.cleanup.escrows_canceled, 0);
+
+        let Err(page_err) = run_cleanup_with_client(
+            &make_client(Mode::ObjectsMarkerOverflow),
+            &submitter,
+            &keyring,
+            treasury.address(),
+        ) else {
+            panic!("remaining non-null account_objects marker after 64 pages MUST fail closed");
+        };
+        assert!(page_err.to_string().contains("exceeded 64 pages"));
+
+        let Err(sweep_err) = run_cleanup_with_client(
+            &make_client(Mode::StewardSweepTecFail),
+            &submitter,
+            &keyring,
+            treasury.address(),
+        ) else {
+            panic!("Steward excess XRP reclaim failing with tecUNFUNDED_PAYMENT MUST fail closed");
+        };
+        assert!(matches!(
+            sweep_err,
+            StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. })
+                if result == "tecUNFUNDED_PAYMENT"
+        ));
+    }
+
+    #[test]
+    fn serve_keeps_healthz_alive_during_poll_error_retry_and_defers_busy_wal_shutdown() {
+        // Verify OS signal watcher boots and drops cleanly without hanging.
+        let sig_guard = must(spawn_signal_stop_watcher(), "spawn signal watcher");
+        assert!(!sig_guard.flag().load(Ordering::Relaxed));
+        drop(sig_guard);
+
+        let tmp = TempDirGuard::new("degraded_healthz_wal_busy");
+        let data_dir = tmp.path().join("data");
+        let secrets_dir = tmp.path().join("secrets");
+        let keyring_file = secrets_dir.join("keyring.json");
+        let treasury_file = secrets_dir.join("treasury.json");
+
+        let treasury = must(StandAloneAccount::generate_ed25519(), "treasury");
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        node.set_consensus_headers_enabled(true);
+        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX + 12) - XRPL_RIPPLE_EPOCH_UNIX);
+        let testnet = must(
+            Testnet::with_transport(node, "https://s.altnet", "https://faucet"),
+            "testnet",
+        );
+        let ledger_client = TestnetLedgerClient::with_config(
+            &testnet,
+            must(treasury.clone_ed25519(), "clone treasury"),
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 4,
+                max_attempts: 2,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 4,
+                ..TestnetFundingConfig::default()
+            },
+        );
+
+        let probe = must(TcpListener::bind(("127.0.0.1", 0)), "port");
+        let port = must(probe.local_addr(), "port").port();
+        drop(probe);
+        let base_url = format!("http://127.0.0.1:{port}");
+        let cfg = ServeConfig {
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port,
+            backend: DaemonBackend::Testnet,
+            rpc_url: None,
+            table_id: 4091,
+            seats: 4,
+            human_seats: vec![0, 1],
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 1,
+            layout_seed: 41,
+            data_dir: data_dir.clone(),
+            keyring_file,
+            treasury_file,
+            auto_prewarm_xrp: 400,
+            max_turns: Some(1),
+            stop_file: None,
+        };
+
+        let release_beacon = Arc::new(AtomicBool::new(false));
+        let release_beacon_cb = Arc::clone(&release_beacon);
+        let poll_errors_seen = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let poll_errors_cb = Arc::clone(&poll_errors_seen);
+        let reader_holder = Arc::new(std::sync::Mutex::new(None::<rusqlite::Connection>));
+        let reader_holder_bg = Arc::clone(&reader_holder);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let client_dir = tmp.path().join("clients");
+        let db_path = data_dir.join(SQLITE_FILENAME);
+
+        let driver = std::thread::spawn(move || {
+            let _guard = StopOnDrop(Arc::clone(&stop_bg));
+            let dl = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < dl {
+                if run_healthcheck(&HealthcheckConfig {
+                    url: base_url.clone(),
+                    retries: 1,
+                    retry_delay_ms: 0,
+                    timeout_secs: 2,
+                })
+                .is_ok()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let cli = must(
+                GameTableLoopbackClient::connect_loopback(&base_url),
+                "connect cli",
+            );
+            for s in 0..4_u8 {
+                let mut ks = must(LocalKeyStore::open(&client_dir.join(format!("s{s}"))), "ks");
+                let id = if s < 2 {
+                    SeatIdentity::Human
+                } else {
+                    SeatIdentity::AiSyndicate
+                };
+                must(cli.join_seat(&mut ks, TableId(4091), s, id), "join");
+            }
+            for s in 0..4_u8 {
+                let mut ks = must(LocalKeyStore::open(&client_dir.join(format!("s{s}"))), "ks");
+                // 4th bundle triggers early-advance while beacon fails transiently.
+                let _ = cli.submit_turn_bundle(
+                    &mut ks,
+                    TableId(4091),
+                    1,
+                    s,
+                    SealedOrderBundle::default(),
+                );
+            }
+
+            let err_dl = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < err_dl && poll_errors_seen.load(Ordering::Relaxed) < 2 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                poll_errors_seen.load(Ordering::Relaxed) >= 2,
+                "expected daemon poll_error_retry attempts"
+            );
+
+            // `/v1/healthz` must still respond HTTP 200 OK while poll retries are active!
+            let degraded_health = must(
+                run_healthcheck(&HealthcheckConfig {
+                    url: base_url.clone(),
+                    retries: 3,
+                    retry_delay_ms: 50,
+                    timeout_secs: 3,
+                }),
+                "healthz during poll_error_retry",
+            );
+            assert_eq!(degraded_health.status, "ok");
+            assert!(degraded_health.degraded);
+            assert!(degraded_health.consecutive_poll_errors >= 1);
+            assert!(
+                degraded_health
+                    .last_poll_error
+                    .as_deref()
+                    .is_some_and(|e| !e.contains("sEd"))
+            );
+
+            // Hold an active SQLite WAL snapshot across Turn 1->2 commit and daemon shutdown!
+            let reader = must(rusqlite::Connection::open(&db_path), "open wal reader");
+            must(
+                reader.execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM table_clock_state;"),
+                "pin wal reader",
+            );
+            if let Ok(mut slot) = reader_holder_bg.lock() {
+                *slot = Some(reader);
+            }
+
+            // Release transient outage so Turn 1->2 settles cleanly and exits on max_turns=1.
+            release_beacon.store(true, Ordering::Relaxed);
+            let settle_dl = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < settle_dl {
+                if let Ok(h) = run_healthcheck(&HealthcheckConfig {
+                    url: base_url.clone(),
+                    retries: 1,
+                    retry_delay_ms: 0,
+                    timeout_secs: 2,
+                }) && h.turn >= 2
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        let mut out = Vec::new();
+        let sum = must(
+            run_serve_with_client(
+                &ledger_client,
+                &cfg,
+                |round| {
+                    if !release_beacon_cb.load(Ordering::Relaxed) {
+                        poll_errors_cb.fetch_add(1, Ordering::Relaxed);
+                        return Err(StewardError::DrandRelayFailed(
+                            "simulated outage sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ".to_owned(),
+                        ));
+                    }
+                    vendored_exact_quicknet_sig(round)
+                },
+                Some(&stop),
+                &mut out,
+            ),
+            "serve completes cleanly despite busy WAL reader",
+        );
+        must(driver.join().map_err(|_| "driver panicked"), "driver join");
+        if let Ok(mut slot) = reader_holder.lock() {
+            *slot = None;
+        }
+        assert_eq!(sum.final_turn, 2);
+
+        let out_txt = String::from_utf8_lossy(&out);
+        assert!(out_txt.contains("\"event\":\"poll_error_retry\""));
+        assert!(out_txt.contains("\"event\":\"turn_settled\""));
+        assert!(out_txt.contains("\"event\":\"wal_checkpoint_deferred\""));
+        assert!(out_txt.contains("\"stage\":\"shutdown\""));
+        assert!(out_txt.contains("\"event\":\"shutdown\""));
+        assert!(!out_txt.contains("sEd"));
     }
 }
