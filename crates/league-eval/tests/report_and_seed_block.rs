@@ -1535,8 +1535,9 @@ fn seed_block_init_turn0_feeds_play_and_report_covers_joined_mechanisms_and_bloc
         serde_json::from_str(&fs::read_to_string(&sb_manifest_path)?)?;
     assert_eq!(sb_manifest.blocks.len(), 2);
 
-    // Repeat run with identical `--bot-tie-seed 9001` reproduces identical Turn-0 state digest
-    // while assigning distinct duplicate `game_id`s; omitting `--bot-tie-seed` uses OS entropy.
+    // Repeat run with identical `--bot-tie-seed 9001` preserves `bot_tie_seed == 9001` while
+    // drawing fresh OS-entropy mandate/VRF deals and distinct `game_id`s; omitting
+    // `--bot-tie-seed` draws OS entropy for `bot_tie_seed` too.
     let sb_det = tmp.path().join("sb_init_det");
     let (code_det, _, err_det) = run_cli(&[
         "seed-block",
@@ -1601,7 +1602,8 @@ fn seed_block_init_turn0_feeds_play_and_report_covers_joined_mechanisms_and_bloc
         assert_eq!(master.bot_tie_seed(), 9001);
         let master_digest = master.canonical_state_digest_hex()?;
         if block_idx == 0 {
-            assert_eq!(det_master.canonical_state_digest_hex()?, master_digest);
+            assert_eq!(det_master.bot_tie_seed(), 9001);
+            assert_ne!(det_master.canonical_state_digest_hex()?, master_digest);
             assert_ne!(det_master.game_id(), master.game_id());
         }
 

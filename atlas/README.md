@@ -1,6 +1,6 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-03 from commit 23bba3a by Atlas 1.27.0.
+Mapped at 2026-12-03 from commit 4f55ed8 by Atlas 1.27.0.
 
 ## What this is
 
@@ -8,9 +8,13 @@ Merchant League: a slow-turn trading game for 2 to 6 players, played only on the
 
 20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-12-03 (41f25c9)
+## What changed since 2026-12-03 (23bba3a)
 
-Nothing structural changed since 2026-12-03; 4 files changed content.
+- In crates/league-steward/src/daemon.rs, `run_cli_main` gained a step, `cli_usage`, before `require_loopback_http_url`.
+- In crates/league-steward/src/daemon.rs, `run_cli_main` lost a step, `cli_usage`.
+- In crates/league-steward/src/daemon.rs, `execute_cli` gained a step, `cli_usage`, before `require_loopback_http_url`.
+- And 1 more change to the order of work.
+- 1 file added and 25 changed content, across 7 parts.
 
 ## What comes in
 
@@ -74,13 +78,13 @@ CI writes only to site/audit-report.json, which is not tracked.
 
 ## What tends to change together
 
-- **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 10 of 11 commits, inside the league-eval part.
-- **crates/league-seat-ui/src/lib.rs** and **crates/league-seat-ui/src/render.rs** changed together in 10 of 14 commits, inside the league-seat-ui part.
+- **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 10 of 12 commits, inside the league-eval part.
+- **crates/league-seat-ui/src/lib.rs** and **crates/league-seat-ui/src/render.rs** changed together in 11 of 15 commits, inside the league-seat-ui part.
+- **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/lib.rs** changed together in 10 of 14 commits, inside the league-seat-ui part.
 - **crates/league-core/src/replay.rs** and **crates/league-core/tests/replay_invariants.rs** changed together in 12 of 17 commits, inside the league-core part.
 - **crates/league-gen/src/generator.rs** and **crates/league-gen/src/schema.rs** changed together in 10 of 15 commits, inside the league-gen part.
-- **crates/league-core/src/lib.rs** and **crates/league-core/src/replay.rs** changed together in 11 of 17 commits, inside the league-core part.
 
-Window: 180 days; a pair counts from 10 shared commits, since 27 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do.
+Window: 180 days; a pair counts from 10 shared commits, since 28 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do.
 
 ## What no test touches
 
@@ -104,7 +108,7 @@ Nothing in the files this map could read writes to a tracked place; 1 file could
 
 ## Hand-authored
 
-People write .github/, deploy/, docs/, the repository root and site/; 66 writes with paths built at run time may land here.
+People write .github/, deploy/, docs/, the repository root and site/; 68 writes with paths built at run time may land here.
 
 ## Where to start
 
@@ -116,9 +120,9 @@ Read those in order to follow one run of league-steward end to end. This path fo
 
 - 55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.
 - 1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.
-- 66 writes and 87 reads use paths built at run time and are not named here.
+- 68 writes and 85 reads use paths built at run time and are not named here.
 - 1 write goes to places this repository does not track, so it is not listed as generated.
-- 33 writes and 100 reads go to a path their caller passes, not to this repository.
+- 33 writes and 104 reads go to a path their caller passes, not to this repository.
 - 3 writes and 1 read go to a temporary directory, not to this repository.
 - 4 commands are built at run time and not followed.
 - There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.

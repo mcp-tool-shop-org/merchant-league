@@ -7674,7 +7674,7 @@ mod tests {
                 "expected u64",
             ),
             (
-                vec!["cleanup", "--recycle-buffer-xrp", "18446744073709"],
+                vec!["cleanup", "--recycle-buffer-xrp", "18446744073710"],
                 "overflows drop conversion",
             ),
             (
@@ -7740,7 +7740,7 @@ mod tests {
             steward_addr: String,
             seat0_addr: String,
             regent0_addr: String,
-            submit_count: AtomicUsize,
+            submit_count: Arc<AtomicUsize>,
         }
 
         impl Transport for CalibratedCleanupMock {

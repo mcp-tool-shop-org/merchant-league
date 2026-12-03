@@ -352,7 +352,7 @@ mod tests {
         SeatObservation, SeatObservationPublicParts, SeatSpoilagePreview, SeatState,
         SeatStatePredicates, SeatUpkeepPreview, ShockForecastEvent, ShockKind,
         SpoilageAndConversion, Step0To7SweepSummary, TableId, TableMode, TokenEscrowVault, Turn,
-        TurnPhase, UpkeepAndDebt, ViewAlign, ViewLayoutMode, ViewZoneId, ViewportSize,
+        TurnPhase, UpkeepAndDebt, ViewAlign, ViewColor, ViewLayoutMode, ViewZoneId, ViewportSize,
         WhatIfPreview, format_numeraire_display, scrub_secret_text,
     };
 

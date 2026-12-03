@@ -14224,7 +14224,7 @@ mod tests {
         let base_txt = screen_text(&terminal);
         assert!(base_txt.contains("?:Help"), "missing ?:Help:\n{base_txt}");
 
-        let _ = must_ok(session.handle_key_event(key('?'), vp_100), "open help");
+        must_ok(session.handle_key_event(key('?'), vp_100), "open help");
         assert_eq!(
             session.seat_ui_state(Seat(0)).map(|s| s.help_open()),
             Some(true)
@@ -14237,7 +14237,7 @@ mod tests {
         assert!(help_txt.contains("Keybindings & Phase Quick Reference"));
         assert!(help_txt.contains("TalkAndMarket"));
 
-        let _ = must_ok(
+        must_ok(
             session.handle_key_event(key_code(SeatKeyCode::Esc), vp_100),
             "close help",
         );
@@ -14246,8 +14246,8 @@ mod tests {
             Some(false)
         );
 
-        let _ = must_ok(session.handle_key_event(key('n'), vp_100), "notes edit");
-        let _ = must_ok(session.handle_key_event(key('?'), vp_100), "type question");
+        must_ok(session.handle_key_event(key('n'), vp_100), "notes edit");
+        must_ok(session.handle_key_event(key('?'), vp_100), "type question");
         assert_eq!(
             session.seat_ui_state(Seat(0)).map(|s| s.help_open()),
             Some(false)

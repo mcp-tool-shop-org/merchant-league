@@ -1647,7 +1647,9 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seed_block::{SeedBlockEntrant, SeedBlockEntry, SeedBlockGameSpec};
+    use crate::seed_block::{
+        DEFAULT_SEED_BLOCK_RNG_SEED, SeedBlockEntrant, SeedBlockEntry, SeedBlockGameSpec,
+    };
 
     #[test]
     fn render_report_text_aligns_large_milli_cred_columns_and_formats_ci_level() {
