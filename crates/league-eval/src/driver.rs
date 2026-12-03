@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use league_core::{
@@ -160,27 +161,51 @@ pub(crate) fn write_json_pretty_atomic<T: Serialize>(
     write_text_atomic(path, &rendered)
 }
 
-pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<(), EvalError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| EvalError::Io(format!("create directory {}: {e}", parent.display())))?;
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), EvalError> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent_dir) = parent {
+        fs::create_dir_all(parent_dir).map_err(|e| {
+            EvalError::Io(format!("create directory {}: {e}", parent_dir.display()))
+        })?;
     }
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("eval-artifact");
-    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
-    if tmp_path.exists() {
-        let _ = fs::remove_file(&tmp_path);
+    let pid = std::process::id();
+    let mut tmp_file_opt = None;
+    let mut tmp_path = PathBuf::new();
+    for _ in 0..64 {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!("{file_name}.tmp.{pid}.{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                tmp_path = candidate;
+                tmp_file_opt = Some(file);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(EvalError::Io(format!(
+                    "open temp file {}: {err}",
+                    candidate.display()
+                )));
+            }
+        }
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|e| EvalError::Io(format!("open temp file {}: {e}", tmp_path.display())))?;
-    if let Err(err) = file.write_all(text.as_bytes()).and_then(|()| file.flush()) {
+    let mut file = tmp_file_opt.ok_or_else(|| {
+        EvalError::Io(format!(
+            "exhausted unique temp filenames writing {}",
+            path.display()
+        ))
+    })?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
         return Err(EvalError::Io(format!(
@@ -189,10 +214,6 @@ pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<(), EvalError
         )));
     }
     drop(file);
-    if path.exists() {
-        fs::remove_file(path)
-            .map_err(|e| EvalError::Io(format!("replace existing {}: {e}", path.display())))?;
-    }
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(EvalError::Io(format!(
@@ -201,7 +222,15 @@ pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<(), EvalError
             path.display()
         )));
     }
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent.unwrap_or_else(|| Path::new("."))) {
+        let _ = dir.sync_all();
+    }
     Ok(())
+}
+
+pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<(), EvalError> {
+    write_bytes_atomic(path, text.as_bytes())
 }
 
 /// Validate Evaluation Mode seat count (`D6` = 4 seats), `"file"` backend policy (`1.7`, `D8`),
@@ -2665,6 +2694,15 @@ pub fn run_branch_with_communication_and_git_sha(
             "branch requires at least one `--arm` / `--arms` entry".to_owned(),
         ));
     }
+    let mut seen_arms = BTreeSet::new();
+    for &arm in &opts.arms {
+        if !seen_arms.insert(arm) {
+            return Err(EvalError::Usage(format!(
+                "duplicate branch arm `{}` in branch options",
+                arm.as_str()
+            )));
+        }
+    }
     let mut active_arms_joined = Vec::with_capacity(opts.arms.len());
     for &arm in &opts.arms {
         active_arms_joined.push(arm_to_preview_mode(arm)?.wording_arm());
@@ -4378,5 +4416,75 @@ mod tests {
                 .map(EvalError::code),
             Some("PROMPT_TOKENIZE_FAILED")
         );
+    }
+
+    #[test]
+    fn write_text_atomic_is_concurrent_same_pid_safe_and_leaves_stale_pid_tmp_untouched() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "ml_eval_atomic_write_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        must_ok(fs::create_dir_all(&dir), "mkdir atomic test dir");
+
+        let target = dir.join("manifest.json");
+        let external_pid_tmp = dir.join(format!("manifest.json.tmp.{}", std::process::id()));
+        must_ok(
+            fs::write(&external_pid_tmp, b"external"),
+            "seed external tmp",
+        );
+        must_ok(fs::write(&target, b"initial"), "seed initial target");
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for tid in 0..4_u32 {
+                let per_thread_target = dir.join(format!("thread-{tid}.json"));
+                handles.push(scope.spawn(move || {
+                    for iter in 0..4_u32 {
+                        let payload = format!("{{\"tid\":{tid},\"iter\":{iter}}}\n");
+                        must_ok(
+                            write_text_atomic(&per_thread_target, &payload),
+                            "concurrent write_text_atomic",
+                        );
+                    }
+                }));
+            }
+            for h in handles {
+                assert!(h.join().is_ok(), "writer thread panicked");
+            }
+        });
+
+        must_ok(
+            write_text_atomic(&target, "{\"seq\":1}\n"),
+            "overwrite target 1",
+        );
+        must_ok(
+            write_text_atomic(&target, "{\"seq\":2}\n"),
+            "overwrite target 2",
+        );
+        let final_text = must_ok(fs::read_to_string(&target), "read final atomic target");
+        let parsed: serde_json::Value =
+            must_ok(serde_json::from_str(&final_text), "parse valid JSON");
+        assert_eq!(parsed["seq"], serde_json::json!(2));
+        assert_eq!(
+            must_ok(fs::read(&external_pid_tmp), "read untouched .tmp.<pid>"),
+            b"external"
+        );
+        let leftovers: Vec<String> = must_ok(fs::read_dir(&dir), "read atomic dir")
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| {
+                name.contains(".tmp.")
+                    && name != &format!("manifest.json.tmp.{}", std::process::id())
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "leftover seq temp files: {leftovers:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

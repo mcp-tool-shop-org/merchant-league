@@ -23,6 +23,7 @@ use league_scorer::{
 use serde::{Deserialize, Serialize};
 
 use crate::blind_builder::{ArmMapEntry, ArmMapStateFile};
+use crate::driver::write_text_atomic;
 use crate::error::EvalError;
 use crate::mechanisms::{
     DecisionMechanismMetrics, MECHANISM_DATA_LIMITS, PerArmMechanismSummary,
@@ -484,9 +485,13 @@ fn detect_homogeneous_communication_in_provenance(
         }
     }
     for run_dir in run_dirs {
-        if run_dir.is_dir() {
-            collect_run_provenance_comms(run_dir, &mut seen)?;
+        if !run_dir.is_dir() {
+            return Err(EvalError::MissingSourceSetup(format!(
+                "--run directory does not exist: {}",
+                run_dir.display()
+            )));
         }
+        collect_run_provenance_comms(run_dir, &mut seen)?;
     }
     if seen.len() > 1 {
         return Err(EvalError::MixedCommunicationConditions(
@@ -1236,9 +1241,6 @@ pub fn run_join(opts: &JoinOptions) -> Result<JoinReport, EvalError> {
         });
     }
 
-    fs::create_dir_all(&opts.out_dir)
-        .map_err(|e| EvalError::Io(format!("create join --out {}: {e}", opts.out_dir.display())))?;
-
     let summary_file = PerArmSummaryFile {
         schema_version: BLIND_SCORING_SCHEMA_VERSION,
         communication: join_comm,
@@ -1267,18 +1269,13 @@ pub fn run_join(opts: &JoinOptions) -> Result<JoinReport, EvalError> {
     };
 
     let summary_json = to_sorted_pretty_json(&summary_file)?;
-    fs::write(
-        opts.out_dir.join("per_arm_summary.json"),
-        summary_json.as_bytes(),
-    )
-    .map_err(|e| EvalError::Io(format!("write per_arm_summary.json: {e}")))?;
-
     let decisions_json = to_sorted_pretty_json(&decisions_file)?;
-    fs::write(
-        opts.out_dir.join("joined_decisions.json"),
-        decisions_json.as_bytes(),
-    )
-    .map_err(|e| EvalError::Io(format!("write joined_decisions.json: {e}")))?;
+
+    fs::create_dir_all(&opts.out_dir)
+        .map_err(|e| EvalError::Io(format!("create join --out {}: {e}", opts.out_dir.display())))?;
+
+    write_text_atomic(&opts.out_dir.join("per_arm_summary.json"), &summary_json)?;
+    write_text_atomic(&opts.out_dir.join("joined_decisions.json"), &decisions_json)?;
 
     Ok(JoinReport {
         states_joined: arm_maps.len(),
@@ -1582,5 +1579,41 @@ mod tests {
         }
         assert_eq!(arm_seen, BTreeSet::from([CommunicationMode::Silent]));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detect_homogeneous_communication_rejects_missing_or_file_run_dir() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "ml_eval_fg_missing_run_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            panic!("mkdir: {e}");
+        }
+
+        let missing = dir.join("does_not_exist");
+        let Err(missing_err) =
+            detect_homogeneous_communication_in_provenance(None, std::slice::from_ref(&missing))
+        else {
+            panic!("missing --run directory must fail closed");
+        };
+        assert_eq!(missing_err.code(), "MISSING_SOURCE_SETUP");
+
+        let regular_file = dir.join("not_a_dir.json");
+        if let Err(e) = fs::write(&regular_file, b"{}") {
+            panic!("write file: {e}");
+        }
+        let Err(file_err) = detect_homogeneous_communication_in_provenance(
+            None,
+            std::slice::from_ref(&regular_file),
+        ) else {
+            panic!("non-directory --run path must fail closed");
+        };
+        assert_eq!(file_err.code(), "MISSING_SOURCE_SETUP");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -517,6 +517,25 @@ fn has_git_ancestor(dir: &Path) -> bool {
     dir.ancestors().any(|anc| anc.join(".git").exists())
 }
 
+fn format_git_failure_detail(output: &std::process::Output) -> String {
+    let status = output
+        .status
+        .code()
+        .map_or_else(|| "signal".to_owned(), |c| format!("exit {c}"));
+    let raw_stderr = String::from_utf8_lossy(&output.stderr);
+    let trimmed = scrub_secret_text(raw_stderr.trim());
+    let single_line: String = trimmed
+        .chars()
+        .take(512)
+        .map(|ch| if ch == '\n' || ch == '\r' { ' ' } else { ch })
+        .collect();
+    if single_line.is_empty() {
+        status
+    } else {
+        format!("{status}: {single_line}")
+    }
+}
+
 /// Verify `built_sha` against the git checkout rooted at or above `dir`, refusing dirty working
 /// trees (`DIRTY_GIT_WORKTREE`) as well as missing or stale commit SHAs (`INVALID_CRATE_GIT_SHA`).
 pub fn resolve_verified_crate_git_sha_in(
@@ -535,9 +554,10 @@ pub fn resolve_verified_crate_git_sha_in(
                 EvalError::InvalidCrateGitSha(format!("unable to inspect git HEAD: {e}"))
             })?;
         if !out.status.success() {
-            return Err(EvalError::InvalidCrateGitSha(
-                "git `rev-parse HEAD` failed while verifying `crate_git_sha`".to_owned(),
-            ));
+            return Err(EvalError::InvalidCrateGitSha(format!(
+                "git `rev-parse HEAD` failed while verifying `crate_git_sha` ({})",
+                format_git_failure_detail(&out)
+            )));
         }
         let head_str = String::from_utf8(out.stdout).map_err(|_| {
             EvalError::InvalidCrateGitSha("non-UTF-8 output from git `rev-parse HEAD`".to_owned())
@@ -550,9 +570,10 @@ pub fn resolve_verified_crate_git_sha_in(
                 EvalError::InvalidCrateGitSha(format!("unable to inspect git working tree: {e}"))
             })?;
         if !status_out.status.success() {
-            return Err(EvalError::InvalidCrateGitSha(
-                "git `status --porcelain` failed while verifying clean working tree".to_owned(),
-            ));
+            return Err(EvalError::InvalidCrateGitSha(format!(
+                "git `status --porcelain` failed while verifying clean working tree ({})",
+                format_git_failure_detail(&status_out)
+            )));
         }
         let status_str = String::from_utf8(status_out.stdout).map_err(|_| {
             EvalError::InvalidCrateGitSha(
@@ -2027,6 +2048,76 @@ mod tests {
 
         let out_wt_2 = run_probe(&wt_repo);
         assert!(out_wt_2.contains(&format!("cargo:rustc-env=LEAGUE_EVAL_GIT_SHA={wt_head_2}")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_verified_crate_git_sha_in_surfaces_git_exit_status_and_stderr() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "ml_eval_git_diag_test_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let empty_repo = root.join("empty_repo");
+        fs::create_dir_all(&empty_repo).unwrap_or_else(|e| panic!("mkdir empty_repo: {e}"));
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .unwrap_or_else(|e| panic!("git {:?}: {e}", args));
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+
+        // 1. `git rev-parse HEAD` failure on an unborn repo must report exit code and git stderr.
+        run_git(&empty_repo, &["init", "-b", "main"]);
+        let built_sha = "1".repeat(40);
+        let rev_err = match resolve_verified_crate_git_sha_in(Some(&empty_repo), &built_sha) {
+            Err(e) => e,
+            Ok(v) => panic!("unborn repo HEAD must fail, got {v}"),
+        };
+        assert_eq!(rev_err.code(), "INVALID_CRATE_GIT_SHA");
+        let rev_msg = rev_err.to_string();
+        assert!(
+            rev_msg.contains("exit ") && rev_msg.contains("HEAD"),
+            "missing exit/stderr detail in rev-parse error: {rev_msg}"
+        );
+
+        // 2. `git status --porcelain` failure on a corrupt index must report exit code and stderr.
+        let corrupt_repo = root.join("corrupt_index_repo");
+        fs::create_dir_all(&corrupt_repo).unwrap_or_else(|e| panic!("mkdir corrupt_repo: {e}"));
+        run_git(&corrupt_repo, &["init", "-b", "main"]);
+        run_git(&corrupt_repo, &["config", "user.email", "test@example.com"]);
+        run_git(&corrupt_repo, &["config", "user.name", "Test"]);
+        fs::write(corrupt_repo.join("f.txt"), "ok\n")
+            .unwrap_or_else(|e| panic!("write f.txt: {e}"));
+        run_git(&corrupt_repo, &["add", "f.txt"]);
+        run_git(&corrupt_repo, &["commit", "-m", "init"]);
+        let head_sha = run_git(&corrupt_repo, &["rev-parse", "HEAD"]);
+        fs::write(corrupt_repo.join(".git/index"), b"NOT_A_VALID_GIT_INDEX")
+            .unwrap_or_else(|e| panic!("corrupt index: {e}"));
+
+        let status_err = match resolve_verified_crate_git_sha_in(Some(&corrupt_repo), &head_sha) {
+            Err(e) => e,
+            Ok(v) => panic!("corrupt git index must fail status check, got {v}"),
+        };
+        assert_eq!(status_err.code(), "INVALID_CRATE_GIT_SHA");
+        let status_msg = status_err.to_string();
+        assert!(
+            status_msg.contains("exit ") && status_msg.contains("status --porcelain"),
+            "missing exit/stderr detail in status error: {status_msg}"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

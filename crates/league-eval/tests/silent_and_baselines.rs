@@ -2011,6 +2011,41 @@ fn pipeline_refuses_mixed_communication_and_runs_pure_silent()
     let cli_silent_freeze: ScorerFreezeFile = serde_json::from_slice(&fs::read(&cli_silent_path)?)?;
     assert_eq!(cli_silent_freeze.communication, CommunicationMode::Silent);
 
+    // Nonexistent `--run` passed to `freeze` (even alongside `--communication silent` and valid
+    // `--arm-map`) must fail closed with `MISSING_SOURCE_SETUP` rather than silently skipping.
+    cli_out.clear();
+    cli_err.clear();
+    let missing_run_freeze_path = tmp.join("cli_missing_run_freeze.json");
+    let missing_run_cli_code = execute_cli_with_git_sha(
+        [
+            "freeze",
+            "--blind",
+            &blind_dir.to_string_lossy(),
+            "--config",
+            &cfg_path.to_string_lossy(),
+            "--control-wording-arm",
+            CONTROL_WORDING_ARM,
+            "--communication",
+            "silent",
+            "--arm-map",
+            &arm_map_dir.to_string_lossy(),
+            "--run",
+            &tmp.join("nonexistent_run_dir").to_string_lossy(),
+            "--verified-checkpoints",
+            &vc_path.to_string_lossy(),
+            "--out",
+            &missing_run_freeze_path.to_string_lossy(),
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from),
+        &mut cli_out,
+        &mut cli_err,
+        &test_git_sha(),
+    );
+    assert_eq!(missing_run_cli_code, 1);
+    assert!(String::from_utf8_lossy(&cli_err).contains("MISSING_SOURCE_SETUP"));
+    assert!(!missing_run_freeze_path.exists());
+
     // Mixed join (adding talk_dir in source_game_dirs) must refuse before writing outputs.
     let Err(mixed_join) = run_join(&JoinOptions {
         freeze_path: freeze_path.clone(),

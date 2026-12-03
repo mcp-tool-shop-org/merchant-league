@@ -2,9 +2,10 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use league_core::{StructuredError, ToStructuredError as _};
 
@@ -118,12 +119,88 @@ where
     }
 }
 
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), ScorerError> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent_dir) = parent {
+        fs::create_dir_all(parent_dir).map_err(|e| {
+            ScorerError::Io(sanitize_error_text(
+                &format!("create parent directory: {e}"),
+                &[parent_dir, path],
+            ))
+        })?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("scorer-artifact");
+    let pid = std::process::id();
+    let mut tmp_file_opt = None;
+    let mut tmp_path = PathBuf::new();
+    for _ in 0..64 {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!("{file_name}.tmp.{pid}.{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                tmp_path = candidate;
+                tmp_file_opt = Some(file);
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(ScorerError::Io(sanitize_error_text(
+                    &format!("open temp file: {err}"),
+                    &[&candidate, path],
+                )));
+            }
+        }
+    }
+    let mut file = tmp_file_opt.ok_or_else(|| {
+        ScorerError::Io(sanitize_error_text(
+            "exhausted unique temp filenames for atomic output write",
+            &[path],
+        ))
+    })?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ScorerError::Io(sanitize_error_text(
+            &format!("write temp file: {err}"),
+            &[&tmp_path, path],
+        )));
+    }
+    drop(file);
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ScorerError::Io(sanitize_error_text(
+            &format!("rename atomic output file: {err}"),
+            &[&tmp_path, path],
+        )));
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent.unwrap_or_else(|| Path::new("."))) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 fn peek_error_format(args: &[OsString]) -> ErrorFormat {
     let mut i = 0_usize;
     while i < args.len() {
-        if args[i].to_string_lossy() == "--error-format"
+        let s = args[i].to_string_lossy();
+        if s == "--error-format"
             && let Some(next) = args.get(i + 1)
             && let Ok(parsed) = ErrorFormat::parse(&next.to_string_lossy())
+        {
+            return parsed;
+        }
+        if let Some(val) = s.strip_prefix("--error-format=")
+            && let Ok(parsed) = ErrorFormat::parse(val)
         {
             return parsed;
         }
@@ -194,6 +271,47 @@ struct CandidatesCliArgs {
     out_dir: PathBuf,
 }
 
+fn parse_error_format_flag<I>(
+    arg: &str,
+    iter: &mut I,
+    slot: &mut Option<ErrorFormat>,
+) -> Result<bool, ScorerError>
+where
+    I: Iterator<Item = OsString>,
+{
+    if arg == "--error-format" {
+        let val = take_string(iter, "--error-format")?;
+        set_unique(slot, ErrorFormat::parse(&val)?, "--error-format")?;
+        return Ok(true);
+    }
+    if let Some(val) = arg.strip_prefix("--error-format=") {
+        if val.is_empty() {
+            return Err(ScorerError::Usage(
+                "--error-format cannot be empty".to_owned(),
+            ));
+        }
+        set_unique(slot, ErrorFormat::parse(val)?, "--error-format")?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn handle_post_subcommand_meta(
+    rest: &[OsString],
+    stdout: &mut dyn Write,
+) -> Result<bool, ScorerError> {
+    if rest.iter().any(|a| a == "--help" || a == "-h") {
+        writeln!(stdout, "{HELP_TEXT}").map_err(|e| ScorerError::Io(format!("write help: {e}")))?;
+        return Ok(true);
+    }
+    if rest.iter().any(|a| a == "--version" || a == "-V") {
+        writeln!(stdout, "league-scorer {}", env!("CARGO_PKG_VERSION"))
+            .map_err(|e| ScorerError::Io(format!("write version: {e}")))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn run_cli_args(
     args: &[OsString],
     scorer_build_id: &str,
@@ -201,11 +319,11 @@ fn run_cli_args(
     stdout: &mut dyn Write,
 ) -> Result<(), ScorerError> {
     let mut iter = args.iter().cloned().peekable();
-    let mut _error_format = ErrorFormat::Text;
+    let mut error_format: Option<ErrorFormat> = None;
     let mut command: Option<String> = None;
 
     while let Some(arg) = iter.peek() {
-        let s = arg.to_string_lossy();
+        let s = arg.to_string_lossy().into_owned();
         if s == "--help" || s == "-h" {
             writeln!(stdout, "{HELP_TEXT}")
                 .map_err(|e| ScorerError::Io(format!("write help: {e}")))?;
@@ -216,26 +334,30 @@ fn run_cli_args(
                 .map_err(|e| ScorerError::Io(format!("write version: {e}")))?;
             return Ok(());
         }
-        if s == "--error-format" {
+        if s == "--error-format" || s.starts_with("--error-format=") {
             let _ = iter.next();
-            let val = iter
-                .next()
-                .ok_or_else(|| ScorerError::Usage("--error-format requires a value".to_owned()))?;
-            _error_format = ErrorFormat::parse(&val.to_string_lossy())?;
+            let _ = parse_error_format_flag(&s, &mut iter, &mut error_format)?;
             continue;
         }
-        command = Some(s.into_owned());
+        command = Some(s);
         let _ = iter.next();
         break;
     }
 
+    let rest: Vec<OsString> = iter.collect();
     match command.as_deref() {
         Some("score") => {
-            let parsed = parse_score_flags(iter)?;
+            if handle_post_subcommand_meta(&rest, stdout)? {
+                return Ok(());
+            }
+            let parsed = parse_score_flags(rest.into_iter(), &mut error_format)?;
             execute_score_command(&parsed, scorer_build_id, after_each_state_hook, stdout)
         }
         Some("candidates") => {
-            let parsed = parse_candidates_flags(iter)?;
+            if handle_post_subcommand_meta(&rest, stdout)? {
+                return Ok(());
+            }
+            let parsed = parse_candidates_flags(rest.into_iter(), &mut error_format)?;
             execute_candidates_command(&parsed, scorer_build_id, stdout)
         }
         Some(other) => Err(ScorerError::Usage(format!(
@@ -256,7 +378,10 @@ fn set_unique<T>(slot: &mut Option<T>, val: T, flag: &str) -> Result<(), ScorerE
     Ok(())
 }
 
-fn parse_score_flags<I>(mut iter: I) -> Result<ScoreCliArgs, ScorerError>
+fn parse_score_flags<I>(
+    mut iter: I,
+    error_format: &mut Option<ErrorFormat>,
+) -> Result<ScoreCliArgs, ScorerError>
 where
     I: Iterator<Item = OsString>,
 {
@@ -269,8 +394,11 @@ where
     let mut out_dir: Option<PathBuf> = None;
 
     while let Some(arg) = iter.next() {
-        let s = arg.to_string_lossy();
-        match s.as_ref() {
+        let s = arg.to_string_lossy().into_owned();
+        if parse_error_format_flag(&s, &mut iter, error_format)? {
+            continue;
+        }
+        match s.as_str() {
             "--blind-inputs" => set_unique(
                 &mut blind_inputs_dir,
                 take_path(&mut iter, "--blind-inputs")?,
@@ -302,10 +430,6 @@ where
                 "--scorer-crate-dir",
             )?,
             "--out" => set_unique(&mut out_dir, take_path(&mut iter, "--out")?, "--out")?,
-            "--error-format" => {
-                let val = take_string(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
-            }
             other => {
                 return Err(ScorerError::Usage(format!(
                     "unknown argument `{other}` for `score`"
@@ -330,7 +454,10 @@ where
     })
 }
 
-fn parse_candidates_flags<I>(mut iter: I) -> Result<CandidatesCliArgs, ScorerError>
+fn parse_candidates_flags<I>(
+    mut iter: I,
+    error_format: &mut Option<ErrorFormat>,
+) -> Result<CandidatesCliArgs, ScorerError>
 where
     I: Iterator<Item = OsString>,
 {
@@ -345,8 +472,11 @@ where
     let mut out_dir: Option<PathBuf> = None;
 
     while let Some(arg) = iter.next() {
-        let s = arg.to_string_lossy();
-        match s.as_ref() {
+        let s = arg.to_string_lossy().into_owned();
+        if parse_error_format_flag(&s, &mut iter, error_format)? {
+            continue;
+        }
+        match s.as_str() {
             "--checkpoints" => set_unique(
                 &mut checkpoints_dir,
                 take_path(&mut iter, "--checkpoints")?,
@@ -394,10 +524,6 @@ where
                 "--verified-checkpoints",
             )?,
             "--out" => set_unique(&mut out_dir, take_path(&mut iter, "--out")?, "--out")?,
-            "--error-format" => {
-                let val = take_string(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
-            }
             other => {
                 return Err(ScorerError::Usage(format!(
                     "unknown argument `{other}` for `candidates`"
@@ -592,12 +718,7 @@ fn execute_candidates_command(
     })?;
     let json_text = to_sorted_pretty_json(&req)?;
     let out_path = args.out_dir.join(format!("{}.json", req.state_id));
-    fs::write(&out_path, json_text.as_bytes()).map_err(|e| {
-        ScorerError::Io(sanitize_error_text(
-            &format!("write blind request JSON: {e}"),
-            &[&out_path],
-        ))
-    })?;
+    write_bytes_atomic(&out_path, json_text.as_bytes())?;
 
     writeln!(
         stdout,
@@ -717,6 +838,21 @@ fn execute_score_command(
             &[&scores_dir],
         ))
     })?;
+    if fs::read_dir(&scores_dir)
+        .map_err(|e| {
+            ScorerError::Io(sanitize_error_text(
+                &format!("read output scores dir: {e}"),
+                &[&scores_dir],
+            ))
+        })?
+        .filter_map(Result::ok)
+        .any(|entry| entry.path().extension() == Some(OsStr::new("json")))
+    {
+        return Err(ScorerError::Io(sanitize_error_text(
+            "output scores directory already contains existing JSON files",
+            &[&scores_dir],
+        )));
+    }
 
     let mut pending_outputs = Vec::with_capacity(requests.len());
     for (state_idx, (req, req_sha256)) in requests.iter().enumerate() {
@@ -778,12 +914,7 @@ fn execute_score_command(
     }
 
     for (out_path, bytes) in pending_outputs {
-        fs::write(&out_path, &bytes).map_err(|e| {
-            ScorerError::Io(sanitize_error_text(
-                &format!("write score JSON: {e}"),
-                &[&out_path],
-            ))
-        })?;
+        write_bytes_atomic(&out_path, &bytes)?;
     }
 
     writeln!(stdout, "scored_states={}", requests.len())
