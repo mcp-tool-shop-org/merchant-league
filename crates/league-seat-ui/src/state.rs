@@ -943,6 +943,12 @@ impl SeatUiState {
         self.whisper_inbox = inbox;
     }
 
+    /// Returns the currently staged whisper inbox snapshot rendered in Tab 4 (`Diplomatic Desk`).
+    #[must_use]
+    pub const fn whisper_inbox(&self) -> &WhisperInboxSnapshot {
+        &self.whisper_inbox
+    }
+
     /// Updates only the whisper desk status banner without clearing previously fetched inbox messages.
     pub fn set_whisper_status(&mut self, status: Option<WhisperDeskStatus>) {
         self.whisper_inbox.last_status = status;

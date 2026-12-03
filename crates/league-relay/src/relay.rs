@@ -6130,7 +6130,7 @@ fn format_emc_compacted_older_turns(
     emc_path: &Path,
     older_turns: &[(TranscriptEntry, TranscriptEntry)],
     redaction_key: Option<&ApiKey>,
-) -> String {
+) -> Result<String, RelayError> {
     let k_day = wording_slot("emc_key_day");
     let k_round = wording_slot("emc_key_round");
     let k_excerpt = wording_slot("emc_key_reply_excerpt");
@@ -6149,9 +6149,11 @@ fn format_emc_compacted_older_turns(
         ));
     }
     let body = lines.join("\n");
-    let _ =
-        fs::write(emc_path, format!("{body}\n")).map_err(|e| io_err(emc_path, e, redaction_key));
-    format!("{}\n{body}", wording_slot("emc_older_replies_header"))
+    write_text_atomic_synced(emc_path, &format!("{body}\n"), redaction_key)?;
+    Ok(format!(
+        "{}\n{body}",
+        wording_slot("emc_older_replies_header")
+    ))
 }
 
 struct OwnedToolHistoryMessage {
@@ -6291,11 +6293,17 @@ fn run_single_automated_seat(
     let older_replies_sec =
         if config.memory_mode == MemoryMode::Emc && loaded.turns.len() > EMC_VERBATIM_TURN_WINDOW {
             let older = &loaded.turns[..loaded.turns.len() - EMC_VERBATIM_TURN_WINDOW];
-            Some(format_emc_compacted_older_turns(
-                &emc_path,
-                older,
-                redaction_key,
-            ))
+            match format_emc_compacted_older_turns(&emc_path, older, redaction_key) {
+                Ok(section) => Some(section),
+                Err(e) => {
+                    diag_log(diag_sink, LogLevel::Normal, || {
+                        format!("warn emc_compaction_write_failed guild={guild}: {e}")
+                    });
+                    return SeatOutcome::SeatError {
+                        detail: e.to_string(),
+                    };
+                }
+            }
         } else {
             None
         };

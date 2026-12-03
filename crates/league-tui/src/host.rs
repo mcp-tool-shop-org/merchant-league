@@ -1269,6 +1269,8 @@ pub struct TuiHostSession {
     pending_input_drain: bool,
     whisper_keystore: Option<LocalKeyStore>,
     whisper_client: Option<WhisperLoopbackClient>,
+    last_whisper_poll_at: Option<std::time::Instant>,
+    consecutive_whisper_poll_failures: u32,
     local_whisper_relay: Option<WhisperRelayCoordinator>,
     local_delivered_whispers: BTreeMap<u8, Vec<league_relay::DeliveredWhisper>>,
     whisper_next_seq: BTreeMap<(u8, u8), u64>,
@@ -1281,6 +1283,18 @@ pub struct TuiHostSession {
     injected_bot_action: Option<MarketAction>,
     #[cfg(test)]
     observe_seat_calls: std::cell::Cell<usize>,
+}
+
+/// Outcome of [`TuiHostSession::poll_whisper_inbox_if_due`] for bounded backoff and diagnostics.
+pub(crate) enum WhisperPollOutcome {
+    NotDue,
+    UpToDate {
+        recovered_from_failures: u32,
+    },
+    Failed {
+        err: String,
+        consecutive_failures: u32,
+    },
 }
 
 impl std::fmt::Debug for TuiHostSession {
@@ -1387,6 +1401,8 @@ impl TuiHostSession {
             pending_input_drain: false,
             whisper_keystore: None,
             whisper_client: None,
+            last_whisper_poll_at: None,
+            consecutive_whisper_poll_failures: 0,
             local_whisper_relay: None,
             local_delivered_whispers: BTreeMap::new(),
             whisper_next_seq: BTreeMap::new(),
@@ -1586,7 +1602,12 @@ impl TuiHostSession {
 
     fn restore_seat_ui_from_host(&mut self, seat: Seat) {
         let idx = usize::from(seat.0);
+        let saved_whisper_inbox = self.seat_states[idx].whisper_inbox().clone();
         self.seat_states[idx].clear_for_hand_off();
+        self.seat_states[idx].set_whisper_inbox(saved_whisper_inbox);
+        if let Some(status) = self.whisper_statuses[idx].clone() {
+            self.seat_states[idx].set_whisper_status(Some(status));
+        }
         if let Some(pending) = self.pending_resume_digest.get_mut(idx)
             && *pending
         {
@@ -1603,6 +1624,9 @@ impl TuiHostSession {
             ));
         }
         self.refresh_active_clock_display();
+        if self.local_whisper_relay.is_some() || self.whisper_client.is_some() {
+            self.poll_whisper_inbox();
+        }
     }
 
     fn sync_checkpoint_to_host(&mut self) -> Result<(), StructuredError> {
@@ -2090,7 +2114,27 @@ impl TuiHostSession {
     }
 
     pub(crate) fn poll_whisper_inbox(&mut self) {
+        let _ = self.poll_whisper_inbox_inner();
+    }
+
+    pub(crate) fn poll_whisper_inbox_if_due(&mut self) -> WhisperPollOutcome {
+        if self.whisper_client.is_none() {
+            return WhisperPollOutcome::NotDue;
+        }
+        let interval = remote_poll_interval(self.consecutive_whisper_poll_failures);
+        if self
+            .last_whisper_poll_at
+            .is_some_and(|last| last.elapsed() < interval)
+        {
+            return WhisperPollOutcome::NotDue;
+        }
+        self.poll_whisper_inbox_inner()
+    }
+
+    fn poll_whisper_inbox_inner(&mut self) -> WhisperPollOutcome {
         let n = usize::from(self.host.seat_count());
+        let mut first_err: Option<String> = None;
+        let mut polled_remote = false;
         for s in 0..self.host.seat_count() {
             let idx = usize::from(s);
             if idx >= n {
@@ -2100,6 +2144,7 @@ impl TuiHostSession {
                 continue;
             }
             if let Some(client) = &self.whisper_client {
+                polled_remote = true;
                 match client.fetch_inbox(s) {
                     Ok(resp) => {
                         let messages = resp
@@ -2133,9 +2178,12 @@ impl TuiHostSession {
                             self.whisper_statuses[idx] = Some(status.clone());
                         }
                         if self.whisper_events.last().map(String::as_str) != Some(msg.as_str()) {
-                            self.whisper_events.push(msg);
+                            self.whisper_events.push(msg.clone());
                         }
                         self.seat_states[idx].set_whisper_status(Some(status));
+                        if first_err.is_none() {
+                            first_err = Some(msg);
+                        }
                     }
                 }
             } else if let Some(coord) = &self.local_whisper_relay {
@@ -2152,6 +2200,23 @@ impl TuiHostSession {
                     last_status: self.whisper_statuses[idx].clone(),
                 });
             }
+        }
+        if !polled_remote {
+            return WhisperPollOutcome::NotDue;
+        }
+        self.last_whisper_poll_at = Some(std::time::Instant::now());
+        if let Some(err) = first_err {
+            self.consecutive_whisper_poll_failures =
+                self.consecutive_whisper_poll_failures.saturating_add(1);
+            return WhisperPollOutcome::Failed {
+                err,
+                consecutive_failures: self.consecutive_whisper_poll_failures,
+            };
+        }
+        let recovered_from_failures = self.consecutive_whisper_poll_failures;
+        self.consecutive_whisper_poll_failures = 0;
+        WhisperPollOutcome::UpToDate {
+            recovered_from_failures,
         }
     }
 
@@ -3573,7 +3638,7 @@ impl TuiHostSession {
                             })?;
                         }
                     }
-                    if self.local_whisper_relay.is_some() {
+                    if self.local_whisper_relay.is_some() || self.whisper_client.is_some() {
                         self.poll_whisper_inbox();
                     }
                 }
@@ -12560,6 +12625,146 @@ mod tests {
 
         stop.store(true, AtomicOrdering::SeqCst);
         let _ = th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn curtain_lift_preserves_whisper_inbox_and_advance_refreshes_remote_whisper_relay() {
+        let dir =
+            std::env::temp_dir().join(format!("ml_curtain_whisper_restore_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        must_ok(std::fs::create_dir_all(&dir), "mkdir dir");
+
+        let srv = must_ok(
+            league_relay::WhisperLoopbackServer::bind_loopback_unregistered(
+                TableId(88_901),
+                TableMode::Club,
+                vec![
+                    (0, "GuildSeat0".to_owned()),
+                    (1, "GuildSeat1".to_owned()),
+                    (2, "GuildSeat2".to_owned()),
+                    (3, "GuildSeat3".to_owned()),
+                ],
+                0,
+            ),
+            "bind whisper server",
+        );
+        let peer_ks_dir = dir.join("peer1");
+        let mut peer_ks = must_ok(LocalKeyStore::open(&peer_ks_dir), "open peer ks");
+        let peer_pub = must_ok(peer_ks.ensure_seat_key(TableId(88_901), 1), "peer key");
+        let cli = must_ok(
+            WhisperLoopbackClient::connect_loopback(srv.base_url()),
+            "connect peer client",
+        );
+        must_ok(
+            cli.register_seat_pubkey(1, Some("GuildSeat1".to_owned()), &peer_pub),
+            "register peer seat 1",
+        );
+
+        let ring = dev_ring_table(1);
+        let mut session = must_ok(
+            TuiHostSession::from_ring_table(&ring, TableId(88_901), &[0], 7),
+            "setup 1 human",
+        );
+        must_ok(
+            session.configure_diplomacy(Some(&dir), Some(srv.base_url()), None),
+            "configure diplomacy",
+        );
+
+        // Seat 1 delivers whisper #1 to Seat 0 on Turn 1.
+        let mut send_peer = |seq: u64, body: &str| {
+            let stats = must_ok(cli.fetch_stats(), "fetch stats");
+            let env = UnsignedWhisperEnvelope {
+                table_id: TableId(88_901),
+                turn: stats.turn,
+                sub_round: stats.sub_round,
+                sender_seat: 1,
+                recipient_seat: 0,
+                envelope_seq: seq,
+                header: league_seat_types::IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: league_seat_types::AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: 1_000,
+                    domain_id: None,
+                },
+                untrusted_body: body.to_owned(),
+            };
+            let signed = must_ok(peer_ks.sign_whisper(&env), "sign peer whisper");
+            must_ok(cli.submit_envelope(&signed), "submit peer whisper");
+            must_ok(cli.release_tick(), "release tick");
+        };
+        send_peer(1, "Whisper one before curtain lift.");
+        session.poll_whisper_inbox();
+        assert_eq!(session.seat_states[0].whisper_inbox().messages.len(), 1);
+
+        // Lifting Privacy Curtain calls restore_seat_ui_from_host and must keep/refresh inbox!
+        let vp = ViewportSize::new(100, 30);
+        session.open_curtain_for_seat(Seat(0));
+        session.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+        must_ok(session.handle_key_event(key(' '), vp), "arm curtain");
+        must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+            "lift curtain",
+        );
+        assert!(!session.is_curtain_open());
+        assert_eq!(session.seat_states[0].whisper_inbox().messages.len(), 1);
+        assert_eq!(
+            session.seat_states[0].whisper_inbox().messages[0].body,
+            "Whisper one before curtain lift."
+        );
+
+        // Deliver whisper #2 before Pass B sweep (`advance_after_human_lock`).
+        send_peer(2, "Whisper two across turn sweep.");
+        session.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+        must_ok(session.handle_key_event(ctrl_key('l'), vp), "lock pass A");
+        session.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+        must_ok(session.handle_key_event(key(' '), vp), "arm pass B curtain");
+        must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+            "lift pass B curtain",
+        );
+        session.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+        must_ok(
+            session.handle_key_event(ctrl_key('l'), vp),
+            "lock pass B sweep to Turn 2",
+        );
+        assert_eq!(session.turn(), 2);
+        // advance_after_human_lock refreshed whisper_client AND Turn 2 Curtain lift preserves both!
+        assert_eq!(session.seat_states[0].whisper_inbox().messages.len(), 2);
+        session.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+        must_ok(session.handle_key_event(key(' '), vp), "arm T2 curtain");
+        must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+            "lift T2 curtain",
+        );
+        assert_eq!(session.seat_states[0].whisper_inbox().messages.len(), 2);
+        assert_eq!(
+            session.seat_states[0].whisper_inbox().messages[1].body,
+            "Whisper two across turn sweep."
+        );
+
+        // Even if the relay shuts down before Curtain lift, cached messages survive + error banner shows!
+        srv.shutdown();
+        session.open_curtain_for_seat(Seat(0));
+        session.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+        must_ok(
+            session.handle_key_event(key(' '), vp),
+            "arm offline curtain",
+        );
+        must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::Enter), vp),
+            "lift offline curtain",
+        );
+        assert_eq!(session.seat_states[0].whisper_inbox().messages.len(), 2);
+        assert!(
+            session.seat_states[0]
+                .whisper_inbox()
+                .last_status
+                .as_ref()
+                .is_some_and(|s| s.is_error && s.message.contains("Whisper relay unavailable"))
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

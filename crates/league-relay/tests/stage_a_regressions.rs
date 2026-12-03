@@ -525,3 +525,171 @@ fn remote_ai_join_retries_transient_poll_errors_and_surfaces_non_retryable_error
     stop.store(true, AtomicOrdering::SeqCst);
     let _ = th.join();
 }
+
+struct MockEmcOkTransport;
+
+impl Transport for MockEmcOkTransport {
+    fn post_chat_completions(
+        &self,
+        _url: &str,
+        body: &str,
+        _timeout: Duration,
+    ) -> Result<RawHttpResponse, TransportError> {
+        let marker = if body.contains("ALPHA_EMC_") {
+            "ALPHA_EMC_REPLY"
+        } else {
+            "BETA_EMC_REPLY"
+        };
+        let resp = serde_json::json!({
+            "id": "mock-emc",
+            "model": "Qwen/Qwen3-14B",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": marker
+                }
+            }],
+            "usage": {
+                "prompt_tokens": 16,
+                "completion_tokens": 8,
+                "total_tokens": 24
+            }
+        });
+        Ok(RawHttpResponse {
+            status: 200,
+            body: resp.to_string(),
+        })
+    }
+}
+
+#[test]
+fn run_turn_emc_compacts_atomically_and_surfaces_unwritable_sidecar_error() {
+    use league_relay::MemoryMode;
+
+    let tmp = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let wrapper = tmp.path().join("wrapper.md");
+    fs::write(&wrapper, "EMC_TEST_WRAPPER").unwrap_or_else(|e| panic!("write wrapper: {e}"));
+
+    let seats = SeatFile::from_json_str(
+        &serde_json::json!({
+            "seats": [
+                {
+                    "guild": "Alpha",
+                    "backend": "local",
+                    "base_url": "http://127.0.0.1:8000",
+                    "model": "Qwen/Qwen3-14B",
+                    "temperature": 0.2,
+                    "max_output_tokens": 128,
+                    "timeout_secs": 1.0,
+                    "max_gpu_secs_per_call": 2.0,
+                    "scratchpad": false,
+                    "reasoning": {
+                        "exclude_from_transcript": true,
+                        "chat_template_kwargs": { "enable_thinking": false }
+                    }
+                },
+                {
+                    "guild": "Beta",
+                    "backend": "local",
+                    "base_url": "http://127.0.0.1:8000",
+                    "model": "Qwen/Qwen3-14B",
+                    "temperature": 0.2,
+                    "max_output_tokens": 128,
+                    "timeout_secs": 1.0,
+                    "max_gpu_secs_per_call": 2.0,
+                    "scratchpad": false,
+                    "reasoning": {
+                        "exclude_from_transcript": true,
+                        "chat_template_kwargs": { "enable_thinking": false }
+                    }
+                }
+            ]
+        })
+        .to_string(),
+        None,
+    )
+    .unwrap_or_else(|e| panic!("seats: {e}"));
+
+    let game_dir = tmp.path().join("emc_game");
+    for day_num in 1..=7u8 {
+        let day = format!("{day_num:02}");
+        write_test_to_seat(&game_dir, &day, "Alpha", &format!("ALPHA_EMC_{day}"));
+        write_test_to_seat(&game_dir, &day, "Beta", &format!("BETA_EMC_{day}"));
+        let cfg = TurnConfig::new(
+            game_dir.clone(),
+            day,
+            Round::Talk,
+            seats.clone(),
+            (day_num == 1).then(|| wrapper.clone()),
+            false,
+            None,
+        )
+        .with_memory_mode(MemoryMode::Emc)
+        .with_cap_gpu_secs(Some(50.0));
+        let sum = run_turn(&cfg, &MockEmcOkTransport, None)
+            .unwrap_or_else(|e| panic!("EMC turn {day_num}: {e}"));
+        assert!(sum.all_clean(), "turn {day_num} must succeed cleanly");
+    }
+
+    let alpha_emc = game_dir.join("relay").join("seats").join("Alpha.emc.md");
+    let beta_emc = game_dir.join("relay").join("seats").join("Beta.emc.md");
+    let prior_alpha =
+        fs::read_to_string(&alpha_emc).unwrap_or_else(|e| panic!("read Alpha.emc.md: {e}"));
+    assert!(prior_alpha.contains("ALPHA_EMC_REPLY"));
+    assert!(
+        fs::read_to_string(&beta_emc)
+            .unwrap_or_else(|e| panic!("read Beta.emc.md: {e}"))
+            .contains("BETA_EMC_REPLY")
+    );
+
+    // Mark Alpha.emc.md read-only so atomic write fails closed before billing Alpha,
+    // preserves prior Alpha.emc.md content untouched, and leaves Beta healthy.
+    let mut ro_perms = fs::metadata(&alpha_emc)
+        .unwrap_or_else(|e| panic!("meta Alpha.emc.md: {e}"))
+        .permissions();
+    ro_perms.set_readonly(true);
+    fs::set_permissions(&alpha_emc, ro_perms).unwrap_or_else(|e| panic!("chmod ro: {e}"));
+
+    write_test_to_seat(&game_dir, "08", "Alpha", "ALPHA_EMC_08");
+    write_test_to_seat(&game_dir, "08", "Beta", "BETA_EMC_08");
+    let cfg_ro = TurnConfig::new(
+        game_dir.clone(),
+        "08".to_owned(),
+        Round::Talk,
+        seats,
+        None,
+        false,
+        None,
+    )
+    .with_memory_mode(MemoryMode::Emc)
+    .with_cap_gpu_secs(Some(50.0));
+    let sum_ro = run_turn(&cfg_ro, &MockEmcOkTransport, None)
+        .unwrap_or_else(|e| panic!("run_turn on unwritable emc.md: {e}"));
+
+    if let Ok(meta) = fs::metadata(&alpha_emc) {
+        let mut perms = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(&alpha_emc, perms);
+    }
+
+    assert!(!sum_ro.all_clean());
+    assert_eq!(sum_ro.reports[0].guild, "Alpha");
+    match &sum_ro.reports[0].outcome {
+        SeatOutcome::SeatError { detail } => {
+            assert!(
+                detail.contains("read-only") || detail.contains("Alpha.emc.md"),
+                "unexpected error detail: {detail}"
+            );
+        }
+        other => panic!("expected Alpha SeatError on unwritable Alpha.emc.md, got {other:?}"),
+    }
+    assert_eq!(
+        fs::read_to_string(&alpha_emc).unwrap_or_default(),
+        prior_alpha
+    );
+    assert!(matches!(
+        sum_ro.reports[1].outcome,
+        SeatOutcome::Delivered { .. }
+    ));
+}

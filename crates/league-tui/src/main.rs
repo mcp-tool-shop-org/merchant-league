@@ -778,6 +778,7 @@ where
             }
             Some(PollEvent::Tick) => {
                 session.sync_clock(events.elapsed());
+                poll_whisper_session_with_diag(session, diag_sink);
             }
             Some(PollEvent::Input(Event::Key(key))) => {
                 session.sync_clock(events.elapsed());
@@ -805,6 +806,65 @@ where
     }
 }
 
+fn emit_poll_outcome_diag(
+    diag_sink: &mut host::TuiDiagnosticSink,
+    source_label: &str,
+    recovered_from_failures: Option<u32>,
+    failure: Option<(Option<&'static str>, &str, u32)>,
+) {
+    if let Some(recovered) = recovered_from_failures
+        && recovered > 0
+    {
+        diag_sink.emit(
+            host::LogLevel::Normal,
+            &format!("{source_label} recovered after {recovered} transient failure(s)"),
+        );
+    }
+    if let Some((code, msg, consecutive_failures)) = failure
+        && (consecutive_failures == 1 || consecutive_failures.is_multiple_of(5))
+    {
+        if let Some(err_code) = code {
+            diag_sink.emit(
+                host::LogLevel::Normal,
+                &format!(
+                    "{source_label} error [{err_code}] (attempt {consecutive_failures}): {msg}"
+                ),
+            );
+        } else {
+            diag_sink.emit(
+                host::LogLevel::Normal,
+                &format!("{source_label} error (attempt {consecutive_failures}): {msg}"),
+            );
+        }
+    }
+}
+
+fn poll_whisper_session_with_diag(
+    session: &mut host::TuiHostSession,
+    diag_sink: &mut host::TuiDiagnosticSink,
+) {
+    match session.poll_whisper_inbox_if_due() {
+        host::WhisperPollOutcome::NotDue => {}
+        host::WhisperPollOutcome::UpToDate {
+            recovered_from_failures,
+        } => emit_poll_outcome_diag(
+            diag_sink,
+            "whisper relay inbox poll",
+            Some(recovered_from_failures),
+            None,
+        ),
+        host::WhisperPollOutcome::Failed {
+            err,
+            consecutive_failures,
+        } => emit_poll_outcome_diag(
+            diag_sink,
+            "whisper relay inbox poll",
+            None,
+            Some((None, &err, consecutive_failures)),
+        ),
+    }
+}
+
 fn poll_remote_session_with_diag(
     session: &mut host::RemoteTuiSession,
     diag_sink: &mut host::TuiDiagnosticSink,
@@ -813,30 +873,21 @@ fn poll_remote_session_with_diag(
         host::RemotePollOutcome::NotDue => {}
         host::RemotePollOutcome::UpToDate {
             recovered_from_failures,
-        } => {
-            if recovered_from_failures > 0 {
-                diag_sink.emit(
-                    host::LogLevel::Normal,
-                    &format!(
-                        "remote table poll recovered after {recovered_from_failures} transient failure(s)"
-                    ),
-                );
-            }
-        }
+        } => emit_poll_outcome_diag(
+            diag_sink,
+            "remote table poll",
+            Some(recovered_from_failures),
+            None,
+        ),
         host::RemotePollOutcome::Failed {
             err,
             consecutive_failures,
-        } => {
-            if consecutive_failures == 1 || consecutive_failures.is_multiple_of(5) {
-                diag_sink.emit(
-                    host::LogLevel::Normal,
-                    &format!(
-                        "remote table poll error [{}] (attempt {consecutive_failures}): {}",
-                        err.code, err.message
-                    ),
-                );
-            }
-        }
+        } => emit_poll_outcome_diag(
+            diag_sink,
+            "remote table poll",
+            None,
+            Some((Some(err.code), &err.message, consecutive_failures)),
+        ),
     }
 }
 
@@ -6944,6 +6995,176 @@ mod tests {
         assert!(disk_log.contains("first line"));
         assert!(disk_log.contains("second line"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_loop_polls_whisper_relay_on_tick_with_backoff_and_logs_disconnect_recovery() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "ml_session_loop_whisper_poll_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            panic!("mkdir: {e}");
+        }
+
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => panic!("bind: {e}"),
+        };
+        let addr = match listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => panic!("addr: {e}"),
+        };
+        let _ = listener.set_nonblocking(true);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let relay_down = Arc::new(AtomicBool::new(false));
+        let relay_down_bg = Arc::clone(&relay_down);
+        let inbox_hits = Arc::new(AtomicUsize::new(0));
+        let inbox_hits_bg = Arc::clone(&inbox_hits);
+
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let mut rdr = BufReader::new(&s);
+                        let mut req = String::new();
+                        if rdr.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("").to_owned();
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if rdr.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = rdr.read_exact(&mut buf);
+                        }
+                        let (status, reason, body): (u16, &str, &[u8]) = match path.as_str() {
+                            "/v1/register" => (200, "OK", br#"{"ok":true}"#),
+                            "/v1/inbox/0" => {
+                                inbox_hits_bg.fetch_add(1, Ordering::SeqCst);
+                                if relay_down_bg.load(Ordering::SeqCst) {
+                                    (503, "Service Unavailable", br#"{"error":"relay offline"}"#)
+                                } else {
+                                    (
+                                        200,
+                                        "OK",
+                                        br#"{"table_id":98902,"turn":1,"sub_round":1,"pending_in_window":0,"messages":[]}"#,
+                                    )
+                                }
+                            }
+                            _ => (404, "Not Found", b"{}"),
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = s.write_all(hdr.as_bytes());
+                        let _ = s.write_all(body);
+                        let _ = s.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let relay_url = format!("http://{addr}");
+        let mut session = match host::TuiHostSession::from_ring_table(
+            &default_dev_ring_table().unwrap_or_else(|e| panic!("ring table: {e}")),
+            TableId(98_902),
+            &[0],
+            7,
+        ) {
+            Ok(s) => s,
+            Err(e) => panic!("from_ring_table: {e}"),
+        };
+        if let Err(e) = session.configure_diplomacy(Some(&dir), Some(&relay_url), None) {
+            panic!("configure_diplomacy: {e}");
+        }
+        inbox_hits.store(0, Ordering::SeqCst);
+
+        let mut terminal = match Terminal::new(TestBackend::new(100, 30)) {
+            Ok(t) => t,
+            Err(e) => panic!("term: {e}"),
+        };
+        let mut sink = host::TuiDiagnosticSink::new(host::LogLevel::Normal, None);
+
+        // Pass 1: relay goes down; wait past 100ms base poll interval then send 3 rapid Ticks.
+        // Only Tick 1 hits GET /v1/inbox/0; Ticks 2-3 back off without hammering.
+        relay_down.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(120));
+        let mut down_events = ScriptedSessionEvents {
+            clock: Duration::ZERO,
+            steps: VecDeque::from([
+                (Duration::from_millis(120), PollEvent::Tick, Vec::new()),
+                (Duration::from_millis(130), PollEvent::Tick, Vec::new()),
+                (Duration::from_millis(140), PollEvent::Tick, Vec::new()),
+            ]),
+            buffered_input: VecDeque::new(),
+            drain_calls: 0,
+            on_draw: None,
+        };
+        if let Err(e) =
+            run_session_loop_with_sink(&mut terminal, &mut session, &mut down_events, &mut sink)
+        {
+            panic!("run_session_loop down: {e}");
+        }
+        assert_eq!(inbox_hits.load(Ordering::SeqCst), 1);
+
+        // Pass 2: relay comes back up; once 500ms initial backoff elapses, Tick recovers cleanly.
+        relay_down.store(false, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(540));
+        let mut recover_events = ScriptedSessionEvents {
+            clock: Duration::from_millis(680),
+            steps: VecDeque::from([(Duration::from_millis(680), PollEvent::Tick, Vec::new())]),
+            buffered_input: VecDeque::new(),
+            drain_calls: 0,
+            on_draw: None,
+        };
+        if let Err(e) =
+            run_session_loop_with_sink(&mut terminal, &mut session, &mut recover_events, &mut sink)
+        {
+            panic!("run_session_loop recover: {e}");
+        }
+        assert_eq!(inbox_hits.load(Ordering::SeqCst), 2);
+
+        let mut stderr_buf = Vec::new();
+        sink.flush_after_restore(&mut stderr_buf);
+        let diag_text = String::from_utf8_lossy(&stderr_buf);
+        assert!(
+            diag_text.contains("whisper relay inbox poll error (attempt 1)"),
+            "diag={diag_text}"
+        );
+        assert!(
+            diag_text.contains("whisper relay inbox poll recovered after 1 transient failure(s)"),
+            "diag={diag_text}"
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = th.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
