@@ -55,7 +55,7 @@ pub use freeze_gate::{
     CountDistribution, DESCRIPTIVE_ONLY_INFERENTIAL_STATUS, FreezeOptions, JoinOptions, JoinReport,
     JoinedDecisionRow, JoinedDecisionsFile, PerArmSummaryFile, PerArmSummaryRow,
     PerArmTalkCountsSummary, SCENARIO_RANDOMNESS_SCOPE_STATEMENT, ScorerFreezeFile, run_freeze,
-    run_freeze_with_provenance, run_join,
+    run_freeze_with_communication_and_provenance, run_freeze_with_provenance, run_join,
 };
 #[doc(hidden)]
 pub use freeze_gate::{write_freeze_file_with_writer, write_freeze_file_with_writer_and_remover};

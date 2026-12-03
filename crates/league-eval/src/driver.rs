@@ -1297,11 +1297,16 @@ fn recount_manifest_counters_from_decisions(
     played_turns: u8,
     seats_file: &SeatFile,
     active_arm: EvalArm,
+    communication: CommunicationMode,
 ) -> Result<RecountedManifestCounters, EvalError> {
     let (mut by_seat, mut by_arm) = init_refusal_maps(seats_file, active_arm);
     let mut wp = WrongPartCounter::default();
+    let rounds: &[Round] = match communication {
+        CommunicationMode::Talk => &[Round::Talk, Round::Act],
+        CommunicationMode::Silent => &[Round::Act],
+    };
     for day in 1..=played_turns {
-        for round in [Round::Talk, Round::Act] {
+        for &round in rounds {
             for seat in &seats_file.seats {
                 let dec_path =
                     decisions_dir.join(format!("day-{day:02}-{round}-{}.json", seat.guild));
@@ -2132,6 +2137,7 @@ pub fn run_play_with_communication_and_git_sha(
             played_turns,
             &seats_file,
             opts.arm,
+            communication,
         )?;
         (recounted.by_seat, recounted.by_arm, recounted.wrong_part)
     } else {

@@ -42,7 +42,7 @@ pub fn probe_checkpoint_sanitized(save_path: &Path, seal_path: &Path) -> Result<
     Ok(())
 }
 
-fn read_checkpoint_pair_once(
+pub(crate) fn read_checkpoint_pair_once(
     save_path: &Path,
     seal_path: &Path,
     save_label: &str,

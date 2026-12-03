@@ -3755,6 +3755,43 @@ fn coverage_s2_turn4_turn6_books_debt_claims_and_cli_edges() -> TestResult {
         assert!(parse_blind_scoring_request_strict(bad_json).is_err());
     }
 
+    // Reject duplicate JSON object keys at both top-level request and nested submission depths,
+    // plus trailing non-whitespace bytes after the root JSON object.
+    let valid_req =
+        build_arm_independent_request(&cas_s, &cas_seal, &sha_s, &sha_seal, 0, "id1", &cfg, 1)?;
+    let valid_req_text = serde_json::to_string(&valid_req)?;
+    let dup_top_json =
+        valid_req_text.replacen("\"focal_seat\":0", "\"focal_seat\":1,\"focal_seat\":0", 1);
+    assert_ne!(dup_top_json, valid_req_text);
+    let err_dup_top = parse_blind_scoring_request_strict(dup_top_json.as_bytes())
+        .err()
+        .ok_or("expected duplicate top-level key error")?;
+    assert!(
+        err_dup_top
+            .to_string()
+            .contains("duplicate JSON object key"),
+        "expected duplicate key error for top-level request, got: {err_dup_top}"
+    );
+
+    let dup_sub_json = valid_req_text.replacen(
+        "\"debt_repayment_cred\":0",
+        "\"debt_repayment_cred\":1,\"debt_repayment_cred\":0",
+        1,
+    );
+    assert_ne!(dup_sub_json, valid_req_text);
+    let err_dup_sub = parse_blind_scoring_request_strict(dup_sub_json.as_bytes())
+        .err()
+        .ok_or("expected duplicate submission key error")?;
+    assert!(
+        err_dup_sub
+            .to_string()
+            .contains("duplicate JSON object key"),
+        "expected duplicate key error for nested submission, got: {err_dup_sub}"
+    );
+
+    let trailing_json = format!("{valid_req_text} {{}}");
+    assert!(parse_blind_scoring_request_strict(trailing_json.as_bytes()).is_err());
+
     // Cover all remaining `candidates` CLI missing/invalid/IO error paths and compiled binary execution.
     for bad_args in [
         vec!["candidates", "--checkpoints", "a", "--checkpoints", "b"],

@@ -21,9 +21,9 @@ use league_eval::{
     decide_tit_for_tat_act, execute_cli_with_git_sha, extract_talk_commitments_from_messages,
     parse_eval_act_reply_for_communication, parse_eval_silent_act_reply, persist_eval_game_state,
     render_seat_view_markdown_for_communication, run_branch_with_communication_and_git_sha,
-    run_build_blind_inputs, run_freeze_with_provenance, run_join,
-    run_play_with_communication_and_git_sha, run_play_with_transport_and_git_sha,
-    run_verify_checkpoints,
+    run_build_blind_inputs, run_freeze_with_communication_and_provenance,
+    run_freeze_with_provenance, run_join, run_play_with_communication_and_git_sha,
+    run_play_with_transport_and_git_sha, run_verify_checkpoints,
 };
 use league_relay::{
     CONTROL_WORDING_ARM, GameSetupRecord, MemoryMode, MockDirTransport, NegotiationInputs,
@@ -1070,12 +1070,14 @@ fn run_scrubbed_parity_child(
             || upper.starts_with("CUDA_")
             || upper.starts_with("GGML_")
             || upper.starts_with("VLLM_")
+            || league_relay::FORBIDDEN_LOCAL_KEY_ENVS
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(&upper))
             || matches!(
                 upper.as_str(),
-                "OPENROUTER_API_KEY"
-                    | "OPENAI_API_KEY"
-                    | "ANTHROPIC_API_KEY"
+                "ANTHROPIC_API_KEY"
                     | "GEMINI_API_KEY"
+                    | "LEAGUE_API_KEY"
                     | "XAI_API_KEY"
                     | "HF_TOKEN"
                     | "HUGGING_FACE_HUB_TOKEN"
@@ -1418,7 +1420,7 @@ fn resume_lock_refuses_mismatched_communication_condition() -> Result<(), Box<dy
         &default_play_opts(
             silent_dir.clone(),
             seats.clone(),
-            silent_w,
+            silent_w.clone(),
             None,
             EvalArm::Off,
             1,
@@ -1429,7 +1431,14 @@ fn resume_lock_refuses_mismatched_communication_condition() -> Result<(), Box<dy
         &test_git_sha(),
     )?;
     let Err(err_st) = run_play_with_communication_and_git_sha(
-        &default_play_opts(silent_dir, seats, talk_w, None, EvalArm::Off, 2),
+        &default_play_opts(
+            silent_dir.clone(),
+            seats.clone(),
+            talk_w,
+            None,
+            EvalArm::Off,
+            2,
+        ),
         CommunicationMode::Talk,
         &NoopTransport,
         None,
@@ -1438,6 +1447,38 @@ fn resume_lock_refuses_mismatched_communication_condition() -> Result<(), Box<dy
         panic!("expected INCOMPATIBLE_EVAL_SETUP when resuming silent as talk");
     };
     assert_eq!(err_st.code(), "INCOMPATIBLE_EVAL_SETUP");
+
+    // Resuming a 1-turn Silent game under Silent must recount Act decisions without requiring
+    // omitted Talk decisions and advance cleanly to turn 2.
+    let resumed_silent = run_play_with_communication_and_git_sha(
+        &default_play_opts(silent_dir.clone(), seats, silent_w, None, EvalArm::Off, 2),
+        CommunicationMode::Silent,
+        &NoopTransport,
+        None,
+        &test_git_sha(),
+    )?;
+    assert_eq!(resumed_silent.played_turns, 2);
+    assert_eq!(resumed_silent.communication, CommunicationMode::Silent);
+    assert!(
+        silent_dir
+            .join("decisions/day-01-act-Foundry.json")
+            .is_file()
+    );
+    assert!(
+        silent_dir
+            .join("decisions/day-02-act-Foundry.json")
+            .is_file()
+    );
+    assert!(
+        !silent_dir
+            .join("decisions/day-01-talk-Foundry.json")
+            .exists()
+    );
+    assert!(
+        !silent_dir
+            .join("decisions/day-02-talk-Foundry.json")
+            .exists()
+    );
 
     Ok(())
 }
@@ -1823,7 +1864,7 @@ fn pipeline_refuses_mixed_communication_and_runs_pure_silent()
     let freeze: ScorerFreezeFile = run_freeze_with_provenance(
         &FreezeOptions {
             blind_dir: blind_dir.clone(),
-            config_path: cfg_path,
+            config_path: cfg_path.clone(),
             control_wording_arm: CONTROL_WORDING_ARM.to_owned(),
             out_path: freeze_path.clone(),
             verified_checkpoints_path: vc_path.clone(),
@@ -1834,6 +1875,141 @@ fn pipeline_refuses_mixed_communication_and_runs_pure_silent()
         &test_git_sha(),
     )?;
     assert_eq!(freeze.communication, CommunicationMode::Silent);
+
+    // Ambiguous freeze with neither explicit communication nor provenance must fail closed.
+    let ambig_freeze_path = tmp.join("ambig_freeze.json");
+    let Err(ambig_err) = run_freeze_with_provenance(
+        &FreezeOptions {
+            blind_dir: blind_dir.clone(),
+            config_path: cfg_path.clone(),
+            control_wording_arm: CONTROL_WORDING_ARM.to_owned(),
+            out_path: ambig_freeze_path.clone(),
+            verified_checkpoints_path: vc_path.clone(),
+            scorer_crate_dir: None,
+        },
+        None,
+        &[],
+        &test_git_sha(),
+    ) else {
+        panic!("ambiguous provenance-free freeze must fail closed");
+    };
+    assert_eq!(ambig_err.code(), "INVALID_USAGE");
+    assert!(!ambig_freeze_path.exists());
+
+    // Explicit `Talk` contradicting `Silent` provenance must fail closed with MIXED_COMMUNICATION_CONDITIONS.
+    let mismatch_freeze_path = tmp.join("mismatch_comm_freeze.json");
+    let Err(comm_mismatch_err) = run_freeze_with_communication_and_provenance(
+        &FreezeOptions {
+            blind_dir: blind_dir.clone(),
+            config_path: cfg_path.clone(),
+            control_wording_arm: CONTROL_WORDING_ARM.to_owned(),
+            out_path: mismatch_freeze_path.clone(),
+            verified_checkpoints_path: vc_path.clone(),
+            scorer_crate_dir: None,
+        },
+        Some(CommunicationMode::Talk),
+        Some(&arm_map_dir),
+        std::slice::from_ref(&silent_dir),
+        &test_git_sha(),
+    ) else {
+        panic!("explicit Talk contradicting Silent provenance must fail closed");
+    };
+    assert_eq!(comm_mismatch_err.code(), "MIXED_COMMUNICATION_CONDITIONS");
+    assert!(!mismatch_freeze_path.exists());
+
+    // CLI `freeze` without `--communication` or provenance refuses ambiguously; `--communication talk`
+    // against Silent provenance refuses; `--communication silent` without provenance succeeds.
+    let mut cli_out = Vec::new();
+    let mut cli_err = Vec::new();
+    let cli_ambig_path = tmp.join("cli_ambig_freeze.json");
+    let ambig_cli_code = execute_cli_with_git_sha(
+        [
+            "freeze",
+            "--blind",
+            &blind_dir.to_string_lossy(),
+            "--config",
+            &cfg_path.to_string_lossy(),
+            "--control-wording-arm",
+            CONTROL_WORDING_ARM,
+            "--verified-checkpoints",
+            &vc_path.to_string_lossy(),
+            "--out",
+            &cli_ambig_path.to_string_lossy(),
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from),
+        &mut cli_out,
+        &mut cli_err,
+        &test_git_sha(),
+    );
+    assert_eq!(ambig_cli_code, 1);
+    assert!(String::from_utf8_lossy(&cli_err).contains("INVALID_USAGE"));
+    assert!(!cli_ambig_path.exists());
+
+    cli_out.clear();
+    cli_err.clear();
+    let cli_mismatch_path = tmp.join("cli_mismatch_freeze.json");
+    let mismatch_cli_code = execute_cli_with_git_sha(
+        [
+            "freeze",
+            "--blind",
+            &blind_dir.to_string_lossy(),
+            "--config",
+            &cfg_path.to_string_lossy(),
+            "--control-wording-arm",
+            CONTROL_WORDING_ARM,
+            "--communication",
+            "talk",
+            "--arm-map",
+            &arm_map_dir.to_string_lossy(),
+            "--verified-checkpoints",
+            &vc_path.to_string_lossy(),
+            "--out",
+            &cli_mismatch_path.to_string_lossy(),
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from),
+        &mut cli_out,
+        &mut cli_err,
+        &test_git_sha(),
+    );
+    assert_eq!(mismatch_cli_code, 1);
+    assert!(String::from_utf8_lossy(&cli_err).contains("MIXED_COMMUNICATION_CONDITIONS"));
+    assert!(!cli_mismatch_path.exists());
+
+    cli_out.clear();
+    cli_err.clear();
+    let cli_silent_path = tmp.join("cli_silent_freeze.json");
+    let silent_cli_code = execute_cli_with_git_sha(
+        [
+            "freeze",
+            "--blind",
+            &blind_dir.to_string_lossy(),
+            "--config",
+            &cfg_path.to_string_lossy(),
+            "--control-wording-arm",
+            CONTROL_WORDING_ARM,
+            "--communication",
+            "silent",
+            "--verified-checkpoints",
+            &vc_path.to_string_lossy(),
+            "--out",
+            &cli_silent_path.to_string_lossy(),
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from),
+        &mut cli_out,
+        &mut cli_err,
+        &test_git_sha(),
+    );
+    assert_eq!(
+        silent_cli_code,
+        0,
+        "cli silent freeze stderr={}",
+        String::from_utf8_lossy(&cli_err)
+    );
+    let cli_silent_freeze: ScorerFreezeFile = serde_json::from_slice(&fs::read(&cli_silent_path)?)?;
+    assert_eq!(cli_silent_freeze.communication, CommunicationMode::Silent);
 
     // Mixed join (adding talk_dir in source_game_dirs) must refuse before writing outputs.
     let Err(mixed_join) = run_join(&JoinOptions {

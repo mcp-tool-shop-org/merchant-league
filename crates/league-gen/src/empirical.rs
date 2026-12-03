@@ -586,12 +586,14 @@ pub fn compute_rollout_grading(
                         yield_mult[target] *= (1.0 - shock.magnitude).max(0.20);
                     }
                     HorizonShockKind::TariffHoliday
-                        if turn >= shock.realize_turn && turn <= shock.realize_turn + 1 =>
+                        if turn >= shock.realize_turn
+                            && turn <= shock.realize_turn.saturating_add(1) =>
                     {
                         tariff_mult[target] *= (1.0 - shock.magnitude).max(0.0);
                     }
                     HorizonShockKind::DemandSurge
-                        if turn >= shock.realize_turn && turn <= shock.realize_turn + 1 =>
+                        if turn >= shock.realize_turn
+                            && turn <= shock.realize_turn.saturating_add(1) =>
                     {
                         proj_mult[target] *= 1.0 + shock.magnitude;
                     }
@@ -1329,5 +1331,40 @@ mod tests {
         assert_eq!(cmp.ring_4p.trials, 200);
         assert_eq!(cmp.ring_5p.trials, 200);
         assert_eq!(cmp.ring_6p.trials, 200);
+    }
+
+    #[test]
+    fn compute_rollout_grading_handles_u8_max_shock_turn_without_overflow() {
+        use crate::generator::generate_ring_table;
+        use crate::schema::{HorizonShockKind, ScheduledShock};
+
+        let cfg = GeneratorConfig {
+            seat_count: Some(SeatCount::Four),
+            ..GeneratorConfig::default()
+        };
+        let Ok((mut table, report)) = generate_ring_table(42, &cfg) else {
+            panic!("table generates");
+        };
+        table.shocks.push(ScheduledShock {
+            hint_turn: 253,
+            forecast_turn: 254,
+            realize_turn: u8::MAX,
+            target_seat: 0,
+            kind: HorizonShockKind::TariffHoliday,
+            magnitude: 0.2,
+        });
+        table.shocks.push(ScheduledShock {
+            hint_turn: 253,
+            forecast_turn: 254,
+            realize_turn: u8::MAX,
+            target_seat: 1,
+            kind: HorizonShockKind::DemandSurge,
+            magnitude: 0.2,
+        });
+        let grading = compute_rollout_grading(&table, &report);
+        assert_eq!(
+            grading.per_card_completion_bps.len(),
+            table.mandate_deck.len()
+        );
     }
 }

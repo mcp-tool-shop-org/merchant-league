@@ -256,8 +256,13 @@ for (const [id, hits] of flagged) {
     );
   } else {
     for (const { owner, ownerVuln, advisory } of hits) {
-      if (exception.package !== owner || advisory.name !== owner) {
+      if (exception.package !== owner) {
         reasons.push(`it is filed under ${owner}, but the exception names ${exception.package}`);
+      }
+      if (advisory.name !== owner) {
+        reasons.push(
+          `it is filed under ${owner}, but the advisory names ${typeof advisory.name === 'string' ? advisory.name : JSON.stringify(advisory.name)}`
+        );
       }
       if (typeof advisory.range !== 'string' || squash(advisory.range) !== squash(exception.range)) {
         reasons.push(`its reported range is ${JSON.stringify(advisory.range)}, not the excepted ${exception.range}: re-check the advisory`);

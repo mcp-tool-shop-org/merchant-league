@@ -1568,6 +1568,8 @@ fn verify_checkpoints_and_join_cover_remaining_layout_and_manifest_error_branche
             cfg_path.to_str().ok_or("utf8")?,
             "--control-wording-arm",
             CONTROL_WORDING_ARM,
+            "--communication",
+            "talk",
             "--verified-checkpoints",
             vc_cas.to_str().ok_or("utf8")?,
             "--out",

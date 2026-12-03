@@ -769,6 +769,8 @@ fn e2e_synthetic_play_branch_blind_score_freeze_and_join_pipeline() -> TestResul
             cfg_path.to_str().ok_or("utf8")?,
             "--control-wording-arm",
             CONTROL_WORDING_ARM,
+            "--communication",
+            "talk",
             "--verified-checkpoints",
             vc_path.to_str().ok_or("utf8")?,
             "--out",

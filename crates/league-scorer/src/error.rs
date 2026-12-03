@@ -40,9 +40,6 @@ pub fn sanitize_error_text(msg: &str, sensitive_paths: &[&Path]) -> String {
                     cleaned = cleaned.replace(&with_sep, "");
                     cleaned = cleaned.replace(&with_fwd_sep, "");
                 }
-                cleaned = cleaned.replace(&parent_str, "<dir>");
-                let fwd_parent = parent_str.replace('\\', "/");
-                cleaned = cleaned.replace(&fwd_parent, "<dir>");
             }
         }
     }
@@ -417,5 +414,35 @@ impl From<CheckpointVerifyError> for ScorerError {
 impl ToStructuredError for ScorerError {
     fn to_structured_error(&self) -> StructuredError {
         StructuredError::new(self.code(), self.to_string(), self.hint(), false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::sanitize_error_text;
+
+    #[test]
+    fn sanitize_error_text_preserves_short_or_root_substrings_outside_paths() {
+        let rel_short = Path::new("a/ckpt.json");
+        let msg = "failed to read a/ckpt.json: permission denied at address";
+        let cleaned = sanitize_error_text(msg, &[rel_short]);
+        assert_eq!(
+            cleaned,
+            "failed to read ckpt.json: permission denied at address"
+        );
+        assert!(!cleaned.contains("<dir>"));
+
+        let root_path = Path::new("/ckpt.json");
+        let msg_root = "failed to read /ckpt.json: a/b/c error";
+        let cleaned_root = sanitize_error_text(msg_root, &[root_path]);
+        assert_eq!(cleaned_root, "failed to read ckpt.json: a/b/c error");
+        assert!(!cleaned_root.contains("<dir>"));
+
+        let nested = Path::new("/secret/run_dir/ckpt.save.json");
+        let msg_nested = "read /secret/run_dir/ckpt.save.json in /secret/run_dir/other.seal";
+        let cleaned_nested = sanitize_error_text(msg_nested, &[nested]);
+        assert_eq!(cleaned_nested, "read ckpt.save.json in other.seal");
     }
 }

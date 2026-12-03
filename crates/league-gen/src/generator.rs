@@ -799,6 +799,7 @@ pub enum PlrChoice {
 
 /// Deterministic Prioritized Level Replay (PLR) seed scheduler for headless training.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "RawPlrSampler")]
 pub struct PlrSampler {
     max_buffer_len: usize,
     staleness_weight: f64,
@@ -808,6 +809,71 @@ pub struct PlrSampler {
     next_fresh_counter: u64,
     entries: Vec<PlrEntry>,
     stream: PlrRngState,
+}
+
+#[derive(Deserialize)]
+struct RawPlrSampler {
+    max_buffer_len: usize,
+    staleness_weight: f64,
+    temperature: f64,
+    replay_prob: f64,
+    step: u64,
+    next_fresh_counter: u64,
+    entries: Vec<PlrEntry>,
+    stream: PlrRngState,
+}
+
+impl TryFrom<RawPlrSampler> for PlrSampler {
+    type Error = GenError;
+
+    fn try_from(raw: RawPlrSampler) -> Result<Self, Self::Error> {
+        if raw.max_buffer_len == 0 {
+            return Err(GenError::InvalidConfig(
+                "PlrSampler max_buffer_len must be at least 1".to_owned(),
+            ));
+        }
+        if !raw.staleness_weight.is_finite() || !(0.0..=1.0).contains(&raw.staleness_weight) {
+            return Err(GenError::InvalidConfig(
+                "PlrSampler staleness_weight must be finite and in [0.0, 1.0]".to_owned(),
+            ));
+        }
+        if !raw.temperature.is_finite() || raw.temperature <= 0.0 {
+            return Err(GenError::InvalidConfig(
+                "PlrSampler temperature must be finite and strictly positive".to_owned(),
+            ));
+        }
+        if !raw.replay_prob.is_finite() || !(0.0..=1.0).contains(&raw.replay_prob) {
+            return Err(GenError::InvalidConfig(
+                "PlrSampler replay_prob must be finite and in [0.0, 1.0]".to_owned(),
+            ));
+        }
+        if raw.entries.len() > raw.max_buffer_len {
+            return Err(GenError::InvalidConfig(format!(
+                "PlrSampler entries length {} exceeds max_buffer_len {}",
+                raw.entries.len(),
+                raw.max_buffer_len
+            )));
+        }
+        let mut seen_seeds = std::collections::HashSet::with_capacity(raw.entries.len());
+        for entry in &raw.entries {
+            if !seen_seeds.insert(entry.seed()) {
+                return Err(GenError::InvalidConfig(format!(
+                    "PlrSampler contains duplicate seed {}",
+                    entry.seed()
+                )));
+            }
+        }
+        Ok(Self {
+            max_buffer_len: raw.max_buffer_len,
+            staleness_weight: raw.staleness_weight,
+            temperature: raw.temperature,
+            replay_prob: raw.replay_prob,
+            step: raw.step,
+            next_fresh_counter: raw.next_fresh_counter,
+            entries: raw.entries,
+            stream: raw.stream,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -833,6 +899,9 @@ impl PlrSampler {
     /// `staleness_weight` in `[0.0, 1.0]`, rank exponent `temperature > 0.0`, and replay probability
     /// `replay_prob` in `[0.0, 1.0]`.
     ///
+    /// Non-finite numeric parameters fall back to finite defaults (`0.0` for `staleness_weight`
+    /// and `replay_prob`, `1.0` for `temperature`).
+    ///
     /// Note: `temperature == 1.0` uses exact rational reciprocals `1 / rank`; non-unit `temperature`
     /// invokes platform `f64::powf`.
     #[must_use]
@@ -843,11 +912,26 @@ impl PlrSampler {
         temperature: f64,
         replay_prob: f64,
     ) -> Self {
+        let clean_staleness = if staleness_weight.is_finite() {
+            staleness_weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let clean_temperature = if temperature.is_finite() {
+            temperature.max(0.05)
+        } else {
+            1.0
+        };
+        let clean_replay_prob = if replay_prob.is_finite() {
+            replay_prob.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         Self {
             max_buffer_len: max_buffer_len.max(1),
-            staleness_weight: staleness_weight.clamp(0.0, 1.0),
-            temperature: temperature.max(0.05),
-            replay_prob: replay_prob.clamp(0.0, 1.0),
+            staleness_weight: clean_staleness,
+            temperature: clean_temperature,
+            replay_prob: clean_replay_prob,
             step: 0,
             next_fresh_counter: 1,
             entries: Vec::new(),
@@ -920,7 +1004,7 @@ impl PlrSampler {
     /// wrapped pass never hands out a seed that is already tracked.
     pub fn sample_next(&mut self) -> PlrChoice {
         self.step = self.step.saturating_add(1);
-        let fill_fraction = (self.entries.len() as f64) / (self.max_buffer_len as f64);
+        let fill_fraction = (self.entries.len() as f64) / (self.max_buffer_len.max(1) as f64);
         let effective_replay_prob = self.replay_prob * fill_fraction;
         let roll = self.stream.next_unit();
 
@@ -2203,6 +2287,61 @@ mod tests {
             serde_json::from_str::<PlrEntry>(r#"{"seed":10,"score":1.0,"last_seen_step":0}"#)
                 .is_err()
         );
+
+        // Non-finite parameters in PlrSampler::new must fall back to finite defaults rather than
+        // leaving NaN/Inf in staleness_weight, temperature, or replay_prob.
+        let mut nan_staleness = PlrSampler::new(42, 3, f64::NAN, f64::NAN, 1.0);
+        assert!(nan_staleness.record_score(10_000, 100.0).is_ok());
+        assert!(nan_staleness.record_score(10_001, 10.0).is_ok());
+        assert!(nan_staleness.record_score(10_002, 1.0).is_ok());
+        let mut replay_picks = std::collections::HashSet::new();
+        for _ in 0..24 {
+            let PlrChoice::Replay(picked) = nan_staleness.sample_next() else {
+                panic!("full buffer with replay_prob=1.0 must replay");
+            };
+            replay_picks.insert(picked);
+        }
+        assert!(
+            replay_picks.contains(&10_000),
+            "NaN staleness_weight must not pin every replay pick to last entry: {replay_picks:?}"
+        );
+
+        let mut nan_replay = PlrSampler::new(42, 2, 0.25, f64::INFINITY, f64::NAN);
+        assert!(nan_replay.record_score(10_000, 5.0).is_ok());
+        for _ in 0..8 {
+            assert!(matches!(nan_replay.sample_next(), PlrChoice::Fresh(_)));
+        }
+
+        // Deserializing PlrSampler validates max_buffer_len >= 1, finite ranges, and buffer bounds.
+        let Ok(mut encoded_val) = serde_json::to_value(&plr) else {
+            panic!("serialize PlrSampler to Value");
+        };
+        encoded_val["max_buffer_len"] = serde_json::json!(0);
+        assert!(serde_json::from_value::<PlrSampler>(encoded_val).is_err());
+
+        for (field, bad_val) in [
+            ("staleness_weight", serde_json::json!(-0.1)),
+            ("staleness_weight", serde_json::json!(1.5)),
+            ("temperature", serde_json::json!(0.0)),
+            ("temperature", serde_json::json!(-1.0)),
+            ("replay_prob", serde_json::json!(-0.1)),
+            ("replay_prob", serde_json::json!(1.5)),
+        ] {
+            let Ok(mut val) = serde_json::to_value(&plr) else {
+                panic!("serialize PlrSampler to Value");
+            };
+            val[field] = bad_val;
+            assert!(
+                serde_json::from_value::<PlrSampler>(val).is_err(),
+                "invalid {field} must fail deserialization"
+            );
+        }
+
+        let Ok(mut overfull_val) = serde_json::to_value(&plr) else {
+            panic!("serialize PlrSampler to Value");
+        };
+        overfull_val["max_buffer_len"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<PlrSampler>(overfull_val).is_err());
 
         for init_seed in [0_u64, 42, 1_500_000, SEALED_SEED_MIN, u64::MAX] {
             let mut fresh_only = PlrSampler::new(init_seed, 4, 0.2, 1.0, 0.0);
