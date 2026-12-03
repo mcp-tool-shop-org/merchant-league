@@ -1285,7 +1285,7 @@ where
         req: &SignedMarketActionRequest,
     ) -> Result<RemoteTableSnapshot, (u16, String)> {
         if let Err(e) = self.check_clock_and_maybe_advance() {
-            return Err((500, format!("clock advance failed: {e}")));
+            return Err(coord_clock_or_settlement_err("clock advance failed", &e));
         }
         if req.table_id != self.steward.table_id() {
             return Err((400, "table_id mismatch".to_owned()));
@@ -1294,7 +1294,8 @@ where
             return Err((
                 409,
                 format!(
-                    "turn mismatch: active turn={}, phase={:?}",
+                    "turn mismatch: requested turn={}, active turn={}, phase={:?}",
+                    req.turn,
                     self.steward.turn(),
                     self.steward.phase()
                 ),
@@ -1324,7 +1325,14 @@ where
 
         let prev_seq = self.market_seqs.get(&req.seat).copied().unwrap_or(0);
         if req.seq == 0 || req.seq <= prev_seq {
-            return Err((409, format!("non-monotonic market action seq {}", req.seq)));
+            let next_seq = prev_seq.saturating_add(1);
+            return Err((
+                409,
+                format!(
+                    "non-monotonic market action seq {} (last accepted seq={prev_seq}; next must be >= {next_seq})",
+                    req.seq
+                ),
+            ));
         }
         if let Err(e) = self.steward.submit_market_action(req.action.clone()) {
             self.pin_archivist_and_flush().map_err(|pe| {
@@ -1376,7 +1384,8 @@ where
             return Err((
                 409,
                 format!(
-                    "turn mismatch: active turn={}, phase={:?}",
+                    "turn mismatch: requested turn={}, active turn={}, phase={:?}",
+                    req.turn,
                     self.steward.turn(),
                     self.steward.phase()
                 ),
@@ -1419,10 +1428,10 @@ where
         };
 
         if !already_submitted {
-            let (obs_ledger, obs_ripple_close) = self
-                .steward
-                .observe_validated_header()
-                .map_err(|e| (500, format!("failed reading validated ledger header: {e}")))?;
+            let (obs_ledger, obs_ripple_close) =
+                self.steward.observe_validated_header().map_err(|e| {
+                    coord_clock_or_settlement_err("failed reading validated ledger header", &e)
+                })?;
             let receipt_ledger_index = obs_ledger.max(self.clock_state.last_validated_ledger_index);
             let received_close_time_unix = obs_ripple_close
                 .saturating_add(XRPL_RIPPLE_EPOCH_UNIX)
@@ -1476,14 +1485,19 @@ where
         req: &SignedTurnSubmissionRequest,
     ) -> Result<RemoteTableSnapshot, (u16, String)> {
         if let Err(e) = self.check_clock_and_maybe_advance() {
-            return Err((500, format!("clock advance failed: {e}")));
+            return Err(coord_clock_or_settlement_err("clock advance failed", &e));
         }
         let all_submitted = self.accept_turn_bundle_without_settling(req)?;
         if all_submitted {
             let early = self.clock_state.effective_t_commit_close_unix.is_some()
                 || self.last_validated_close_time_unix < self.clock_state.t_commit_close_unix;
-            self.settle_active_turn(false, early)
-                .map_err(|e| (500, format!("turn settlement failed: {e}")))?;
+            self.settle_active_turn(false, early).map_err(|e| {
+                let context = format!(
+                    "turn {} bundle for seat {} was persisted, but turn settlement failed (poll GET /v1/state/{} for settlement status)",
+                    req.turn, req.seat, req.seat
+                );
+                coord_clock_or_settlement_err(&context, &e)
+            })?;
         }
 
         self.snapshot_for_seat(req.seat)
@@ -1793,9 +1807,28 @@ where
             raw.nonce.as_deref(),
             raw.signature.as_deref(),
         ) else {
+            let mut missing = Vec::new();
+            if raw.table.is_none() {
+                missing.push(HEADER_GAME_TABLE);
+            }
+            if raw.seat.is_none() {
+                missing.push(HEADER_GAME_SEAT);
+            }
+            if raw.timestamp.is_none() {
+                missing.push(HEADER_GAME_TIMESTAMP);
+            }
+            if raw.nonce.is_none() {
+                missing.push(HEADER_GAME_NONCE);
+            }
+            if raw.signature.is_none() {
+                missing.push(HEADER_GAME_SIGNATURE);
+            }
             return Err(HttpDispatchResponse::json_error(
                 StatusCode::UNAUTHORIZED,
-                "missing required Ed25519 read authentication headers",
+                &format!(
+                    "missing required Ed25519 read authentication headers: {}",
+                    missing.join(", ")
+                ),
             ));
         };
 
@@ -2389,6 +2422,14 @@ where
     }
 }
 
+fn coord_clock_or_settlement_err(context: &str, err: &StewardError) -> (u16, String) {
+    let status = if err.is_transient() { 503 } else { 500 };
+    (
+        status,
+        format!("{context}: {}", scrub_secret_text(&err.to_string())),
+    )
+}
+
 fn checkpoint_truncate_non_fatal(
     store: &StewardStore,
     table_id: TableId,
@@ -2598,14 +2639,22 @@ impl HttpDispatchResponse {
         }
     }
 
-    fn json_error(status: StatusCode, message: &str) -> Self {
+    fn json_error_with_retry(
+        status: StatusCode,
+        retry_after: Option<&'static str>,
+        message: &str,
+    ) -> Self {
         Self {
             status,
-            retry_after: None,
-            body: serde_json::json!({ "error": message })
+            retry_after,
+            body: serde_json::json!({ "error": scrub_secret_text(message) })
                 .to_string()
                 .into_bytes(),
         }
+    }
+
+    fn json_error(status: StatusCode, message: &str) -> Self {
+        Self::json_error_with_retry(status, None, message)
     }
 
     fn json_value(
@@ -2622,7 +2671,8 @@ impl HttpDispatchResponse {
 
     fn from_coord_err((code, msg): (u16, String)) -> Self {
         let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        Self::json_error(status, &msg)
+        let retry_after = (status == StatusCode::SERVICE_UNAVAILABLE).then_some("1");
+        Self::json_error_with_retry(status, retry_after, &msg)
     }
 
     fn into_hyper_response(self) -> Response<Full<Bytes>> {
@@ -7206,6 +7256,264 @@ mod tests {
 
         must(reader.execute_batch("COMMIT;"), "release reader");
         drop(reader);
+        drop(coord);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_client_retry_conflict_auth_and_secret_scrubbing_contracts() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // 1. HttpDispatchResponse::json_error scrubs secret seeds and API keys.
+        let leaked_resp = HttpDispatchResponse::json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "rpc fail sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r Bearer tok_secret OPENROUTER_API_KEY=sk-or-999",
+        );
+        let leaked_body = String::from_utf8_lossy(&leaked_resp.body);
+        assert!(!leaked_body.contains("sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r"));
+        assert!(!leaked_body.contains("tok_secret"));
+        assert!(!leaked_body.contains("sk-or-999"));
+
+        // 2. Setup table with injectable transient beacon failure.
+        let dir = std::env::temp_dir().join(format!(
+            "ml_http_ux_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        must(std::fs::create_dir_all(&dir), "mkdir");
+
+        let table_id = TableId(9820);
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 23, deal),
+            "bootstrap",
+        );
+        let fail_beacon = Arc::new(AtomicBool::new(false));
+        let fail_beacon_cb = Arc::clone(&fail_beacon);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                move |round| {
+                    if fail_beacon_cb.load(Ordering::Relaxed) {
+                        return Err(StewardError::DrandRelayFailed(
+                            "simulated outage sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ".to_owned(),
+                        ));
+                    }
+                    vendored_quicknet_sig(round)
+                },
+                store,
+            ),
+            "coord",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(LocalKeyStore::open(&dir.join(format!("s{seat}"))), "ks");
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        // 3. verify_read_auth 401 lists exact missing X-Game-* header names.
+        let uri_state: Uri = "/v1/state/0".parse().unwrap_or_else(|e| panic!("uri: {e}"));
+        let none_auth = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders::default());
+        let resp_all_missing =
+            dispatch_steward_request(&mut coord, &Method::GET, &uri_state, &none_auth, b"");
+        assert_eq!(resp_all_missing.status, StatusCode::UNAUTHORIZED);
+        let body_all_missing = String::from_utf8_lossy(&resp_all_missing.body);
+        for hdr in [
+            HEADER_GAME_TABLE,
+            HEADER_GAME_SEAT,
+            HEADER_GAME_TIMESTAMP,
+            HEADER_GAME_NONCE,
+            HEADER_GAME_SIGNATURE,
+        ] {
+            assert!(
+                body_all_missing.contains(hdr),
+                "expected missing header `{hdr}` in 401 `{body_all_missing}`"
+            );
+        }
+
+        let partial_auth = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders {
+            table: Some("9820".to_owned()),
+            seat: Some("0".to_owned()),
+            timestamp: None,
+            nonce: None,
+            signature: None,
+        });
+        let resp_partial =
+            dispatch_steward_request(&mut coord, &Method::GET, &uri_state, &partial_auth, b"");
+        assert_eq!(resp_partial.status, StatusCode::UNAUTHORIZED);
+        let body_partial = String::from_utf8_lossy(&resp_partial.body);
+        assert!(!body_partial.contains(HEADER_GAME_TABLE));
+        assert!(!body_partial.contains(HEADER_GAME_SEAT));
+        assert!(body_partial.contains(HEADER_GAME_TIMESTAMP));
+        assert!(body_partial.contains(HEADER_GAME_NONCE));
+        assert!(body_partial.contains(HEADER_GAME_SIGNATURE));
+
+        // 4. 409 errors include requested turn and last accepted / next expected market seq bounds.
+        let action0 = MarketAction::PostOffer {
+            seat: 0,
+            order: OfferProposal {
+                side: OfferSide::Sell,
+                good: AssetId::Raw(0),
+                amount: 1,
+                price_per_unit_cred: 1_000,
+                domain_id: None,
+                is_hybrid: false,
+            },
+        };
+        let sign_market = |ks: &mut LocalKeyStore, turn: u8, seat: u8, seq: u64| {
+            let payload = must(
+                remote_market_action_signing_bytes(table_id, turn, seat, seq, &action0),
+                "mpayload",
+            );
+            let sig = must(
+                ks.sign_domain_bytes(table_id, seat, REMOTE_MARKET_ACTION_DOMAIN_TAG, &payload),
+                "msig",
+            );
+            SignedMarketActionRequest {
+                table_id,
+                turn,
+                seat,
+                seq,
+                action: action0.clone(),
+                signature: sig,
+            }
+        };
+        let wrong_turn_mkt = coord
+            .handle_market_action(&sign_market(&mut stores[0], 9, 0, 1))
+            .err()
+            .unwrap_or_else(|| panic!("expected 409 turn mismatch"));
+        assert_eq!(wrong_turn_mkt.0, 409);
+        assert!(wrong_turn_mkt.1.contains("requested turn=9"));
+        assert!(wrong_turn_mkt.1.contains("active turn=1"));
+
+        must(
+            coord
+                .handle_market_action(&sign_market(&mut stores[0], 1, 0, 1))
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "accept seq 1",
+        );
+        let replay_mkt = coord
+            .handle_market_action(&sign_market(&mut stores[0], 1, 0, 1))
+            .err()
+            .unwrap_or_else(|| panic!("expected 409 replay"));
+        assert_eq!(replay_mkt.0, 409);
+        assert!(
+            replay_mkt
+                .1
+                .contains("last accepted seq=1; next must be >= 2")
+        );
+
+        // 5. Transient settlement failure on final submit-turn returns 503 + Retry-After: 1,
+        // scrubs secrets, and explicitly tells the client the bundle was persisted.
+        let sign_turn = |ks: &mut LocalKeyStore, turn: u8, seat: u8| {
+            let bundle = SealedOrderBundle::default();
+            let payload = must(
+                remote_turn_bundle_signing_bytes(table_id, turn, seat, &bundle),
+                "tpayload",
+            );
+            let sig = must(
+                ks.sign_domain_bytes(table_id, seat, REMOTE_TURN_BUNDLE_DOMAIN_TAG, &payload),
+                "tsig",
+            );
+            SignedTurnSubmissionRequest {
+                table_id,
+                turn,
+                seat,
+                bundle,
+                signature: sig,
+            }
+        };
+        let wrong_turn_sub = coord
+            .handle_submit_turn(&sign_turn(&mut stores[0], 9, 0))
+            .err()
+            .unwrap_or_else(|| panic!("expected 409 submit turn mismatch"));
+        assert_eq!(wrong_turn_sub.0, 409);
+        assert!(wrong_turn_sub.1.contains("requested turn=9"));
+
+        for seat in 0..3_u8 {
+            let req = sign_turn(&mut stores[usize::from(seat)], 1, seat);
+            must(
+                coord
+                    .handle_submit_turn(&req)
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "submit seat",
+            );
+        }
+        fail_beacon.store(true, Ordering::Relaxed);
+        let final_req = sign_turn(&mut stores[3], 1, 3);
+        let final_bytes = must(serde_json::to_vec(&final_req), "serialize final submit");
+        let uri_sub: Uri = "/v1/submit-turn"
+            .parse()
+            .unwrap_or_else(|e| panic!("uri sub: {e}"));
+        let sub_resp = dispatch_steward_request(
+            &mut coord,
+            &Method::POST,
+            &uri_sub,
+            &none_auth,
+            &final_bytes,
+        );
+        assert_eq!(sub_resp.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(sub_resp.retry_after, Some("1"));
+        let sub_body = String::from_utf8_lossy(&sub_resp.body);
+        assert!(sub_body.contains("was persisted"));
+        assert!(sub_body.contains("GET /v1/state/3"));
+        assert!(!sub_body.contains("sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ"));
+
+        // Market action hitting transient clock_advance while Settling also yields 503 + Retry-After: 1.
+        let mkt2_bytes = must(
+            serde_json::to_vec(&sign_market(&mut stores[0], 1, 0, 2)),
+            "serialize mkt2",
+        );
+        let uri_mkt: Uri = "/v1/market-action"
+            .parse()
+            .unwrap_or_else(|e| panic!("uri mkt: {e}"));
+        let mkt_resp =
+            dispatch_steward_request(&mut coord, &Method::POST, &uri_mkt, &none_auth, &mkt2_bytes);
+        assert_eq!(mkt_resp.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(mkt_resp.retry_after, Some("1"));
+
         drop(coord);
         let _ = std::fs::remove_dir_all(&dir);
     }

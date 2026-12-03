@@ -316,28 +316,31 @@ impl ToStructuredError for StandAloneError {
             Self::NotStandAlone(e) => e.to_structured_error(),
             Self::Ledger(msg) => StructuredError::new(
                 self.code(),
-                self.to_string(),
+                "account validation error",
                 "supply a valid ed25519 XRPL seed (sEd...) when constructing a stand-alone seat account",
                 false,
             )
             .with_cause(msg),
             Self::Transport(msg) => StructuredError::new(
                 self.code(),
-                self.to_string(),
+                "transport error",
                 "verify the local stand-alone xrpld container is running and accepting loopback HTTP JSON-RPC requests",
                 true,
             )
             .with_cause(msg),
             Self::Rpc {
+                method,
                 error,
                 error_message,
-                ..
             } => {
                 let retryable = matches!(error.as_str(), "tooBusy" | "slowDown" | "noCurrent");
-                let cause_raw = error_message.as_deref().unwrap_or(error.as_str());
+                let (message, cause_raw) = match error_message {
+                    Some(detail) => (format!("rpc {method} failed ({error})"), detail.as_str()),
+                    None => (format!("rpc {method} failed"), error.as_str()),
+                };
                 StructuredError::new(
                     self.code(),
-                    self.to_string(),
+                    message,
                     "inspect the stand-alone xrpld JSON-RPC request parameters and reported error identifier",
                     retryable,
                 )
@@ -345,21 +348,21 @@ impl ToStructuredError for StandAloneError {
             }
             Self::Reply(msg) => StructuredError::new(
                 self.code(),
-                self.to_string(),
+                "unexpected rpc reply",
                 "check that the loopback endpoint is an xrpld 3.4.1 JSON-RPC port returning standard result payloads",
                 false,
             )
             .with_cause(msg),
             Self::Build(msg) => StructuredError::new(
                 self.code(),
-                self.to_string(),
+                "transaction build error",
                 "verify transaction fields, currency codes, and signer keys before building or signing",
                 false,
             )
             .with_cause(msg),
-            Self::TxFailed { result, .. } => StructuredError::new(
+            Self::TxFailed { tx_type, result } => StructuredError::new(
                 self.code(),
-                self.to_string(),
+                format!("transaction {tx_type} failed"),
                 "inspect the validated engine result code, account balances, sequence, and enabled v2 amendments",
                 false,
             )
@@ -1552,6 +1555,63 @@ mod tests {
                     "leaked api key: {rendered}"
                 );
             }
+        }
+
+        let no_dup_cases = [
+            (
+                StandAloneError::Ledger("bad ed25519 seed".into()),
+                "bad ed25519 seed",
+            ),
+            (
+                StandAloneError::Transport("loopback connection refused".into()),
+                "loopback connection refused",
+            ),
+            (
+                StandAloneError::Rpc {
+                    method: "submit".into(),
+                    error: "invalidTransaction".into(),
+                    error_message: Some("invalid signature payload".into()),
+                },
+                "invalid signature payload",
+            ),
+            (
+                StandAloneError::Rpc {
+                    method: "account_info".into(),
+                    error: "tooBusy".into(),
+                    error_message: None,
+                },
+                "tooBusy",
+            ),
+            (
+                StandAloneError::Reply("truncated JSON result".into()),
+                "truncated JSON result",
+            ),
+            (
+                StandAloneError::Build("sequence overflow".into()),
+                "sequence overflow",
+            ),
+            (
+                StandAloneError::TxFailed {
+                    tx_type: "Payment".into(),
+                    result: "tecPATH_DRY".into(),
+                },
+                "tecPATH_DRY",
+            ),
+        ];
+        for (err, sentinel) in no_dup_cases {
+            let se = err.to_structured_error();
+            assert_eq!(se.cause.as_deref(), Some(sentinel));
+            assert!(
+                !se.message.contains(sentinel),
+                "message duplicated cause `{sentinel}`: {}",
+                se.message
+            );
+            assert_eq!(
+                se.format_text().matches(sentinel).count(),
+                1,
+                "formatted error repeated cause `{sentinel}`: {}",
+                se.format_text()
+            );
         }
     }
 

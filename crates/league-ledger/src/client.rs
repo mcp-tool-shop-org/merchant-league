@@ -124,17 +124,17 @@ impl crate::ToStructuredError for LedgerError {
             Self::NotTestnet(e) => e.to_structured_error(),
             Self::Transport(msg) => crate::StructuredError::new(
                 self.code(),
-                self.to_string(),
+                "could not reach the Testnet",
                 "check Testnet connectivity and retry once the JSON-RPC endpoint is reachable",
                 true,
             )
             .with_cause(msg),
-            Self::Rpc { error, .. } => {
+            Self::Rpc { method, error } => {
                 let retryable =
                     matches!(error.as_str(), "tooBusy" | "slowDown" | "noCurrent" | "noNetwork");
                 crate::StructuredError::new(
                     self.code(),
-                    self.to_string(),
+                    format!("{method} failed"),
                     "inspect the XRPL Testnet RPC method parameters and error code; retry only on transient server load",
                     retryable,
                 )
@@ -142,14 +142,14 @@ impl crate::ToStructuredError for LedgerError {
             }
             Self::Reply(msg) => crate::StructuredError::new(
                 self.code(),
-                self.to_string(),
+                "unexpected reply",
                 "verify the XRPL Testnet server_info, faucet, or transaction response matches rippled JSON-RPC format",
                 false,
             )
             .with_cause(msg),
             Self::Build(msg) => crate::StructuredError::new(
                 self.code(),
-                self.to_string(),
+                "could not build the transaction",
                 "check the ed25519 seed encoding and transaction fields before signing",
                 false,
             )
@@ -1430,6 +1430,43 @@ mod tests {
                 assert!(!text.contains("tok_abc"), "leaked bearer token: {text}");
                 assert!(!text.contains("sk-or-secret123"), "leaked api key: {text}");
             }
+        }
+
+        let no_dup_cases = [
+            (
+                LedgerError::Transport("connection reset by peer".into()),
+                "connection reset by peer",
+            ),
+            (
+                LedgerError::Rpc {
+                    method: "server_info".into(),
+                    error: "tooBusy".into(),
+                },
+                "tooBusy",
+            ),
+            (
+                LedgerError::Reply("missing result.info".into()),
+                "missing result.info",
+            ),
+            (
+                LedgerError::Build("malformed destination".into()),
+                "malformed destination",
+            ),
+        ];
+        for (err, sentinel) in no_dup_cases {
+            let se = err.to_structured_error();
+            assert_eq!(se.cause.as_deref(), Some(sentinel));
+            assert!(
+                !se.message.contains(sentinel),
+                "message duplicated cause `{sentinel}`: {}",
+                se.message
+            );
+            assert_eq!(
+                se.format_text().matches(sentinel).count(),
+                1,
+                "formatted error repeated cause `{sentinel}`: {}",
+                se.format_text()
+            );
         }
     }
 
