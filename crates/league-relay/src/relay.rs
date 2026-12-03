@@ -3495,6 +3495,22 @@ fn append_text_synced_with_rollback(
     text: &str,
     key: Option<&ApiKey>,
 ) -> Result<(), RelayError> {
+    append_text_synced_with_rollback_with(path, text, key, |file, bytes| {
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()
+    })
+}
+
+fn append_text_synced_with_rollback_with<F>(
+    path: &Path,
+    text: &str,
+    key: Option<&ApiKey>,
+    write_and_sync: F,
+) -> Result<(), RelayError>
+where
+    F: FnOnce(&mut fs::File, &[u8]) -> std::io::Result<()>,
+{
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| io_err(parent, e, key))?;
     }
@@ -3516,18 +3532,13 @@ fn append_text_synced_with_rollback(
         .append(true)
         .open(path)
         .map_err(|e| io_err(path, e, key))?;
-    let write_res = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.flush())
-        .and_then(|()| file.sync_all());
+    let write_res = write_and_sync(&mut file, text.as_bytes());
     if let Err(err) = write_res {
-        if let Some(len) = prev_len {
-            let _ = file.set_len(len);
-            let _ = file.sync_all();
-        } else {
-            drop(file);
-            let _ = fs::remove_file(path);
-        }
+        // Drop the `.append(true)` handle before rolling back: on Windows,
+        // `append(true)` omits `FILE_WRITE_DATA`, so `set_len` requires reopening
+        // with `.write(true)` in `rollback_transcript_to_len`.
+        drop(file);
+        rollback_transcript_to_len(path, prev_len);
         return Err(io_err(path, err, key));
     }
     #[cfg(unix)]
@@ -8794,10 +8805,12 @@ fn parse_regex_alts(
     let mut alts = Vec::new();
     loop {
         let mut seq = Vec::new();
+        let mut saw_pipe = false;
         while *idx < chars.len() {
             match chars[*idx] {
                 '|' => {
                     *idx += 1;
+                    saw_pipe = true;
                     break;
                 }
                 ')' if stop_at_rparen => {
@@ -8894,6 +8907,9 @@ fn parse_regex_alts(
             }
         }
         alts.push(seq);
+        if saw_pipe {
+            continue;
+        }
         if *idx >= chars.len() {
             if stop_at_rparen {
                 return Err("unclosed '(' in regex".to_owned());
@@ -10195,10 +10211,12 @@ mod timestamp_tests {
 #[cfg(test)]
 mod stage_a_tests {
     use super::{
-        ResponseFormatConfig, Round, append_transcript_turn, load_transcript,
-        rollback_transcript_to_len, validate_structured_reply,
+        ResponseFormatConfig, Round, append_text_synced_with_rollback_with, append_transcript_turn,
+        load_transcript, parse_regex_alts, rollback_transcript_to_len, schema_regex_matches,
+        validate_structured_reply,
     };
     use std::fs;
+    use std::io::Write;
     use tempfile::TempDir;
 
     #[test]
@@ -10366,5 +10384,148 @@ mod stage_a_tests {
         let loaded_one =
             load_transcript(&tx_path, None).unwrap_or_else(|e| panic!("load after rollback: {e}"));
         assert_eq!(loaded_one.turns.len(), 1);
+    }
+
+    #[test]
+    fn append_text_synced_with_rollback_truncates_partial_write_on_error() {
+        let tmp = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let tx_path = tmp.path().join("tx_partial_rollback.jsonl");
+        append_transcript_turn(
+            &tx_path,
+            "01",
+            Round::Talk,
+            Some("SYS"),
+            "U1",
+            "A1",
+            None,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("append turn 1: {e}"));
+        let original_bytes = fs::read(&tx_path).unwrap_or_else(|e| panic!("read turn 1: {e}"));
+        let partial_payload = "{\"role\":\"user\",\"content\":\"corrupt_partial_entry\"}\n";
+
+        let err = append_text_synced_with_rollback_with(
+            &tx_path,
+            partial_payload,
+            None,
+            |file, bytes| {
+                file.write_all(&bytes[..16])?;
+                file.flush()?;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "simulated mid-append failure",
+                ))
+            },
+        );
+        assert!(err.is_err(), "simulated failure must propagate RelayError");
+        let after_bytes = fs::read(&tx_path).unwrap_or_else(|e| panic!("read after rollback: {e}"));
+        assert_eq!(
+            after_bytes, original_bytes,
+            "append rollback must drop append handle and truncate partial bytes back to prev_len"
+        );
+        let loaded = load_transcript(&tx_path, None)
+            .unwrap_or_else(|e| panic!("transcript must remain valid after rollback: {e}"));
+        assert_eq!(loaded.turns.len(), 1);
+
+        let brand_new_path = tmp.path().join("tx_new_partial_rollback.jsonl");
+        let new_err = append_text_synced_with_rollback_with(
+            &brand_new_path,
+            partial_payload,
+            None,
+            |file, bytes| {
+                file.write_all(&bytes[..16])?;
+                file.flush()?;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "simulated new-file append failure",
+                ))
+            },
+        );
+        assert!(new_err.is_err());
+        assert!(
+            !brand_new_path.exists(),
+            "partial new file must be removed when prev_len is None"
+        );
+    }
+
+    #[test]
+    fn parse_regex_alts_preserves_trailing_and_empty_alternatives() {
+        let mut idx = 0usize;
+        let pipe_only =
+            parse_regex_alts(&['|'], &mut idx, false).unwrap_or_else(|e| panic!("parse '|': {e}"));
+        assert_eq!(idx, 1);
+        assert_eq!(pipe_only.len(), 2);
+        assert!(pipe_only.iter().all(Vec::is_empty));
+
+        let mut idx = 0usize;
+        let trailing_eof = parse_regex_alts(&['y', 'e', 's', '|'], &mut idx, false)
+            .unwrap_or_else(|e| panic!("parse 'yes|': {e}"));
+        assert_eq!(idx, 4);
+        assert_eq!(trailing_eof.len(), 2);
+        assert_eq!(trailing_eof[0].len(), 3);
+        assert!(trailing_eof[1].is_empty());
+
+        let group_chars: Vec<char> = "yes|)".chars().collect();
+        let mut idx = 0usize;
+        let trailing_group = parse_regex_alts(&group_chars, &mut idx, true)
+            .unwrap_or_else(|e| panic!("parse 'yes|)': {e}"));
+        assert_eq!(idx, 4);
+        assert_eq!(group_chars[idx], ')');
+        assert_eq!(trailing_group.len(), 2);
+        assert_eq!(trailing_group[0].len(), 3);
+        assert!(trailing_group[1].is_empty());
+
+        let empty_group_chars: Vec<char> = "|)".chars().collect();
+        let mut idx = 0usize;
+        let empty_group = parse_regex_alts(&empty_group_chars, &mut idx, true)
+            .unwrap_or_else(|e| panic!("parse '|)': {e}"));
+        assert_eq!(idx, 1);
+        assert_eq!(empty_group.len(), 2);
+        assert!(empty_group.iter().all(Vec::is_empty));
+
+        let multi_chars: Vec<char> = "a||b".chars().collect();
+        let mut idx = 0usize;
+        let multi = parse_regex_alts(&multi_chars, &mut idx, false)
+            .unwrap_or_else(|e| panic!("parse 'a||b': {e}"));
+        assert_eq!(multi.len(), 3);
+        assert_eq!(multi[0].len(), 1);
+        assert!(multi[1].is_empty());
+        assert_eq!(multi[2].len(), 1);
+
+        let unclosed_chars: Vec<char> = "yes|".chars().collect();
+        let mut idx = 0usize;
+        assert!(parse_regex_alts(&unclosed_chars, &mut idx, true).is_err());
+
+        assert_eq!(schema_regex_matches("yes|", ""), Ok(true));
+        assert_eq!(schema_regex_matches("yes|", "yes"), Ok(true));
+        assert_eq!(schema_regex_matches("^(yes|)$", "yes"), Ok(true));
+        assert_eq!(schema_regex_matches("^(yes|)$", ""), Ok(true));
+        assert_eq!(schema_regex_matches("^(yes|)$", "no"), Ok(false));
+        assert_eq!(schema_regex_matches("^(?:yes|)$", ""), Ok(true));
+        assert_eq!(schema_regex_matches("^(?:yes|)$", "yes"), Ok(true));
+        assert_eq!(schema_regex_matches("^(?:yes|)$", "no"), Ok(false));
+        assert_eq!(schema_regex_matches("^(|)$", ""), Ok(true));
+        assert_eq!(schema_regex_matches("^(|)$", "x"), Ok(false));
+        assert_eq!(schema_regex_matches("^(a||b)$", "a"), Ok(true));
+        assert_eq!(schema_regex_matches("^(a||b)$", ""), Ok(true));
+        assert_eq!(schema_regex_matches("^(a||b)$", "b"), Ok(true));
+        assert_eq!(schema_regex_matches("^(a||b)$", "c"), Ok(false));
+        assert_eq!(schema_regex_matches("^yes|$", ""), Ok(true));
+        assert_eq!(schema_regex_matches("^(yes|)+$", ""), Ok(true));
+        assert_eq!(schema_regex_matches("^(yes|)+$", "yes"), Ok(true));
+
+        let schema = serde_json::json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["choice"],
+            "properties": {
+                "choice": { "type": "string", "pattern": "^(yes|)$" }
+            }
+        });
+        let rf = ResponseFormatConfig::from_json_str(&schema.to_string(), None)
+            .unwrap_or_else(|e| panic!("from_json_str: {e}"));
+        assert!(validate_structured_reply(r#"{"choice":"yes"}"#, &rf).is_ok());
+        assert!(validate_structured_reply(r#"{"choice":""}"#, &rf).is_ok());
+        assert!(validate_structured_reply(r#"{"choice":"no"}"#, &rf).is_err());
     }
 }
