@@ -1932,27 +1932,22 @@ where
         })
     }
 
-    fn upsert_step_intent(
+    fn build_step_intent_row(
         &self,
         turn: u8,
         step_idx: u32,
         tx_kind: &str,
         status: TxIntentStatus,
-        candidate_hashes: Vec<String>,
-    ) -> Result<(), StewardError> {
-        let Some(ref store) = self.store else {
-            return Ok(());
-        };
-        let Some(precomputed_outer_hash) = candidate_hashes.iter().find(|h| !h.is_empty()).cloned()
-        else {
-            return Ok(());
-        };
+        mut candidate_hashes: Vec<String>,
+    ) -> Option<XrplTxIntentRow> {
+        candidate_hashes.retain(|h| !h.is_empty() && h.bytes().any(|b| b != b'0'));
+        let precomputed_outer_hash = candidate_hashes.first()?.clone();
         let submitted_at_ledger_a = self.clock_state.last_validated_ledger_index;
         let last_ledger_seq = u32::try_from(
             submitted_at_ledger_a.saturating_add(u64::from(TESTNET_LAST_LEDGER_OFFSET)),
         )
         .unwrap_or(u32::MAX);
-        store.upsert_tx_intent(&XrplTxIntentRow {
+        Some(XrplTxIntentRow {
             turn,
             step_idx,
             tx_kind: tx_kind.to_owned(),
@@ -1967,6 +1962,27 @@ where
             fee_drops: 0,
             status,
         })
+    }
+
+    fn upsert_step_intent(
+        &self,
+        turn: u8,
+        step_idx: u32,
+        tx_kind: &str,
+        status: TxIntentStatus,
+        candidate_hashes: Vec<String>,
+    ) -> Result<(), StewardError> {
+        let Some(ref store) = self.store else {
+            return Ok(());
+        };
+        let snap = self.archivist_snapshot_row()?;
+        if let Some(intent) =
+            self.build_step_intent_row(turn, step_idx, tx_kind, status, candidate_hashes)
+        {
+            store.pin_records_and_update_tx_intent(&[snap], &intent)
+        } else {
+            store.pin_ledger_record(&snap)
+        }
     }
 
     fn try_resolve_consensus_anchor(
@@ -2246,7 +2262,7 @@ where
                 TxIntentStatus::ValidatedSuccess,
                 sweep_hashes,
             )?;
-            self.pin_archivist_and_flush()?;
+            self.flush_state_persister()?;
             season_closed_after_sweep = summary.public_receipt.season_closed;
             settled_ledger_idx = summary.settled_ledger_index;
         }
@@ -6490,6 +6506,152 @@ mod tests {
         assert_eq!(rounds.len(), 1);
         assert!(rounds[0] <= 160);
         assert_ne!(rounds[0], scheduled_round);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_step_intent_and_archivist_snapshot_commit_atomically_when_persister_fails() {
+        use crate::archivist::ArchivistEvent;
+        use crate::reconcile::expected_account_lines_snapshot_from_archivist;
+
+        let dir = std::env::temp_dir().join(format!("ml_atomic_sweep_snap_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for s in 0..4_u8 {
+            must(std::fs::create_dir_all(dir.join(format!("s{s}"))), "mkdir");
+        }
+        let db_path = dir.join("steward.sqlite3");
+
+        let node = ScriptedXrplNode::new();
+        node.set_consensus_headers_enabled(true);
+        node.set_close_time((DRAND_QUICKNET_GENESIS_UNIX - 1_038) - XRPL_RIPPLE_EPOCH_UNIX);
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+
+        let (spec, deal) = setup_game_table(TableId(9799), &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 17, deal),
+            "bootstrap",
+        );
+        let store = must(StewardStore::open(&db_path), "open store");
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+                store,
+            ),
+            "coord with store",
+        );
+        coord.set_consensus_anchored_drand(true);
+        coord.set_state_persister(move |arch, _pool, _seq| {
+            if arch
+                .events()
+                .iter()
+                .any(|ev| matches!(ev, ArchivistEvent::TurnSwept { turn: 1, .. }))
+            {
+                return Err(StewardError::Storage(
+                    "simulated disk failure right after Sweep SQLite commit".into(),
+                ));
+            }
+            Ok(())
+        });
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(LocalKeyStore::open(&dir.join(format!("s{seat}"))), "ks");
+            let pk = must(ks.ensure_seat_key(TableId(9799), seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    TableId(9799),
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(TableId(9799), seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id: TableId(9799),
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        for seat in 0..4_u8 {
+            let ks = &mut stores[usize::from(seat)];
+            let bundle = SealedOrderBundle::default();
+            let payload = must(
+                remote_turn_bundle_signing_bytes(TableId(9799), 1, seat, &bundle),
+                "turn payload",
+            );
+            let sig = must(
+                ks.sign_domain_bytes(TableId(9799), seat, REMOTE_TURN_BUNDLE_DOMAIN_TAG, &payload),
+                "turn sig",
+            );
+            let res = coord.handle_submit_turn(&SignedTurnSubmissionRequest {
+                table_id: TableId(9799),
+                turn: 1,
+                seat,
+                bundle,
+                signature: sig,
+            });
+            if seat < 3 {
+                must(res.map_err(|(c, m)| format!("{c}: {m}")), "submit < 3");
+            } else {
+                assert!(
+                    res.is_err(),
+                    "fourth bundle must surface simulated post-Sweep persister error"
+                );
+            }
+        }
+        drop(coord);
+
+        let reopened = must(StewardStore::open(&db_path), "reopen store");
+        let intents = must(reopened.list_tx_intents_for_turn(1), "turn 1 intents");
+        assert!(
+            intents
+                .iter()
+                .any(|r| r.tx_kind == "Sweep" && r.status == TxIntentStatus::ValidatedSuccess),
+            "Turn 1OracleSet Sweep intent must be persisted as ValidatedSuccess"
+        );
+        let pinned = must(
+            reopened.get_pinned_ledger_record(
+                PinnedLedgerRecordKind::ArchivistSnapshot,
+                ARCHIVIST_SNAPSHOT_KEY,
+            ),
+            "load pinned archivist",
+        )
+        .unwrap_or_else(|| panic!("missing ArchivistSnapshot row"));
+        let snap: ArchivistStoreSnapshot =
+            must(serde_json::from_str(&pinned.payload_json), "parse snap");
+        let expected = must(
+            expected_account_lines_snapshot_from_archivist(&snap.archivist, 1),
+            "derive expected post-sweep balances",
+        );
+        assert!(
+            expected.is_some(),
+            "ArchivistSnapshot must atomically carry TurnSwept whenever Sweep intent is ValidatedSuccess"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
