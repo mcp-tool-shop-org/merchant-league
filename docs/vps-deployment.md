@@ -123,7 +123,7 @@ Now enable and start `league-steward`, `caddy`, and the hourly WAL backup timer:
 
 ```bash
 sudo systemctl enable --now league-steward.service
-sudo systemctl enable --now caddy.service
+sudo systemctl enable caddy.service && sudo systemctl restart caddy.service
 sudo systemctl enable --now league-steward-backup.timer
 ```
 
@@ -169,10 +169,16 @@ Each player's Ed25519 session key lives solely in their own local `<save-dir>/.l
 ### Restoring from a WAL Backup
 
 ```bash
-sudo systemctl stop league-steward.service
-sudo -u merchant-league rm -f /var/lib/merchant-league/steward.sqlite3*
-sudo -u merchant-league cp -p /var/backups/merchant-league/steward-<STAMP>/* /var/lib/merchant-league/
-sudo systemctl start league-steward.service
+BACKUP_SRC="/var/backups/merchant-league/steward-<STAMP>"
+if sudo -u merchant-league test -f "$BACKUP_SRC/steward.sqlite3" \
+  && [ "$(sudo -u merchant-league sqlite3 "$BACKUP_SRC/steward.sqlite3" "PRAGMA integrity_check;")" = "ok" ]; then
+  sudo systemctl stop league-steward.service
+  sudo -u merchant-league rm -f /var/lib/merchant-league/steward.sqlite3*
+  sudo -u merchant-league cp -p "$BACKUP_SRC"/* /var/lib/merchant-league/
+  sudo systemctl start league-steward.service
+else
+  echo "Restore aborted: missing or corrupt backup at $BACKUP_SRC/steward.sqlite3" >&2
+fi
 ```
 
 ---
