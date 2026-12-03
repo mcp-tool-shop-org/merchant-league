@@ -15,7 +15,7 @@
 
 这是一款慢节奏的交易和政治游戏，适合四到六名玩家，在 XRP Ledger **测试网**上进行。玩家可以是真人，也可以是 AI 玩家，在同一张桌子上，遵循相同的规则。
 
-**状态：原型，正在积极设计中。** `league-tui` 中的离线 **俱乐部模式**可以从源代码在单个共享终端上运行（`4–6` 名真人玩家和 `ClubBot` 个 AI 玩家，从大厅开始，到赛季结束时进行计分和回放导出，具有 `NO_COLOR` 个字形和 `--screen-reader` 个功能）。自动化的 **评估模式**（`league-eval`、`league-scorer`、`league-relay`）运行 `talk` 和 `--communication silent` 个测试用例，脚本化的基准测试，4 人拉丁方 `seed-block` 方案，盲点检查验证的决策评分，以及基于种子聚类的 `report` 推理（CI 仅使用模拟传输，不进行模型调用）。**游戏模式阶段 0–4** 在公共 XRPL 测试网上构建和测试（`network_id = 1`、`rippled 3.5.0-rc6`）：`league-steward` 守护进程二进制文件（`serve`、`preflight`、`status`、`cleanup`、`healthcheck`、`GET /v1/healthz`），多端点测试网故障转移，`BatchV1_1` + `Clawback` 清理，`MemoData` 防火墙，实时多中继 BLS12-381 `drand quicknet` 共识锚定，加固的 `hyper 1.12` 服务器，具有 Ed25519 读取权限和安全的远程 `--join`，单写 SQLite WAL + 基于账本的轮次时钟 + 5 步崩溃恢复，存档器镜像 + 3 波凤凰擦除恢复，外交工作台选项卡，基于账本验证的抽屉，可选的已清理的记录导出，以及 `deploy/vps/` Linux VPS + Caddy 2 自动 TLS + `systemd` + 联机 WAL 备份包。下一个是实时 VPS 游戏测试 1 的部署。带有标签的发布版本仅为源代码原型（`publish = false`），不发布二进制文件，也不发布容器镜像。仅限测试网：不涉及真实货币，也没有通往主网的途径。
+**状态：原型，正在积极设计中。** `league-tui` 中的离线 **俱乐部模式**可以从源代码在单个共享终端上运行（`4–6` 名真人玩家和 `ClubBot` 个 AI 玩家，从大厅开始，到赛季结束时进行计分和回放导出，具有 `NO_COLOR` 个字形和 `--screen-reader` 个功能）。自动化的 **评估模式**（`league-eval`、`league-scorer`、`league-relay`）运行 `talk` 和 `--communication silent` 个测试用例，脚本化的基准测试，4 人拉丁方 `seed-block` 方案（含 `--init-turn0` 复制第 0 回合分叉），盲点检查验证的决策评分，以及基于种子聚类的 `report` 推理（CI 仅使用模拟传输，不进行模型调用）。**游戏模式阶段 0–4** 在公共 XRPL 测试网上构建和测试（`network_id = 1`、`rippled 3.5.0-rc6`）：`league-steward` 守护进程二进制文件（`serve`、`preflight`、`status`、`reconcile`、`cleanup`、`healthcheck`、`GET /v1/healthz`），多端点测试网故障转移，`BatchV1_1` + `Clawback` 清理，`MemoData` 防火墙，实时多中继 BLS12-381 `drand quicknet` 共识锚定，加固的 `hyper 1.12` 服务器，具有 Ed25519 读取权限和安全的远程 `--join`，单写 SQLite WAL + 基于账本的轮次时钟 + 5 步崩溃恢复，存档器镜像 + 3 波凤凰擦除恢复，外交工作台选项卡，基于账本验证的抽屉，可选的已清理的记录导出，以及 `deploy/vps/` Linux VPS + Caddy 2 自动 TLS + `systemd` + 联机 WAL 备份包。下一个是实时 VPS 游戏测试 1 的部署。带有标签的发布版本仅为源代码原型（`publish = false`），不发布二进制文件，也不发布容器镜像。仅限测试网：不涉及真实货币，也没有通往主网的途径。
 
 ## 游戏
 
@@ -32,7 +32,7 @@
 
 | 模式 | 运行环境 | 目标用户 |
 | --- | --- | --- |
-| **游戏模式** | 公共 XRPL 测试网，大约每天进行两轮游戏 | 真人玩家（仅真人，或与 AI 座位同桌） |
+| **Game mode** | 公共 XRPL 测试网，大约每天进行两轮游戏 | 真人玩家（仅真人，或与 AI 座位同桌） |
 | **训练和评估模式** | 一个私有的独立 `xrpld` 节点，在本地 Docker 容器中运行，在几毫秒内关闭账本（ledger）。 | AI 玩家：训练、基准测试和回放 |
 
 两种模式共享一个规则引擎。游戏会完全按照其种子和日志进行回放。
@@ -48,10 +48,10 @@
 | `league-gen` | 表格生成器，包括其公平性检查、商品词汇表和种子池 |
 | `league-ledger` | XRPL 测试网客户端，具有多端点 RPC 故障转移和 8 项修订验证。它拒绝任何不是测试网（`network_id = 1`）的网络。 |
 | `league-standalone` | 独立的 `xrpld` 框架，用于训练模式和游戏模式资格测试，位于固定的、资源受限的容器中 |
-| `league-steward` | 生产游戏模式管理守护进程（`league-steward` 二进制文件：`serve`、`preflight`、`status`、`cleanup`、`healthcheck`），`BatchV1_1` + `Clawback` 清理，`DelegateSet` 常驻监管者，`MemoData` 防火墙，实时 `drand quicknet` 共识锚定，加固的 `hyper 1.12` + Ed25519 读取权限服务器（`/v1/healthz`），单写 SQLite WAL + 5 步崩溃恢复器，存档器镜像，3 波凤凰复原器和 3 波储备清理 |
+| `league-steward` | 生产游戏模式管理守护进程（`league-steward` 二进制文件：`serve`、`preflight`、`status`、`reconcile`、`cleanup`、`healthcheck`），`BatchV1_1` + `Clawback` 清理，`DelegateSet` 常驻监管者，`MemoData` 防火墙，实时 `drand quicknet` 共识锚定，加固的 `hyper 1.12` + Ed25519 读取权限服务器（`/v1/healthz`），单写 SQLite WAL + 5 步崩溃恢复器，存档器镜像，3 波凤凰复原器和 3 波储备清理 |
 | `league-season` | 测试网宣布的重置日期，以及驱动凤凰恢复的擦除检测 |
-| `league-relay` | 自动化的 AI 玩家 HTTP 中继（`local` OpenAI 兼容和 `openrouter`），Ed25519 悄悄话中继，带有带类型的 `IntentHeader`，安全的 HTTPS/环回 `--join` 远程 AI 玩家，严格的令牌/清理器过滤器，`eval_mode`，以及 `--preview-tool <off\|control\|on>` 测试用例 |
-| `league-eval` | 评估模式框架（`play`、`branch`、`select`，涵盖 `talk` 和 `--communication silent` 种情况，以及 `"ClubBot"`、`"random-legal"`、`"always-defect"` 和 `"tit-for-tat"` 基准测试），4 人拉丁方 `seed-block` 方案生成器，固定的玩家包装强制执行，`--serving-manifest` 启动检查，以及每个决策的后悔输入记录，以及 `build-blind-inputs`、`verify-checkpoints`、`freeze`、`join` 和基于种子聚类的 `report` |
+| `league-relay` | 自动化的 AI 玩家 HTTP 中继（`local` OpenAI 兼容和 `openrouter`），Ed25519 悄悄话中继，带有带类型的 `IntentHeader`，安全的 HTTPS/环回 `--join` 远程 AI 玩家（支持 `--export-replay`），严格的令牌/清理器过滤器，`eval_mode`，以及 `--preview-tool <off\ | control\ | on>` 测试用例 |
+| `league-eval` | 评估模式框架（`play`、`branch`、`select`，涵盖 `talk` 和 `--communication silent` 种情况，以及 `"ClubBot"`、`"random-legal"`、`"always-defect"` 和 `"tit-for-tat"` 基准测试），4 人拉丁方 `seed-block` 方案生成器（`--init-turn0`），固定的玩家包装强制执行，`--serving-manifest` 启动检查，以及每个决策的后悔输入记录，以及 `build-blind-inputs`、`verify-checkpoints`、`freeze`、`join` 和基于种子聚类的 `report`（`--seed-block`） |
 | `league-scorer` | 用于评估模式的无偏、确定性决策评分器（`candidates`、`score`）；它不依赖于 `league-eval` 或 `league-relay` |
 | `league-tui` | 终端客户端：离线俱乐部模式（大厅、四区热座轮次、隐私窗帘，可选的 PIN 码、计时通行证、轮次中途保存/恢复、回放导出）以及远程游戏模式（`--join`、外交工作台、基于账本验证的抽屉、`.league/` Ed25519 密钥库、`SeasonMode`/`LiveClub` 预设、可选的已清理的记录导出） |
 
@@ -64,7 +64,7 @@ cargo run -p league-tui --locked -- --save-dir ./saves
 ```
 
 - **大厅设置：** 选择座位数（`4–6`，`Left`/`Right`），在 `Human` 和 `ClubBot` 之间切换每个座位（`Space`），输入 `0..=9999` 范围内一个明确的 `SeedPool::Dev` 种子（保留的测试种子和其他种子池会被按名称拒绝），选择回合时限（`180–300 s`，默认 `210 s`，或用 `Space` 选择 `Untimed`），并开关四位数的本桌幕布 PIN。在 **Start Club Mode Table** 上按 `Enter`。如果 `--save-dir` 中存在未完成的 `club-*.seal`，开局会被拒绝（`UNFINISHED_SEASON_EXISTS`）；导出之后，下一桌会得到下一个空闲的桌号，不会覆盖之前的存档。命令行参数（`--turn-clock`、`--untimed`、`--pins`）会覆盖与之冲突的大厅选择和已保存的 `.seal` 选择（`league-tui --help` 说明了优先级；在命令行用 `--pin` 传入 PIN 数字会被拒绝）。
-- **回合按键：** `1`/`2`/`3`/`Tab`/`BackTab` 切换已启用的编辑标签页（`4: Diplomatic Desk (Disabled)` 保持禁用）；`F6` 在公共账本、编辑标签页和私人保险库之间循环焦点；`[`/`]` 循环切换行动类型或订单包的各部分；`Up`/`Down`/`PageUp`/`PageDown`/`Home` 选择或滚动；`Left`/`Right`/`+`/`-`/`Space` 调整字段；`e` 编辑自由文本覆盖；`n` 编辑个人私人保险库笔记；`Enter` 提交一个行动、暂存订单包的一部分，或运行 `p` What-If 沙盒；`Del`/`Backspace`/`X` 清除已暂存的订单；`c` 在公会商品名和三字母代码（`[CRED]`、`[TMB]`）之间切换；`d` 展开或折叠根据 `PublicSweepReceipt` 构建的确定性 **Previously This Season** 摘要；`r`/`F2` 打开清算编年史窗口；`Ctrl+l`/`Ctrl+L` 锁定你的回合并打开隐私幕布；`q`/`Esc`/`Ctrl+c` 干净地退出。
+- **回合按键：** `1`/`2`/`3`/`Tab`/`BackTab` 切换已启用的编辑标签页（`4: Diplomatic Desk (Disabled)` 保持禁用）；`F6` 在公共账本、编辑标签页和私人保险库之间循环焦点；`[`/`]` 循环切换行动类型或订单包的各部分；`Up`/`Down`/`PageUp`/`PageDown`/`Home` 选择或滚动；`Left`/`Right`/`+`/`-`/`Space` 调整字段；`e` 编辑自由文本覆盖；`n` 编辑个人私人保险库笔记；`Enter` 提交一个行动、暂存订单包的一部分，或运行 `p` What-If 沙盒；`Del`/`Backspace`/`X` 清除已暂存的订单；`c` 在公会商品名和三字母代码（`[CRED]`、`[TMB]`）之间切换；`d` 展开或折叠根据 `PublicSweepReceipt` 构建的确定性 **Previously This Season** 摘要；`r`/`F2` 打开清算编年史窗口；`?`/`F1` 打开按键绑定与阶段速查窗口；`Ctrl+l`/`Ctrl+L` 锁定你的回合并打开隐私幕布；`q`/`Esc`/`Ctrl+c` 干净地退出。
 - **无障碍支持与恢复清晰度：** `league-tui` 遵循 `NO_COLOR`（`https://no-color.org/`，非空环境变量）和 `--no-color`，为纯颜色区分的状态（市场锁定标记、幕布就绪/PIN 状态、What-If 的 `CRED`/债务/净资产走势、恢复摘要的 `PBRS`/托管标志、拒绝横幅和目标奖励）配对 `▲` / `▼` / `=` 字形，提供 `--screen-reader` 以呈现线性无边框纯文本回合视图（涵盖幕布、待机、大厅和赛季结束界面，保留 `EDIT DRAFT` / `EDIT NOTES` 模式标签并跟踪选中项滚动），在恢复多回合会话时自动展开 **Previously This Season** 恢复摘要（按 `[d]` 切换），并在 `EndOfSeasonTab::Mandates` 中标注确定性的回合号来源（`T<n>`）。
 - **隐私幕布、静默时间和 PIN：** 每次交接、超时和赛季中的恢复都会打开公共的隐私幕布（就地用 `CSI 2 J` 清空备用屏幕，从不使用会清除回滚记录的 `CSI 3 J`），清空排队的输入，并在打开和抬起时都强制 `400 ms` 的输入静默时间（抬起时的静默时间不计入到达座位的计时）。按 `Space` 再按 `Enter` 抬起幕布；如果启用了 PIN，输入你被遮挡显示的四位数 PIN（只在幕布后输入——第 1 回合设置它，之后的交接验证它，输错时不会生成任何座位视图，连续 3 次输错会使幕布退回尚未准备输入的初始状态）。
 - **计时：** 计时回合把每次的时限按 `75%` 子阶段 A / `25%` 子阶段 B 分配给全部 `H` 个人类座位（`floor(0.75 * B / H)` 秒和 `floor(0.25 * B / H)` 秒）。提前锁定会立即推进；子阶段 B 空闲超时按常任摄政的后备规则处理。
