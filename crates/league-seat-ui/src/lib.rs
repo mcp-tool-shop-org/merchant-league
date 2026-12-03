@@ -4140,4 +4140,96 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn lobby_80x24_status_fits_and_eos_scoreboard_max_scroll_renders_final_row() {
+        use league_seat_types::{
+            CreditTier, EndOfSeasonData, FinalScoreboard, LobbyCliOverrides, ReplayExportState,
+            SeatScoreEntry, TranscriptExportState, Turn, ViewScroll,
+        };
+
+        let vp_80 = ViewportSize::new(80, 24);
+        let vp_100 = ViewportSize::new(100, 30);
+
+        let lobby_80 = render_lobby_screen(&LobbyState::new(), LobbyCliOverrides::default(), vp_80);
+        let Some(lobby_st_80) = &lobby_80.status_line else {
+            panic!("missing 80x24 lobby status_line");
+        };
+        let left_80: String = lobby_st_80.left.iter().map(|s| s.text.as_str()).collect();
+        assert!(
+            left_80.chars().count() <= 80,
+            "80x24 lobby status too wide ({}): {left_80}",
+            left_80.chars().count()
+        );
+        assert!(left_80.contains("Enter:Start"));
+        assert!(left_80.contains("q/Esc:Quit"));
+
+        let lobby_100 =
+            render_lobby_screen(&LobbyState::new(), LobbyCliOverrides::default(), vp_100);
+        let Some(lobby_st_100) = &lobby_100.status_line else {
+            panic!("missing 100x30 lobby status_line");
+        };
+        let left_100: String = lobby_st_100.left.iter().map(|s| s.text.as_str()).collect();
+        assert!(left_100.contains("Enter: Start"));
+        assert!(left_100.contains("q/Esc: Quit"));
+
+        let standings: Vec<SeatScoreEntry> = (0..6u8)
+            .map(|seat| SeatScoreEntry {
+                seat,
+                project_equity: 5_000,
+                net_asset_equity: 8_000,
+                mandate_bonus: 0,
+                total_equity: 13_000 - i64::from(seat) * 500,
+                credit_tier: CreditTier::Aaa,
+                hard_credit_defaults: 0,
+                bond_breaches: 0,
+                broken_promises: 0,
+                honor_penalties: 0,
+            })
+            .collect();
+        let eos_data = EndOfSeasonData {
+            table_id: TableId(66),
+            closed_turn: Turn(24),
+            scoreboard: FinalScoreboard {
+                table_id: TableId(66),
+                closed_turn: 24,
+                standings,
+            },
+            revealed_mandates: Vec::new(),
+            close_predicates: Vec::new(),
+            season_metrics: Vec::new(),
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        };
+        let mut eos_ui = EndOfSeasonUiState::new();
+        assert_eq!(render::end_of_season_total_rows(&eos_data, &eos_ui), 14);
+        for _ in 0..10 {
+            eos_ui = handle_end_of_season_key(
+                &eos_data,
+                eos_ui,
+                None,
+                vp_80,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(eos_ui.scroll(), 13);
+        let scrolled_view = render_end_of_season_screen(&eos_data, &eos_ui, None, vp_80);
+        let Some(panel) = scrolled_view.zone(ViewZoneId::SingleFull) else {
+            panic!("missing Scoreboard panel");
+        };
+        let table_len = panel.table.as_ref().map_or(0, |t| t.rows.len());
+        assert_eq!(table_len, 6);
+        assert_eq!(panel.rows.len(), 8);
+        assert_eq!(
+            panel.scroll,
+            Some(ViewScroll {
+                offset: 13,
+                total: 14,
+            })
+        );
+        assert!(13 - table_len < panel.rows.len());
+    }
 }
