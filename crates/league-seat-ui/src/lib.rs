@@ -239,7 +239,7 @@ pub fn handle_end_of_season_key(
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> EndOfSeasonStep {
-    let intent = composer::apply_end_of_season_key(&mut state, key);
+    let intent = composer::apply_end_of_season_key(data, &mut state, key);
     let view = render::build_end_of_season_screen(data, &state, commodities, viewport);
     EndOfSeasonStep {
         view,
@@ -3521,5 +3521,272 @@ mod tests {
         };
         assert_eq!(prop.taker_asset, AssetId::Raw(1));
         assert_eq!(prop.taker_amount, 1_250);
+    }
+
+    #[test]
+    fn center_tabs_with_resume_digest_open_offset_scroll_and_keep_bottom_rows_reachable() {
+        use league_seat_types::{ReceivedWhisperView, WhisperInboxSnapshot};
+
+        let mut obs = sample_seat_observation();
+        for t in 1..=2u8 {
+            obs.public_receipts.push(PublicSweepReceipt {
+                turn: t,
+                non_reveal_seats: Vec::new(),
+                regent_acted_seats: Vec::new(),
+                converted_to_ai: Vec::new(),
+                escrows_finished: Vec::new(),
+                escrows_cancelled_or_forfeited: Vec::new(),
+                atomic_swaps_settled: 0,
+                converter_batches_run: 0,
+                converter_orders_clamped: 0,
+                checks_cashed: Vec::new(),
+                checks_bounced: Vec::new(),
+                cartel_evictions: Vec::new(),
+                projects_completed: 0,
+                project_orders_clamped: 0,
+                total_upkeep_shortfall_debt: 0,
+                total_spoilage_clawed_back: 0,
+                broken_promises: Vec::new(),
+                elected_officers: None,
+                charters_awarded: Vec::new(),
+                public_forecasts: Vec::new(),
+                newly_activated_shocks: Vec::new(),
+                cred_debt_repaid: 0,
+                charter_cred_burned: 0,
+                town_import_cred_spent: 0,
+                works_stipend_cred_minted: 0,
+                batch_trades_cleared: 0,
+                fills: Vec::new(),
+                wash_freeze_settlements: Vec::new(),
+                season_closed: false,
+                pbrs_deltas: vec![0; 4],
+            });
+        }
+
+        let compact_vp = ViewportSize::new(80, 24);
+        let mut st = SeatUiState::default();
+        st.set_whisper_inbox(WhisperInboxSnapshot {
+            current_sub_round: 1,
+            pending_in_window: 0,
+            messages: vec![ReceivedWhisperView {
+                turn: 2,
+                sub_round: 1,
+                sender_seat: 1,
+                sender_guild_escaped: "Boreal".to_owned(),
+                seq: 1,
+                header_kind: "SpotOffer".to_owned(),
+                header_summary_escaped: "Buy 1 @ 1000".to_owned(),
+                body_escaped: "bottom whisper msg".to_owned(),
+                word_count: 5,
+            }],
+            last_status: None,
+        });
+        let collapsed_total = render::center_tab_total_rows(&obs, &st);
+        st.set_resume_digest_open(true);
+        let prefix = render::center_tab_prefix_len(&obs, &st);
+        assert!(prefix > 5);
+        assert_eq!(
+            render::center_tab_total_rows(&obs, &st),
+            collapsed_total + prefix
+        );
+
+        let center_offset = |view: &league_seat_types::SeatScreenView| -> (usize, usize) {
+            let panel = view
+                .zones
+                .iter()
+                .find(|z| z.zone == ViewZoneId::CenterTabs)
+                .map(|z| &z.panel);
+            match panel.and_then(|p| p.scroll) {
+                Some(s) => (s.offset, s.total),
+                None => panic!("expected CenterTabs scroll"),
+            }
+        };
+
+        // Drive each of Tabs 1..=4 down to the very bottom at 80x24 and verify bottom rows stay reachable.
+        for tab_key in ['1', '2', '3', '4'] {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                compact_vp,
+                key(SeatKeyCode::Char(tab_key), SeatKeyModifiers::NONE),
+            )
+            .state;
+            let expected_total = render::center_tab_total_rows(&obs, &st);
+            let mut last_off = 0usize;
+            for _ in 0..expected_total + 5 {
+                let step = handle_seat_key(
+                    &obs,
+                    st,
+                    PassKind::SubPassA,
+                    None,
+                    compact_vp,
+                    key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+                );
+                st = step.state;
+                let (off, tot) = center_offset(&step.view);
+                assert_eq!(tot, expected_total);
+                last_off = off;
+            }
+            assert_eq!(last_off, expected_total.saturating_sub(1));
+        }
+
+        // Navigating fields 0 -> 1 on Tab 1 must scroll past `prefix` to keep active field visible!
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Char('1'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Home, SeatKeyModifiers::NONE),
+        )
+        .state;
+        let step_f1 = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassA,
+            None,
+            compact_vp,
+            key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+        );
+        let (f1_off, _) = center_offset(&step_f1.view);
+        assert!(
+            f1_off >= prefix.saturating_sub(2),
+            "expected field 1 nav to scroll past resume digest prefix={prefix}, got off={f1_off}"
+        );
+    }
+
+    #[test]
+    fn chronicle_ledger_drawer_and_end_of_season_clamp_scroll_against_rendered_total() {
+        use league_seat_types::{
+            EndOfSeasonData, FinalScoreboard, ReplayExportState, TranscriptExportState,
+        };
+
+        let obs = sample_seat_observation();
+        let vp = ViewportSize::new(100, 30);
+
+        // 1. Sweep Chronicle modal clamps PageDown / Down at total - 1 and responds on 1 Up.
+        let mut st_chron = handle_seat_key(
+            &obs,
+            SeatUiState::default(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('r'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        for _ in 0..8 {
+            st_chron = handle_seat_key(
+                &obs,
+                st_chron,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let max_chron = render::chronicle_modal_total_rows(&obs, &st_chron).saturating_sub(1);
+        assert_eq!(st_chron.chronicle_scroll, max_chron);
+        let chron_up = handle_seat_key(
+            &obs,
+            st_chron,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(chron_up.state.chronicle_scroll, max_chron.saturating_sub(1));
+
+        // 2. Ledger drawer clamps PageDown / Down at total - 1 and responds on 1 Up.
+        let mut st_drawer = handle_seat_key(
+            &obs,
+            SeatUiState::default(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('v'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        for _ in 0..8 {
+            st_drawer = handle_seat_key(
+                &obs,
+                st_drawer,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let max_drawer = render::ledger_drawer_total_rows(&st_drawer).saturating_sub(1);
+        assert!(max_drawer > 0);
+        assert_eq!(st_drawer.ledger_drawer_scroll, max_drawer);
+        let drawer_up = handle_seat_key(
+            &obs,
+            st_drawer,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(drawer_up.state.ledger_drawer_scroll, max_drawer - 1);
+
+        // 3. End-of-Season Tab 4 clamps PageDown / Down and responds immediately on 1 Up.
+        let eos_data = EndOfSeasonData {
+            table_id: TableId(55),
+            closed_turn: Turn(25),
+            scoreboard: FinalScoreboard {
+                table_id: TableId(55),
+                closed_turn: 25,
+                standings: Vec::new(),
+            },
+            revealed_mandates: Vec::new(),
+            close_predicates: Vec::new(),
+            season_metrics: Vec::new(),
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        };
+        let mut eos_ui = handle_end_of_season_key(
+            &eos_data,
+            EndOfSeasonUiState::new(),
+            None,
+            vp,
+            key(SeatKeyCode::Char('4'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        let max_eos = render::end_of_season_total_rows(&eos_data, &eos_ui).saturating_sub(1);
+        assert!(max_eos > 0);
+        for _ in 0..6 {
+            eos_ui = handle_end_of_season_key(
+                &eos_data,
+                eos_ui,
+                None,
+                vp,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(eos_ui.scroll(), max_eos);
+        let eos_up = handle_end_of_season_key(
+            &eos_data,
+            eos_ui,
+            None,
+            vp,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(eos_up.state.scroll(), max_eos - 1);
     }
 }

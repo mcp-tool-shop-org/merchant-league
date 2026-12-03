@@ -1396,8 +1396,16 @@ pub(crate) fn center_tab_rows(
     }
 }
 
+pub(crate) fn center_tab_prefix_len(obs: &SeatObservation, state: &SeatUiState) -> usize {
+    if state.resume_digest_open {
+        build_resume_digest_rows(obs, state.plain_codes, None).len() + 1
+    } else {
+        0
+    }
+}
+
 pub(crate) fn center_tab_total_rows(obs: &SeatObservation, state: &SeatUiState) -> usize {
-    center_tab_rows(obs, state, None).len()
+    center_tab_prefix_len(obs, state) + center_tab_rows(obs, state, None).len()
 }
 
 fn build_market_tab_rows(
@@ -2111,6 +2119,10 @@ fn ledger_drawer_rows(state: &SeatUiState) -> Vec<ViewRow> {
     ]
 }
 
+pub(crate) fn ledger_drawer_total_rows(state: &SeatUiState) -> usize {
+    ledger_drawer_rows(state).len()
+}
+
 fn build_ledger_drawer_modal(_obs: &SeatObservation, state: &SeatUiState) -> ViewModal {
     let rows = ledger_drawer_rows(state);
     let total = rows.len();
@@ -2402,12 +2414,12 @@ fn append_predicates_rows(
     }
 }
 
-fn build_chronicle_modal(
+fn chronicle_modal_rows(
     obs: &SeatObservation,
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
-) -> ViewModal {
-    let rows = if obs.public_receipts.is_empty() {
+) -> Vec<ViewRow> {
+    if obs.public_receipts.is_empty() {
         vec![ViewRow::from_plain(
             "Sweep Chronicle: no completed PublicSweepReceipt turns yet.".to_owned(),
         )]
@@ -2422,7 +2434,19 @@ fn build_chronicle_modal(
             state.plain_codes,
             commodities,
         )
-    };
+    }
+}
+
+pub(crate) fn chronicle_modal_total_rows(obs: &SeatObservation, state: &SeatUiState) -> usize {
+    chronicle_modal_rows(obs, state, None).len()
+}
+
+fn build_chronicle_modal(
+    obs: &SeatObservation,
+    state: &SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
+) -> ViewModal {
+    let rows = chronicle_modal_rows(obs, state, commodities);
     let total = rows.len();
     let offset = state.chronicle_scroll.min(total.saturating_sub(1));
 
@@ -2835,6 +2859,81 @@ pub(crate) fn build_end_of_season_screen(
         active_index: eos_active_idx,
     };
 
+    let (rows, table) = end_of_season_content(data, state, commodities);
+    let total_rows = rows.len() + table.as_ref().map_or(0, |t| t.rows.len() + 1);
+    let panel = ViewPanel {
+        title: if state.screen_reader {
+            None
+        } else {
+            Some(ViewLabel::styled(
+                "Merchant League — End of Season".to_owned(),
+                ViewStyle {
+                    fg: ViewColor::Cyan,
+                    bg: ViewColor::Reset,
+                    bold: true,
+                    ..ViewStyle::plain()
+                },
+            ))
+        },
+        alignment: ViewAlign::Left,
+        bordered: !state.screen_reader,
+        tabs: if state.screen_reader {
+            None
+        } else {
+            Some(tabs)
+        },
+        table,
+        rows,
+        selected_row: None,
+        scroll: Some(ViewScroll {
+            offset: state.scroll.min(total_rows.saturating_sub(1)),
+            total: total_rows,
+        }),
+    };
+
+    let mut view = SeatScreenView {
+        layout: if viewport.height >= 8 {
+            ScreenLayout::single_panel_with_status(viewport)
+        } else {
+            ScreenLayout::single_panel(viewport)
+        },
+        zones: vec![ViewZonePanel {
+            zone: ViewZoneId::SingleFull,
+            panel,
+        }],
+        status_line: Some(ViewStatusLine {
+            alert: None,
+            left: vec![ViewSpan::plain(
+                "1-4/Tab: Tab | Up/Down/PgDn: Scroll | c: Codes | e/Enter(Tab 4): Export Replay | t(Tab 4): Opt-In Transcript | q/Esc: Quit"
+                    .to_owned(),
+            )],
+            right: vec![ViewSpan::plain(state.active_tab.label().to_owned())],
+            style: ViewStyle::plain(),
+        }),
+        modal: None,
+    };
+    if state.no_color || state.screen_reader {
+        strip_colors_in_view(&mut view);
+    }
+    view
+}
+
+pub(crate) fn end_of_season_total_rows(
+    data: &league_seat_types::EndOfSeasonData,
+    state: &crate::state::EndOfSeasonUiState,
+) -> usize {
+    let (rows, table) = end_of_season_content(data, state, None);
+    rows.len() + table.as_ref().map_or(0, |t| t.rows.len() + 1)
+}
+
+fn end_of_season_content(
+    data: &league_seat_types::EndOfSeasonData,
+    state: &crate::state::EndOfSeasonUiState,
+    commodities: Option<&CommodityDisplayMap>,
+) -> (Vec<ViewRow>, Option<ViewTable>) {
+    use crate::state::EndOfSeasonTab;
+    use league_seat_types::ReplayExportState;
+
     let mut rows = Vec::new();
     if state.screen_reader {
         rows.push(ViewRow::from_plain(format!(
@@ -3083,62 +3182,7 @@ pub(crate) fn build_end_of_season_screen(
         }
     }
 
-    let total_rows = rows.len() + table.as_ref().map_or(0, |t| t.rows.len() + 1);
-    let panel = ViewPanel {
-        title: if state.screen_reader {
-            None
-        } else {
-            Some(ViewLabel::styled(
-                "Merchant League — End of Season".to_owned(),
-                ViewStyle {
-                    fg: ViewColor::Cyan,
-                    bg: ViewColor::Reset,
-                    bold: true,
-                    ..ViewStyle::plain()
-                },
-            ))
-        },
-        alignment: ViewAlign::Left,
-        bordered: !state.screen_reader,
-        tabs: if state.screen_reader {
-            None
-        } else {
-            Some(tabs)
-        },
-        table,
-        rows,
-        selected_row: None,
-        scroll: Some(ViewScroll {
-            offset: state.scroll.min(total_rows.saturating_sub(1)),
-            total: total_rows,
-        }),
-    };
-
-    let mut view = SeatScreenView {
-        layout: if viewport.height >= 8 {
-            ScreenLayout::single_panel_with_status(viewport)
-        } else {
-            ScreenLayout::single_panel(viewport)
-        },
-        zones: vec![ViewZonePanel {
-            zone: ViewZoneId::SingleFull,
-            panel,
-        }],
-        status_line: Some(ViewStatusLine {
-            alert: None,
-            left: vec![ViewSpan::plain(
-                "1-4/Tab: Tab | Up/Down/PgDn: Scroll | c: Codes | e/Enter(Tab 4): Export Replay | t(Tab 4): Opt-In Transcript | q/Esc: Quit"
-                    .to_owned(),
-            )],
-            right: vec![ViewSpan::plain(state.active_tab.label().to_owned())],
-            style: ViewStyle::plain(),
-        }),
-        modal: None,
-    };
-    if state.no_color || state.screen_reader {
-        strip_colors_in_view(&mut view);
-    }
-    view
+    (rows, table)
 }
 
 pub(crate) fn build_resume_digest_rows(

@@ -554,6 +554,15 @@ where
                     .to_owned(),
             ));
         }
+        if opts.whisper_relay_url.is_some()
+            || opts.table_id.is_some()
+            || opts.ledger_proof_path.is_some()
+        {
+            return CliAction::Error(host::TuiError::InvalidUsage(
+                "--join cannot be combined with --whisper-relay, --table-id, or --ledger-proof"
+                    .to_owned(),
+            ));
+        }
     } else if opts.preset.is_some() {
         return CliAction::Error(host::TuiError::InvalidUsage(
             "--preset requires --join <URL>".to_owned(),
@@ -561,6 +570,26 @@ where
     } else if opts.allow_loopback_http {
         return CliAction::Error(host::TuiError::InvalidUsage(
             "--allow-loopback-http requires --join <URL>".to_owned(),
+        ));
+    } else if opts.export_transcript {
+        return CliAction::Error(host::TuiError::InvalidUsage(
+            "--export-transcript requires --join <URL> (for local Club Mode seasons, use End-of-Season Tab 4 `t`)".to_owned(),
+        ));
+    } else if opts.script_path.is_none() {
+        if opts.seat.is_some() {
+            return CliAction::Error(host::TuiError::InvalidUsage(
+                "--seat requires --join <URL> or --script <FILE>".to_owned(),
+            ));
+        }
+        if opts.table_id.is_some() {
+            return CliAction::Error(host::TuiError::InvalidUsage(
+                "--table-id requires --script <FILE>".to_owned(),
+            ));
+        }
+    }
+    if opts.frames_out_path.is_some() && opts.script_path.is_none() {
+        return CliAction::Error(host::TuiError::InvalidUsage(
+            "--frames-out requires --script <FILE>".to_owned(),
         ));
     }
     CliAction::RunClub(opts)
@@ -909,6 +938,15 @@ where
     loop {
         poll_remote_session_with_diag(session, diag_sink);
         if session.quit_requested() {
+            if let Err(err) = session.persist_resume_state() {
+                diag_sink.emit(
+                    host::LogLevel::Normal,
+                    &format!(
+                        "warn remote resume persist on quit failed [{}]: {}",
+                        err.code, err.message
+                    ),
+                );
+            }
             session.maybe_auto_export_transcript();
             diag_sink.emit(
                 host::LogLevel::Normal,
@@ -936,6 +974,15 @@ where
             .map_err(|err| host::TuiError::TerminalIo(scrub_secret_text(&err.to_string())))?
         {
             None => {
+                if let Err(err) = session.persist_resume_state() {
+                    diag_sink.emit(
+                        host::LogLevel::Normal,
+                        &format!(
+                            "warn remote resume persist on stream end failed [{}]: {}",
+                            err.code, err.message
+                        ),
+                    );
+                }
                 session.maybe_auto_export_transcript();
                 return Ok(());
             }
@@ -7162,6 +7209,263 @@ mod tests {
             diag_text.contains("whisper relay inbox poll recovered after 1 transient failure(s)"),
             "diag={diag_text}"
         );
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn incompatible_cli_flag_combinations_are_rejected_cleanly() {
+        for bad_combo in [
+            vec!["league-tui", "--export-transcript"],
+            vec!["league-tui", "--export-transcript=/tmp/tx.json"],
+            vec!["league-tui", "--seat", "0"],
+            vec!["league-tui", "--table-id", "42"],
+            vec!["league-tui", "--frames-out", "frames.json"],
+            vec!["league-tui", "--resume", "a.save.json", "--seat", "0"],
+            vec!["league-tui", "--resume", "a.save.json", "--table-id", "42"],
+            vec![
+                "league-tui",
+                "--resume",
+                "a.save.json",
+                "--frames-out",
+                "frames.json",
+            ],
+            vec![
+                "league-tui",
+                "--join",
+                "http://127.0.0.1:8123",
+                "--seat",
+                "0",
+                "--frames-out",
+                "frames.json",
+            ],
+            vec![
+                "league-tui",
+                "--join",
+                "http://127.0.0.1:8123",
+                "--seat",
+                "0",
+                "--whisper-relay",
+                "http://127.0.0.1:9000",
+            ],
+            vec![
+                "league-tui",
+                "--join",
+                "http://127.0.0.1:8123",
+                "--seat",
+                "0",
+                "--table-id",
+                "99",
+            ],
+            vec![
+                "league-tui",
+                "--join",
+                "http://127.0.0.1:8123",
+                "--seat",
+                "0",
+                "--ledger-proof",
+                "proof.json",
+            ],
+        ] {
+            assert!(
+                matches!(
+                    parse_args(bad_combo.iter().copied()),
+                    CliAction::Error(host::TuiError::InvalidUsage(_))
+                ),
+                "expected InvalidUsage for {bad_combo:?}"
+            );
+        }
+
+        // Interactive / scripted diplomacy flags remain valid where supported.
+        assert!(matches!(
+            parse_args([
+                "league-tui",
+                "--whisper-relay",
+                "http://127.0.0.1:18080",
+                "--ledger-proof",
+                "proof.json",
+            ]),
+            CliAction::RunClub(_)
+        ));
+    }
+
+    #[test]
+    fn remote_event_loop_persists_notes_and_digest_state_on_quit() {
+        use league_seat_types::{
+            LedgerProofView, RemoteSeatObservationEnvelope, RemoteTableSnapshot, SeatIdentity,
+            TurnClockDisplay, TurnPacePreset, TurnPhase, WhisperInboxSnapshot,
+        };
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir =
+            std::env::temp_dir().join(format!("ml_remote_loop_resume_quit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save0 = dir.join("s0");
+        if let Err(e) = std::fs::create_dir_all(&save0) {
+            panic!("mkdir: {e}");
+        }
+        let mut club_host =
+            match league_core::ClubHost::from_standard_setup(TableId(98_209), 4, 1, 7) {
+                Ok(h) => h,
+                Err(e) => panic!("setup: {e}"),
+            };
+        if let Err(e) = club_host.commit_and_reveal_all(&std::collections::BTreeMap::new()) {
+            panic!("commit_and_reveal_all: {e}");
+        }
+        if let Err(e) = club_host.sweep_turn() {
+            panic!("sweep_turn: {e}");
+        }
+        let obs = match club_host.observe_seat(league_core::Seat(0)) {
+            Ok(o) => o,
+            Err(e) => panic!("observe: {e}"),
+        };
+        let env = RemoteSeatObservationEnvelope {
+            preview: obs.to_public_preview_state(),
+            public_forecasts: obs.public_forecasts.clone(),
+            auditor_hints: obs.auditor_hints().to_vec(),
+            public_receipts: obs.public_receipts.clone(),
+            mandate_commitment: league_seat_types::DEALT_MANDATE_COMMIT_SENTINEL,
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+        };
+        let snap = RemoteTableSnapshot {
+            table_id: TableId(98_209),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: TurnClockDisplay::timed(43_200, 43_200),
+            seat_submitted_this_turn: false,
+            submitted_seat_count: 0,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: LedgerProofView::default(),
+            whisper_inbox: WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: Some(env),
+            end_of_season: None,
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(98_209),
+            mode: league_seat_types::TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 2,
+            phase: TurnPhase::TalkAndMarket,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = league_relay::encode_remote_table_info_json(&info).unwrap_or_default();
+        let snap_bytes = league_relay::encode_remote_snapshot_json(&snap).unwrap_or_default();
+
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => panic!("bind: {e}"),
+        };
+        let addr = match listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => panic!("addr: {e}"),
+        };
+        let _ = listener.set_nonblocking(true);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req = String::new();
+                        if reader.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("");
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = reader.read_exact(&mut buf);
+                        }
+                        let body = if path == "/v1/table-info" {
+                            &info_bytes
+                        } else {
+                            &snap_bytes
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let mut session = match host::RemoteTuiSession::connect(
+            &url, false, 0, &save0, None, false, None, false, false,
+        ) {
+            Ok(s) => s,
+            Err(e) => panic!("connect: {e}"),
+        };
+        let mut terminal = match Terminal::new(TestBackend::new(100, 30)) {
+            Ok(t) => t,
+            Err(e) => panic!("term: {e}"),
+        };
+        let mut sink = host::TuiDiagnosticSink::new(host::LogLevel::Normal, None);
+        let mut events = ScriptedSessionEvents::from_events([
+            Event::Key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)),
+            Event::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE)),
+            Event::Key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE)),
+            Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Event::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)),
+        ]);
+        if let Err(e) =
+            run_remote_loop_with_sink(&mut terminal, &mut session, &mut events, &mut sink)
+        {
+            panic!("run_remote_loop_with_sink: {e}");
+        }
+        assert!(session.quit_requested());
+
+        let saved = league_relay::load_remote_resume_state(&save0, TableId(98_209), 0)
+            .unwrap_or_else(|e| panic!("load_remote_resume_state: {e}"))
+            .unwrap_or_else(|| panic!("expected resume sidecar saved on quit"));
+        assert_eq!(saved.vault_notes, "kp");
+        assert_eq!(saved.last_seen_swept_turns, 1);
 
         stop.store(true, Ordering::SeqCst);
         let _ = th.join();

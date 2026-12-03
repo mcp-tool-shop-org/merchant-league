@@ -91,12 +91,10 @@ Usage:
   league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--allow-loopback-http] [--export-transcript[=<file>]] [options]
 
 Options:
-  --join <table-url>               Join a Game Mode table (https:// or loopback http://) as a disclosed SEAT_AI_SYNDICATE seat
-  --seat <0..=5>                   Seat index to claim when joining a Game Mode table
-  --save-dir <dir>                 Local save/keystore directory for remote --join (.league/ lives inside). On Windows, `--save-dir` should sit inside a user-owned folder because `.league/` inherits its parent folder's permissions.
-  --preset <season|live-club>      Expected turn-pace preset (Season Mode 12h or Live Club 10m turns)
-  --allow-loopback-http            Permit http://localhost in addition to literal 127.0.0.1 / [::1] for local testing
-  --export-transcript[=<file>]     Opt-in scrubbed conversation transcript export at season close (off by default)
+  --game-dir <dir>                 Game directory containing to-seat/ and relay/ artifacts (`turn`, optional in `whisper-tick` with `--day` + `--batna-file`)
+  --day <DD>                       Two-digit market day identifier (`turn`, or paired with `--game-dir` + `--batna-file` in `whisper-tick`)
+  --round <talk|act>               Round phase (`turn`)
+  --seats <file>                   Path to seats.json config (`turn`, `prebook-check`)
   --wrapper <path>                 System wrapper markdown sent as role='system' (required on turn 1)
   --memory-mode <mode>             Prompt memory mode: snapshot (default), emc, or full
   --response-schema <path>         Optional JSON Schema file sent in response_format (json_schema)
@@ -109,6 +107,21 @@ Options:
   --cap-credits <n>                Cumulative credit cap checked against relay/calls.jsonl before each call
   --mock-dir <dir>                 Run against canned offline responses in <dir>/responses.json
   --preview-tool <off|control|on>  Select act-round drafting or what-if preview tool (off default)
+  --communication <talk>           Communication mode for Play runs (only 'talk' is permitted; 'silent' is reserved for league-eval)
+  --table-keys <file>              Path to WhisperTableConfig JSON (`whisper-tick`)
+  --envelopes <file>               Path to signed whisper envelopes JSON array/object (`whisper-tick`)
+  --out-dir <dir>                  Output directory for released whisper-tick batches (`whisper-tick`)
+  --table-id <id>                  Non-negative table ID matching table-keys (`whisper-tick`)
+  --turn <N>                       Turn number >= 1 (`whisper-tick`)
+  --sub-round <K>                  Discrete sub-round number >= 1 (`whisper-tick`)
+  --state-file <file>              Optional watermark state snapshot JSON (`whisper-tick`)
+  --batna-file <file>              BATNA context JSON when auditing with `--game-dir` + `--day` (`whisper-tick`)
+  --join <table-url>               Join a Game Mode table (https:// or loopback http://) as a disclosed SEAT_AI_SYNDICATE seat
+  --seat <0..=5>                   Seat index to claim when joining a Game Mode table
+  --save-dir <dir>                 Local save/keystore directory for remote --join (.league/ lives inside). On Windows, `--save-dir` should sit inside a user-owned folder because `.league/` inherits its parent folder's permissions.
+  --preset <season|live-club>      Expected turn-pace preset (Season Mode 12h or Live Club 10m turns)
+  --allow-loopback-http            Permit http://localhost in addition to literal 127.0.0.1 / [::1] for local testing
+  --export-transcript[=<file>]     Opt-in scrubbed conversation transcript export at season close (off by default)
   --error-format <text|json>       Error output encoding on stderr: text (default) or json
   --log-level <level>              Log verbosity: silent, normal (default), verbose, or debug (or LEAGUE_LOG_LEVEL)
   -q, --silent                     Shorthand for --log-level silent
@@ -421,7 +434,7 @@ where
     let tokens: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
     if tokens.is_empty() {
         return Err(RelayError::Usage(
-            "missing subcommand (expected 'turn' or '--help')".to_owned(),
+            "missing subcommand (expected 'turn', 'prebook-check', 'whisper-tick', 'join'/'--join', or '--help')".to_owned(),
         ));
     }
 
@@ -479,14 +492,14 @@ where
             continue;
         }
         return Err(RelayError::Usage(format!(
-            "unknown option '{}' before subcommand (expected 'turn', 'prebook-check', or '--help')",
+            "unknown option '{}' before subcommand (expected 'turn', 'prebook-check', 'whisper-tick', 'join'/'--join', or '--help')",
             sanitize_flag_name(flag, redaction_key)
         )));
     }
 
     if pos >= tokens.len() {
         return Err(RelayError::Usage(
-            "missing subcommand (expected 'turn', 'prebook-check', or '--help')".to_owned(),
+            "missing subcommand (expected 'turn', 'prebook-check', 'whisper-tick', 'join'/'--join', or '--help')".to_owned(),
         ));
     }
     if pos + 1 == tokens.len() && matches!(tokens[pos].as_str(), "-h" | "--help" | "help") {
@@ -529,7 +542,7 @@ where
             ));
         }
         return Err(RelayError::Usage(
-            "unknown subcommand (expected 'turn', 'prebook-check', 'whisper-tick', or '--help')"
+            "unknown subcommand (expected 'turn', 'prebook-check', 'whisper-tick', 'join'/'--join', or '--help')"
                 .to_owned(),
         ));
     }
@@ -2769,5 +2782,45 @@ mod silent_flag_tests {
             assert_ne!(code, EXIT_OK);
         }
         let _ = th.join();
+    }
+
+    #[test]
+    fn usage_text_and_subcommand_errors_document_all_commands_and_whisper_tick_flags() {
+        for flag in [
+            "--table-keys",
+            "--envelopes",
+            "--out-dir",
+            "--table-id",
+            "--turn",
+            "--sub-round",
+            "--state-file",
+            "--game-dir",
+            "--day",
+            "--batna-file",
+            "--communication <talk>",
+        ] {
+            assert!(
+                USAGE_TEXT.contains(flag),
+                "USAGE_TEXT missing expected option `{flag}`"
+            );
+        }
+
+        for argv in [
+            vec![],
+            vec!["--verbose"],
+            vec!["--unknown-flag"],
+            vec!["bogus-subcommand"],
+        ] {
+            let err = parse_args(argv.iter().copied())
+                .err()
+                .unwrap_or_else(|| panic!("expected Usage error for {argv:?}"));
+            let msg = err.to_string();
+            for expected in ["'turn'", "'prebook-check'", "'whisper-tick'", "'join'"] {
+                assert!(
+                    msg.contains(expected),
+                    "error for {argv:?} missing {expected}: {msg}"
+                );
+            }
+        }
     }
 }
