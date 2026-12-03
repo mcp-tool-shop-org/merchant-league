@@ -569,7 +569,7 @@ pub enum SeatIntentKind {
     CloseLedgerDrawer,
     /// Submits Turn-1 Private Charter Mandate reveals once the season enters `AwaitingMandateReveal`.
     SubmitMandateReveal,
-    /// Exports the verified [`crate::SeasonReplayLog`] (or replay file) at `Completed` season close.
+    /// Exports the verified `SeasonReplayLog` (or replay file) at `Completed` season close.
     ExportReplay,
     /// Exports a separate opt-in PII-scrubbed diplomatic transcript at `Completed` season close.
     ExportTranscript,

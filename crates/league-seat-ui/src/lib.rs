@@ -334,6 +334,7 @@ fn render_seat_view(
 mod tests {
     use alloc::borrow::ToOwned;
     use alloc::collections::{BTreeMap, BTreeSet};
+    use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
 

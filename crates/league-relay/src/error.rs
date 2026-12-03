@@ -55,7 +55,7 @@ impl PreviewStateErrorKind {
         }
     }
 
-    /// Operator remediation hint matching [`RelayError::remediation`].
+    /// Operator remediation hint surfaced on [`RelayError`].
     #[must_use]
     pub const fn remediation(self) -> &'static str {
         match self {

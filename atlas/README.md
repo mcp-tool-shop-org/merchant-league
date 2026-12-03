@@ -1,6 +1,6 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-03 from commit be00a61 by Atlas 1.27.0.
+Mapped at 2026-12-03 from commit 41f25c9 by Atlas 1.27.0.
 
 ## What this is
 
@@ -8,13 +8,14 @@ Merchant League: a slow-turn trading game for 2 to 6 players, played only on the
 
 20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-12-03 (ba2d9a6)
+## What changed since 2026-12-03 (be00a61)
 
-Nothing structural changed since 2026-12-03; 4 files changed content.
+- CI now also runs crates/league-eval/src/report.rs.
+- 34 files changed content, across 11 parts.
 
 ## What comes in
 
-1. **CI.** On a pull request; on a push to main touching 17 paths; or by hand. Runs scripts/check-audit-allowlist.mjs, scripts/check-audit-allowlist.test.mjs, scripts/check-copy.sh and 113 more; checks crates/league-eval/src/lib.rs, crates/league-eval/src/main.rs, crates/league-gen/src/lib.rs and 6 more.
+1. **CI.** On a pull request; on a push to main touching 17 paths; or by hand. Runs scripts/check-audit-allowlist.mjs, scripts/check-audit-allowlist.test.mjs, scripts/check-copy.sh and 114 more; checks crates/league-eval/src/lib.rs, crates/league-eval/src/main.rs, crates/league-gen/src/lib.rs and 6 more.
 2. **Deploy site to GitHub Pages.** On a push to main touching 2 paths; or by hand. Runs site/astro.config.mjs and site/src/.
 3. **league-steward** (a command people run). Runs crates/league-steward/src/bin/league-steward.rs.
 4. **testnet_qualification_drills** (a command people run with `cargo run --example testnet_qualification_drills`). Runs crates/league-steward/examples/testnet_qualification_drills.rs.
@@ -29,7 +30,7 @@ Nothing structural changed since 2026-12-03; 4 files changed content.
 
 ## What happens through CI
 
-1. The workflow runs 6 files in scripts, 20 files in league-core, crates/league-error/ in league-error, 20 files in league-eval, 10 files in league-gen, and 58 files in 10 more parts; it checks crates/league-eval/src/lib.rs and crates/league-eval/src/main.rs in league-eval, crates/league-gen/src/lib.rs in league-gen, crates/league-relay/src/lib.rs and crates/league-relay/src/main.rs in league-relay, crates/league-scorer/src/lib.rs and crates/league-scorer/src/main.rs in league-scorer, and crates/league-steward/src/bin/league-steward.rs and crates/league-steward/src/lib.rs in league-steward.
+1. The workflow runs 6 files in scripts, 20 files in league-core, crates/league-error/ in league-error, 21 files in league-eval, 10 files in league-gen, and 58 files in 10 more parts; it checks crates/league-eval/src/lib.rs and crates/league-eval/src/main.rs in league-eval, crates/league-gen/src/lib.rs in league-gen, crates/league-relay/src/lib.rs and crates/league-relay/src/main.rs in league-relay, crates/league-scorer/src/lib.rs and crates/league-scorer/src/main.rs in league-scorer, and crates/league-steward/src/bin/league-steward.rs and crates/league-steward/src/lib.rs in league-steward.
 2. It writes to site/audit-report.json, which is not tracked.
 3. It uploads coverage to Codecov.
 
@@ -74,13 +75,13 @@ CI writes only to site/audit-report.json, which is not tracked.
 
 ## What tends to change together
 
-- **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 10 of 10 commits, inside the league-eval part.
+- **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 10 of 11 commits, inside the league-eval part.
 - **crates/league-core/src/replay.rs** and **crates/league-core/tests/replay_invariants.rs** changed together in 12 of 17 commits, inside the league-core part.
-- **crates/league-tui/src/host.rs** and **crates/league-tui/src/main.rs** changed together in 12 of 18 commits, inside the league-tui part.
+- **crates/league-tui/src/host.rs** and **crates/league-tui/src/main.rs** changed together in 13 of 19 commits, inside the league-tui part.
 - **crates/league-core/src/lib.rs** and **crates/league-core/src/replay.rs** changed together in 11 of 17 commits, inside the league-core part.
 - **crates/league-relay/src/relay.rs** and **crates/league-relay/tests/relay_integration.rs** changed together in 26 of 43 commits, inside the league-relay part.
 
-Window: 180 days; a pair counts from 10 shared commits, since 25 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do.
+Window: 180 days; a pair counts from 10 shared commits, since 27 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do.
 
 ## What no test touches
 

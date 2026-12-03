@@ -1279,7 +1279,7 @@ where
             .map_err(|e| (500, format!("failed building join snapshot: {e}")))
     }
 
-    /// Applies an Ed25519-signed Phase-1 [`MarketAction`] from a joined seat.
+    /// Applies an Ed25519-signed Phase-1 [`league_seat_types::MarketAction`] from a joined seat.
     pub fn handle_market_action(
         &mut self,
         req: &SignedMarketActionRequest,

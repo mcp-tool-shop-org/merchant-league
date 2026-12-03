@@ -733,7 +733,8 @@ impl ClubHost {
         self.engine.observe_seat_with_mandate(seat, mandate)
     }
 
-    /// Assembles a [`SeatObservation`] for a remote `--join` client from a [`RemoteSeatObservationEnvelope`],
+    /// Assembles a [`SeatObservation`] for a remote `--join` client from a
+    /// [`league_seat_types::RemoteSeatObservationEnvelope`],
     /// cryptographically verifying `own_mandate` + `own_mandate_salt_hex` against `mandate_commitment`.
     pub fn observe_remote_seat(
         env: &league_seat_types::RemoteSeatObservationEnvelope,

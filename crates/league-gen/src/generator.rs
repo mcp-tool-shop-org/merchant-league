@@ -993,9 +993,9 @@ impl PlrSampler {
     /// Chooses whether to replay an existing `train`-pool seed (weighted by rank priority and
     /// staleness) or propose a fresh unseen seed strictly within [`TRAIN_SEED_MIN`]..=[`TRAIN_SEED_MAX`].
     ///
-    /// Fresh seeds are minted by walking a full-period permutation of the [`TRAIN_POOL_SPAN`]
+    /// Fresh seeds are minted by walking a full-period permutation of the `TRAIN_POOL_SPAN`
     /// (`990_000`) offsets `0..TRAIN_POOL_SPAN`: a well-mixed `start_offset` derived from the
-    /// sampler's RNG seed via [`splitmix64`] advances by the fixed [`FRESH_SEED_STRIDE`] (coprime
+    /// sampler's RNG seed via `splitmix64` advances by the fixed `FRESH_SEED_STRIDE` (coprime
     /// with `TRAIN_POOL_SPAN`) once per fresh draw, so all `990_000` offsets are visited exactly
     /// once -- with zero collisions -- before the sequence repeats. Once every `train`-pool seed
     /// has been drawn fresh at least once, the permutation wraps cleanly into its next full-period

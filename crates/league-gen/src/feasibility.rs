@@ -71,7 +71,7 @@ pub struct ConverterMarginDiag {
     /// Net value added per batch at shock-amortized season LP objective/salvage coefficients.
     pub season_clearing_margin: f64,
     /// Characteristic trade-value magnitude (the largest of the baseline/season output value and
-    /// input cost) used to scale [`CONVERTER_MARGIN_REL_TOL`] into a per-converter floor that
+    /// input cost) used to scale `CONVERTER_MARGIN_REL_TOL` into a per-converter floor that
     /// stays invariant across unit-scale restatements (`#46`).
     pub margin_scale: f64,
 }

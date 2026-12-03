@@ -3219,14 +3219,14 @@ fn render_engine_refusal_wire_json_from(entries: &[WordingEntry], error_code: &s
 }
 
 /// Pinned tool result JSON returned when [`preview_seat_bundle`] rejects a call with an
-/// [`EngineError`], mapped strictly through [`PREVIEW_ARM_WORDING`].
+/// [`league_seat_types::EngineError`], mapped strictly through [`PREVIEW_ARM_WORDING`].
 #[must_use]
 pub fn render_engine_refusal_wire_json(error_code: &str) -> String {
     render_engine_refusal_wire_json_from(PREVIEW_ARM_WORDING, error_code)
 }
 
 /// Pinned tool result JSON returned when [`preview_seat_bundle`] rejects a `--preview-tool control`
-/// draft with an [`EngineError`], mapped strictly through [`CONTROL_ARM_WORDING`].
+/// draft with an [`league_seat_types::EngineError`], mapped strictly through [`CONTROL_ARM_WORDING`].
 #[must_use]
 pub fn render_control_engine_refusal_wire_json(error_code: &str) -> String {
     render_engine_refusal_wire_json_from(CONTROL_ARM_WORDING, error_code)

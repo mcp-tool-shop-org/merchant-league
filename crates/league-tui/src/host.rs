@@ -1,7 +1,7 @@
 //! Trusted Club Mode host session wrapper in the `league-tui` binary crate.
 //!
 //! Owns [`ClubHost`], two-pass hot-seat sequencing, `ClubBot` automation, strict host validation
-//! of [`SeatIntent`]s, and generic [`ScreenLayout`] rendering via `ratatui` without putting any
+//! of [`SeatIntent`]s, and generic [`league_seat_types::ScreenLayout`] rendering via `ratatui` without putting any
 //! seat view-model logic or forbidden engine symbols into `league-tui`.
 
 use std::collections::BTreeMap;
@@ -5538,7 +5538,7 @@ fn select_legal_remote_human_bundle(obs: &SeatObservation) -> SealedOrderBundle 
     SealedOrderBundle::default()
 }
 
-/// Runs a deterministic scripted `--join` session against a live [`StewardLoopbackServer`].
+/// Runs a deterministic scripted `--join` session against a live `StewardLoopbackServer`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_remote_scripted_session(
     join_url: &str,
