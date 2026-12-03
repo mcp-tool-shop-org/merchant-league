@@ -3909,12 +3909,6 @@ pub(crate) mod tests {
             st.ledger_history.insert(seq, ct);
         }
 
-        pub(crate) fn set_fail_next_submits(&self, count: usize) {
-            let mut st = self.state.borrow_mut();
-            st.fail_submit_skip = 0;
-            st.fail_next_submits = count;
-        }
-
         pub(crate) fn set_fail_after_submits(&self, skip: usize, count: usize) {
             let mut st = self.state.borrow_mut();
             st.fail_submit_skip = skip;

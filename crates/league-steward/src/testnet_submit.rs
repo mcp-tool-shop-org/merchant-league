@@ -1414,6 +1414,7 @@ enum PollOutcome {
     },
 }
 
+#[allow(clippy::large_enum_variant)]
 enum BatchVerifyOutcome {
     Validated(ReliableBatchReceipt),
     Reverted {

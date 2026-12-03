@@ -10298,7 +10298,7 @@ mod stage_a_tests {
         // Cyclic $ref is rejected cleanly without stack overflow, while recursive child $ref works.
         let cyclic_rf = ResponseFormatConfig {
             name: "cyclic".to_owned(),
-            strict: true,
+            strict: Some(true),
             schema: serde_json::json!({
                 "$ref": "#/$defs/A",
                 "$defs": {

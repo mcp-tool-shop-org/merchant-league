@@ -3452,7 +3452,7 @@ mod tests {
             .state;
         }
         assert_eq!(
-            crate::composer::bundle_field_count(BundleSection::AtomicSwaps),
+            crate::composer::bundle_field_count(crate::BundleSection::AtomicSwaps),
             8
         );
 

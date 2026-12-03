@@ -698,6 +698,118 @@ impl<'a, T: Transport> TestnetLedgerClient<'a, T> {
             result: "max_attempts_exhausted".to_string(),
         }))
     }
+
+    fn submit_raw_signed_tx_seeded(
+        &self,
+        item: &WaveTxItem<'_>,
+        seed: Option<RawTxRetrySeed>,
+    ) -> Result<(String, Value), StewardError> {
+        if item.tx_json.get("Delegate").is_some() {
+            let seat_addr = item
+                .tx_json
+                .get("Account")
+                .and_then(Value::as_str)
+                .ok_or_else(|| StewardError::Protocol("delegated tx missing Account".into()))?
+                .to_string();
+            return self.submit_regent_delegated_tx_seeded(
+                &seat_addr,
+                item.signer,
+                item.tx_json.clone(),
+                item.fee_floor_drops,
+                item.ticket_sequence,
+                item.require_tes_success,
+                seed,
+            );
+        }
+        let effective_floor = self.effective_fee_floor(&item.tx_json, item.fee_floor_drops);
+        let selection = match item.ticket_sequence {
+            Some(t) => TicketSelection::FixedSingle(t),
+            None => TicketSelection::None,
+        };
+        let receipt = self.submitter.submit_raw_json_reliable_with_selection(
+            self.testnet,
+            RawTxSubmitSpec {
+                signer: item.signer,
+                tx_template: item.tx_json.clone(),
+                base_drops_override: effective_floor,
+                require_tes_success: item.require_tes_success,
+                seed,
+            },
+            selection,
+        )?;
+        let reply = json!({
+            "hash": receipt.tx_hash,
+            "validated": true,
+            "ledger_index": receipt.ledger_index,
+            "meta": receipt.meta
+        });
+        Ok((receipt.tx_hash, reply))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_regent_delegated_tx_seeded(
+        &self,
+        seat_address: &str,
+        regent: &StandAloneAccount,
+        mut tx_json: Value,
+        fee_floor_drops: Option<u64>,
+        ticket_sequence: Option<u32>,
+        require_tes_success: bool,
+        seed: Option<RawTxRetrySeed>,
+    ) -> Result<(String, Value), StewardError> {
+        let selection = match ticket_sequence {
+            Some(t) => TicketSelection::FixedSingle(t),
+            None => TicketSelection::None,
+        };
+        let receipt = if require_tes_success && fee_floor_drops.is_none() {
+            self.submitter.submit_regent_delegated_with_selection(
+                self.testnet,
+                seat_address,
+                regent,
+                tx_json,
+                selection,
+                seed,
+            )?
+        } else {
+            {
+                let obj = tx_json.as_object_mut().ok_or_else(|| {
+                    StewardError::RegentPolicyViolation(
+                        "delegated transaction must be a JSON object".into(),
+                    )
+                })?;
+                obj.insert(
+                    "Account".to_string(),
+                    Value::String(seat_address.to_string()),
+                );
+                obj.insert(
+                    "Delegate".to_string(),
+                    Value::String(regent.address().to_string()),
+                );
+            }
+            validate_regent_delegated_tx(&tx_json)?;
+            let fee_snap = query_fee_snapshot_rpc(self);
+            let regent_floor = regent_delegated_fee_drops(fee_snap.base_fee_drops, &fee_snap)
+                .max(fee_floor_drops.unwrap_or(0));
+            self.submitter.submit_raw_json_reliable_with_selection(
+                self.testnet,
+                RawTxSubmitSpec {
+                    signer: regent,
+                    tx_template: tx_json,
+                    base_drops_override: Some(regent_floor),
+                    require_tes_success,
+                    seed,
+                },
+                selection,
+            )?
+        };
+        let reply = json!({
+            "hash": receipt.tx_hash,
+            "validated": true,
+            "ledger_index": receipt.ledger_index,
+            "meta": receipt.meta
+        });
+        Ok((receipt.tx_hash, reply))
+    }
 }
 
 impl<T: Transport> XrplRpcClient for TestnetLedgerClient<'_, T> {
@@ -981,118 +1093,6 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
             extra_signers,
             outer_ticket,
         )
-    }
-
-    fn submit_raw_signed_tx_seeded(
-        &self,
-        item: &WaveTxItem<'_>,
-        seed: Option<RawTxRetrySeed>,
-    ) -> Result<(String, Value), StewardError> {
-        if item.tx_json.get("Delegate").is_some() {
-            let seat_addr = item
-                .tx_json
-                .get("Account")
-                .and_then(Value::as_str)
-                .ok_or_else(|| StewardError::Protocol("delegated tx missing Account".into()))?
-                .to_string();
-            return self.submit_regent_delegated_tx_seeded(
-                &seat_addr,
-                item.signer,
-                item.tx_json.clone(),
-                item.fee_floor_drops,
-                item.ticket_sequence,
-                item.require_tes_success,
-                seed,
-            );
-        }
-        let effective_floor = self.effective_fee_floor(&item.tx_json, item.fee_floor_drops);
-        let selection = match item.ticket_sequence {
-            Some(t) => TicketSelection::FixedSingle(t),
-            None => TicketSelection::None,
-        };
-        let receipt = self.submitter.submit_raw_json_reliable_with_selection(
-            self.testnet,
-            RawTxSubmitSpec {
-                signer: item.signer,
-                tx_template: item.tx_json.clone(),
-                base_drops_override: effective_floor,
-                require_tes_success: item.require_tes_success,
-                seed,
-            },
-            selection,
-        )?;
-        let reply = json!({
-            "hash": receipt.tx_hash,
-            "validated": true,
-            "ledger_index": receipt.ledger_index,
-            "meta": receipt.meta
-        });
-        Ok((receipt.tx_hash, reply))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn submit_regent_delegated_tx_seeded(
-        &self,
-        seat_address: &str,
-        regent: &StandAloneAccount,
-        mut tx_json: Value,
-        fee_floor_drops: Option<u64>,
-        ticket_sequence: Option<u32>,
-        require_tes_success: bool,
-        seed: Option<RawTxRetrySeed>,
-    ) -> Result<(String, Value), StewardError> {
-        let selection = match ticket_sequence {
-            Some(t) => TicketSelection::FixedSingle(t),
-            None => TicketSelection::None,
-        };
-        let receipt = if require_tes_success && fee_floor_drops.is_none() {
-            self.submitter.submit_regent_delegated_with_selection(
-                self.testnet,
-                seat_address,
-                regent,
-                tx_json,
-                selection,
-                seed,
-            )?
-        } else {
-            {
-                let obj = tx_json.as_object_mut().ok_or_else(|| {
-                    StewardError::RegentPolicyViolation(
-                        "delegated transaction must be a JSON object".into(),
-                    )
-                })?;
-                obj.insert(
-                    "Account".to_string(),
-                    Value::String(seat_address.to_string()),
-                );
-                obj.insert(
-                    "Delegate".to_string(),
-                    Value::String(regent.address().to_string()),
-                );
-            }
-            validate_regent_delegated_tx(&tx_json)?;
-            let fee_snap = query_fee_snapshot_rpc(self);
-            let regent_floor = regent_delegated_fee_drops(fee_snap.base_fee_drops, &fee_snap)
-                .max(fee_floor_drops.unwrap_or(0));
-            self.submitter.submit_raw_json_reliable_with_selection(
-                self.testnet,
-                RawTxSubmitSpec {
-                    signer: regent,
-                    tx_template: tx_json,
-                    base_drops_override: Some(regent_floor),
-                    require_tes_success,
-                    seed,
-                },
-                selection,
-            )?
-        };
-        let reply = json!({
-            "hash": receipt.tx_hash,
-            "validated": true,
-            "ledger_index": receipt.ledger_index,
-            "meta": receipt.meta
-        });
-        Ok((receipt.tx_hash, reply))
     }
 
     fn submit_raw_tx_wave(

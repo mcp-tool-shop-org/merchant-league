@@ -4437,9 +4437,8 @@ mod tests {
             panic!("spec");
         };
         // Duplicate input in project recipe must fail TableSpec::validate().
-        spec.projects[0]
-            .inputs
-            .push((spec.projects[0].inputs[0].0, 1_000));
+        let dup_good = spec.projects[0].inputs[0].0;
+        spec.projects[0].inputs.push((dup_good, 1_000));
         assert!(matches!(
             spec.validate(),
             Err(EngineError::InvalidConfig(_))

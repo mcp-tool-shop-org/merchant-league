@@ -4747,14 +4747,16 @@ mod tests {
                 .spec
                 .drand_schedule
                 .map(|s| s.turn_1_close_unix),
-            Some(turn_1_close_unix)
+            turn_1_close_unix
         );
         assert_eq!(
             turn_1_close_unix,
-            window
-                .open_ripple_close
-                .saturating_add(XRPL_RIPPLE_EPOCH_UNIX)
-                .saturating_add(u64::from(TurnPacePreset::LiveClub.turn_secs()))
+            Some(
+                window
+                    .open_ripple_close
+                    .saturating_add(XRPL_RIPPLE_EPOCH_UNIX)
+                    .saturating_add(u64::from(TurnPacePreset::LiveClub.turn_secs()))
+            )
         );
     }
 
