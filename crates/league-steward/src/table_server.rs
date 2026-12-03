@@ -6635,7 +6635,7 @@ mod tests {
             "Turn 1OracleSet Sweep intent must be persisted as ValidatedSuccess"
         );
         let pinned = must(
-            reopened.get_pinned_ledger_record(
+            reopened.load_pinned_ledger_record(
                 PinnedLedgerRecordKind::ArchivistSnapshot,
                 ARCHIVIST_SNAPSHOT_KEY,
             ),

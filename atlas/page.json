@@ -127,8 +127,8 @@
       }
     ],
     "since": {
-      "commit": "f07743cf84f405a9fca1e512c146fd1e56a9f963",
-      "generatedAt": "2026-12-03T05:46:42.208Z"
+      "commit": "6b37b69d417a2a4123ae702dcd9ed26a7f4db63f",
+      "generatedAt": "2026-12-03T06:16:18.887Z"
     },
     "unchanged": true
   },
@@ -214,7 +214,7 @@
     "Window: 180 days; a pair counts from 3 shared commits, since 17 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "6b37b69d417a2a4123ae702dcd9ed26a7f4db63f",
+  "commit": "6ac5958a2e55bf174a8b3727745ee8f51512349b",
   "defaultBranch": "main",
   "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
@@ -946,7 +946,7 @@
   ],
   "engine": "1.27.0",
   "generated": [],
-  "generatedAt": "2026-12-03T06:16:18.887Z",
+  "generatedAt": "2026-12-03T06:18:15.788Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
