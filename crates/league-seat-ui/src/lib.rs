@@ -3423,4 +3423,103 @@ mod tests {
         assert!(w_esc.intent.is_none());
         assert!(!w_esc.view.plain_text().is_empty());
     }
+
+    #[test]
+    fn atomic_swap_composer_exposes_and_toggles_taker_raw_asset() {
+        let obs = sample_seat_observation();
+        let vp = ViewportSize::new(120, 40);
+        let mut st = SeatUiState::default();
+
+        // Tab 2 -> advance twice (`]`, `]`) to `Atomic Swaps` section.
+        st = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassB,
+            None,
+            vp,
+            key(SeatKeyCode::Char('2'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        for _ in 0..2 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassB,
+                None,
+                vp,
+                key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(
+            crate::composer::bundle_field_count(BundleSection::AtomicSwaps),
+            8
+        );
+
+        // Move down 5 times to field index 5 (`Taker Raw?: false`) and toggle with `Right`.
+        for _ in 0..5 {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassB,
+                None,
+                vp,
+                key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let toggled = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassB,
+            None,
+            vp,
+            key(SeatKeyCode::Right, SeatKeyModifiers::NONE),
+        );
+        assert!(toggled.state.bundle_fields.swap_taker_raw);
+        let rendered = toggled.view.plain_text();
+        assert!(rendered.contains("Taker Raw?: true"), "view:\n{rendered}");
+
+        // Move to `Taker Amount` (index 7) and adjust, verifying all 8 fields align.
+        let mut st2 = toggled.state;
+        for _ in 0..2 {
+            st2 = handle_seat_key(
+                &obs,
+                st2,
+                PassKind::SubPassB,
+                None,
+                vp,
+                key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        st2 = handle_seat_key(
+            &obs,
+            st2,
+            PassKind::SubPassB,
+            None,
+            vp,
+            key(SeatKeyCode::Right, SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert_eq!(st2.bundle_fields.swap_taker_amount, 1_250);
+
+        let staged = handle_seat_key(
+            &obs,
+            st2,
+            PassKind::SubPassB,
+            None,
+            vp,
+            key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+        );
+        let Some(intent) = staged.intent else {
+            panic!("expected UpdateBundle intent");
+        };
+        assert_eq!(intent.kind, SeatIntentKind::UpdateBundle);
+        let Some(BundleDraftAction::StageAtomicSwap(prop)) = intent.bundle_action else {
+            panic!("expected StageAtomicSwap");
+        };
+        assert_eq!(prop.taker_asset, AssetId::Raw(1));
+        assert_eq!(prop.taker_amount, 1_250);
+    }
 }

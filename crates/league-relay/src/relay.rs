@@ -3490,18 +3490,153 @@ fn record_reserved_mutating_for_test(reserved_path: &Path, target_reserved_lines
     }
 }
 
-fn append_text(path: &Path, text: &str, key: Option<&ApiKey>) -> Result<(), RelayError> {
+fn append_text_synced_with_rollback(
+    path: &Path,
+    text: &str,
+    key: Option<&ApiKey>,
+) -> Result<(), RelayError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| io_err(parent, e, key))?;
     }
+    let prev_len: Option<u64> = match fs::metadata(path) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(io_err(path, "target path is not a regular file", key));
+            }
+            if meta.permissions().readonly() {
+                return Err(io_err(path, "target file is read-only", key));
+            }
+            Some(meta.len())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io_err(path, e, key)),
+    };
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .map_err(|e| io_err(path, e, key))?;
-    file.write_all(text.as_bytes())
+    let write_res = file
+        .write_all(text.as_bytes())
         .and_then(|()| file.flush())
-        .map_err(|e| io_err(path, e, key))
+        .and_then(|()| file.sync_all());
+    if let Err(err) = write_res {
+        if let Some(len) = prev_len {
+            let _ = file.set_len(len);
+            let _ = file.sync_all();
+        } else {
+            drop(file);
+            let _ = fs::remove_file(path);
+        }
+        return Err(io_err(path, err, key));
+    }
+    #[cfg(unix)]
+    if prev_len.is_none()
+        && let Some(parent) = path.parent()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+fn write_text_atomic_synced(
+    target: &Path,
+    content: &str,
+    key: Option<&ApiKey>,
+) -> Result<(), RelayError> {
+    static ATOMIC_TEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| io_err(parent, e, key))?;
+    }
+    match fs::metadata(target) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(io_err(target, "target path is not a regular file", key));
+            }
+            if meta.permissions().readonly() {
+                return Err(io_err(target, "target file is read-only", key));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(target, e, key)),
+    }
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output.tmp");
+    let mut opened: Option<(PathBuf, fs::File)> = None;
+    for _ in 0..64 {
+        let seq = ATOMIC_TEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate =
+            target.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => {
+                opened = Some((candidate, f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_err(&candidate, e, key)),
+        }
+    }
+    let Some((tmp_path, mut tmp_file)) = opened else {
+        return Err(io_err(
+            target,
+            "could not allocate unique temporary file",
+            key,
+        ));
+    };
+    let write_res: Result<(), std::io::Error> = (|| {
+        tmp_file.write_all(content.as_bytes())?;
+        tmp_file.flush()?;
+        tmp_file.sync_all()
+    })();
+    drop(tmp_file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(io_err(&tmp_path, e, key));
+    }
+    if let Err(e) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(io_err(target, e, key));
+    }
+    #[cfg(unix)]
+    if let Some(parent) = target.parent()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+fn restore_scratchpad_on_rollback(path: &Path, prev: Option<&[u8]>, key: Option<&ApiKey>) {
+    match prev {
+        Some(bytes) => {
+            let text = String::from_utf8_lossy(bytes);
+            let _ = write_text_atomic_synced(path, &text, key);
+        }
+        None => {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn rollback_transcript_to_len(path: &Path, prev_len: Option<u64>) {
+    match prev_len {
+        Some(len) => {
+            if let Ok(file) = OpenOptions::new().write(true).open(path) {
+                let _ = file.set_len(len);
+                let _ = file.sync_all();
+            }
+        }
+        None => {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 fn append_text_synced(path: &Path, text: &str, key: Option<&ApiKey>) -> Result<(), RelayError> {
@@ -5758,10 +5893,12 @@ pub(crate) fn run_turn_with_diag(
         run_id
     };
 
+    let redaction_keys = merged_redaction_keys(redaction_key, &config.extra_redaction_keys);
     let reports: Vec<SeatReport> = std::thread::scope(|scope| {
         let mut slots: Vec<(usize, SeatReport)> = Vec::with_capacity(config.seats.seats.len());
         let mut handles = Vec::new();
         let run_id_ref = ledger_run_id.as_str();
+        let redaction_keys_ref = &redaction_keys;
 
         for (idx, seat) in config.seats.seats.iter().enumerate() {
             let keeps_scratchpad = scratchpad_plan
@@ -5786,61 +5923,112 @@ pub(crate) fn run_turn_with_diag(
                 }
                 SeatBackend::Openrouter(or_seat) => {
                     let guild = seat.guild.clone();
+                    let guild_for_join = guild.clone();
                     let wrapper_ref = wrapper_text.as_deref();
                     let ledger_ref = &ledger;
                     let calls_ref = &calls_path;
                     let seat_tool_mode =
                         seat_tool_mode_for(config.preview_tool, config.round, &preview_states, idx);
-                    handles.push(scope.spawn(move || {
-                        let view =
-                            view_openrouter_seat(&config.endpoint_url, or_seat, keeps_scratchpad);
-                        let outcome = run_single_automated_seat(
-                            config,
-                            &guild,
-                            &view,
-                            wrapper_ref,
-                            seat_tool_mode,
-                            run_id_ref,
-                            transport,
-                            ledger_ref,
-                            calls_ref,
-                            redaction_key,
-                            diag_sink,
-                        );
+                    let handle = scope.spawn(move || {
+                        let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                            let view = view_openrouter_seat(
+                                &config.endpoint_url,
+                                or_seat,
+                                keeps_scratchpad,
+                            );
+                            run_single_automated_seat(
+                                config,
+                                &guild,
+                                &view,
+                                wrapper_ref,
+                                seat_tool_mode,
+                                run_id_ref,
+                                transport,
+                                ledger_ref,
+                                calls_ref,
+                                redaction_key,
+                                diag_sink,
+                            )
+                        })) {
+                            Ok(outcome) => outcome,
+                            Err(payload) => {
+                                let safe_msg = redact_secrets_multi_with_limit(
+                                    &panic_message(&*payload),
+                                    redaction_keys_ref,
+                                    MAX_REDACTION_SCAN_BYTES,
+                                );
+                                SeatOutcome::SeatError {
+                                    detail: format!("seat worker panicked: {safe_msg}"),
+                                }
+                            }
+                        };
                         (idx, SeatReport { guild, outcome })
-                    }));
+                    });
+                    handles.push((idx, guild_for_join, handle));
                 }
                 SeatBackend::Local(local_seat) => {
                     let guild = seat.guild.clone();
+                    let guild_for_join = guild.clone();
                     let wrapper_ref = wrapper_text.as_deref();
                     let ledger_ref = &ledger;
                     let calls_ref = &calls_path;
                     let seat_tool_mode =
                         seat_tool_mode_for(config.preview_tool, config.round, &preview_states, idx);
-                    handles.push(scope.spawn(move || {
-                        let view = view_local_seat(local_seat, keeps_scratchpad);
-                        let outcome = run_single_automated_seat(
-                            config,
-                            &guild,
-                            &view,
-                            wrapper_ref,
-                            seat_tool_mode,
-                            run_id_ref,
-                            transport,
-                            ledger_ref,
-                            calls_ref,
-                            redaction_key,
-                            diag_sink,
-                        );
+                    let handle = scope.spawn(move || {
+                        let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                            let view = view_local_seat(local_seat, keeps_scratchpad);
+                            run_single_automated_seat(
+                                config,
+                                &guild,
+                                &view,
+                                wrapper_ref,
+                                seat_tool_mode,
+                                run_id_ref,
+                                transport,
+                                ledger_ref,
+                                calls_ref,
+                                redaction_key,
+                                diag_sink,
+                            )
+                        })) {
+                            Ok(outcome) => outcome,
+                            Err(payload) => {
+                                let safe_msg = redact_secrets_multi_with_limit(
+                                    &panic_message(&*payload),
+                                    redaction_keys_ref,
+                                    MAX_REDACTION_SCAN_BYTES,
+                                );
+                                SeatOutcome::SeatError {
+                                    detail: format!("seat worker panicked: {safe_msg}"),
+                                }
+                            }
+                        };
                         (idx, SeatReport { guild, outcome })
-                    }));
+                    });
+                    handles.push((idx, guild_for_join, handle));
                 }
             }
         }
 
-        for handle in handles {
-            if let Ok(pair) = handle.join() {
-                slots.push(pair);
+        for (idx, guild, handle) in handles {
+            match handle.join() {
+                Ok(pair) => slots.push(pair),
+                Err(payload) => {
+                    let safe_msg = redact_secrets_multi_with_limit(
+                        &panic_message(&*payload),
+                        redaction_keys_ref,
+                        MAX_REDACTION_SCAN_BYTES,
+                    );
+                    slots.push((
+                        idx,
+                        SeatReport {
+                            guild,
+                            outcome: SeatOutcome::SeatError {
+                                detail: format!("seat worker panicked: {safe_msg}"),
+                            },
+                        },
+                    ));
+                }
             }
         }
         slots.sort_by_key(|(idx, _)| *idx);
@@ -7050,6 +7238,81 @@ fn run_single_automated_seat(
                             .to_string(),
                         };
                     }
+                    let mut updated_scratchpad = false;
+                    let mut prev_scratchpad: Option<Vec<u8>> = None;
+                    if let Some(updated_pad) = validated_scratchpad_update {
+                        prev_scratchpad = fs::read(&scratchpad_path).ok();
+                        if let Err(write_err) =
+                            write_text_atomic_synced(&scratchpad_path, &updated_pad, redaction_key)
+                        {
+                            let _ = fs::remove_file(&from_seat_path);
+                            let mut fail_entry = entry;
+                            fail_entry.outcome = "SEAT_OUTPUT_WRITE_FAILED".to_owned();
+                            fail_entry.reply_sha256 = None;
+                            fail_entry.error = Some(write_err.to_string());
+                            let mut guard = ledger.lock().unwrap_or_else(|p| p.into_inner());
+                            if let Err(e) = guard.finish_call_and_record(
+                                &reservation_id,
+                                seat.max_per_call_spend,
+                                &fail_entry,
+                                over_estimate,
+                                redaction_key,
+                            ) {
+                                return SeatOutcome::SeatError {
+                                    detail: e.to_string(),
+                                };
+                            }
+                            return SeatOutcome::SeatError {
+                                detail: write_err.to_string(),
+                            };
+                        }
+                        updated_scratchpad = true;
+                    }
+                    let prev_transcript_len = fs::metadata(&transcript_path).ok().map(|m| m.len());
+                    let system_to_persist =
+                        if loaded.system_wrapper.is_none() && loaded.turns.is_empty() {
+                            Some(base_wrapper)
+                        } else {
+                            None
+                        };
+                    if let Err(write_err) = append_transcript_turn(
+                        &transcript_path,
+                        &config.day,
+                        config.round,
+                        system_to_persist,
+                        &user_content,
+                        &reply_content,
+                        persisted_reasoning,
+                        redaction_key,
+                    ) {
+                        if updated_scratchpad {
+                            restore_scratchpad_on_rollback(
+                                &scratchpad_path,
+                                prev_scratchpad.as_deref(),
+                                redaction_key,
+                            );
+                        }
+                        let _ = fs::remove_file(&from_seat_path);
+                        let mut fail_entry = entry;
+                        fail_entry.outcome = "SEAT_OUTPUT_WRITE_FAILED".to_owned();
+                        fail_entry.reply_sha256 = None;
+                        fail_entry.error = Some(write_err.to_string());
+                        let mut guard = ledger.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Err(e) = guard.finish_call_and_record(
+                            &reservation_id,
+                            seat.max_per_call_spend,
+                            &fail_entry,
+                            over_estimate,
+                            redaction_key,
+                        ) {
+                            return SeatOutcome::SeatError {
+                                detail: e.to_string(),
+                            };
+                        }
+                        return SeatOutcome::SeatError {
+                            detail: write_err.to_string(),
+                        };
+                    }
                     {
                         let mut guard = ledger.lock().unwrap_or_else(|p| p.into_inner());
                         if let Err(e) = guard.finish_call_and_record_with_rollback(
@@ -7060,45 +7323,31 @@ fn run_single_automated_seat(
                             Some(&from_seat_path),
                             redaction_key,
                         ) {
+                            if updated_scratchpad {
+                                restore_scratchpad_on_rollback(
+                                    &scratchpad_path,
+                                    prev_scratchpad.as_deref(),
+                                    redaction_key,
+                                );
+                            }
+                            rollback_transcript_to_len(&transcript_path, prev_transcript_len);
                             return SeatOutcome::SeatError {
                                 detail: e.to_string(),
                             };
                         }
                         if let Some(lock_err) = &guard.lock_compromised {
+                            if updated_scratchpad {
+                                restore_scratchpad_on_rollback(
+                                    &scratchpad_path,
+                                    prev_scratchpad.as_deref(),
+                                    redaction_key,
+                                );
+                            }
+                            rollback_transcript_to_len(&transcript_path, prev_transcript_len);
                             return SeatOutcome::SeatError {
                                 detail: lock_err.to_string(),
                             };
                         }
-                    }
-                    if let Some(updated_pad) = validated_scratchpad_update {
-                        if let Some(parent) = scratchpad_path.parent() {
-                            let _ = fs::create_dir_all(parent);
-                        }
-                        if let Err(e) = fs::write(&scratchpad_path, updated_pad.as_bytes()) {
-                            return SeatOutcome::SeatError {
-                                detail: io_err(&scratchpad_path, e, redaction_key).to_string(),
-                            };
-                        }
-                    }
-                    let system_to_persist =
-                        if loaded.system_wrapper.is_none() && loaded.turns.is_empty() {
-                            Some(base_wrapper)
-                        } else {
-                            None
-                        };
-                    if let Err(e) = append_transcript_turn(
-                        &transcript_path,
-                        &config.day,
-                        config.round,
-                        system_to_persist,
-                        &user_content,
-                        &reply_content,
-                        persisted_reasoning,
-                        redaction_key,
-                    ) {
-                        return SeatOutcome::SeatError {
-                            detail: e.to_string(),
-                        };
                     }
                     return SeatOutcome::Delivered {
                         attempts: attempt,
@@ -8277,34 +8526,741 @@ fn parse_response_tool_calls(
     }
 }
 
+#[derive(Clone, Copy)]
+enum RegexShorthand {
+    Digit,
+    NonDigit,
+    Word,
+    NonWord,
+    Space,
+    NonSpace,
+}
+
+impl RegexShorthand {
+    fn matches(self, c: char) -> bool {
+        match self {
+            Self::Digit => c.is_ascii_digit(),
+            Self::NonDigit => !c.is_ascii_digit(),
+            Self::Word => c.is_ascii_alphanumeric() || c == '_',
+            Self::NonWord => !(c.is_ascii_alphanumeric() || c == '_'),
+            Self::Space => c.is_whitespace(),
+            Self::NonSpace => !c.is_whitespace(),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum SchemaRegexAtom {
+    AnyChar,
+    Literal(char),
+    Shorthand(RegexShorthand),
+    Class {
+        negated: bool,
+        singles: Vec<char>,
+        ranges: Vec<(char, char)>,
+        shorthands: Vec<RegexShorthand>,
+    },
+    Group(Vec<Vec<SchemaRegexNode>>),
+}
+
+impl SchemaRegexAtom {
+    fn matches_char(&self, c: char) -> bool {
+        match self {
+            Self::AnyChar => c != '\n' && c != '\r',
+            Self::Literal(expected) => c == *expected,
+            Self::Shorthand(sh) => sh.matches(c),
+            Self::Class {
+                negated,
+                singles,
+                ranges,
+                shorthands,
+            } => {
+                let hit = singles.contains(&c)
+                    || ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
+                    || shorthands.iter().any(|sh| sh.matches(c));
+                if *negated { !hit } else { hit }
+            }
+            Self::Group(_) => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum SchemaRegexNode {
+    AnchorStart,
+    AnchorEnd,
+    WordBoundary {
+        negated: bool,
+    },
+    Repeat {
+        atom: SchemaRegexAtom,
+        min: usize,
+        max: Option<usize>,
+        lazy: bool,
+    },
+}
+
+fn parse_hex_char_escape(chars: &[char], idx: &mut usize, digits: usize) -> Result<char, String> {
+    if *idx + digits > chars.len() {
+        return Err("truncated hex escape in regex".to_owned());
+    }
+    let hex_s: String = chars[*idx..*idx + digits].iter().collect();
+    let cp = u32::from_str_radix(&hex_s, 16)
+        .map_err(|_| format!("invalid hex escape '\\{hex_s}' in regex"))?;
+    let ch =
+        char::from_u32(cp).ok_or_else(|| format!("invalid Unicode scalar U+{cp:04X} in regex"))?;
+    *idx += digits;
+    Ok(ch)
+}
+
+fn parse_regex_escape_atom(chars: &[char], idx: &mut usize) -> Result<SchemaRegexAtom, String> {
+    if *idx >= chars.len() {
+        return Err("trailing backslash in regex".to_owned());
+    }
+    let esc = chars[*idx];
+    *idx += 1;
+    match esc {
+        'd' => Ok(SchemaRegexAtom::Shorthand(RegexShorthand::Digit)),
+        'D' => Ok(SchemaRegexAtom::Shorthand(RegexShorthand::NonDigit)),
+        'w' => Ok(SchemaRegexAtom::Shorthand(RegexShorthand::Word)),
+        'W' => Ok(SchemaRegexAtom::Shorthand(RegexShorthand::NonWord)),
+        's' => Ok(SchemaRegexAtom::Shorthand(RegexShorthand::Space)),
+        'S' => Ok(SchemaRegexAtom::Shorthand(RegexShorthand::NonSpace)),
+        'n' => Ok(SchemaRegexAtom::Literal('\n')),
+        'r' => Ok(SchemaRegexAtom::Literal('\r')),
+        't' => Ok(SchemaRegexAtom::Literal('\t')),
+        'x' => Ok(SchemaRegexAtom::Literal(parse_hex_char_escape(
+            chars, idx, 2,
+        )?)),
+        'u' => {
+            if *idx < chars.len() && chars[*idx] == '{' {
+                *idx += 1;
+                let start = *idx;
+                while *idx < chars.len() && chars[*idx] != '}' {
+                    *idx += 1;
+                }
+                if *idx >= chars.len() || *idx == start {
+                    return Err("invalid braced Unicode escape in regex".to_owned());
+                }
+                let hex_s: String = chars[start..*idx].iter().collect();
+                *idx += 1;
+                let cp = u32::from_str_radix(&hex_s, 16)
+                    .map_err(|_| format!("invalid Unicode escape '\\u{{{hex_s}}}' in regex"))?;
+                let ch = char::from_u32(cp)
+                    .ok_or_else(|| format!("invalid Unicode scalar U+{cp:04X} in regex"))?;
+                Ok(SchemaRegexAtom::Literal(ch))
+            } else {
+                Ok(SchemaRegexAtom::Literal(parse_hex_char_escape(
+                    chars, idx, 4,
+                )?))
+            }
+        }
+        other => Ok(SchemaRegexAtom::Literal(other)),
+    }
+}
+
+fn parse_regex_char_class(chars: &[char], idx: &mut usize) -> Result<SchemaRegexAtom, String> {
+    let negated = if *idx < chars.len() && chars[*idx] == '^' {
+        *idx += 1;
+        true
+    } else {
+        false
+    };
+    let mut singles = Vec::new();
+    let mut ranges = Vec::new();
+    let mut shorthands = Vec::new();
+    let mut first = true;
+    while *idx < chars.len() {
+        let ch = chars[*idx];
+        if ch == ']' && !first {
+            *idx += 1;
+            return Ok(SchemaRegexAtom::Class {
+                negated,
+                singles,
+                ranges,
+                shorthands,
+            });
+        }
+        first = false;
+        let item_char = if ch == '\\' {
+            *idx += 1;
+            match parse_regex_escape_atom(chars, idx)? {
+                SchemaRegexAtom::Literal(c) => Some(c),
+                SchemaRegexAtom::Shorthand(sh) => {
+                    shorthands.push(sh);
+                    None
+                }
+                _ => return Err("unexpected atom in regex character class".to_owned()),
+            }
+        } else {
+            *idx += 1;
+            Some(ch)
+        };
+        if let Some(start_c) = item_char {
+            if *idx + 1 < chars.len() && chars[*idx] == '-' && chars[*idx + 1] != ']' {
+                *idx += 1;
+                let end_c = if chars[*idx] == '\\' {
+                    *idx += 1;
+                    match parse_regex_escape_atom(chars, idx)? {
+                        SchemaRegexAtom::Literal(c) => c,
+                        _ => return Err("shorthand cannot bound a character range".to_owned()),
+                    }
+                } else {
+                    let c = chars[*idx];
+                    *idx += 1;
+                    c
+                };
+                if start_c > end_c {
+                    return Err(format!("descending range '{start_c}-{end_c}' in regex"));
+                }
+                ranges.push((start_c, end_c));
+            } else {
+                singles.push(start_c);
+            }
+        }
+    }
+    Err("unclosed '[' in regex".to_owned())
+}
+
+fn parse_regex_quantifier(
+    chars: &[char],
+    idx: &mut usize,
+) -> Result<Option<(usize, Option<usize>, bool)>, String> {
+    if *idx >= chars.len() {
+        return Ok(None);
+    }
+    let (min, max) = match chars[*idx] {
+        '?' => {
+            *idx += 1;
+            (0, Some(1))
+        }
+        '*' => {
+            *idx += 1;
+            (0, None)
+        }
+        '+' => {
+            *idx += 1;
+            (1, None)
+        }
+        '{' => {
+            let Some(rel_end) = chars[*idx + 1..].iter().position(|&c| c == '}') else {
+                return Err("unclosed '{' quantifier in regex".to_owned());
+            };
+            let body: String = chars[*idx + 1..*idx + 1 + rel_end].iter().collect();
+            let parsed = if let Some((lo_s, hi_s)) = body.split_once(',') {
+                let lo = lo_s
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid quantifier '{{{body}}}' in regex"))?;
+                let hi = if hi_s.trim().is_empty() {
+                    None
+                } else {
+                    let hi_n = hi_s
+                        .trim()
+                        .parse::<usize>()
+                        .map_err(|_| format!("invalid quantifier '{{{body}}}' in regex"))?;
+                    if hi_n < lo {
+                        return Err(format!("inverted quantifier bounds '{{{body}}}' in regex"));
+                    }
+                    Some(hi_n)
+                };
+                (lo, hi)
+            } else {
+                let exact = body
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid quantifier '{{{body}}}' in regex"))?;
+                (exact, Some(exact))
+            };
+            *idx += rel_end + 2;
+            parsed
+        }
+        _ => return Ok(None),
+    };
+    let lazy = if *idx < chars.len() && chars[*idx] == '?' {
+        *idx += 1;
+        true
+    } else {
+        false
+    };
+    Ok(Some((min, max, lazy)))
+}
+
+fn parse_regex_alts(
+    chars: &[char],
+    idx: &mut usize,
+    stop_at_rparen: bool,
+) -> Result<Vec<Vec<SchemaRegexNode>>, String> {
+    let mut alts = Vec::new();
+    loop {
+        let mut seq = Vec::new();
+        while *idx < chars.len() {
+            match chars[*idx] {
+                '|' => {
+                    *idx += 1;
+                    break;
+                }
+                ')' if stop_at_rparen => {
+                    alts.push(seq);
+                    return Ok(alts);
+                }
+                ')' => return Err("unmatched ')' in regex".to_owned()),
+                '^' => {
+                    *idx += 1;
+                    seq.push(SchemaRegexNode::AnchorStart);
+                }
+                '$' => {
+                    *idx += 1;
+                    seq.push(SchemaRegexNode::AnchorEnd);
+                }
+                '?' | '*' | '+' | '{' => {
+                    return Err(format!("dangling quantifier '{}' in regex", chars[*idx]));
+                }
+                '.' => {
+                    *idx += 1;
+                    let (min, max, lazy) =
+                        parse_regex_quantifier(chars, idx)?.unwrap_or((1, Some(1), false));
+                    seq.push(SchemaRegexNode::Repeat {
+                        atom: SchemaRegexAtom::AnyChar,
+                        min,
+                        max,
+                        lazy,
+                    });
+                }
+                '[' => {
+                    *idx += 1;
+                    let atom = parse_regex_char_class(chars, idx)?;
+                    let (min, max, lazy) =
+                        parse_regex_quantifier(chars, idx)?.unwrap_or((1, Some(1), false));
+                    seq.push(SchemaRegexNode::Repeat {
+                        atom,
+                        min,
+                        max,
+                        lazy,
+                    });
+                }
+                '(' => {
+                    *idx += 1;
+                    if *idx < chars.len() && chars[*idx] == '?' {
+                        if *idx + 1 < chars.len() && chars[*idx + 1] == ':' {
+                            *idx += 2;
+                        } else {
+                            return Err("unsupported group modifier '(?' in regex".to_owned());
+                        }
+                    }
+                    let inner = parse_regex_alts(chars, idx, true)?;
+                    if *idx >= chars.len() || chars[*idx] != ')' {
+                        return Err("unclosed '(' in regex".to_owned());
+                    }
+                    *idx += 1;
+                    let (min, max, lazy) =
+                        parse_regex_quantifier(chars, idx)?.unwrap_or((1, Some(1), false));
+                    seq.push(SchemaRegexNode::Repeat {
+                        atom: SchemaRegexAtom::Group(inner),
+                        min,
+                        max,
+                        lazy,
+                    });
+                }
+                '\\' => {
+                    *idx += 1;
+                    if *idx < chars.len() && matches!(chars[*idx], 'b' | 'B') {
+                        let negated = chars[*idx] == 'B';
+                        *idx += 1;
+                        seq.push(SchemaRegexNode::WordBoundary { negated });
+                    } else {
+                        let atom = parse_regex_escape_atom(chars, idx)?;
+                        let (min, max, lazy) =
+                            parse_regex_quantifier(chars, idx)?.unwrap_or((1, Some(1), false));
+                        seq.push(SchemaRegexNode::Repeat {
+                            atom,
+                            min,
+                            max,
+                            lazy,
+                        });
+                    }
+                }
+                ch => {
+                    *idx += 1;
+                    let (min, max, lazy) =
+                        parse_regex_quantifier(chars, idx)?.unwrap_or((1, Some(1), false));
+                    seq.push(SchemaRegexNode::Repeat {
+                        atom: SchemaRegexAtom::Literal(ch),
+                        min,
+                        max,
+                        lazy,
+                    });
+                }
+            }
+        }
+        alts.push(seq);
+        if *idx >= chars.len() {
+            if stop_at_rparen {
+                return Err("unclosed '(' in regex".to_owned());
+            }
+            return Ok(alts);
+        }
+        if stop_at_rparen && chars[*idx] == ')' {
+            return Ok(alts);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RegexRepeatSpec<'a> {
+    atom: &'a SchemaRegexAtom,
+    min: usize,
+    max: Option<usize>,
+    lazy: bool,
+}
+
+#[derive(Clone, Copy)]
+enum RegexCont<'a> {
+    Nodes(&'a [SchemaRegexNode]),
+    RepeatStep {
+        spec: RegexRepeatSpec<'a>,
+        next_count: usize,
+        prev_pos: usize,
+    },
+}
+
+fn is_word_boundary_at(chars: &[char], pos: usize) -> bool {
+    let left_word = pos > 0
+        && chars
+            .get(pos - 1)
+            .is_some_and(|&c| RegexShorthand::Word.matches(c));
+    let right_word = chars
+        .get(pos)
+        .is_some_and(|&c| RegexShorthand::Word.matches(c));
+    left_word != right_word
+}
+
+fn try_regex_repeat(
+    spec: RegexRepeatSpec<'_>,
+    count: usize,
+    pos: usize,
+    after_stack: &[RegexCont<'_>],
+    chars: &[char],
+    steps: &mut usize,
+) -> Result<bool, String> {
+    *steps += 1;
+    if *steps > 50_000 {
+        return Err("regex match step limit exceeded".to_owned());
+    }
+    let can_more = spec.max.is_none_or(|m| count < m);
+    if spec.lazy && count >= spec.min && run_regex_cont(after_stack, pos, chars, steps)? {
+        return Ok(true);
+    }
+    if can_more {
+        match spec.atom {
+            SchemaRegexAtom::Group(alts) => {
+                for alt in alts {
+                    let mut sub_stack = Vec::with_capacity(after_stack.len() + 2);
+                    sub_stack.extend_from_slice(after_stack);
+                    sub_stack.push(RegexCont::RepeatStep {
+                        spec,
+                        next_count: count + 1,
+                        prev_pos: pos,
+                    });
+                    sub_stack.push(RegexCont::Nodes(alt));
+                    if run_regex_cont(&sub_stack, pos, chars, steps)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            single => {
+                if pos < chars.len()
+                    && single.matches_char(chars[pos])
+                    && try_regex_repeat(spec, count + 1, pos + 1, after_stack, chars, steps)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    if !spec.lazy && count >= spec.min {
+        return run_regex_cont(after_stack, pos, chars, steps);
+    }
+    Ok(false)
+}
+
+fn run_regex_cont(
+    stack: &[RegexCont<'_>],
+    pos: usize,
+    chars: &[char],
+    steps: &mut usize,
+) -> Result<bool, String> {
+    *steps += 1;
+    if *steps > 50_000 {
+        return Err("regex match step limit exceeded".to_owned());
+    }
+    let Some((top, rest)) = stack.split_last() else {
+        return Ok(true);
+    };
+    match top {
+        RegexCont::Nodes(nodes) => {
+            let Some((head, tail)) = nodes.split_first() else {
+                return run_regex_cont(rest, pos, chars, steps);
+            };
+            let mut next_stack = Vec::with_capacity(rest.len() + 1);
+            next_stack.extend_from_slice(rest);
+            if !tail.is_empty() {
+                next_stack.push(RegexCont::Nodes(tail));
+            }
+            match head {
+                SchemaRegexNode::AnchorStart => {
+                    if pos == 0 {
+                        run_regex_cont(&next_stack, pos, chars, steps)
+                    } else {
+                        Ok(false)
+                    }
+                }
+                SchemaRegexNode::AnchorEnd => {
+                    if pos == chars.len() {
+                        run_regex_cont(&next_stack, pos, chars, steps)
+                    } else {
+                        Ok(false)
+                    }
+                }
+                SchemaRegexNode::WordBoundary { negated } => {
+                    let at_boundary = is_word_boundary_at(chars, pos);
+                    if at_boundary != *negated {
+                        run_regex_cont(&next_stack, pos, chars, steps)
+                    } else {
+                        Ok(false)
+                    }
+                }
+                SchemaRegexNode::Repeat {
+                    atom,
+                    min,
+                    max,
+                    lazy,
+                } => try_regex_repeat(
+                    RegexRepeatSpec {
+                        atom,
+                        min: *min,
+                        max: *max,
+                        lazy: *lazy,
+                    },
+                    0,
+                    pos,
+                    &next_stack,
+                    chars,
+                    steps,
+                ),
+            }
+        }
+        RegexCont::RepeatStep {
+            spec,
+            next_count,
+            prev_pos,
+        } => {
+            if pos == *prev_pos && *next_count > spec.min {
+                return Ok(false);
+            }
+            try_regex_repeat(*spec, *next_count, pos, rest, chars, steps)
+        }
+    }
+}
+
+fn schema_regex_matches(pattern: &str, haystack: &str) -> Result<bool, String> {
+    let pat_chars: Vec<char> = pattern.chars().collect();
+    let mut idx = 0usize;
+    let alts = parse_regex_alts(&pat_chars, &mut idx, false)?;
+    let hay_chars: Vec<char> = haystack.chars().collect();
+    let mut steps = 0usize;
+    for start in 0..=hay_chars.len() {
+        for alt in &alts {
+            let stack = [RegexCont::Nodes(alt)];
+            if run_regex_cont(&stack, start, &hay_chars, &mut steps)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn resolve_local_schema_ref<'a>(
+    root_schema: &'a serde_json::Value,
+    ref_str: &str,
+) -> Option<&'a serde_json::Value> {
+    let pointer = ref_str.strip_prefix('#')?;
+    if let Some(found) = root_schema.pointer(pointer) {
+        return Some(found);
+    }
+    if pointer.contains('%') {
+        let decoded = percent_decode_lossy(pointer);
+        return root_schema.pointer(&decoded);
+    }
+    None
+}
+
+fn value_matches_json_type(value: &serde_json::Value, expected_type: &str) -> bool {
+    match expected_type {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+        "number" => value.is_number(),
+        "null" => value.is_null(),
+        _ => true,
+    }
+}
+
 fn validate_json_value_against_schema(
     value: &serde_json::Value,
     schema: &serde_json::Value,
+    root_schema: &serde_json::Value,
     path: &str,
+    active_refs: &mut Vec<String>,
+    depth: usize,
 ) -> Result<(), String> {
-    let Some(schema_obj) = schema.as_object() else {
-        return Ok(());
-    };
-    if let Some(expected_type) = schema_obj.get("type").and_then(|v| v.as_str()) {
-        let matches_type = match expected_type {
-            "object" => value.is_object(),
-            "array" => value.is_array(),
-            "string" => value.is_string(),
-            "boolean" => value.is_boolean(),
-            "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
-            "number" => value.is_number(),
-            "null" => value.is_null(),
-            _ => true,
-        };
-        if !matches_type {
-            return Err(format!("'{path}' expected JSON type '{expected_type}'"));
-        }
+    if depth > 128 {
+        return Err(format!(
+            "'{path}' exceeded maximum schema validation recursion depth"
+        ));
     }
+    let schema_obj = match schema {
+        serde_json::Value::Bool(true) => return Ok(()),
+        serde_json::Value::Bool(false) => {
+            return Err(format!("'{path}' rejected by false schema"));
+        }
+        serde_json::Value::Object(map) => map,
+        _ => return Ok(()),
+    };
+
+    if let Some(ref_val) = schema_obj.get("$ref") {
+        let Some(ref_str) = ref_val.as_str() else {
+            return Err(format!("'{path}' has non-string $ref"));
+        };
+        if active_refs.iter().any(|seen| seen == ref_str) {
+            return Err(format!("'{path}' detected cyclic $ref '{ref_str}'"));
+        }
+        let target = resolve_local_schema_ref(root_schema, ref_str)
+            .ok_or_else(|| format!("'{path}' could not resolve local $ref '{ref_str}'"))?;
+        active_refs.push(ref_str.to_owned());
+        let res = validate_json_value_against_schema(
+            value,
+            target,
+            root_schema,
+            path,
+            active_refs,
+            depth + 1,
+        );
+        active_refs.pop();
+        res?;
+    }
+
+    match schema_obj.get("type") {
+        Some(serde_json::Value::String(expected_type)) => {
+            if !value_matches_json_type(value, expected_type) {
+                return Err(format!("'{path}' expected JSON type '{expected_type}'"));
+            }
+        }
+        Some(serde_json::Value::Array(type_list)) => {
+            let matches_any = type_list
+                .iter()
+                .filter_map(|v| v.as_str())
+                .any(|t| value_matches_json_type(value, t));
+            if !matches_any {
+                return Err(format!("'{path}' did not match any expected JSON type"));
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(expected_const) = schema_obj.get("const")
+        && value != expected_const
+    {
+        return Err(format!("'{path}' value does not match schema const"));
+    }
+
     if let Some(allowed) = schema_obj.get("enum").and_then(|v| v.as_array())
         && !allowed.contains(value)
     {
         return Err(format!("'{path}' value not in schema enum"));
     }
+
+    if let Some(s) = value.as_str()
+        && let Some(pat) = schema_obj.get("pattern").and_then(|v| v.as_str())
+    {
+        let matched = schema_regex_matches(pat, s)
+            .map_err(|e| format!("'{path}' invalid schema regex '{pat}': {e}"))?;
+        if !matched {
+            return Err(format!("'{path}' string did not match pattern '{pat}'"));
+        }
+    }
+
+    if let Some(arr) = value.as_array() {
+        let mut items_start = 0usize;
+        if let Some(prefix_arr) = schema_obj.get("prefixItems").and_then(|v| v.as_array()) {
+            for (idx, item_schema) in prefix_arr.iter().enumerate() {
+                if let Some(elem) = arr.get(idx) {
+                    let elem_path = format!("{path}[{idx}]");
+                    let mut child_refs = Vec::new();
+                    validate_json_value_against_schema(
+                        elem,
+                        item_schema,
+                        root_schema,
+                        &elem_path,
+                        &mut child_refs,
+                        depth + 1,
+                    )?;
+                }
+            }
+            items_start = prefix_arr.len();
+        }
+        if let Some(items_schema) = schema_obj.get("items") {
+            match items_schema {
+                serde_json::Value::Array(tuple_schemas) => {
+                    for (idx, item_schema) in tuple_schemas.iter().enumerate() {
+                        if let Some(elem) = arr.get(idx) {
+                            let elem_path = format!("{path}[{idx}]");
+                            let mut child_refs = Vec::new();
+                            validate_json_value_against_schema(
+                                elem,
+                                item_schema,
+                                root_schema,
+                                &elem_path,
+                                &mut child_refs,
+                                depth + 1,
+                            )?;
+                        }
+                    }
+                    if let Some(add_items_schema) = schema_obj.get("additionalItems") {
+                        for (idx, elem) in arr.iter().enumerate().skip(tuple_schemas.len()) {
+                            let elem_path = format!("{path}[{idx}]");
+                            let mut child_refs = Vec::new();
+                            validate_json_value_against_schema(
+                                elem,
+                                add_items_schema,
+                                root_schema,
+                                &elem_path,
+                                &mut child_refs,
+                                depth + 1,
+                            )?;
+                        }
+                    }
+                }
+                other => {
+                    for (idx, elem) in arr.iter().enumerate().skip(items_start) {
+                        let elem_path = format!("{path}[{idx}]");
+                        let mut child_refs = Vec::new();
+                        validate_json_value_against_schema(
+                            elem,
+                            other,
+                            root_schema,
+                            &elem_path,
+                            &mut child_refs,
+                            depth + 1,
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+
     if let Some(obj) = value.as_object() {
         if let Some(req_list) = schema_obj.get("required").and_then(|v| v.as_array()) {
             for req_key in req_list.iter().filter_map(|v| v.as_str()) {
@@ -8313,21 +9269,112 @@ fn validate_json_value_against_schema(
                 }
             }
         }
-        let props_opt = schema_obj.get("properties").and_then(|v| v.as_object());
-        if schema_obj.get("additionalProperties") == Some(&serde_json::Value::Bool(false))
-            && let Some(props) = props_opt
+        if let Some(dep_req_map) = schema_obj
+            .get("dependentRequired")
+            .and_then(|v| v.as_object())
         {
-            for k in obj.keys() {
-                if !props.contains_key(k) {
-                    return Err(format!("'{path}' contains disallowed property '{k}'"));
+            for (trigger_key, req_val) in dep_req_map {
+                if obj.contains_key(trigger_key)
+                    && let Some(req_arr) = req_val.as_array()
+                {
+                    for req_key in req_arr.iter().filter_map(|v| v.as_str()) {
+                        if !obj.contains_key(req_key) {
+                            return Err(format!(
+                                "'{path}' has '{trigger_key}' requiring property '{req_key}'"
+                            ));
+                        }
+                    }
                 }
             }
         }
-        if let Some(props) = props_opt {
-            for (k, sub_schema) in props {
-                if let Some(child_val) = obj.get(k) {
-                    let child_path = format!("{path}.{k}");
-                    validate_json_value_against_schema(child_val, sub_schema, &child_path)?;
+        if let Some(dep_schema_map) = schema_obj
+            .get("dependentSchemas")
+            .and_then(|v| v.as_object())
+        {
+            for (trigger_key, dep_schema) in dep_schema_map {
+                if obj.contains_key(trigger_key) {
+                    validate_json_value_against_schema(
+                        value,
+                        dep_schema,
+                        root_schema,
+                        path,
+                        active_refs,
+                        depth + 1,
+                    )?;
+                }
+            }
+        }
+        if let Some(prop_names_schema) = schema_obj.get("propertyNames") {
+            for k in obj.keys() {
+                let key_val = serde_json::Value::String(k.clone());
+                let key_path = format!("{path}.<key:{k}>");
+                let mut child_refs = Vec::new();
+                validate_json_value_against_schema(
+                    &key_val,
+                    prop_names_schema,
+                    root_schema,
+                    &key_path,
+                    &mut child_refs,
+                    depth + 1,
+                )?;
+            }
+        }
+        let props_opt = schema_obj.get("properties").and_then(|v| v.as_object());
+        let pat_props_opt = schema_obj
+            .get("patternProperties")
+            .and_then(|v| v.as_object());
+        let add_props_opt = schema_obj.get("additionalProperties");
+        for (k, child_val) in obj {
+            let child_path = format!("{path}.{k}");
+            let mut matched_known = false;
+            if let Some(sub_schema) = props_opt.and_then(|props| props.get(k)) {
+                matched_known = true;
+                let mut child_refs = Vec::new();
+                validate_json_value_against_schema(
+                    child_val,
+                    sub_schema,
+                    root_schema,
+                    &child_path,
+                    &mut child_refs,
+                    depth + 1,
+                )?;
+            }
+            if let Some(pat_map) = pat_props_opt {
+                for (pat, sub_schema) in pat_map {
+                    let matched_pat = schema_regex_matches(pat, k).map_err(|e| {
+                        format!("'{path}' invalid patternProperties regex '{pat}': {e}")
+                    })?;
+                    if matched_pat {
+                        matched_known = true;
+                        let mut child_refs = Vec::new();
+                        validate_json_value_against_schema(
+                            child_val,
+                            sub_schema,
+                            root_schema,
+                            &child_path,
+                            &mut child_refs,
+                            depth + 1,
+                        )?;
+                    }
+                }
+            }
+            if !matched_known {
+                match add_props_opt {
+                    Some(serde_json::Value::Bool(false)) => {
+                        return Err(format!("'{path}' contains disallowed property '{k}'"));
+                    }
+                    Some(serde_json::Value::Bool(true)) | None => {}
+                    Some(add_schema) => {
+                        let mut child_refs = Vec::new();
+                        validate_json_value_against_schema(
+                            child_val,
+                            add_schema,
+                            root_schema,
+                            &child_path,
+                            &mut child_refs,
+                            depth + 1,
+                        )?;
+                    }
                 }
             }
         }
@@ -8338,7 +9385,8 @@ fn validate_json_value_against_schema(
 fn validate_structured_reply(content: &str, rf: &ResponseFormatConfig) -> Result<(), String> {
     let parsed: serde_json::Value = serde_json::from_str(content.trim())
         .map_err(|e| format!("structured output invalid JSON ({e})"))?;
-    validate_json_value_against_schema(&parsed, &rf.schema, "$")
+    let mut active_refs = Vec::new();
+    validate_json_value_against_schema(&parsed, &rf.schema, &rf.schema, "$", &mut active_refs, 0)
         .map_err(|msg| format!("structured output failed schema '{}': {msg}", rf.name))
 }
 
@@ -9018,7 +10066,7 @@ fn append_transcript_turn(
     payload.push('\n');
     payload.push_str(&a_json);
     payload.push('\n');
-    append_text(transcript_path, &payload, redaction_key)
+    append_text_synced_with_rollback(transcript_path, &payload, redaction_key)
 }
 
 fn now_utc_rfc3339() -> String {
@@ -9141,5 +10189,404 @@ mod timestamp_tests {
         let now = now_utc_rfc3339();
         assert_eq!(now.len(), 24);
         assert!(now.ends_with('Z'));
+    }
+}
+
+#[cfg(test)]
+mod stage_a_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn validate_structured_reply_enforces_refs_arrays_dependencies_patterns_and_type_arrays() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "additionalProperties": { "type": ["string", "null"] },
+            "required": ["items", "tuple"],
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/OrderItem" }
+                },
+                "tuple": {
+                    "type": "array",
+                    "prefixItems": [
+                        { "type": "string", "const": "open" },
+                        { "$ref": "#/definitions/Qty" }
+                    ],
+                    "items": { "type": "boolean" }
+                },
+                "trigger": { "type": "string" },
+                "dep_a": { "type": "string" },
+                "dep_b": { "type": "integer" }
+            },
+            "dependentRequired": {
+                "trigger": ["dep_a"]
+            },
+            "dependentSchemas": {
+                "trigger": {
+                    "required": ["dep_b"]
+                }
+            },
+            "patternProperties": {
+                "^meta_[a-z]+$": { "type": "integer" }
+            },
+            "propertyNames": { "pattern": "^[a-z_]+$" },
+            "$defs": {
+                "OrderItem": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["good"],
+                    "properties": {
+                        "good": { "type": "string" }
+                    }
+                }
+            },
+            "definitions": {
+                "Qty": { "type": "integer" }
+            }
+        });
+        let rf = ResponseFormatConfig::from_json_str(&schema.to_string(), None)
+            .unwrap_or_else(|e| panic!("from_json_str: {e}"));
+
+        let valid_reply = serde_json::json!({
+            "items": [{ "good": "Raw(0)" }],
+            "tuple": ["open", 3, true],
+            "trigger": "on",
+            "dep_a": "ok",
+            "dep_b": 7,
+            "meta_tag": 42,
+            "extra_note": null
+        });
+        assert!(validate_structured_reply(&valid_reply.to_string(), &rf).is_ok());
+
+        for bad in [
+            // Bad $ref item property type
+            serde_json::json!({ "items": [{ "good": 123 }], "tuple": ["open", 1] }),
+            // Extra disallowed property inside $ref target
+            serde_json::json!({ "items": [{ "good": "x", "extra": 1 }], "tuple": ["open", 1] }),
+            // Bad prefixItems[1] ($ref to #/definitions/Qty)
+            serde_json::json!({ "items": [], "tuple": ["open", "not_int"] }),
+            // Bad trailing items element after prefixItems
+            serde_json::json!({ "items": [], "tuple": ["open", 1, "not_bool"] }),
+            // Missing dependentRequired property
+            serde_json::json!({ "items": [], "tuple": ["open", 1], "trigger": "on", "dep_b": 1 }),
+            // Missing dependentSchemas required property
+            serde_json::json!({ "items": [], "tuple": ["open", 1], "trigger": "on", "dep_a": "ok" }),
+            // patternProperties mismatch
+            serde_json::json!({ "items": [], "tuple": ["open", 1], "meta_foo": "not_int" }),
+            // propertyNames pattern violation
+            serde_json::json!({ "items": [], "tuple": ["open", 1], "BadKey": "ok" }),
+            // additionalProperties schema type array violation
+            serde_json::json!({ "items": [], "tuple": ["open", 1], "extra_field": 99 }),
+        ] {
+            assert!(
+                validate_structured_reply(&bad.to_string(), &rf).is_err(),
+                "invalid reply must fail validation: {bad}"
+            );
+        }
+
+        // Strict additionalProperties: false without `properties` rejects unknown keys.
+        let strict_empty = ResponseFormatConfig::from_json_str(
+            &serde_json::json!({ "type": "object", "additionalProperties": false }).to_string(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("strict_empty: {e}"));
+        assert!(validate_structured_reply("{}", &strict_empty).is_ok());
+        assert!(validate_structured_reply(r#"{"x":1}"#, &strict_empty).is_err());
+
+        // Cyclic $ref is rejected cleanly without stack overflow, while recursive child $ref works.
+        let cyclic_rf = ResponseFormatConfig {
+            name: "cyclic".to_owned(),
+            strict: true,
+            schema: serde_json::json!({
+                "$ref": "#/$defs/A",
+                "$defs": {
+                    "A": { "$ref": "#/$defs/B" },
+                    "B": { "$ref": "#/$defs/A" }
+                }
+            }),
+        };
+        let cyc_err = validate_structured_reply("{}", &cyclic_rf)
+            .err()
+            .unwrap_or_else(|| panic!("cyclic $ref must fail"));
+        assert!(cyc_err.contains("cyclic $ref"));
+
+        let recursive_rf = ResponseFormatConfig::from_json_str(
+            &serde_json::json!({
+                "$ref": "#/$defs/Node",
+                "$defs": {
+                    "Node": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["val"],
+                        "properties": {
+                            "val": { "type": "integer" },
+                            "next": {
+                                "type": ["object", "null"],
+                                "properties": {
+                                    "child": { "$ref": "#/$defs/Node" }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("recursive_rf: {e}"));
+        assert!(
+            validate_structured_reply(
+                r#"{"val":1,"next":{"child":{"val":2,"next":null}}}"#,
+                &recursive_rf
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_structured_reply(r#"{"val":1,"next":{"child":{"val":"bad"}}}"#, &recursive_rf)
+                .is_err()
+        );
+    }
+
+    struct StageAPanicAndReplyTransport;
+
+    impl Transport for StageAPanicAndReplyTransport {
+        fn post_chat_completions(
+            &self,
+            _url: &str,
+            body: &str,
+            _timeout: Duration,
+        ) -> Result<RawHttpResponse, TransportError> {
+            let reply_json = if body.contains("ALPHA_PROMPT") {
+                serde_json::json!({
+                    "orders": ["stay"],
+                    "notes": "TRIGGER_COUNT_TOKENS_PANIC"
+                })
+                .to_string()
+            } else {
+                serde_json::json!({
+                    "orders": ["hold"],
+                    "notes": "clean beta note"
+                })
+                .to_string()
+            };
+            let resp = serde_json::json!({
+                "id": "mock-stage-a",
+                "model": "Qwen/Qwen3-14B",
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": reply_json
+                    }
+                }],
+                "usage": {
+                    "prompt_tokens": 20,
+                    "completion_tokens": 10,
+                    "total_tokens": 30
+                }
+            });
+            Ok(RawHttpResponse {
+                status: 200,
+                body: resp.to_string(),
+            })
+        }
+
+        fn count_tokens(
+            &self,
+            _tokenize_url: &str,
+            _model: &str,
+            text: &str,
+            _timeout: Duration,
+        ) -> Result<usize, TransportError> {
+            if text.contains("TRIGGER_COUNT_TOKENS_PANIC") {
+                panic!("count_tokens exploded with sk-or-v1-panictestsecret999");
+            }
+            Ok(4)
+        }
+    }
+
+    fn write_test_to_seat(game_dir: &Path, day: &str, guild: &str, content: &str) {
+        let dir = game_dir.join("to-seat");
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir to-seat: {e}"));
+        fs::write(dir.join(format!("day-{day}-talk-{guild}.md")), content)
+            .unwrap_or_else(|e| panic!("write to-seat: {e}"));
+    }
+
+    #[test]
+    fn run_turn_captures_worker_panic_and_rolls_back_before_ok_ledger() {
+        let tmp = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let wrapper = tmp.path().join("wrapper.md");
+        fs::write(&wrapper, "STAGE_A_WRAPPER").unwrap_or_else(|e| panic!("write wrapper: {e}"));
+
+        let seats = SeatFile::from_json_str(
+            &serde_json::json!({
+                "seats": [
+                    {
+                        "guild": "Alpha",
+                        "backend": "local",
+                        "base_url": "http://127.0.0.1:8000",
+                        "model": "Qwen/Qwen3-14B",
+                        "temperature": 0.2,
+                        "max_output_tokens": 128,
+                        "timeout_secs": 1.0,
+                        "max_gpu_secs_per_call": 2.0,
+                        "scratchpad": true,
+                        "reasoning": { "exclude_from_transcript": true }
+                    },
+                    {
+                        "guild": "Beta",
+                        "backend": "local",
+                        "base_url": "http://127.0.0.1:8000",
+                        "model": "Qwen/Qwen3-14B",
+                        "temperature": 0.2,
+                        "max_output_tokens": 128,
+                        "timeout_secs": 1.0,
+                        "max_gpu_secs_per_call": 2.0,
+                        "scratchpad": true,
+                        "reasoning": { "exclude_from_transcript": true }
+                    }
+                ]
+            })
+            .to_string(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("seats: {e}"));
+
+        let rf = ResponseFormatConfig::from_json_str(
+            &serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["orders", "notes"],
+                "properties": {
+                    "orders": { "type": "array", "items": { "type": "string" } },
+                    "notes": { "type": "string" }
+                }
+            })
+            .to_string(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("rf: {e}"));
+
+        // 1. Panic inside `count_tokens` on Alpha does not drop Alpha from `TurnSummary.reports`
+        //    and does not stop Beta from delivering cleanly.
+        let g_panic = tmp.path().join("g_panic");
+        write_test_to_seat(&g_panic, "01", "Alpha", "ALPHA_PROMPT");
+        write_test_to_seat(&g_panic, "01", "Beta", "BETA_PROMPT");
+        let cfg_panic = TurnConfig::new(
+            g_panic.clone(),
+            "01".to_owned(),
+            Round::Talk,
+            seats.clone(),
+            Some(wrapper.clone()),
+            false,
+            None,
+        )
+        .with_cap_gpu_secs(Some(10.0))
+        .with_response_format(Some(rf.clone()));
+
+        let summary = run_turn(&cfg_panic, &StageAPanicAndReplyTransport, None)
+            .unwrap_or_else(|e| panic!("run_turn panic test: {e}"));
+        assert_eq!(summary.reports.len(), 2);
+        assert!(!summary.all_clean());
+        assert_eq!(summary.reports[0].guild, "Alpha");
+        match &summary.reports[0].outcome {
+            SeatOutcome::SeatError { detail } => {
+                assert!(detail.contains("seat worker panicked"), "detail={detail}");
+                assert!(
+                    !detail.contains("sk-or-v1-panictestsecret999"),
+                    "secret leaked in panic detail: {detail}"
+                );
+            }
+            other => panic!("expected Alpha SeatError, got {other:?}"),
+        }
+        assert_eq!(summary.reports[1].guild, "Beta");
+        assert!(matches!(
+            summary.reports[1].outcome,
+            SeatOutcome::Delivered { .. }
+        ));
+
+        // 2. Unwritable scratchpad target fails BEFORE committing `"OK"` and rolls back `from-seat/`.
+        let g_ro = tmp.path().join("g_readonly_pad");
+        write_test_to_seat(&g_ro, "01", "Alpha", "BETA_PROMPT");
+        write_test_to_seat(&g_ro, "01", "Beta", "BETA_PROMPT");
+        let alpha_pad = scratchpad_file_path(&g_ro, "Alpha");
+        write_text_atomic_synced(&alpha_pad, "PRIOR_SAFE_PAD", None)
+            .unwrap_or_else(|e| panic!("seed pad: {e}"));
+        let mut ro_perms = fs::metadata(&alpha_pad)
+            .unwrap_or_else(|e| panic!("meta pad: {e}"))
+            .permissions();
+        ro_perms.set_readonly(true);
+        fs::set_permissions(&alpha_pad, ro_perms).unwrap_or_else(|e| panic!("set readonly: {e}"));
+
+        let cfg_ro = TurnConfig::new(
+            g_ro.clone(),
+            "01".to_owned(),
+            Round::Talk,
+            seats,
+            Some(wrapper),
+            false,
+            None,
+        )
+        .with_cap_gpu_secs(Some(10.0))
+        .with_response_format(Some(rf));
+        let ro_summary = run_turn(&cfg_ro, &StageAPanicAndReplyTransport, None)
+            .unwrap_or_else(|e| panic!("run_turn readonly test: {e}"));
+        // Clear readonly before TempDir drops.
+        if let Ok(meta) = fs::metadata(&alpha_pad) {
+            let mut perms = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(&alpha_pad, perms);
+        }
+        assert!(!ro_summary.all_clean());
+        assert!(matches!(
+            ro_summary.reports[0].outcome,
+            SeatOutcome::SeatError { .. }
+        ));
+        assert!(
+            !g_ro.join("from-seat/day-01-talk-Alpha.md").exists(),
+            "from-seat file must be rolled back when scratchpad persistence fails"
+        );
+        assert_eq!(
+            fs::read_to_string(&alpha_pad).unwrap_or_default(),
+            "PRIOR_SAFE_PAD"
+        );
+        let calls_raw = fs::read_to_string(g_ro.join("relay/calls.jsonl"))
+            .unwrap_or_else(|e| panic!("read calls: {e}"));
+        let alpha_entries: Vec<CallLogEntry> = calls_raw
+            .lines()
+            .filter_map(|l| serde_json::from_str::<CallLogEntry>(l).ok())
+            .filter(|e| e.guild == "Alpha")
+            .collect();
+        assert_eq!(alpha_entries.len(), 1);
+        assert_eq!(alpha_entries[0].outcome, "SEAT_OUTPUT_WRITE_FAILED");
+        assert!(alpha_entries[0].reply_sha256.is_none());
+
+        // 3. Direct synced transcript append + rollback truncation leaves valid transcript log.
+        let tx_path = tmp.path().join("tx_durability.jsonl");
+        append_transcript_turn(
+            &tx_path,
+            "01",
+            Round::Talk,
+            Some("SYS"),
+            "U1",
+            "A1",
+            None,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("append turn 1: {e}"));
+        let len_after_t1 = fs::metadata(&tx_path)
+            .unwrap_or_else(|e| panic!("meta t1: {e}"))
+            .len();
+        append_transcript_turn(&tx_path, "02", Round::Talk, None, "U2", "A2", None, None)
+            .unwrap_or_else(|e| panic!("append turn 2: {e}"));
+        let loaded_both =
+            load_transcript(&tx_path, None).unwrap_or_else(|e| panic!("load 2 turns: {e}"));
+        assert_eq!(loaded_both.turns.len(), 2);
+        rollback_transcript_to_len(&tx_path, Some(len_after_t1));
+        let loaded_one =
+            load_transcript(&tx_path, None).unwrap_or_else(|e| panic!("load after rollback: {e}"));
+        assert_eq!(loaded_one.turns.len(), 1);
     }
 }

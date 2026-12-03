@@ -3040,6 +3040,14 @@ impl TuiHostSession {
                         }
                     }
                 } else if let Some(coord) = &mut self.local_whisper_relay {
+                    let (cur_turn, cur_sub) = coord.active_window();
+                    let Some(next_sub) = cur_sub.checked_add(1) else {
+                        let msg = format!(
+                            "Whisper sub-round limit reached (S{cur_sub}) for turn T{cur_turn}; lock turn to advance."
+                        );
+                        self.sync_whisper_status_only(submitting_seat, true, msg);
+                        return Ok(());
+                    };
                     match coord.release_sub_round() {
                         Ok(rel) => {
                             for batch in &rel.batches {
@@ -3050,8 +3058,17 @@ impl TuiHostSession {
                                         .extend(batch.messages.iter().cloned());
                                 }
                             }
-                            let next_sub = rel.sub_round.saturating_add(1);
-                            let _ = coord.advance_window(rel.turn, next_sub);
+                            if let Err(err) = coord.advance_window(rel.turn, next_sub) {
+                                self.sync_whisper_status_only(
+                                    submitting_seat,
+                                    true,
+                                    format!(
+                                        "Released whisper sub-round S{} ({} delivered), but failed opening S{next_sub}: {err}",
+                                        rel.sub_round, rel.accepted_count
+                                    ),
+                                );
+                                return Ok(());
+                            }
                             let notice = format!(
                                 "Released whisper sub-round S{}: {} delivered, {} dropped.",
                                 rel.sub_round, rel.accepted_count, rel.dropped_count
@@ -3502,6 +3519,42 @@ impl TuiHostSession {
                         self.curtain = None;
                         self.maybe_autosave()?;
                         return Ok(());
+                    }
+                    if let Some(coord) = &mut self.local_whisper_relay {
+                        let next_turn = self.host.turn().max(1);
+                        if coord.active_window().0 < next_turn {
+                            if coord.pending_count() > 0 {
+                                let rel = coord.release_sub_round().map_err(|e| {
+                                    host_error(
+                                        "WHISPER_TURN_FLUSH_FAILED",
+                                        &scrub_tui_diagnostic_text(&e.to_string()),
+                                        None,
+                                    )
+                                })?;
+                                for batch in &rel.batches {
+                                    if !batch.messages.is_empty() {
+                                        self.local_delivered_whispers
+                                            .entry(batch.recipient_seat)
+                                            .or_default()
+                                            .extend(batch.messages.iter().cloned());
+                                    }
+                                }
+                                self.whisper_events.push(format!(
+                                    "Turn T{} closed: released {} buffered whisper(s) from S{}.",
+                                    rel.turn, rel.accepted_count, rel.sub_round
+                                ));
+                            }
+                            coord.advance_window(next_turn, 1).map_err(|e| {
+                                host_error(
+                                    "WHISPER_WINDOW_ADVANCE_FAILED",
+                                    &scrub_tui_diagnostic_text(&e.to_string()),
+                                    None,
+                                )
+                            })?;
+                        }
+                    }
+                    if self.local_whisper_relay.is_some() {
+                        self.poll_whisper_inbox();
                     }
                 }
             }
@@ -4294,6 +4347,9 @@ pub(crate) struct RemoteTuiSession {
     last_poll_at: std::time::Instant,
     replay_exported: bool,
     transcript_exported: bool,
+    export_transcript_on_complete: bool,
+    auto_transcript_attempted: bool,
+    transcript_export_error: Option<StructuredError>,
     export_transcript_path: Option<PathBuf>,
     no_color: bool,
     screen_reader: bool,
@@ -4311,7 +4367,7 @@ impl RemoteTuiSession {
         seat: u8,
         save_dir: &Path,
         expected_preset: Option<TurnPacePreset>,
-        _export_transcript_flag: bool,
+        export_transcript_flag: bool,
         export_transcript_path: Option<PathBuf>,
         no_color: bool,
         screen_reader: bool,
@@ -4399,7 +4455,7 @@ impl RemoteTuiSession {
             })
             .unwrap_or_default();
 
-        Ok(Self {
+        let mut session = Self {
             client,
             keystore,
             save_dir: save_dir.to_path_buf(),
@@ -4417,11 +4473,16 @@ impl RemoteTuiSession {
             last_poll_at: std::time::Instant::now(),
             replay_exported: false,
             transcript_exported: false,
+            export_transcript_on_complete: export_transcript_flag,
+            auto_transcript_attempted: false,
+            transcript_export_error: None,
             export_transcript_path,
             no_color,
             screen_reader,
             quit_requested: false,
-        })
+        };
+        session.maybe_auto_export_transcript();
+        Ok(session)
     }
 
     #[must_use]
@@ -4472,6 +4533,7 @@ impl RemoteTuiSession {
     }
 
     fn sync_from_snapshot(&mut self, next: RemoteTableSnapshot) {
+        let had_eos = self.snapshot.end_of_season.is_some();
         let prev_turn = self.snapshot.observation.as_ref().map(|e| e.preview.turn);
         let next_turn = next.observation.as_ref().map(|e| e.preview.turn);
         if prev_turn != next_turn {
@@ -4489,6 +4551,41 @@ impl RemoteTuiSession {
             .set_ledger_proof(Some(next.ledger_proof.clone()));
         self.snapshot = next;
         self.last_poll_at = std::time::Instant::now();
+        if !had_eos && self.snapshot.end_of_season.is_some() {
+            self.maybe_auto_export_transcript();
+        }
+    }
+
+    pub(crate) fn maybe_auto_export_transcript(&mut self) {
+        if !self.export_transcript_on_complete
+            || self.snapshot.end_of_season.is_none()
+            || self.transcript_exported
+            || self.auto_transcript_attempted
+        {
+            return;
+        }
+        self.auto_transcript_attempted = true;
+        match self.export_transcript(None) {
+            Ok(_) => {
+                self.transcript_export_error = None;
+            }
+            Err(err) => {
+                self.last_error = Some(err.clone());
+                self.transcript_export_error = Some(err);
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn terminal_tui_error(&self) -> Option<TuiError> {
+        if self.export_transcript_on_complete
+            && self.is_completed()
+            && !self.transcript_exported
+            && let Some(err) = &self.transcript_export_error
+        {
+            return Some(TuiError::PostSeasonExportFailed(err.clone()));
+        }
+        None
     }
 
     pub(crate) fn refresh_state(&mut self) -> Result<(), TuiError> {
@@ -4744,12 +4841,16 @@ impl RemoteTuiSession {
                             return Err(err);
                         }
                     }
-                    SeatIntentKind::ExportTranscript => {
-                        if let Err(err) = self.export_transcript(None) {
+                    SeatIntentKind::ExportTranscript => match self.export_transcript(None) {
+                        Ok(_) => {
+                            self.transcript_export_error = None;
+                        }
+                        Err(err) => {
                             self.last_error = Some(err.clone());
+                            self.transcript_export_error = Some(err.clone());
                             return Err(err);
                         }
-                    }
+                    },
                     SeatIntentKind::Quit => {
                         self.quit_requested = true;
                     }
@@ -4760,7 +4861,10 @@ impl RemoteTuiSession {
         }
 
         let Some(ref env) = self.snapshot.observation else {
-            if !key.is_repeat && matches!(key.code, SeatKeyCode::Char('q') | SeatKeyCode::Esc) {
+            if !key.is_repeat
+                && (matches!(key.code, SeatKeyCode::Char('q') | SeatKeyCode::Esc)
+                    || (key.code == SeatKeyCode::Char('c') && key.modifiers.ctrl))
+            {
                 self.quit_requested = true;
             }
             return Ok(());
@@ -11767,13 +11871,46 @@ mod tests {
         // Standby view & EndOfSeason view with alert banner and Transcript path
         remote.quit_requested = false;
         remote.snapshot.observation = None;
+        remote.snapshot.end_of_season = None;
         assert!(remote.submit_turn().is_err());
         must_ok(
             terminal.draw(|f| must_ok(remote.render_current_frame(f), "draw standby")),
             "draw standby",
         );
+        must_ok(
+            remote.handle_key_event(ctrl_key('c'), vp),
+            "ctrl-c quit from standby",
+        );
+        assert!(remote.quit_requested());
+        remote.quit_requested = false;
         must_ok(remote.handle_key_event(key('q'), vp), "quit from standby");
         assert!(remote.quit_requested());
+
+        // Interactive RemoteTuiSession with `export_transcript_flag = true` auto-exports once
+        // when `end_of_season` first arrives via `refresh_state()`.
+        submitted_turn.store(true, std::sync::atomic::Ordering::SeqCst);
+        let auto_tx_path = dir.join("interactive_auto_tx.json");
+        let mut auto_remote = must_ok(
+            RemoteTuiSession::connect(
+                &url,
+                false,
+                0,
+                &save0,
+                Some(TurnPacePreset::SeasonMode),
+                true,
+                Some(auto_tx_path.clone()),
+                false,
+                false,
+            ),
+            "connect auto_remote",
+        );
+        assert!(!auto_tx_path.exists());
+        must_ok(auto_remote.refresh_state(), "refresh_state to eos");
+        assert!(auto_remote.is_completed());
+        assert!(auto_remote.transcript_exported);
+        assert!(auto_tx_path.is_file());
+        assert!(auto_remote.terminal_tui_error().is_none());
+        submitted_turn.store(false, std::sync::atomic::Ordering::SeqCst);
 
         remote.snapshot.end_of_season = Some(eos_data);
         remote.transcript_exported = true;
@@ -11897,6 +12034,125 @@ mod tests {
 
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = server_handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_whisper_relay_advances_turn_window_and_guards_sub_round_255() {
+        let dir = std::env::temp_dir().join(format!(
+            "ml_local_whisper_turn_advance_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        must_ok(std::fs::create_dir_all(&dir), "mkdir dir");
+
+        let mut session = must_ok(
+            TuiHostSession::from_standard_setup(TableId(88_704), 4, 1, 7),
+            "setup 1 human",
+        );
+        must_ok(
+            session.configure_diplomacy(Some(&dir), None, None),
+            "configure local relay",
+        );
+        must_ok(session.advance_bots_without_curtain(), "advance bots");
+        assert_eq!(
+            session
+                .local_whisper_relay
+                .as_ref()
+                .map(WhisperRelayCoordinator::active_window),
+            Some((1, 1))
+        );
+
+        let send_t1 = SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+            recipient_seat: 1,
+            header: league_seat_types::IntentHeader::SpotOffer {
+                side: OfferSide::Buy,
+                good: league_seat_types::AssetId::Raw(0),
+                whole_units: 1,
+                unit_price_cred: 1_000,
+                domain_id: None,
+            },
+            body: "Turn 1 pending whisper.".to_owned(),
+        });
+        must_ok(
+            session.apply_seat_intent(Seat(0), send_t1),
+            "send turn 1 whisper",
+        );
+
+        let lock_intent = || SeatIntent {
+            kind: SeatIntentKind::LockAndHandOff,
+            market_action: None,
+            bundle_action: None,
+            what_if: None,
+            whisper: None,
+        };
+        must_ok(
+            session.apply_seat_intent(Seat(0), lock_intent()),
+            "lock pass A",
+        );
+        must_ok(
+            session.apply_seat_intent(Seat(0), lock_intent()),
+            "lock pass B sweep to turn 2",
+        );
+        assert_eq!(session.turn(), 2);
+        assert_eq!(
+            session
+                .local_whisper_relay
+                .as_ref()
+                .map(WhisperRelayCoordinator::active_window),
+            Some((2, 1))
+        );
+        // Turn 1's buffered whisper was flushed cleanly before advancing to (2, 1).
+        let t1_delivered = session
+            .local_delivered_whispers
+            .get(&1)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(t1_delivered.len(), 1);
+        assert_eq!(t1_delivered[0].turn, 1);
+
+        // Turn 2 whisper stamps `turn: 2` and releases cleanly.
+        let send_t2 = SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+            recipient_seat: 1,
+            header: league_seat_types::IntentHeader::SpotOffer {
+                side: OfferSide::Sell,
+                good: league_seat_types::AssetId::Raw(0),
+                whole_units: 1,
+                unit_price_cred: 1_100,
+                domain_id: None,
+            },
+            body: "Turn 2 stamped whisper.".to_owned(),
+        });
+        must_ok(
+            session.apply_seat_intent(Seat(0), send_t2),
+            "send turn 2 whisper",
+        );
+        must_ok(
+            session.apply_seat_intent(Seat(0), SeatIntent::release_whisper_tick()),
+            "release turn 2 tick",
+        );
+        let t2_delivered = session
+            .local_delivered_whispers
+            .get(&1)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(t2_delivered.len(), 2);
+        assert_eq!(t2_delivered[1].turn, 2);
+
+        // Guard sub_round == u8::MAX cleanly on ReleaseWhisperTick without silently swallowing error.
+        if let Some(coord) = &mut session.local_whisper_relay {
+            must_ok(coord.advance_window(2, u8::MAX), "advance to sub_round 255");
+        }
+        must_ok(
+            session.apply_seat_intent(Seat(0), SeatIntent::release_whisper_tick()),
+            "tick at 255 handled cleanly",
+        );
+        let status = session.whisper_statuses[0]
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected whisper status"));
+        assert!(status.is_error);
+        assert!(status.message.contains("255"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

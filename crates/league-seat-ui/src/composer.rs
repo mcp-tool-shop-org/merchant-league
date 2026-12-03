@@ -1288,7 +1288,7 @@ pub(crate) fn market_field_count(kind: MarketActionKind) -> usize {
 pub(crate) fn bundle_field_count(section: BundleSection) -> usize {
     match section {
         BundleSection::ConverterRuns | BundleSection::ProjectDeliveries => 2,
-        BundleSection::AtomicSwaps => 7,
+        BundleSection::AtomicSwaps => 8,
         BundleSection::ContractDeliveries => 5,
         BundleSection::DualEscrows => 9,
         BundleSection::DebtRepayment | BundleSection::CheckCashes => 1,
@@ -1514,8 +1514,9 @@ fn adjust_bundle_field(
             2 => fields.swap_maker_raw = !fields.swap_maker_raw,
             3 => fields.swap_maker_good = step_idx(fields.swap_maker_good, n),
             4 => fields.swap_maker_amount = step_units(fields.swap_maker_amount, delta, 250, 100),
-            5 => fields.swap_taker_good = step_idx(fields.swap_taker_good, n),
-            6 => fields.swap_taker_amount = step_units(fields.swap_taker_amount, delta, 250, 100),
+            5 => fields.swap_taker_raw = !fields.swap_taker_raw,
+            6 => fields.swap_taker_good = step_idx(fields.swap_taker_good, n),
+            7 => fields.swap_taker_amount = step_units(fields.swap_taker_amount, delta, 250, 100),
             _ => {}
         },
         BundleSection::ContractDeliveries => match field_idx {

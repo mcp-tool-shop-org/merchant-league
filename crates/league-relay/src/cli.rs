@@ -10,7 +10,8 @@ use crate::relay::{
     TurnConfig, TurnSummary, run_turn_with_diag, validate_day, validate_scratchpad_setup,
 };
 use crate::remote_table::{
-    GameTableLoopbackClient, build_scrubbed_transcript_bundle, write_scrubbed_transcript_file,
+    GameTableLoopbackClient, build_scrubbed_transcript_bundle, write_atomic_bytes,
+    write_scrubbed_transcript_file,
 };
 use crate::seats::{SeatBackend, SeatFile, validate_vm_host_allowance};
 use crate::secret::{
@@ -1427,7 +1428,7 @@ fn run_whisper_tick(
         if !content.is_empty() {
             content.push('\n');
         }
-        fs::write(&out_file, content).map_err(|e| {
+        write_atomic_bytes(&out_file, content.as_bytes()).map_err(|e| {
             RelayError::Io(redact_secrets(
                 &format!("could not write {}: {e}", out_file.display()),
                 redact_ref,
@@ -1437,7 +1438,7 @@ fn run_whisper_tick(
     let report_path = args.out_dir.join("whisper-tick-report.json");
     let report_pretty = serde_json::to_string_pretty(&release)
         .map_err(|e| RelayError::Io(format!("failed to serialize whisper tick report: {e}")))?;
-    fs::write(&report_path, report_pretty).map_err(|e| {
+    write_atomic_bytes(&report_path, report_pretty.as_bytes()).map_err(|e| {
         RelayError::Io(redact_secrets(
             &format!("could not write {}: {e}", report_path.display()),
             redact_ref,
@@ -1474,7 +1475,7 @@ fn run_whisper_tick(
             let neg_json = serde_json::to_string_pretty(&neg).map_err(|e| {
                 RelayError::Io(format!("failed to serialize negotiation JSON: {e}"))
             })?;
-            fs::write(&neg_path, neg_json).map_err(|e| {
+            write_atomic_bytes(&neg_path, neg_json.as_bytes()).map_err(|e| {
                 RelayError::Io(redact_secrets(
                     &format!("could not write {}: {e}", neg_path.display()),
                     redact_ref,
@@ -1496,7 +1497,7 @@ fn run_whisper_tick(
         }
         let snap_json = serde_json::to_string_pretty(&coord.to_snapshot())
             .map_err(|e| RelayError::Io(format!("failed to serialize whisper state: {e}")))?;
-        fs::write(state_path, snap_json).map_err(|e| {
+        write_atomic_bytes(state_path, snap_json.as_bytes()).map_err(|e| {
             RelayError::Io(redact_secrets(
                 &format!("could not write {}: {e}", state_path.display()),
                 redact_ref,
