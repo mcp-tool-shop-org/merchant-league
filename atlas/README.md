@@ -1,6 +1,6 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-03 from commit 5060bcf by Atlas 1.27.0.
+Mapped at 2026-12-03 from commit 841851c by Atlas 1.27.0.
 
 ## What this is
 
@@ -8,10 +8,9 @@ Merchant League: a slow-turn trading game for 2 to 6 players, played only on the
 
 20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-12-03 (8469faf)
+## What changed since 2026-12-03 (5060bcf)
 
-- CI no longer runs crates/league-relay/src/relay_stage_a_tests.rs.
-- 1 file added, 1 removed and 1 changed content, across 1 part.
+Nothing structural changed since 2026-12-03; 8 files changed content.
 
 ## What comes in
 
