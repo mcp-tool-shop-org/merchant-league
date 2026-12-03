@@ -2765,6 +2765,79 @@ fn error_surfaces_cli_variants_and_resume_validation_coverage() {
         vec!["join", "--freeze", "a", "--freeze", "b"],
         vec!["report", "--format", "text", "--format", "json"],
         vec!["seed-block", "--arm", "off", "--arm", "control"],
+        vec![
+            "branch",
+            "--arms",
+            "",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec![
+            "branch",
+            "--arms",
+            " , ",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec![
+            "branch",
+            "--arms",
+            "off,,on",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec![
+            "branch",
+            "--arms",
+            "off,off",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec![
+            "branch",
+            "--arm",
+            "off",
+            "--arm",
+            "off",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec![
+            "branch",
+            "--arm",
+            "off",
+            "--arms",
+            "control,off",
+            "--seats",
+            "a",
+            "--wrapper",
+            "b",
+            "--out",
+            "o",
+        ],
+        vec!["--error-format", "json", "play", "--error-format", "text"],
+        vec!["--error-format=text", "branch", "--error-format=json"],
+        vec!["freeze", "--error-format=json", "--error-format", "text"],
     ] {
         err.clear();
         let os_args: Vec<std::ffi::OsString> = bad_args.iter().copied().map(Into::into).collect();
@@ -2774,6 +2847,50 @@ fn error_surfaces_cli_variants_and_resume_validation_coverage() {
             "expected usage failure for {bad_args:?}"
         );
     }
+
+    // Unified `--error-format`: post-subcommand `--error-format=json` emits structured JSON,
+    // pre+post conflict prints `INVALID_USAGE` naming `--error-format` in the first valid format.
+    err.clear();
+    assert_eq!(
+        execute_cli(
+            ["play".into(), "--error-format=json".into()],
+            &mut out,
+            &mut err
+        ),
+        1
+    );
+    let post_eq_json: Value = must_ok(
+        serde_json::from_slice(&err),
+        "post-subcommand --error-format=json must emit JSON",
+    );
+    assert_eq!(post_eq_json["code"], json!("INVALID_USAGE"));
+
+    err.clear();
+    assert_eq!(
+        execute_cli(
+            [
+                "--error-format".into(),
+                "json".into(),
+                "play".into(),
+                "--error-format".into(),
+                "text".into(),
+            ],
+            &mut out,
+            &mut err,
+        ),
+        1
+    );
+    let dup_ef_json: Value = must_ok(
+        serde_json::from_slice(&err),
+        "conflicting --error-format starting with json must emit JSON error",
+    );
+    assert_eq!(dup_ef_json["code"], json!("INVALID_USAGE"));
+    assert!(
+        dup_ef_json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("duplicate flag --error-format")
+    );
 
     // Play 1 turn with `--memory-mode emc`, then resume turn 2 with matching `--memory-mode emc`;
     // also run a separate 1-turn `--memory-mode full` table.
@@ -3931,7 +4048,32 @@ fn coverage_subprocess_cli_gates_noreplies_and_select_guards() {
         2
     );
 
-    // Pre-existing `.tmp.<pid>` cleanup and overwrite in `write_text_atomic` via `run_select`.
+    // Direct `run_branch_with_transport` rejects duplicate `EvalArm` entries before touching `--out`.
+    let dup_arm_out = tmp.join("dup_arm_out");
+    let dup_arm_err = run_branch_with_transport(
+        &BranchOptions {
+            checkpoint_prefix: Some(play_with_extra_flags.join("checkpoints/day-01-pre-act")),
+            list_path: None,
+            focal_seat: Some("Foundry".to_owned()),
+            seats_path: tmp.join("seats.json"),
+            wrapper_path: tmp.join("wrapper.md"),
+            serving_manifest_path: None,
+            arms: vec![EvalArm::Off, EvalArm::Off],
+            out_dir: dup_arm_out.clone(),
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &NoopTransport,
+        None,
+    )
+    .err();
+    assert!(matches!(dup_arm_err, Some(EvalError::Usage(_))));
+    assert!(!dup_arm_out.exists());
+
+    // Pre-existing `.tmp.<pid>` is left untouched and target is atomically replaced in `write_text_atomic`.
     let sel_overwrite = tmp.join("sel_overwrite.json");
     let stale_tmp = tmp.join(format!("sel_overwrite.json.tmp.{}", std::process::id()));
     must_ok(fs::write(&stale_tmp, b"stale"), "write stale tmp");
@@ -3942,10 +4084,15 @@ fn coverage_subprocess_cli_gates_noreplies_and_select_guards() {
             per_game: 1,
             strata: [1, 0, 0],
             selection_seed: 7,
-            out_path: sel_overwrite,
+            out_path: sel_overwrite.clone(),
         })
         .is_ok()
     );
+    assert_eq!(
+        must_ok(fs::read(&stale_tmp), "read untouched .tmp.<pid>"),
+        b"stale"
+    );
+    assert!(sel_overwrite.is_file());
 
     let _ = fs::remove_dir_all(&tmp);
 }

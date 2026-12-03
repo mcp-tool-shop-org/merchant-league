@@ -24,6 +24,7 @@ use league_scorer::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::driver::write_bytes_atomic;
 use crate::error::EvalError;
 use crate::records::{
     BranchArmOutcome, CommunicationMode, EvalArm, EvalDecisionRecord, EvalManifest, EvalSetupFile,
@@ -150,10 +151,22 @@ fn scan_run_dir_recursive(
     if setup_path.is_file() && dir.join("checkpoints").is_dir() {
         let raw = fs::read_to_string(&setup_path)
             .map_err(|e| EvalError::Io(format!("read {}: {e}", setup_path.display())))?;
-        if let Ok(setup) = serde_json::from_str::<EvalSetupFile>(&raw) {
-            source_games
-                .entry(setup.game_id)
-                .or_insert_with(|| dir.to_path_buf());
+        let setup: EvalSetupFile = serde_json::from_str(&raw)
+            .map_err(|e| EvalError::Io(format!("parse {}: {e}", setup_path.display())))?;
+        if let Some(prev) = source_games.get(&setup.game_id) {
+            let same_dir = prev == dir
+                || (fs::canonicalize(prev).ok().is_some()
+                    && fs::canonicalize(prev).ok() == fs::canonicalize(dir).ok());
+            if !same_dir {
+                return Err(EvalError::DuplicateStateId(format!(
+                    "duplicate source game_id `{}` across --run directories ({} and {})",
+                    setup.game_id,
+                    prev.display(),
+                    dir.display()
+                )));
+            }
+        } else {
+            source_games.insert(setup.game_id, dir.to_path_buf());
         }
     }
 
@@ -499,29 +512,21 @@ pub fn run_build_blind_inputs(
         by_state.entry(sid).or_default().push(item);
     }
 
-    fs::create_dir_all(&opts.out_blind_dir).map_err(|e| {
-        EvalError::Io(format!(
-            "create --out-blind {}: {e}",
-            opts.out_blind_dir.display()
-        ))
-    })?;
-    fs::create_dir_all(&opts.out_arm_map_dir).map_err(|e| {
-        EvalError::Io(format!(
-            "create --out-arm-map {}: {e}",
-            opts.out_arm_map_dir.display()
-        ))
-    })?;
+    if opts.out_blind_dir == opts.out_arm_map_dir {
+        return Err(EvalError::Usage(
+            "`--out-blind` and `--out-arm-map` must be distinct directories".to_owned(),
+        ));
+    }
+    ensure_output_dir_empty_or_absent(&opts.out_blind_dir, "--out-blind")?;
+    ensure_output_dir_empty_or_absent(&opts.out_arm_map_dir, "--out-arm-map")?;
     if let Some(ref ckpt_out) = opts.out_checkpoints_dir {
-        fs::create_dir_all(ckpt_out).map_err(|e| {
-            EvalError::Io(format!(
-                "create --out-checkpoints {}: {e}",
-                ckpt_out.display()
-            ))
-        })?;
+        ensure_output_dir_empty_or_absent(ckpt_out, "--out-checkpoints")?;
     }
 
     let mut seen_ci_ids = BTreeSet::new();
     let mut total_entries = 0_usize;
+    let mut staged_checkpoints: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+    let mut staged_files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
 
     for (state_id, mut items) in by_state {
         if !seen_ci_ids.insert(state_id.to_ascii_lowercase()) {
@@ -570,12 +575,16 @@ pub fn run_build_blind_inputs(
         let pair_sha = compute_pre_act_pair_sha256_hex(&save_bytes, &seal_bytes);
 
         if let Some(ref ckpt_out) = opts.out_checkpoints_dir {
-            fs::write(ckpt_out.join(format!("{save_sha}.save.json")), &save_bytes).map_err(
-                |e| EvalError::Io(format!("write content-addressed checkpoint save: {e}")),
+            stage_unique_checkpoint_bytes(
+                &mut staged_checkpoints,
+                ckpt_out.join(format!("{save_sha}.save.json")),
+                save_bytes,
             )?;
-            fs::write(ckpt_out.join(format!("{seal_sha}.seal")), &seal_bytes).map_err(|e| {
-                EvalError::Io(format!("write content-addressed checkpoint seal: {e}"))
-            })?;
+            stage_unique_checkpoint_bytes(
+                &mut staged_checkpoints,
+                ckpt_out.join(format!("{seal_sha}.seal")),
+                seal_bytes,
+            )?;
         }
 
         let host = EvalHost::fork_from_checkpoint(&save_path, &seal_path)?;
@@ -683,8 +692,6 @@ pub fn run_build_blind_inputs(
         parsed_strict.validate(&config)?;
 
         let blind_path = opts.out_blind_dir.join(format!("{state_id}.json"));
-        fs::write(&blind_path, blind_json.as_bytes())
-            .map_err(|e| EvalError::Io(format!("write {}: {e}", blind_path.display())))?;
         let blind_input_sha256 = sha256_hex(blind_json.as_bytes());
         let blind_candidate_ids: Vec<String> = parsed_strict
             .candidates
@@ -709,13 +716,65 @@ pub fn run_build_blind_inputs(
         };
         let arm_map_json = to_sorted_pretty_json(&arm_map_state)?;
         let arm_map_path = opts.out_arm_map_dir.join(format!("{state_id}.json"));
-        fs::write(&arm_map_path, arm_map_json.as_bytes())
-            .map_err(|e| EvalError::Io(format!("write {}: {e}", arm_map_path.display())))?;
         total_entries += arm_map_state.entries.len();
+
+        staged_files.push((blind_path, blind_json.into_bytes()));
+        staged_files.push((arm_map_path, arm_map_json.into_bytes()));
+    }
+
+    for (path, bytes) in staged_checkpoints {
+        write_bytes_atomic(&path, &bytes)?;
+    }
+    for (path, bytes) in staged_files {
+        write_bytes_atomic(&path, &bytes)?;
     }
 
     Ok(BuildBlindInputsReport {
         states_built: seen_ci_ids.len(),
         arm_entries_mapped: total_entries,
     })
+}
+
+fn ensure_output_dir_empty_or_absent(dir: &Path, flag: &str) -> Result<(), EvalError> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    if !dir.is_dir() {
+        return Err(EvalError::Io(format!(
+            "{flag} exists and is not a directory: {}",
+            dir.display()
+        )));
+    }
+    let mut entries = fs::read_dir(dir)
+        .map_err(|e| EvalError::Io(format!("read {flag} {}: {e}", dir.display())))?;
+    if entries
+        .next()
+        .transpose()
+        .map_err(|e| EvalError::Io(format!("read {flag} entry {}: {e}", dir.display())))?
+        .is_some()
+    {
+        return Err(EvalError::Io(format!(
+            "{flag} directory {} already contains existing files; pass a fresh empty directory",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+fn stage_unique_checkpoint_bytes(
+    staged: &mut BTreeMap<PathBuf, Vec<u8>>,
+    path: PathBuf,
+    bytes: Vec<u8>,
+) -> Result<(), EvalError> {
+    if let Some(existing) = staged.get(&path) {
+        if existing != &bytes {
+            return Err(EvalError::Io(format!(
+                "conflicting content-addressed checkpoint bytes for {}",
+                path.display()
+            )));
+        }
+        return Ok(());
+    }
+    staged.insert(path, bytes);
+    Ok(())
 }

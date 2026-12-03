@@ -1194,13 +1194,22 @@ fn cli_refuses_bad_layouts_tampered_checkpoints_and_usage_errors() -> TestResult
     let ckpts_dir = tmp.path().join("checkpoints");
     let out_dir = tmp.path().join("out");
 
-    // Help / version / usage errors.
+    // Help / version / usage errors (including post-subcommand help/version & `--error-format=<val>` conflicts).
     for args in [
         vec!["--help"],
         vec!["--version"],
+        vec!["score", "--help"],
+        vec!["score", "-h"],
+        vec!["score", "--version"],
+        vec!["score", "-V"],
+        vec!["candidates", "--help"],
+        vec!["candidates", "-h"],
+        vec!["candidates", "--version"],
+        vec!["candidates", "-V"],
         vec![],
         vec!["unknown"],
         vec!["--error-format", "bad"],
+        vec!["--error-format=bad"],
         vec!["--error-format"],
         vec!["score"],
         vec!["score", "--blind-inputs", "a", "--blind-inputs", "b"],
@@ -1218,17 +1227,47 @@ fn cli_refuses_bad_layouts_tampered_checkpoints_and_usage_errors() -> TestResult
             "--error-format",
             "json",
         ],
+        vec!["--error-format", "json", "score", "--error-format", "text"],
+        vec!["--error-format=text", "candidates", "--error-format=json"],
     ] {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let rc = run_cli(args.clone(), &mut out, &mut err);
-        if args == vec!["--help"] || args == vec!["--version"] {
-            assert_eq!(rc, EXIT_OK);
-            assert!(!out.is_empty());
+        if args
+            .iter()
+            .any(|a| matches!(*a, "--help" | "-h" | "--version" | "-V"))
+        {
+            assert_eq!(rc, EXIT_OK, "args={args:?}");
+            assert!(!out.is_empty(), "args={args:?}");
         } else {
             assert_eq!(rc, EXIT_USER_ERROR, "args={args:?}");
-            assert!(!err.is_empty());
+            assert!(!err.is_empty(), "args={args:?}");
         }
+    }
+
+    for (json_args, expected_substr) in [
+        (vec!["--error-format=json", "unknown"], "USAGE_ERROR"),
+        (vec!["score", "--error-format=json"], "USAGE_ERROR"),
+        (vec!["candidates", "--error-format=json"], "USAGE_ERROR"),
+        (
+            vec!["--error-format", "json", "score", "--error-format", "text"],
+            "duplicate flag --error-format",
+        ),
+    ] {
+        let mut err = Vec::new();
+        assert_eq!(
+            run_cli(json_args.clone(), &mut Vec::new(), &mut err),
+            EXIT_USER_ERROR
+        );
+        let val: serde_json::Value = serde_json::from_slice(&err)?;
+        assert_eq!(val["code"], serde_json::json!("USAGE_ERROR"));
+        assert!(
+            val["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(expected_substr),
+            "json_args={json_args:?} err={val}"
+        );
     }
 
     // Empty blind inputs refused.

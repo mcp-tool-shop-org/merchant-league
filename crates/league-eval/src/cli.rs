@@ -89,14 +89,14 @@ fn peek_error_format(args: &[OsString]) -> ErrorFormat {
         let s = args[i].to_string_lossy();
         if s == "--error-format"
             && let Some(val) = args.get(i + 1)
-            && val.to_string_lossy().eq_ignore_ascii_case("json")
+            && let Ok(parsed) = ErrorFormat::parse(&val.to_string_lossy())
         {
-            return ErrorFormat::Json;
+            return parsed;
         }
         if let Some(val) = s.strip_prefix("--error-format=")
-            && val.eq_ignore_ascii_case("json")
+            && let Ok(parsed) = ErrorFormat::parse(val)
         {
-            return ErrorFormat::Json;
+            return parsed;
         }
         i += 1;
     }
@@ -176,6 +176,26 @@ fn set_unique<T>(slot: &mut Option<T>, val: T, flag: &str) -> Result<(), EvalErr
     Ok(())
 }
 
+fn parse_error_format_flag<I>(
+    arg: &str,
+    iter: &mut I,
+    slot: &mut Option<ErrorFormat>,
+) -> Result<bool, EvalError>
+where
+    I: Iterator<Item = OsString>,
+{
+    if arg == "--error-format" {
+        let val = take_value(iter, "--error-format")?;
+        set_unique(slot, ErrorFormat::parse(&val)?, "--error-format")?;
+        return Ok(true);
+    }
+    if let Some(val) = arg.strip_prefix("--error-format=") {
+        set_unique(slot, ErrorFormat::parse(val)?, "--error-format")?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn run_cli_args(
     args: &[OsString],
     redaction_keys: &[ApiKey],
@@ -186,7 +206,7 @@ fn run_cli_args(
     let mut error_format: Option<ErrorFormat> = None;
 
     while let Some(arg) = iter.peek() {
-        let s = arg.to_string_lossy();
+        let s = arg.to_string_lossy().into_owned();
         if s == "--help" || s == "-h" {
             writeln!(stdout, "{HELP_TEXT}")
                 .map_err(|e| EvalError::Io(format!("write help: {e}")))?;
@@ -197,28 +217,13 @@ fn run_cli_args(
                 .map_err(|e| EvalError::Io(format!("write version: {e}")))?;
             return Ok(());
         }
-        if s == "--error-format" {
+        if s == "--error-format" || s.starts_with("--error-format=") {
             let _ = iter.next();
-            let val = take_value(&mut iter, "--error-format")?;
-            set_unique(
-                &mut error_format,
-                ErrorFormat::parse(&val)?,
-                "--error-format",
-            )?;
-            continue;
-        }
-        if let Some(val) = s.strip_prefix("--error-format=") {
-            set_unique(
-                &mut error_format,
-                ErrorFormat::parse(val)?,
-                "--error-format",
-            )?;
-            let _ = iter.next();
+            let _ = parse_error_format_flag(&s, &mut iter, &mut error_format)?;
             continue;
         }
         break;
     }
-    let _ = error_format;
 
     let Some(subcmd_os) = iter.next() else {
         return Err(EvalError::Usage(
@@ -239,15 +244,15 @@ fn run_cli_args(
     }
 
     match subcmd.as_ref() {
-        "play" => cmd_play(&rest, redaction_keys, git_sha, stdout),
-        "branch" => cmd_branch(&rest, redaction_keys, git_sha, stdout),
-        "select" => cmd_select(&rest, stdout),
-        "seed-block" => cmd_seed_block(&rest, redaction_keys, stdout),
-        "build-blind-inputs" => cmd_build_blind_inputs(&rest, stdout),
-        "verify-checkpoints" => cmd_verify_checkpoints(&rest, git_sha, stdout),
-        "freeze" => cmd_freeze(&rest, git_sha, stdout),
-        "join" => cmd_join(&rest, stdout),
-        "report" => cmd_report(&rest, stdout),
+        "play" => cmd_play(&rest, error_format, redaction_keys, git_sha, stdout),
+        "branch" => cmd_branch(&rest, error_format, redaction_keys, git_sha, stdout),
+        "select" => cmd_select(&rest, error_format, stdout),
+        "seed-block" => cmd_seed_block(&rest, error_format, redaction_keys, stdout),
+        "build-blind-inputs" => cmd_build_blind_inputs(&rest, error_format, stdout),
+        "verify-checkpoints" => cmd_verify_checkpoints(&rest, error_format, git_sha, stdout),
+        "freeze" => cmd_freeze(&rest, error_format, git_sha, stdout),
+        "join" => cmd_join(&rest, error_format, stdout),
+        "report" => cmd_report(&rest, error_format, stdout),
         other => Err(EvalError::Usage(format!(
             "unknown subcommand '{other}'; expected `play`, `branch`, `select`, `seed-block`, `build-blind-inputs`, `verify-checkpoints`, `freeze`, `join`, or `report`"
         ))),
@@ -256,11 +261,11 @@ fn run_cli_args(
 
 fn cmd_play(
     args: &[OsString],
+    mut error_format: Option<ErrorFormat>,
     redaction_keys: &[ApiKey],
     git_sha: &CrateGitShaSource<'_>,
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
-    let mut error_format: Option<ErrorFormat> = None;
     let mut game_dir: Option<PathBuf> = None;
     let mut seats_path: Option<PathBuf> = None;
     let mut wrapper_path: Option<PathBuf> = None;
@@ -283,15 +288,10 @@ fn cmd_play(
         let arg = arg_os
             .into_string()
             .map_err(|_| EvalError::Usage("argument contains non-UTF-8 characters".to_owned()))?;
+        if parse_error_format_flag(&arg, &mut iter, &mut error_format)? {
+            continue;
+        }
         match arg.as_str() {
-            "--error-format" => {
-                let val = take_value(&mut iter, "--error-format")?;
-                set_unique(
-                    &mut error_format,
-                    ErrorFormat::parse(&val)?,
-                    "--error-format",
-                )?;
-            }
             "--game-dir" => set_unique(
                 &mut game_dir,
                 PathBuf::from(take_value(&mut iter, "--game-dir")?),
@@ -449,11 +449,11 @@ fn cmd_play(
 
 fn cmd_branch(
     args: &[OsString],
+    mut error_format: Option<ErrorFormat>,
     redaction_keys: &[ApiKey],
     git_sha: &CrateGitShaSource<'_>,
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
-    let mut error_format: Option<ErrorFormat> = None;
     let mut checkpoint_prefix: Option<PathBuf> = None;
     let mut list_path: Option<PathBuf> = None;
     let mut focal_seat: Option<String> = None;
@@ -475,15 +475,10 @@ fn cmd_branch(
         let arg = arg_os
             .into_string()
             .map_err(|_| EvalError::Usage("argument contains non-UTF-8 characters".to_owned()))?;
+        if parse_error_format_flag(&arg, &mut iter, &mut error_format)? {
+            continue;
+        }
         match arg.as_str() {
-            "--error-format" => {
-                let val = take_value(&mut iter, "--error-format")?;
-                set_unique(
-                    &mut error_format,
-                    ErrorFormat::parse(&val)?,
-                    "--error-format",
-                )?;
-            }
             "--checkpoint" => set_unique(
                 &mut checkpoint_prefix,
                 PathBuf::from(take_value(&mut iter, "--checkpoint")?),
@@ -520,8 +515,23 @@ fn cmd_branch(
             }
             "--arm" | "--arms" => {
                 let raw = take_value(&mut iter, &arg)?;
-                for part in raw.split(',').filter(|p| !p.trim().is_empty()) {
-                    arms.push(EvalArm::parse(part).map_err(EvalError::Usage)?);
+                if raw.trim().is_empty() {
+                    return Err(EvalError::Usage(format!("{arg} cannot be empty")));
+                }
+                for part in raw.split(',') {
+                    if part.trim().is_empty() {
+                        return Err(EvalError::Usage(format!(
+                            "{arg} contains an empty arm entry in '{raw}'"
+                        )));
+                    }
+                    let parsed = EvalArm::parse(part).map_err(EvalError::Usage)?;
+                    if arms.contains(&parsed) {
+                        return Err(EvalError::Usage(format!(
+                            "duplicate branch arm `{}` in {arg}",
+                            parsed.as_str()
+                        )));
+                    }
+                    arms.push(parsed);
                 }
             }
             "--out" => set_unique(
@@ -620,8 +630,11 @@ fn cmd_branch(
     Ok(())
 }
 
-fn cmd_select(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> {
-    let mut error_format: Option<ErrorFormat> = None;
+fn cmd_select(
+    args: &[OsString],
+    mut error_format: Option<ErrorFormat>,
+    stdout: &mut dyn Write,
+) -> Result<(), EvalError> {
     let mut game_dirs: Vec<PathBuf> = Vec::new();
     let mut per_game: Option<usize> = None;
     let mut strata: Option<[usize; 3]> = None;
@@ -633,15 +646,10 @@ fn cmd_select(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError
         let arg = arg_os
             .into_string()
             .map_err(|_| EvalError::Usage("argument contains non-UTF-8 characters".to_owned()))?;
+        if parse_error_format_flag(&arg, &mut iter, &mut error_format)? {
+            continue;
+        }
         match arg.as_str() {
-            "--error-format" => {
-                let val = take_value(&mut iter, "--error-format")?;
-                set_unique(
-                    &mut error_format,
-                    ErrorFormat::parse(&val)?,
-                    "--error-format",
-                )?;
-            }
             "--games" => {
                 let val = take_value(&mut iter, "--games")?;
                 for part in val.split(',').filter(|p| !p.trim().is_empty()) {
@@ -713,8 +721,11 @@ fn cmd_select(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError
     Ok(())
 }
 
-fn cmd_build_blind_inputs(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> {
-    let mut error_format: Option<ErrorFormat> = None;
+fn cmd_build_blind_inputs(
+    args: &[OsString],
+    mut error_format: Option<ErrorFormat>,
+    stdout: &mut dyn Write,
+) -> Result<(), EvalError> {
     let mut run_dirs: Vec<PathBuf> = Vec::new();
     let mut out_blind: Option<PathBuf> = None;
     let mut out_arm_map: Option<PathBuf> = None;
@@ -727,15 +738,10 @@ fn cmd_build_blind_inputs(args: &[OsString], stdout: &mut dyn Write) -> Result<(
         let arg = arg_os
             .into_string()
             .map_err(|_| EvalError::Usage("argument contains non-UTF-8 characters".to_owned()))?;
+        if parse_error_format_flag(&arg, &mut iter, &mut error_format)? {
+            continue;
+        }
         match arg.as_str() {
-            "--error-format" => {
-                let val = take_value(&mut iter, "--error-format")?;
-                set_unique(
-                    &mut error_format,
-                    ErrorFormat::parse(&val)?,
-                    "--error-format",
-                )?;
-            }
             "--run" => {
                 let first = take_value(&mut iter, "--run")?;
                 for part in first.split(',').filter(|p| !p.trim().is_empty()) {
@@ -816,10 +822,10 @@ fn cmd_build_blind_inputs(args: &[OsString], stdout: &mut dyn Write) -> Result<(
 
 fn cmd_verify_checkpoints(
     args: &[OsString],
+    mut error_format: Option<ErrorFormat>,
     git_sha: &CrateGitShaSource<'_>,
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
-    let mut error_format: Option<ErrorFormat> = None;
     let mut checkpoints_dir: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut blind_dir: Option<PathBuf> = None;
@@ -829,15 +835,10 @@ fn cmd_verify_checkpoints(
         let arg = arg_os
             .into_string()
             .map_err(|_| EvalError::Usage("argument contains non-UTF-8 characters".to_owned()))?;
+        if parse_error_format_flag(&arg, &mut iter, &mut error_format)? {
+            continue;
+        }
         match arg.as_str() {
-            "--error-format" => {
-                let val = take_value(&mut iter, "--error-format")?;
-                set_unique(
-                    &mut error_format,
-                    ErrorFormat::parse(&val)?,
-                    "--error-format",
-                )?;
-            }
             "--checkpoints" => set_unique(
                 &mut checkpoints_dir,
                 PathBuf::from(take_value(&mut iter, "--checkpoints")?),
@@ -883,10 +884,10 @@ fn cmd_verify_checkpoints(
 
 fn cmd_freeze(
     args: &[OsString],
+    mut error_format: Option<ErrorFormat>,
     git_sha: &CrateGitShaSource<'_>,
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
-    let mut error_format: Option<ErrorFormat> = None;
     let mut blind_dir: Option<PathBuf> = None;
     let mut config_path: Option<PathBuf> = None;
     let mut control_wording_arm: Option<String> = None;
@@ -902,15 +903,10 @@ fn cmd_freeze(
         let arg = arg_os
             .into_string()
             .map_err(|_| EvalError::Usage("argument contains non-UTF-8 characters".to_owned()))?;
+        if parse_error_format_flag(&arg, &mut iter, &mut error_format)? {
+            continue;
+        }
         match arg.as_str() {
-            "--error-format" => {
-                let val = take_value(&mut iter, "--error-format")?;
-                set_unique(
-                    &mut error_format,
-                    ErrorFormat::parse(&val)?,
-                    "--error-format",
-                )?;
-            }
             "--blind" => set_unique(
                 &mut blind_dir,
                 PathBuf::from(take_value(&mut iter, "--blind")?),
@@ -998,8 +994,11 @@ fn cmd_freeze(
     Ok(())
 }
 
-fn cmd_join(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> {
-    let mut error_format: Option<ErrorFormat> = None;
+fn cmd_join(
+    args: &[OsString],
+    mut error_format: Option<ErrorFormat>,
+    stdout: &mut dyn Write,
+) -> Result<(), EvalError> {
     let mut freeze_path: Option<PathBuf> = None;
     let mut arm_map_dir: Option<PathBuf> = None;
     let mut scores_dir: Option<PathBuf> = None;
@@ -1013,15 +1012,10 @@ fn cmd_join(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> 
         let arg = arg_os
             .into_string()
             .map_err(|_| EvalError::Usage("argument contains non-UTF-8 characters".to_owned()))?;
+        if parse_error_format_flag(&arg, &mut iter, &mut error_format)? {
+            continue;
+        }
         match arg.as_str() {
-            "--error-format" => {
-                let val = take_value(&mut iter, "--error-format")?;
-                set_unique(
-                    &mut error_format,
-                    ErrorFormat::parse(&val)?,
-                    "--error-format",
-                )?;
-            }
             "--freeze" => set_unique(
                 &mut freeze_path,
                 PathBuf::from(take_value(&mut iter, "--freeze")?),
@@ -1085,8 +1079,11 @@ fn cmd_join(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> 
     Ok(())
 }
 
-fn cmd_report(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> {
-    let mut error_format: Option<ErrorFormat> = None;
+fn cmd_report(
+    args: &[OsString],
+    mut error_format: Option<ErrorFormat>,
+    stdout: &mut dyn Write,
+) -> Result<(), EvalError> {
     let mut branch_dirs: Vec<PathBuf> = Vec::new();
     let mut joined_path: Option<PathBuf> = None;
     let mut bootstrap_seed: Option<u64> = None;
@@ -1101,15 +1098,10 @@ fn cmd_report(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError
         let arg = arg_os
             .into_string()
             .map_err(|_| EvalError::Usage("argument contains non-UTF-8 characters".to_owned()))?;
+        if parse_error_format_flag(&arg, &mut iter, &mut error_format)? {
+            continue;
+        }
         match arg.as_str() {
-            "--error-format" => {
-                let val = take_value(&mut iter, "--error-format")?;
-                set_unique(
-                    &mut error_format,
-                    ErrorFormat::parse(&val)?,
-                    "--error-format",
-                )?;
-            }
             "--branches" => {
                 let first = take_value(&mut iter, "--branches")?;
                 for part in first.split(',').filter(|p| !p.trim().is_empty()) {
@@ -1197,10 +1189,10 @@ fn cmd_report(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError
 
 fn cmd_seed_block(
     args: &[OsString],
+    mut error_format: Option<ErrorFormat>,
     redaction_keys: &[ApiKey],
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
-    let mut error_format: Option<ErrorFormat> = None;
     let mut seeds: Vec<u64> = Vec::new();
     let mut seats_path: Option<PathBuf> = None;
     let mut arm: Option<EvalArm> = None;
@@ -1216,15 +1208,10 @@ fn cmd_seed_block(
         let arg = arg_os
             .into_string()
             .map_err(|_| EvalError::Usage("argument contains non-UTF-8 characters".to_owned()))?;
+        if parse_error_format_flag(&arg, &mut iter, &mut error_format)? {
+            continue;
+        }
         match arg.as_str() {
-            "--error-format" => {
-                let val = take_value(&mut iter, "--error-format")?;
-                set_unique(
-                    &mut error_format,
-                    ErrorFormat::parse(&val)?,
-                    "--error-format",
-                )?;
-            }
             "--seeds" => {
                 let raw = take_value(&mut iter, "--seeds")?;
                 for part in raw.split(',').filter(|p| !p.trim().is_empty()) {
