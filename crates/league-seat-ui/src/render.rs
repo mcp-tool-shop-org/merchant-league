@@ -2836,6 +2836,7 @@ pub(crate) fn build_lobby_screen(
         }),
     };
 
+    let lobby_left = lobby_status_left(usize::from(viewport.width));
     let mut view = SeatScreenView {
         layout: if viewport.height >= 8 {
             ScreenLayout::single_panel_with_status(viewport)
@@ -2848,10 +2849,7 @@ pub(crate) fn build_lobby_screen(
         }],
         status_line: Some(ViewStatusLine {
             alert: None,
-            left: vec![ViewSpan::plain(
-                "Up/Down: Row | Left/Right/Space: Toggle | Digits: Seed | Enter: Start | q/Esc: Quit"
-                    .to_owned(),
-            )],
+            left: vec![ViewSpan::plain(lobby_left)],
             right: vec![ViewSpan::plain("Lobby".to_owned())],
             style: ViewStyle::plain(),
         }),
@@ -2861,6 +2859,20 @@ pub(crate) fn build_lobby_screen(
         strip_colors_in_view(&mut view);
     }
     view
+}
+
+fn lobby_status_left(max_width: usize) -> String {
+    let full =
+        "Up/Down: Row | Left/Right/Space: Toggle | Digits: Seed | Enter: Start | q/Esc: Quit";
+    if full.chars().count() <= max_width {
+        full.to_owned()
+    } else {
+        "Up/Down:Row | Left/Right/Space:Toggle | Digits:Seed | Enter:Start | q/Esc:Quit".to_owned()
+    }
+}
+
+fn end_of_season_panel_total(rows: &[ViewRow], table: Option<&ViewTable>) -> usize {
+    rows.len() + table.map_or(0, |t| t.rows.len())
 }
 
 pub(crate) fn build_awaiting_reveal_screen(
@@ -2966,7 +2978,7 @@ pub(crate) fn build_end_of_season_screen(
     };
 
     let (rows, table) = end_of_season_content(data, state, commodities);
-    let total_rows = rows.len() + table.as_ref().map_or(0, |t| t.rows.len() + 1);
+    let total_rows = end_of_season_panel_total(&rows, table.as_ref());
     let panel = ViewPanel {
         title: if state.screen_reader {
             None
@@ -3050,7 +3062,7 @@ pub(crate) fn end_of_season_total_rows(
     state: &crate::state::EndOfSeasonUiState,
 ) -> usize {
     let (rows, table) = end_of_season_content(data, state, None);
-    rows.len() + table.as_ref().map_or(0, |t| t.rows.len() + 1)
+    end_of_season_panel_total(&rows, table.as_ref())
 }
 
 fn end_of_season_content(

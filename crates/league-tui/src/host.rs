@@ -693,6 +693,14 @@ fn push_wrapped_export_error_rows(
     }
 }
 
+fn sync_panel_scroll_total(panel: &mut ViewPanel) {
+    let total = panel.rows.len() + panel.table.as_ref().map_or(0, |t| t.rows.len());
+    if let Some(scroll) = &mut panel.scroll {
+        scroll.total = total;
+        scroll.offset = scroll.offset.min(total.saturating_sub(1));
+    }
+}
+
 /// Converts a host `crossterm` [`KeyEvent`] into a pure seat key event value, dropping
 /// `KeyEventKind::Release` and blocking `KeyEventKind::Repeat` on commit/lock/quit keys.
 #[must_use]
@@ -2588,6 +2596,7 @@ impl TuiHostSession {
                                 tx_err,
                             );
                         }
+                        sync_panel_scroll_total(panel);
                     }
                     if let Some(err) = eos.active_export_error()
                         && let Some(status) = &mut view.status_line
@@ -4952,6 +4961,7 @@ impl RemoteTuiSession {
                     );
                     push_wrapped_export_error_rows(&mut panel.rows, "Export error", tx_err);
                 }
+                sync_panel_scroll_total(panel);
             }
             Self::attach_alert_if_err(
                 &mut view,
@@ -14033,5 +14043,125 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn lobby_80x24_and_eos_scroll_totals_match_rendered_rows() {
+        let vp_80 = ViewportSize::new(80, 24);
+        let mut terminal = must_ok(Terminal::new(TestBackend::new(80, 24)), "tb 80x24");
+
+        // 1. Lobby 80x24 renders complete `Enter:Start | q/Esc:Quit` without mid-word clipping.
+        let lobby = LobbyHostSession::new(LobbyCliOverrides::default());
+        must_ok(terminal.draw(|f| lobby.render_frame(f)), "draw lobby 80x24");
+        let lobby_txt = screen_text(&terminal);
+        assert!(
+            lobby_txt.contains("Enter:Start") && lobby_txt.contains("q/Esc:Quit"),
+            "missing Lobby 80x24 hints:\n{lobby_txt}"
+        );
+        assert!(
+            !lobby_txt.contains("Enter: Sta"),
+            "unexpected clipped Lobby hint:\n{lobby_txt}"
+        );
+
+        // 2. End-of-Season Scoreboard at max_scroll still draws its last row + `[14 / 14]` (not blank `[15 / 15]`).
+        let standings: Vec<league_seat_types::SeatScoreEntry> = (0..6u8)
+            .map(|seat| league_seat_types::SeatScoreEntry {
+                seat,
+                project_equity: 4_000,
+                net_asset_equity: 7_000,
+                mandate_bonus: 0,
+                total_equity: 11_000 - i64::from(seat) * 400,
+                credit_tier: league_seat_types::CreditTier::Aaa,
+                hard_credit_defaults: 0,
+                bond_breaches: 0,
+                broken_promises: 0,
+                honor_penalties: 0,
+            })
+            .collect();
+        let eos_data = EndOfSeasonData {
+            table_id: TableId(81_651),
+            closed_turn: Turn(24),
+            scoreboard: league_seat_types::FinalScoreboard {
+                table_id: TableId(81_651),
+                closed_turn: 24,
+                standings,
+            },
+            revealed_mandates: Vec::new(),
+            close_predicates: Vec::new(),
+            season_metrics: Vec::new(),
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        };
+        let mut eos_ui = EndOfSeasonUiState::new();
+        for _ in 0..10 {
+            eos_ui = league_seat_ui::handle_end_of_season_key(
+                &eos_data,
+                eos_ui,
+                None,
+                vp_80,
+                key_code(SeatKeyCode::PageDown),
+            )
+            .state;
+        }
+        let sb_view = league_seat_ui::render_end_of_season_screen(&eos_data, &eos_ui, None, vp_80);
+        must_ok(
+            terminal.draw(|f| draw_screen_view(f, &sb_view)),
+            "draw scoreboard max_scroll",
+        );
+        let sb_txt = screen_text(&terminal);
+        assert!(
+            sb_txt.contains("Rank #6"),
+            "Scoreboard max_scroll rendered blank instead of Rank #6:\n{sb_txt}"
+        );
+        assert!(
+            sb_txt.contains("[14 / 14]"),
+            "expected [14 / 14] bottom badge at Scoreboard max_scroll:\n{sb_txt}"
+        );
+
+        // 3. Tab 4 synced panel.scroll.total reflects host-appended Replay path & error rows (`> 5`).
+        let dir = std::env::temp_dir().join(format!("ml_wave21_eos_scroll_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        must_ok(std::fs::create_dir_all(&dir), "mkdir wave21");
+        let ring = dev_ring_table(1);
+        let deal_seed = distinct_mandate_deal_seed(&ring, &[0]);
+        let (mut local_sess, _headless, _) =
+            build_explicit_sessions(&ring, TableId(81_652), &[0], deal_seed, [0x77; 32], 67);
+        local_sess.enable_autosave(
+            dir.join("club-81652.save.json"),
+            dir.join("club-81652.seal"),
+        );
+        while local_sess.phase() == TurnPhase::TalkAndMarket {
+            if local_sess.is_curtain_open() {
+                local_sess.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+                must_ok(local_sess.handle_key_event(key(' '), vp_80), "space");
+                must_ok(
+                    local_sess.handle_key_event(key_code(SeatKeyCode::Enter), vp_80),
+                    "enter",
+                );
+                local_sess.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+            }
+            must_ok(local_sess.handle_key_event(ctrl_key('l'), vp_80), "advance");
+        }
+        for _ in 0..local_sess.seat_count() {
+            must_ok(
+                local_sess.handle_key_event(key_code(SeatKeyCode::Enter), vp_80),
+                "reveal",
+            );
+        }
+        must_ok(
+            std::fs::create_dir_all(dir.join("club-81652.transcript.json/blocking")),
+            "block tx",
+        );
+        must_ok(local_sess.handle_key_event(key('4'), vp_80), "tab 4");
+        let _ = local_sess.handle_key_event(key('t'), vp_80);
+        let tab4_view = must_ok(local_sess.build_current_view(vp_80), "build tab4 view");
+        let tab4_panel = must_some(tab4_view.zone(ViewZoneId::SingleFull), "tab4 panel");
+        let tab4_scroll = must_some(tab4_panel.scroll, "tab4 scroll");
+        assert_eq!(tab4_scroll.total, tab4_panel.rows.len());
+        assert!(tab4_panel.rows.len() > 5);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
