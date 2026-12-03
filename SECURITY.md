@@ -6,8 +6,8 @@ Merchant League plays only on the XRPL **Testnet**. Test XRP and the game's toke
 
 That still leaves things worth protecting:
 
-- **Players' Testnet seeds.** In Game mode (not built yet), they will stay on the player's machine, in the git-ignored `.league/` folder, and will never be logged or printed.
-- **Committed orders and secrets.** A seat's sealed orders stay hidden until they are revealed, and secret types redact themselves in debug output. The engine checks commitments in pure state; the reveal on the ledger is not built yet.
+- **Players' session keys and Testnet seeds.** In Game Mode (`league-tui --join` / `league-relay --join`), per-`(table_id, seat)` Ed25519 session keys stay strictly on the player's machine inside the git-ignored `.league/` folder under `--save-dir` and are never logged or printed. On a `league-steward` host, table XRPL keyrings and Master Treasury seeds must live outside `--data-dir` and outside any git repository (`0600` permissions under `/etc/merchant-league/`).
+- **Committed orders, firewalls, and transport.** A seat's sealed orders stay hidden until Phase-3 reveal, and secret types redact themselves in debug output. In Game Mode (`league-steward`), Phase-2 commits use `PREIMAGE-SHA-256` escrows and a strict `MemoData` ingress firewall (dropping transactions from unseated accounts or carrying non-64-hex `MemoData`), while `league-steward` binds strictly to loopback behind Caddy 2 Auto-TLS with Ed25519 signed seat reads/writes (`±60s` skew, `512`-nonce replay cache) and SSRF-guarded `--join` clients.
 - **Fairness.** A roll must not be predictable or steerable by any player, by the studio, or by the randomness beacon's operators.
 - **The Testnet-only guarantee.** Any path that could reach Mainnet is a security bug.
 
@@ -27,9 +27,9 @@ Include what you found, how to reproduce it, and what it could let someone do. W
 | --- | --- |
 | The client is pointed at Mainnet | The game's ledger client names only Testnet endpoints, and every connection must report network id 1; the stand-alone harness accepts only its private node (network id 21337, on loopback); a CI tripwire fails on Mainnet hostnames written in the repository |
 | A player biases a roll by not revealing | A seat that commits but does not reveal loses its secret actions for the turn; there is never a re-roll |
-| The last player to reveal sees the outcome first | No seat's reveal feeds the randomness. Game mode (not built yet) is designed to take each turn's beacon from a public drand round; checking the round's signature is open (#29). Evaluation runs use a sealed verifiable random function |
-| A player makes many free accounts | Planned for Game mode, not built yet: ranked queues need verified matchmaking credentials, hide handles behind seasonal aliases, and flag pairs of seats that funnel wealth to each other |
-| A seed or secret leaks into logs | Secret types redact themselves in debug output; in Game mode (not built yet), seeds will stay in `.league/` |
+| The last player to reveal sees the outcome first | No seat's reveal feeds the randomness. Game Mode verifies `drand quicknet` BLS12-381 signatures (`blst`) offline for post-commit beacon rounds in both live Steward sweeps and `.replay.json` replays; Evaluation Mode runs use a `(table_id, turn)`-bound sealed verifiable random function |
+| A player makes many free accounts | Planned for public ranked queues: verified matchmaking credentials, seasonal aliases, and wealth-funnel detection |
+| A seed, session key, or personal detail leaks into logs | Secret types redact themselves across all log levels; `.league/` is git-ignored and never logged; `league-steward` refuses seed files inside `--data-dir` or git repos, redacts `X-Game-Signature` in Caddy logs, isolates `/etc/merchant-league` from SQLite WAL backups, and scrubs transcripts when `--export-transcript` is requested |
 
 ## Dependency advisories
 

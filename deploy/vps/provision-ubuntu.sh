@@ -21,6 +21,7 @@ apt-get install -y -qq \
   debian-archive-keyring \
   debian-keyring \
   apt-transport-https \
+  gnupg \
   sqlite3 \
   systemd-timesyncd \
   ufw
@@ -49,8 +50,28 @@ timedatectl set-ntp true || true
 
 if ! command -v caddy >/dev/null 2>&1; then
   echo "[provision] Installing Caddy 2 from official Cloudsmith Debian repository..."
-  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
-    | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  TMP_CADDY_DIR="$(mktemp -d)"
+  trap 'rm -rf -- "$TMP_CADDY_DIR"' EXIT
+  install -d -m 0700 "$TMP_CADDY_DIR/gnupg"
+  CADDY_KEY_ASC="$TMP_CADDY_DIR/caddy.gpg.key"
+  CADDY_KEY_GPG="$TMP_CADDY_DIR/caddy.gpg"
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' -o "$CADDY_KEY_ASC"
+  CADDY_KEY_META="$(GNUPGHOME="$TMP_CADDY_DIR/gnupg" gpg --batch --show-keys --with-colons "$CADDY_KEY_ASC")"
+  if ! printf '%s\n' "$CADDY_KEY_META" | grep -q '^pub:' \
+    || ! printf '%s\n' "$CADDY_KEY_META" | grep -q '^fpr:'; then
+    echo "[provision] ERROR: downloaded Caddy archive key is not a valid PGP public key" >&2
+    exit 1
+  fi
+  CADDY_FPR="$(printf '%s\n' "$CADDY_KEY_META" | awk -F: '/^fpr:/ { print $10; exit }')"
+  if [ -z "$CADDY_FPR" ]; then
+    echo "[provision] ERROR: downloaded Caddy archive key is missing a PGP fingerprint" >&2
+    exit 1
+  fi
+  echo "[provision] Verified Caddy PGP public key fingerprint: $CADDY_FPR"
+  GNUPGHOME="$TMP_CADDY_DIR/gnupg" gpg --batch --yes --dearmor -o "$CADDY_KEY_GPG" "$CADDY_KEY_ASC"
+  install -m 0644 -o root -g root "$CADDY_KEY_GPG" /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  rm -rf -- "$TMP_CADDY_DIR"
+  trap - EXIT
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
     > /etc/apt/sources.list.d/caddy-stable.list
   chmod 0644 /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
