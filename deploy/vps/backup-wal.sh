@@ -12,6 +12,11 @@ BACKUP_DIR="${STEWARD_BACKUP_DIR:-/var/backups/merchant-league}"
 SECRETS_DIR="/etc/merchant-league"
 RETENTION_DAYS="${STEWARD_BACKUP_RETENTION_DAYS:-14}"
 
+if ! [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]]; then
+  echo "[backup-wal] ERROR: STEWARD_BACKUP_RETENTION_DAYS must be an unsigned integer, got '$RETENTION_DAYS'" >&2
+  exit 1
+fi
+
 # Reject raw backup paths containing single quotes or control newlines before canonicalization
 # (sqlite3 `.backup '$DEST_DB'` uses single quotes; trailing newlines would otherwise be stripped).
 case "$BACKUP_DIR" in
@@ -53,7 +58,8 @@ if [ ! -f "$DB" ]; then
 fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-DEST_DIR="$BACKUP_DIR/steward-$STAMP"
+DEST_BASE="$BACKUP_DIR/steward-$STAMP"
+DEST_DIR="$DEST_BASE"
 STAGE_DIR="$BACKUP_DIR/.staging-steward-$STAMP-$$"
 
 mkdir -p "$BACKUP_DIR"
@@ -79,10 +85,19 @@ for fname in archivist.json reserve-pool.json meta.json; do
   fi
 done
 
-mv -- "$STAGE_DIR" "$DEST_DIR"
+if [ -e "$DEST_DIR" ]; then
+  suffix=1
+  while [ -e "${DEST_BASE}-${suffix}" ]; do
+    suffix=$((suffix + 1))
+  done
+  DEST_DIR="${DEST_BASE}-${suffix}"
+fi
+
+mv -T -- "$STAGE_DIR" "$DEST_DIR"
 trap - EXIT
 
-# Prune snapshots older than 14 days.
+# Prune snapshots older than $RETENTION_DAYS days and orphaned staging dirs older than 1 day.
 find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'steward-*' -mtime "+$RETENTION_DAYS" -exec rm -rf -- {} +
+find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '.staging-steward-*' -mmin +1440 -exec rm -rf -- {} +
 
 echo "[backup-wal] OK: wrote consistent WAL snapshot to $DEST_DIR (seeds in $SECRETS_DIR excluded)"

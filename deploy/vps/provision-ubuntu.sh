@@ -50,6 +50,11 @@ timedatectl set-ntp true || true
 
 if ! command -v caddy >/dev/null 2>&1; then
   echo "[provision] Installing Caddy 2 from official Cloudsmith Debian repository..."
+  EXPECTED_CADDY_FPR="$(printf '%s' "${CADDY_EXPECTED_PGP_FPR:-65760C51EDEA2017CEA2CA15155B6D79CA56EA34}" | tr '[:lower:]' '[:upper:]')"
+  if ! [[ "$EXPECTED_CADDY_FPR" =~ ^[0-9A-F]{40}$ ]]; then
+    echo "[provision] ERROR: CADDY_EXPECTED_PGP_FPR must be a 40-hex PGP fingerprint" >&2
+    exit 1
+  fi
   TMP_CADDY_DIR="$(mktemp -d)"
   trap 'rm -rf -- "$TMP_CADDY_DIR"' EXIT
   install -d -m 0700 "$TMP_CADDY_DIR/gnupg"
@@ -62,12 +67,11 @@ if ! command -v caddy >/dev/null 2>&1; then
     echo "[provision] ERROR: downloaded Caddy archive key is not a valid PGP public key" >&2
     exit 1
   fi
-  CADDY_FPR="$(printf '%s\n' "$CADDY_KEY_META" | awk -F: '/^fpr:/ { print $10; exit }')"
-  if [ -z "$CADDY_FPR" ]; then
-    echo "[provision] ERROR: downloaded Caddy archive key is missing a PGP fingerprint" >&2
+  if ! printf '%s\n' "$CADDY_KEY_META" | awk -F: '/^fpr:/ { print toupper($10) }' | grep -Fxq "$EXPECTED_CADDY_FPR"; then
+    echo "[provision] ERROR: downloaded Caddy PGP key fingerprint does not match expected $EXPECTED_CADDY_FPR" >&2
     exit 1
   fi
-  echo "[provision] Verified Caddy PGP public key fingerprint: $CADDY_FPR"
+  echo "[provision] Verified Caddy PGP public key fingerprint: $EXPECTED_CADDY_FPR"
   GNUPGHOME="$TMP_CADDY_DIR/gnupg" gpg --batch --yes --dearmor -o "$CADDY_KEY_GPG" "$CADDY_KEY_ASC"
   install -m 0644 -o root -g root "$CADDY_KEY_GPG" /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   rm -rf -- "$TMP_CADDY_DIR"
@@ -77,6 +81,7 @@ if ! command -v caddy >/dev/null 2>&1; then
   chmod 0644 /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
   apt-get update -qq
   apt-get install -y -qq caddy
+  systemctl stop caddy.service || true
 fi
 
 install -d -m 0750 -o caddy -g caddy /var/log/caddy
