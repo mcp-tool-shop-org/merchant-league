@@ -12,10 +12,36 @@ BACKUP_DIR="${STEWARD_BACKUP_DIR:-/var/backups/merchant-league}"
 SECRETS_DIR="/etc/merchant-league"
 RETENTION_DAYS="${STEWARD_BACKUP_RETENTION_DAYS:-14}"
 
-# Fail closed if backup destination overlaps `/etc/merchant-league` or `DATA_DIR`.
+# Reject raw backup paths containing single quotes or control newlines before canonicalization
+# (sqlite3 `.backup '$DEST_DB'` uses single quotes; trailing newlines would otherwise be stripped).
 case "$BACKUP_DIR" in
+  *"'"*|*$'\n'*|*$'\r'*)
+    echo "[backup-wal] ERROR: refusing backup destination containing single quotes or newlines" >&2
+    exit 1
+    ;;
+esac
+
+DATA_DIR="$(realpath -m -- "$DATA_DIR")"
+BACKUP_DIR="$(realpath -m -- "$BACKUP_DIR")"
+SECRETS_DIR="$(realpath -m -- "$SECRETS_DIR")"
+
+# Fail closed if canonicalized backup destination contains single quotes/newlines,
+# equals '/', or overlaps `/etc/merchant-league` or `DATA_DIR`.
+case "$BACKUP_DIR" in
+  *"'"*|*$'\n'*|*$'\r'*)
+    echo "[backup-wal] ERROR: refusing canonicalized backup destination containing single quotes or newlines" >&2
+    exit 1
+    ;;
+  /)
+    echo "[backup-wal] ERROR: refusing backup destination at filesystem root /" >&2
+    exit 1
+    ;;
   "$SECRETS_DIR"|"$SECRETS_DIR"/*)
     echo "[backup-wal] ERROR: refusing backup destination inside $SECRETS_DIR" >&2
+    exit 1
+    ;;
+  "$DATA_DIR"|"$DATA_DIR"/*)
+    echo "[backup-wal] ERROR: refusing backup destination inside $DATA_DIR" >&2
     exit 1
     ;;
 esac

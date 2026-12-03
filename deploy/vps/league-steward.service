@@ -11,6 +11,11 @@ Group=merchant-league
 EnvironmentFile=/etc/merchant-league/league-steward.env
 WorkingDirectory=/var/lib/merchant-league
 
+# Unit contract: this systemd unit + Caddyfile + league-steward-backup.service require
+# STEWARD_BIND_HOST=127.0.0.1 (ExecStartPost, healthcheck, and Caddyfile reverse_proxy
+# do not bracket IPv6 ::1) and STEWARD_DATA_DIR=/var/lib/merchant-league (matching
+# WorkingDirectory, ReadWritePaths, and .shutdown-requested sentinel paths).
+ExecStartPre=/bin/sh -c 'if [ "$${STEWARD_BIND_HOST:-}" != "127.0.0.1" ] || [ "$${STEWARD_DATA_DIR:-/var/lib/merchant-league}" != "/var/lib/merchant-league" ]; then echo "league-steward.service requires STEWARD_BIND_HOST=127.0.0.1 and STEWARD_DATA_DIR=/var/lib/merchant-league" >&2; exit 1; fi'
 ExecStartPre=/bin/rm -f /var/lib/merchant-league/.shutdown-requested
 ExecStart=/usr/local/bin/league-steward serve --stop-file /var/lib/merchant-league/.shutdown-requested
 ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://${STEWARD_BIND_HOST}:${STEWARD_PORT} --retries 120 --retry-delay-ms 1000

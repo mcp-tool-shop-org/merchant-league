@@ -60,6 +60,8 @@ sudo nano /etc/merchant-league/league-steward.env
 
 Keep `/etc/caddy/env/merchant-league.env` limited to `STEWARD_DOMAIN` and `STEWARD_PORT` so the `caddy` user never needs read access to `/etc/merchant-league/`.
 
+> **Required VPS unit settings:** `league-steward.service`, `league-steward-backup.service`, `backup-wal.sh`, and `Caddyfile` require `STEWARD_BIND_HOST=127.0.0.1` (neither `Caddyfile` nor `league-steward healthcheck` / `ExecStartPost` brackets IPv6 `::1`) and `STEWARD_DATA_DIR=/var/lib/merchant-league` (matching the systemd `WorkingDirectory`, `ReadWritePaths`, and `.shutdown-requested` sentinel paths). Keep both values unchanged in `/etc/merchant-league/league-steward.env`.
+
 ---
 
 ## 4. Build & Install `/usr/local/bin/league-steward`
@@ -94,15 +96,26 @@ Expected output is a secret-free JSON report with `"status": "ok"`, `"network_id
 
 ```bash
 sudo -u merchant-league bash -c '
+  set -euo pipefail
+  STOP_FILE=/var/lib/merchant-league/.bootstrap-done
+  PID=""
+  cleanup() {
+    if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+      kill "$PID" 2>/dev/null || true
+      wait "$PID" 2>/dev/null || true
+    fi
+    rm -f "$STOP_FILE"
+  }
+  trap cleanup EXIT
+  rm -f "$STOP_FILE"
   set -a
   source /etc/merchant-league/league-steward.env
   set +a
-  /usr/local/bin/league-steward serve --stop-file /var/lib/merchant-league/.bootstrap-done &
+  /usr/local/bin/league-steward serve --stop-file "$STOP_FILE" &
   PID=$!
-  /usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT}" --retries 60 --retry-delay-ms 1000
-  touch /var/lib/merchant-league/.bootstrap-done
+  /usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}" --retries 180 --retry-delay-ms 1000
+  touch "$STOP_FILE"
   wait "$PID"
-  rm -f /var/lib/merchant-league/.bootstrap-done
 '
 ```
 
