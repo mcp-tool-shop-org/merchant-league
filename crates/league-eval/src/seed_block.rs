@@ -8,17 +8,21 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use league_core::{HARD_TURN_CAP, PolicyChaChaRng};
+use league_core::{EvalHost, HARD_TURN_CAP, PolicyChaChaRng, TableId};
 use league_relay::{ApiKey, SeatBackend, SeatFile, sha256_hex};
 use league_scorer::to_sorted_pretty_json;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::driver::{validate_eval_seats_for_communication, write_text_atomic};
+use crate::driver::{
+    draw_os_bot_tie_seed, persist_eval_game_state, seat_suppresses_regent_flags,
+    validate_eval_seats_for_communication, write_text_atomic,
+};
 use crate::error::EvalError;
 use crate::mechanisms::parse_json_prose_safe;
 use crate::records::{CommunicationMode, EvalArm};
+use crate::serving::{CrateGitShaSource, resolve_crate_git_sha_from};
 
 /// Schema version for [`SeedBlockManifest`].
 pub const SEED_BLOCK_SCHEMA_VERSION: u32 = 1;
@@ -50,6 +54,11 @@ pub struct SeedBlockOptions {
     pub out_dir: PathBuf,
     /// Optional VM hosts forwarded to `SeatFile::load_with_allowed_hosts`.
     pub allowed_vm_hosts: Vec<String>,
+    /// Initialize master Turn-0 save/seal pairs in `turn0_dir` and fork 4 duplicate Turn-0
+    /// checkpoints into each `seeds/seed-<n>/rot-<r>` (`--init-turn0`).
+    pub init_turn0: bool,
+    /// Optional explicit `bot_tie_seed` paired with `--init-turn0` (default: OS CSPRNG).
+    pub bot_tie_seed: Option<u64>,
 }
 
 /// Summary of one configured entrant in the base `--seats` file.
@@ -206,11 +215,52 @@ fn parse_raw_seats_array(raw_json: &str, path: &Path) -> Result<RawSeatsJson, Ev
     }
 }
 
+fn ensure_no_existing_save_or_seal(dir: &Path) -> Result<(), EvalError> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    if !dir.is_dir() {
+        return Err(EvalError::Usage(format!(
+            "refusing to overwrite non-directory Turn-0 path {}",
+            dir.display()
+        )));
+    }
+    let entries = fs::read_dir(dir)
+        .map_err(|e| EvalError::Io(format!("read seed-block dir {}: {e}", dir.display())))?;
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| EvalError::Io(format!("scan {}: {e}", dir.display())))?;
+        if let Some(name) = entry.file_name().to_str()
+            && (name.ends_with(".save.json") || name.ends_with(".seal"))
+        {
+            return Err(EvalError::Usage(format!(
+                "refusing to overwrite existing Turn-0 save/seal file {}",
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Generate a deterministic 4-seat Latin-square seed-block manifest and rotated `*.seats.json` files.
 pub fn run_seed_block(
     opts: &SeedBlockOptions,
     redaction_key: Option<&ApiKey>,
 ) -> Result<SeedBlockManifest, EvalError> {
+    run_seed_block_with_git_sha(opts, redaction_key, &CrateGitShaSource::Live)
+}
+
+/// Generate a deterministic 4-seat Latin-square seed-block manifest, optionally initializing Turn-0
+/// duplicate checkpoints (`opts.init_turn0`) stamped with `git_sha`.
+pub fn run_seed_block_with_git_sha(
+    opts: &SeedBlockOptions,
+    redaction_key: Option<&ApiKey>,
+    git_sha: &CrateGitShaSource<'_>,
+) -> Result<SeedBlockManifest, EvalError> {
+    if !opts.init_turn0 && opts.bot_tie_seed.is_some() {
+        return Err(EvalError::Usage(
+            "`--bot-tie-seed` requires `--init-turn0`".to_owned(),
+        ));
+    }
     if opts.seeds.is_empty() {
         return Err(EvalError::Usage(
             "`seed-block` requires at least one seed via `--seeds`".to_owned(),
@@ -248,10 +298,21 @@ pub fn run_seed_block(
         )));
     }
 
+    let crate_git_sha = if opts.init_turn0 {
+        Some(resolve_crate_git_sha_from(git_sha)?)
+    } else {
+        None
+    };
+
     // Validate with league-relay's secret-aware loader BEFORE inspecting JSON structure.
     let seats_file =
         SeatFile::load_with_allowed_hosts(&opts.seats_path, redaction_key, &opts.allowed_vm_hosts)?;
     validate_eval_seats_for_communication(&seats_file, opts.communication)?;
+    let (_, suppress_regents) = seat_suppresses_regent_flags(&seats_file)?;
+    // Every entrant rotates across all 4 seats `0..4`, so if any entrant suppresses Standing
+    // Regents (model seats or non-ClubBot baselines) all 4 master Turn-0 seats must suppress them.
+    let any_suppress_regent = suppress_regents.iter().any(|&flag| flag);
+    let master_suppress_regents = [any_suppress_regent; 4];
 
     let raw_seats = fs::read_to_string(&opts.seats_path)
         .map_err(|e| EvalError::Io(format!("read {}: {e}", opts.seats_path.display())))?;
@@ -377,6 +438,41 @@ pub fn run_seed_block(
     };
     let manifest_json = format!("{}\n", to_sorted_pretty_json(&manifest)?);
 
+    let prepared_hosts = if let Some(sha) = crate_git_sha.as_deref() {
+        for block in &manifest.blocks {
+            ensure_no_existing_save_or_seal(&opts.out_dir.join(&block.turn0_dir))?;
+            for game in &block.games {
+                ensure_no_existing_save_or_seal(&opts.out_dir.join(&game.game_dir))?;
+                let seats_path = opts.out_dir.join(&game.seats_file);
+                if seats_path.exists() {
+                    return Err(EvalError::Usage(format!(
+                        "refusing to overwrite existing rotated seats file {}",
+                        seats_path.display()
+                    )));
+                }
+            }
+        }
+        let mut hosts = Vec::with_capacity(manifest.blocks.len());
+        for block in &manifest.blocks {
+            let tie_seed = match opts.bot_tie_seed {
+                Some(explicit) => explicit,
+                None => draw_os_bot_tie_seed()?,
+            };
+            let master_host = EvalHost::from_standard_setup_with_model_seats(
+                TableId(block.table_id),
+                4,
+                block.seed,
+                tie_seed,
+                &master_suppress_regents,
+            )?
+            .with_engine_commit(sha)?;
+            hosts.push((block, master_host));
+        }
+        Some((sha, hosts))
+    } else {
+        None
+    };
+
     for (path, content) in pending_writes {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| {
@@ -384,6 +480,31 @@ pub fn run_seed_block(
             })?;
         }
         write_text_atomic(&path, &content)?;
+    }
+
+    if let Some((sha, hosts)) = prepared_hosts {
+        for (block, master_host) in hosts {
+            let turn0_dir = opts.out_dir.join(&block.turn0_dir);
+            fs::create_dir_all(&turn0_dir).map_err(|e| {
+                EvalError::Io(format!(
+                    "create seed-block turn0 dir {}: {e}",
+                    turn0_dir.display()
+                ))
+            })?;
+            let (turn0_save, turn0_seal) = persist_eval_game_state(&master_host, &turn0_dir)?;
+            for game in &block.games {
+                let game_dir = opts.out_dir.join(&game.game_dir);
+                fs::create_dir_all(&game_dir).map_err(|e| {
+                    EvalError::Io(format!(
+                        "create seed-block game dir {}: {e}",
+                        game_dir.display()
+                    ))
+                })?;
+                let mut forked = EvalHost::fork_duplicate_from_turn_0(&turn0_save, &turn0_seal)?;
+                forked.set_engine_commit(sha)?;
+                let _ = persist_eval_game_state(&forked, &game_dir)?;
+            }
+        }
     }
     write_text_atomic(&manifest_path, &manifest_json)?;
     Ok(manifest)

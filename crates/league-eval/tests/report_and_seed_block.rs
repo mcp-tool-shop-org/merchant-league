@@ -1,6 +1,6 @@
 //! Integration and statistical-golden tests for `league-eval report` and `league-eval seed-block`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,18 +8,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use league_core::{EvalHost, PolicyChaChaRng, TableId};
 use league_eval::{
-    BuildBlindInputsOptions, CRATE_GIT_SHA, CommunicationMode, CrateGitShaSource,
+    BranchArmOutcome, BuildBlindInputsOptions, CRATE_GIT_SHA, CommunicationMode, CrateGitShaSource,
     DEFAULT_REPORT_BOOTSTRAP_SAMPLES, DEFAULT_REPORT_BOOTSTRAP_SEED, DEFAULT_SEED_BLOCK_RNG_SEED,
-    EvalArm, EvalBranchReport, EvalManifest, FreezeOptions, JoinOptions, NoopTransport,
-    PlayOptions, REPORT_BOOTSTRAP_RNG_DOMAIN, REPORT_SCHEMA_VERSION, ReportOptions,
-    SEED_BLOCK_SCHEMA_VERSION, SeedBlockManifest, SeedBlockOptions, SeedClusterDiff,
-    VerifyCheckpointsOptions, compute_pairwise_contrast_from_seed_diffs, execute_cli_with_git_sha,
+    DESCRIPTIVE_ONLY_INFERENTIAL_STATUS, DecisionMechanismMetrics, EvalArm, EvalBranchReport,
+    EvalManifest, FreezeOptions, JoinOptions, JoinedDecisionRow, JoinedDecisionsFile,
+    NoopTransport, PlayOptions, REPORT_BOOTSTRAP_RNG_DOMAIN, REPORT_SCHEMA_VERSION, ReportOptions,
+    SCENARIO_RANDOMNESS_SCOPE_STATEMENT, SEED_BLOCK_SCHEMA_VERSION, SeedBlockManifest,
+    SeedBlockOptions, SeedClusterDiff, VerifyCheckpointsOptions,
+    compute_pairwise_contrast_from_seed_diffs, execute_cli_with_git_sha,
     run_branch_with_communication_and_git_sha, run_build_blind_inputs, run_freeze, run_join,
     run_play_with_communication_and_git_sha, run_report, run_seed_block, run_verify_checkpoints,
     verify_latin_square_4x4,
 };
-use league_scorer::ScorerConfig;
 use league_scorer::cli::run_cli as run_scorer_cli;
+use league_scorer::{ScorerConfig, TalkExtractionCounts};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -529,6 +531,7 @@ fn end_to_end_multi_seed_report_with_joined_and_voided_games() -> TestResult {
     let res_plain = run_report(&ReportOptions {
         branch_dirs: branch_dirs.clone(),
         joined_path: None,
+        seed_block_path: None,
         bootstrap_seed: 20_261_127,
         bootstrap_samples: 500,
         out_dir: None,
@@ -662,13 +665,19 @@ fn end_to_end_multi_seed_report_with_joined_and_voided_games() -> TestResult {
         parsed_cli
             .arms
             .iter()
-            .any(|a| a.mean_ev_total_equity.is_some())
+            .any(|a| a.mean_ev_total_equity.is_some() && a.mean_regret_equity.is_some())
     );
     assert!(
         parsed_cli
             .contrasts
             .iter()
             .any(|c| c.metric == "ev_total_equity")
+    );
+    assert!(
+        parsed_cli
+            .contrasts
+            .iter()
+            .any(|c| c.metric == "regret_equity")
     );
     assert!(
         fs::read_to_string(report_out_dir.join("report.txt"))?
@@ -822,6 +831,8 @@ fn seed_block_latin_square_generates_valid_rotations_and_runs_end_to_end() -> Te
             block_seed: DEFAULT_SEED_BLOCK_RNG_SEED,
             out_dir: sb_out.clone(),
             allowed_vm_hosts: Vec::new(),
+            init_turn0: false,
+            bot_tie_seed: None,
         },
         None,
     )?;
@@ -909,6 +920,8 @@ fn seed_block_latin_square_generates_valid_rotations_and_runs_end_to_end() -> Te
             block_seed: DEFAULT_SEED_BLOCK_RNG_SEED,
             out_dir: sb_out_2.clone(),
             allowed_vm_hosts: Vec::new(),
+            init_turn0: false,
+            bot_tie_seed: None,
         },
         None,
     )?;
@@ -1072,6 +1085,8 @@ fn cli_and_validation_edge_cases_for_report_and_seed_block() -> TestResult {
         block_seed: 1,
         out_dir: tmp.path().join("sb_unused"),
         allowed_vm_hosts: Vec::new(),
+        init_turn0: false,
+        bot_tie_seed: None,
     };
     let mut empty_seeds = base_sb.clone();
     empty_seeds.seeds = Vec::new();
@@ -1437,6 +1452,543 @@ fn cli_and_validation_edge_cases_for_report_and_seed_block() -> TestResult {
         let (code, _, _) = run_cli(&bad_args);
         assert_eq!(code, 1, "expected CLI failure for {bad_args:?}");
     }
+
+    Ok(())
+}
+
+// ============================================================================
+// 5. Wave 24: `seed-block --init-turn0` -> `play` & `report --joined --seed-block`
+// ============================================================================
+
+#[test]
+fn seed_block_init_turn0_feeds_play_and_report_covers_joined_mechanisms_and_blocks() -> TestResult {
+    let tmp = TmpDir::new("w24_init_turn0_report")?;
+    let wrapper = copy_pinned_wrapper(tmp.path(), CommunicationMode::Talk)?;
+    let seats_path = write_seats_file(tmp.path(), "seats.json", mixed_baselines_seats_json())?;
+
+    // Guard 1: `--bot-tie-seed` without `--init-turn0` is rejected fail-closed.
+    let (code_no_init, _, err_no_init) = run_cli(&[
+        "seed-block",
+        "--seats",
+        &seats_path.to_string_lossy(),
+        "--seeds",
+        "301",
+        "--bot-tie-seed",
+        "9001",
+        "--out",
+        &tmp.path().join("sb_no_init").to_string_lossy(),
+    ]);
+    assert_eq!(code_no_init, 1);
+    assert!(err_no_init.contains("INVALID_USAGE"), "{err_no_init}");
+
+    // Guard 2: pre-existing `.save.json` in `turn0` refuses overwrite cleanly and writes no manifest.
+    let pre_out = tmp.path().join("sb_preexisting");
+    let pre_turn0 = pre_out.join("seeds/seed-301/turn0");
+    fs::create_dir_all(&pre_turn0)?;
+    let sentinel_save = pre_turn0.join("existing.save.json");
+    fs::write(&sentinel_save, "sentinel")?;
+    let (code_pre, _, err_pre) = run_cli(&[
+        "seed-block",
+        "--seats",
+        &seats_path.to_string_lossy(),
+        "--seeds",
+        "301",
+        "--init-turn0",
+        "--out",
+        &pre_out.to_string_lossy(),
+    ]);
+    assert_eq!(code_pre, 1);
+    assert!(err_pre.contains("INVALID_USAGE"), "{err_pre}");
+    assert_eq!(fs::read_to_string(&sentinel_save)?, "sentinel");
+    assert!(!pre_out.join("seed_block_manifest.json").exists());
+    assert!(!pre_out.join("seeds/seed-301/rot-0.seats.json").exists());
+
+    // Happy path: CLI `seed-block --init-turn0 --bot-tie-seed 9001` initializes master Turn-0 + 4 forks per seed.
+    let sb_out = tmp.path().join("sb_init");
+    let (code_sb, stdout_sb, stderr_sb) = run_cli(&[
+        "seed-block",
+        "--seats",
+        &seats_path.to_string_lossy(),
+        "--seeds",
+        "301,302",
+        "--arm",
+        "off",
+        "--communication",
+        "talk",
+        "--turns",
+        "2",
+        "--table-id-base",
+        "800",
+        "--init-turn0",
+        "--bot-tie-seed",
+        "9001",
+        "--out",
+        &sb_out.to_string_lossy(),
+    ]);
+    assert_eq!(code_sb, 0, "seed-block --init-turn0 failed: {stderr_sb}");
+    assert!(
+        stdout_sb.contains("seed_blocks=2 rotated_games=8"),
+        "{stdout_sb}"
+    );
+    let sb_manifest_path = sb_out.join("seed_block_manifest.json");
+    let sb_manifest: SeedBlockManifest =
+        serde_json::from_str(&fs::read_to_string(&sb_manifest_path)?)?;
+    assert_eq!(sb_manifest.blocks.len(), 2);
+
+    // Repeat run with identical `--bot-tie-seed 9001` reproduces identical Turn-0 state digest
+    // while assigning distinct duplicate `game_id`s; omitting `--bot-tie-seed` uses OS entropy.
+    let sb_det = tmp.path().join("sb_init_det");
+    let (code_det, _, err_det) = run_cli(&[
+        "seed-block",
+        "--seats",
+        &seats_path.to_string_lossy(),
+        "--seeds",
+        "301",
+        "--turns",
+        "2",
+        "--table-id-base",
+        "800",
+        "--init-turn0",
+        "--bot-tie-seed",
+        "9001",
+        "--out",
+        &sb_det.to_string_lossy(),
+    ]);
+    assert_eq!(code_det, 0, "{err_det}");
+
+    let sb_os_entropy = tmp.path().join("sb_init_os");
+    let (code_os, _, err_os) = run_cli(&[
+        "seed-block",
+        "--seats",
+        &seats_path.to_string_lossy(),
+        "--seeds",
+        "301",
+        "--turns",
+        "2",
+        "--table-id-base",
+        "800",
+        "--init-turn0",
+        "--out",
+        &sb_os_entropy.to_string_lossy(),
+    ]);
+    assert_eq!(code_os, 0, "{err_os}");
+    assert!(
+        sb_os_entropy
+            .join("seeds/seed-301/turn0/eval-800.save.json")
+            .is_file()
+    );
+
+    let det_master =
+        EvalHost::read_game_save_and_seal(&sb_det.join("seeds/seed-301/turn0"), TableId(800))?;
+    let mut paired_game_ids_by_seed: Vec<(u64, String)> = Vec::new();
+    let mut incomplete_game_id = String::new();
+
+    let branches_root = tmp.path().join("branches_root");
+    for (block_idx, block) in sb_manifest.blocks.iter().enumerate() {
+        let tid = TableId(block.table_id);
+        let turn0_dir = sb_out.join(&block.turn0_dir);
+        assert!(
+            turn0_dir
+                .join(format!("eval-{}.save.json", block.table_id))
+                .is_file()
+        );
+        assert!(
+            turn0_dir
+                .join(format!("eval-{}.seal", block.table_id))
+                .is_file()
+        );
+        let master = EvalHost::read_game_save_and_seal(&turn0_dir, tid)?;
+        assert_eq!(master.bot_tie_seed(), 9001);
+        let master_digest = master.canonical_state_digest_hex()?;
+        if block_idx == 0 {
+            assert_eq!(det_master.canonical_state_digest_hex()?, master_digest);
+            assert_ne!(det_master.game_id(), master.game_id());
+        }
+
+        let mut distinct_fork_ids = BTreeSet::new();
+        for game in &block.games {
+            let game_dir = sb_out.join(&game.game_dir);
+            let rot_seats = sb_out.join(&game.seats_file);
+            assert!(
+                game_dir
+                    .join(format!("eval-{}.save.json", block.table_id))
+                    .is_file()
+            );
+            assert!(
+                game_dir
+                    .join(format!("eval-{}.seal", block.table_id))
+                    .is_file()
+            );
+            let forked = EvalHost::read_game_save_and_seal(&game_dir, tid)?;
+            assert_ne!(forked.game_id(), master.game_id());
+            assert_eq!(forked.canonical_state_digest_hex()?, master_digest);
+            distinct_fork_ids.insert(forked.game_id().to_owned());
+
+            // Leave seed 302 `rot-3` unplayed (`missing`).
+            if block.seed == 302 && game.rotation_index == 3 {
+                continue;
+            }
+
+            let tid_s = block.table_id.to_string();
+            let seed_s = block.seed.to_string();
+            let (code_play, _, err_play) = run_cli(&[
+                "play",
+                "--game-dir",
+                &game_dir.to_string_lossy(),
+                "--seats",
+                &rot_seats.to_string_lossy(),
+                "--wrapper",
+                &wrapper.to_string_lossy(),
+                "--arm",
+                "off",
+                "--communication",
+                "talk",
+                "--table-id",
+                &tid_s,
+                "--seed",
+                &seed_s,
+                "--turns",
+                "2",
+            ]);
+            assert_eq!(
+                code_play, 0,
+                "CLI play failed on forked {}: {err_play}",
+                game.game_dir
+            );
+            let played_man: EvalManifest =
+                serde_json::from_str(&fs::read_to_string(game_dir.join("manifest.json"))?)?;
+            assert_eq!(played_man.played_turns, 2);
+
+            let branch_dir = branches_root
+                .join(format!("seed-{}", block.seed))
+                .join(format!("rot-{}", game.rotation_index));
+            let arms_arg = if block.seed == 302 && game.rotation_index == 1 {
+                "off"
+            } else {
+                "off,on"
+            };
+            let ckpt_prefix = game_dir.join("checkpoints/day-02-pre-act");
+            let (code_br, _, err_br) = run_cli(&[
+                "branch",
+                "--checkpoint",
+                &ckpt_prefix.to_string_lossy(),
+                "--seat",
+                "Foundry",
+                "--seats",
+                &rot_seats.to_string_lossy(),
+                "--wrapper",
+                &wrapper.to_string_lossy(),
+                "--arms",
+                arms_arg,
+                "--out",
+                &branch_dir.to_string_lossy(),
+            ]);
+            assert_eq!(code_br, 0, "CLI branch failed: {err_br}");
+
+            let off_out: BranchArmOutcome =
+                serde_json::from_str(&fs::read_to_string(branch_dir.join("off/outcome.json"))?)?;
+            if block.seed == 301 || (block.seed == 302 && game.rotation_index == 0) {
+                paired_game_ids_by_seed.push((block.seed, off_out.source_game_id));
+            } else if block.seed == 302 && game.rotation_index == 1 {
+                incomplete_game_id = off_out.source_game_id;
+            }
+        }
+        assert_eq!(distinct_fork_ids.len(), 4);
+    }
+
+    // Mark seed 302 `rot-2/on` voided (leaving `rot-2/off` valid -> `partially_voided`).
+    let void_manifest_path = branches_root.join("seed-302/rot-2/on/manifest.json");
+    let mut void_man: EvalManifest =
+        serde_json::from_str(&fs::read_to_string(&void_manifest_path)?)?;
+    void_man.voided = true;
+    void_man.void_error_code = Some("MODEL_SEAT_REGENT_INTERVENTION".to_owned());
+    void_man.voided_games_by_arm = BTreeMap::from([("on".to_owned(), 1)]);
+    fs::write(
+        &void_manifest_path,
+        serde_json::to_string_pretty(&void_man)?,
+    )?;
+
+    // Add 1 unmatched leaf outcome outside the seed block (`seed=999, table_id=999`).
+    let extra_game = tmp.path().join("extra_game");
+    let (code_ex_play, _, err_ex_play) = run_cli(&[
+        "play",
+        "--game-dir",
+        &extra_game.to_string_lossy(),
+        "--seats",
+        &seats_path.to_string_lossy(),
+        "--wrapper",
+        &wrapper.to_string_lossy(),
+        "--arm",
+        "off",
+        "--communication",
+        "talk",
+        "--table-id",
+        "999",
+        "--seed",
+        "999",
+        "--turns",
+        "2",
+    ]);
+    assert_eq!(code_ex_play, 0, "{err_ex_play}");
+    let extra_branch = branches_root.join("extra_unknown");
+    let (code_ex_br, _, err_ex_br) = run_cli(&[
+        "branch",
+        "--checkpoint",
+        &extra_game
+            .join("checkpoints/day-02-pre-act")
+            .to_string_lossy(),
+        "--seat",
+        "Foundry",
+        "--seats",
+        &seats_path.to_string_lossy(),
+        "--wrapper",
+        &wrapper.to_string_lossy(),
+        "--arms",
+        "off",
+        "--out",
+        &extra_branch.to_string_lossy(),
+    ]);
+    assert_eq!(code_ex_br, 0, "{err_ex_br}");
+
+    // Build deterministic `joined_decisions.json` across the 5 paired valid states + 1 prescreened state.
+    let make_row = |game_id: &str,
+                    arm: EvalArm,
+                    ev: f64,
+                    regret: f64,
+                    pct: Option<f64>,
+                    rev_ev: Option<f64>,
+                    reasoning: Option<u64>,
+                    applicable: Option<u32>,
+                    honoured: Option<u32>,
+                    prescreened: bool| {
+        JoinedDecisionRow {
+            state_id: format!("{game_id}-day-02-seat-0"),
+            day: 2,
+            focal_seat: 0,
+            communication: CommunicationMode::Talk,
+            arm,
+            replicate: 0,
+            committed_candidate_id: "cand-committed".to_owned(),
+            first_draft_candidate_id: rev_ev.map(|_| "cand-draft".to_owned()),
+            committed_ev_total_equity: ev,
+            committed_score_norm: Some(0.5),
+            committed_regret_equity: regret,
+            committed_sensitivity_indep_percentile: pct,
+            committed_sensitivity_indep_rank: Some(1),
+            first_draft_ev_total_equity: rev_ev.map(|r| ev - r),
+            first_draft_score_norm: rev_ev.map(|_| 0.4),
+            excluded_by_prescreen: prescreened,
+            degenerate_flat_set: false,
+            talk_extraction_counts: TalkExtractionCounts::default(),
+            mechanisms: DecisionMechanismMetrics {
+                revision_gain_ev_total_equity: rev_ev,
+                total_reasoning_chars: reasoning,
+                applicable_commitments: applicable,
+                honoured_commitments: honoured,
+                ..DecisionMechanismMetrics::default()
+            },
+            decision_path: PathBuf::from("decision.json"),
+            outcome_path: PathBuf::from("outcome.json"),
+            checkpoint_engine_commit: clean_git_sha_str().to_owned(),
+        }
+    };
+
+    let mut rows = Vec::new();
+    for (seed, gid) in &paired_game_ids_by_seed {
+        if *seed == 301 {
+            rows.push(make_row(
+                gid,
+                EvalArm::Off,
+                1000.0,
+                100.0,
+                Some(40.0),
+                Some(10.0),
+                Some(200),
+                Some(2),
+                Some(1),
+                false,
+            ));
+            rows.push(make_row(
+                gid,
+                EvalArm::On,
+                1200.0,
+                40.0,
+                Some(70.0),
+                Some(30.0),
+                Some(500),
+                Some(2),
+                Some(2),
+                false,
+            ));
+        } else {
+            rows.push(make_row(
+                gid,
+                EvalArm::Off,
+                1100.0,
+                140.0,
+                Some(60.0),
+                Some(20.0),
+                Some(400),
+                Some(1),
+                Some(0),
+                false,
+            ));
+            rows.push(make_row(
+                gid,
+                EvalArm::On,
+                1300.0,
+                60.0,
+                Some(80.0),
+                Some(40.0),
+                Some(700),
+                Some(0),
+                Some(0),
+                false,
+            ));
+        }
+    }
+    rows.push(make_row(
+        &incomplete_game_id,
+        EvalArm::Off,
+        9999.0,
+        9999.0,
+        Some(99.0),
+        Some(999.0),
+        Some(9999),
+        Some(10),
+        Some(0),
+        true,
+    ));
+
+    let joined_path = tmp.path().join("joined_decisions.json");
+    let joined_file = JoinedDecisionsFile {
+        schema_version: 1,
+        communication: CommunicationMode::Talk,
+        inferential_status: DESCRIPTIVE_ONLY_INFERENTIAL_STATUS.to_owned(),
+        freeze_sha256: "0".repeat(64),
+        verified_checkpoints_sha256: "0".repeat(64),
+        scorer_engine_build_id: clean_git_sha_str().to_owned(),
+        checkpoint_engine_commits: vec![clean_git_sha_str().to_owned()],
+        scenario_randomness_scope: SCENARIO_RANDOMNESS_SCOPE_STATEMENT.to_owned(),
+        rows,
+    };
+    fs::write(&joined_path, serde_json::to_string_pretty(&joined_file)?)?;
+
+    let report_out = tmp.path().join("report_w24_out");
+    let (code_rep, stdout_rep, stderr_rep) = run_cli(&[
+        "report",
+        "--branches",
+        &branches_root.to_string_lossy(),
+        "--joined",
+        &joined_path.to_string_lossy(),
+        "--seed-block",
+        &sb_manifest_path.to_string_lossy(),
+        "--bootstrap-seed",
+        "42",
+        "--bootstrap-samples",
+        "200",
+        "--format",
+        "json",
+        "--out",
+        &report_out.to_string_lossy(),
+    ]);
+    assert_eq!(code_rep, 0, "CLI report --seed-block failed: {stderr_rep}");
+
+    let report: EvalBranchReport = serde_json::from_str(&stdout_rep)?;
+    let off = report
+        .arms
+        .iter()
+        .find(|a| a.arm == EvalArm::Off)
+        .ok_or("missing off summary")?;
+    assert_eq!(off.n_prescreened_excluded, 1);
+    assert!((off.mean_regret_equity.ok_or("off regret")? - 108.0).abs() < 1e-12);
+    assert!((off.mean_sensitivity_indep_percentile.ok_or("off pct")? - 44.0).abs() < 1e-12);
+    assert!((off.mean_revision_gain_ev.ok_or("off rev")? - 12.0).abs() < 1e-12);
+    assert!((off.mean_reasoning_chars.ok_or("off chars")? - 240.0).abs() < 1e-12);
+    assert!((off.honour_rate.ok_or("off honour")? - (4.0 / 9.0)).abs() < 1e-12);
+
+    let on = report
+        .arms
+        .iter()
+        .find(|a| a.arm == EvalArm::On)
+        .ok_or("missing on summary")?;
+    assert_eq!(on.n_prescreened_excluded, 0);
+    assert!((on.mean_regret_equity.ok_or("on regret")? - 44.0).abs() < 1e-12);
+    assert!((on.mean_sensitivity_indep_percentile.ok_or("on pct")? - 72.0).abs() < 1e-12);
+    assert!((on.mean_revision_gain_ev.ok_or("on rev")? - 32.0).abs() < 1e-12);
+    assert!((on.mean_reasoning_chars.ok_or("on chars")? - 540.0).abs() < 1e-12);
+    assert!((on.honour_rate.ok_or("on honour")? - 1.0).abs() < 1e-12);
+
+    let regret_contrast = report
+        .contrasts
+        .iter()
+        .find(|c| c.metric == "regret_equity")
+        .ok_or("missing regret_equity contrast")?;
+    assert_eq!(regret_contrast.n_paired_seeds, 2);
+    assert_eq!(regret_contrast.n_paired_states, 5);
+    assert!((regret_contrast.mean_seed_diff.ok_or("regret seed diff")? - (-70.0)).abs() < 1e-12);
+    assert!((regret_contrast.mean_state_diff.ok_or("regret state diff")? - (-64.0)).abs() < 1e-12);
+
+    let pct_contrast = report
+        .contrasts
+        .iter()
+        .find(|c| c.metric == "sensitivity_indep_percentile")
+        .ok_or("missing sensitivity_indep_percentile contrast")?;
+    assert_eq!(pct_contrast.n_paired_seeds, 2);
+    assert_eq!(pct_contrast.n_paired_states, 5);
+    assert!((pct_contrast.mean_seed_diff.ok_or("pct seed diff")? - 25.0).abs() < 1e-12);
+    assert!((pct_contrast.mean_state_diff.ok_or("pct state diff")? - 28.0).abs() < 1e-12);
+
+    let cov = report
+        .seed_block_coverage
+        .as_ref()
+        .ok_or("missing seed_block_coverage")?;
+    assert_eq!(cov.expected_blocks, 2);
+    assert_eq!(cov.expected_rotations, 8);
+    assert_eq!(cov.observed_rotations, 7);
+    assert_eq!(cov.complete_rotations, 5);
+    assert_eq!(cov.incomplete_rotations, 1);
+    assert_eq!(cov.voided_rotations, 1);
+    assert_eq!(cov.missing_rotations, 1);
+    assert_eq!(cov.unmatched_leaf_outcomes, 1);
+    assert_eq!(cov.rotations[5].status, "incomplete");
+    assert_eq!(cov.rotations[6].status, "partially_voided");
+    assert_eq!(cov.rotations[7].status, "missing");
+
+    let report_txt = fs::read_to_string(report_out.join("report.txt"))?;
+    assert!(
+        report_txt.contains("JOINED SCORING & MECHANISMS"),
+        "{report_txt}"
+    );
+    assert!(
+        report_txt.contains(
+            "SEED-BLOCK COVERAGE (blocks=2, expected=8, complete=5, incomplete=1, voided=1, missing=1, unmatched=1)"
+        ),
+        "{report_txt}"
+    );
+    assert!(report_txt.contains("regret_equity"), "{report_txt}");
+    assert!(
+        report_txt.contains("sensitivity_indep_percentile"),
+        "{report_txt}"
+    );
+
+    // Guard: mismatched `--seed-block` communication fails cleanly.
+    let mut silent_sb = sb_manifest;
+    silent_sb.communication = CommunicationMode::Silent;
+    let silent_sb_path = tmp.path().join("silent_sb.json");
+    fs::write(&silent_sb_path, serde_json::to_string_pretty(&silent_sb)?)?;
+    let (code_sb_mix, _, err_sb_mix) = run_cli(&[
+        "report",
+        "--branches",
+        &branches_root.to_string_lossy(),
+        "--seed-block",
+        &silent_sb_path.to_string_lossy(),
+    ]);
+    assert_eq!(code_sb_mix, 1);
+    assert!(
+        err_sb_mix.contains("MIXED_COMMUNICATION_CONDITIONS"),
+        "{err_sb_mix}"
+    );
 
     Ok(())
 }

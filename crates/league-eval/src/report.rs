@@ -23,6 +23,7 @@ use crate::records::{
     BranchArmOutcome, BranchManifest, BranchSummary, CommunicationMode, EvalArm, EvalManifest,
     WrongPartCounter,
 };
+use crate::seed_block::{SEED_BLOCK_SCHEMA_VERSION, SeedBlockManifest};
 
 /// Schema version for [`EvalBranchReport`].
 pub const REPORT_SCHEMA_VERSION: u32 = 1;
@@ -76,6 +77,8 @@ pub struct ReportOptions {
     pub branch_dirs: Vec<PathBuf>,
     /// Optional unblinded `joined_decisions.json` written by `league-eval join` (`--joined <file>`).
     pub joined_path: Option<PathBuf>,
+    /// Optional `seed_block_manifest.json` written by `league-eval seed-block` (`--seed-block <file>`).
+    pub seed_block_path: Option<PathBuf>,
     /// Deterministic RNG seed for studentized cluster bootstrap & >20-seed sign-flips (`--bootstrap-seed <u64>`).
     pub bootstrap_seed: u64,
     /// Bootstrap resample count (`--bootstrap-samples <n>`, default `10_000`).
@@ -93,6 +96,7 @@ impl Default for ReportOptions {
         Self {
             branch_dirs: Vec::new(),
             joined_path: None,
+            seed_block_path: None,
             bootstrap_seed: DEFAULT_REPORT_BOOTSTRAP_SEED,
             bootstrap_samples: DEFAULT_REPORT_BOOTSTRAP_SAMPLES,
             out_dir: None,
@@ -183,6 +187,70 @@ pub struct ReportArmSummary {
     pub mean_ev_total_equity: Option<f64>,
     /// Mean `committed_score_norm` from `--joined` over non-degenerate non-prescreened valid states (`None` if omitted).
     pub mean_score_norm: Option<f64>,
+    /// Count of joined rows matching valid outcomes for this arm excluded by pre-screening (`0` when omitted).
+    #[serde(default)]
+    pub n_prescreened_excluded: usize,
+    /// Mean `committed_regret_equity` from `--joined` over non-prescreened valid states (`None` if omitted).
+    #[serde(default)]
+    pub mean_regret_equity: Option<f64>,
+    /// Mean arm-independent percentile sensitivity from `--joined` over non-prescreened valid states (`None` if omitted).
+    #[serde(default)]
+    pub mean_sensitivity_indep_percentile: Option<f64>,
+    /// Mean §7.2 `revision_gain_ev_total_equity` from `--joined` over non-prescreened draft revisions (`None` if omitted).
+    #[serde(default)]
+    pub mean_revision_gain_ev: Option<f64>,
+    /// Mean §7.2 `total_reasoning_chars` from `--joined` over non-prescreened rows with sidecar counts (`None` if omitted).
+    #[serde(default)]
+    pub mean_reasoning_chars: Option<f64>,
+    /// Aggregated §7.2 outgoing talk commitment honour rate (`sum(honoured) / sum(applicable)`, `None` if 0 or omitted).
+    #[serde(default)]
+    pub honour_rate: Option<f64>,
+}
+
+/// Per-rotation `(seed, rotation_index)` coverage status cross-checked against a `SeedBlockManifest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeedBlockRotationCoverage {
+    /// Table layout seed.
+    pub seed: u64,
+    /// Assigned table identifier from `SeedBlockEntry`.
+    pub table_id: u64,
+    /// Zero-based rotation index (`0..4`).
+    pub rotation_index: u8,
+    /// Relative `game_dir` declared in `SeedBlockGameSpec` (`seeds/seed-<n>/rot-<r>`).
+    pub expected_game_dir: String,
+    /// Distinct evaluated arms observed with valid non-voided outcomes on this rotation.
+    pub observed_valid_arms: Vec<EvalArm>,
+    /// Distinct evaluated arms observed with voided outcomes on this rotation.
+    pub observed_voided_arms: Vec<EvalArm>,
+    /// Evaluated arms absent from valid outcomes on this rotation.
+    pub missing_arms: Vec<EvalArm>,
+    /// Distinct `source_game_id` values matched to this rotation.
+    pub matched_game_ids: Vec<String>,
+    /// Coverage classification (`"complete"`, `"incomplete"`, `"voided"`, `"partially_voided"`, or `"missing"`).
+    pub status: String,
+}
+
+/// Summary of `--branches` outcomes matched against a `SeedBlockManifest` (`--seed-block`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeedBlockCoverageSummary {
+    /// Number of seed blocks in `seed_block_manifest.json`.
+    pub expected_blocks: usize,
+    /// Total `(seed, rotation)` cells expected (`expected_blocks * 4`).
+    pub expected_rotations: usize,
+    /// Expected `(seed, rotation)` cells with at least one observed outcome (valid or voided).
+    pub observed_rotations: usize,
+    /// Expected rotations covering every evaluated arm with zero voided outcomes.
+    pub complete_rotations: usize,
+    /// Expected rotations with valid outcomes present, yet missing one or more evaluated arms.
+    pub incomplete_rotations: usize,
+    /// Expected rotations containing one or more voided outcomes.
+    pub voided_rotations: usize,
+    /// Expected rotations with zero observed branch outcomes.
+    pub missing_rotations: usize,
+    /// Observed branch leaf outcomes that could not be matched to any expected `(seed, rotation)`.
+    pub unmatched_leaf_outcomes: usize,
+    /// Ordered per-rotation coverage rows.
+    pub rotations: Vec<SeedBlockRotationCoverage>,
 }
 
 /// Complete report emitted by [`run_report`].
@@ -213,6 +281,9 @@ pub struct EvalBranchReport {
     pub arms: Vec<ReportArmSummary>,
     /// Pairwise seed-clustered contrasts across evaluated arms and metrics.
     pub contrasts: Vec<ReportPairwiseContrast>,
+    /// Optional coverage cross-check against `seed_block_manifest.json` (`--seed-block`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_block_coverage: Option<SeedBlockCoverageSummary>,
 }
 
 /// Structured outputs returned by [`run_report`].
@@ -230,6 +301,9 @@ pub struct EvalReportResult {
 struct DiscoveredLeafOutcome {
     state_id: String,
     seed: u64,
+    table_id: u64,
+    seat_signature: Vec<(String, String)>,
+    branch_dir: PathBuf,
     outcome: BranchArmOutcome,
     is_voided: bool,
 }
@@ -337,9 +411,18 @@ fn scan_branch_dir_recursive(dir: &Path, acc: &mut ScannedBranches) -> Result<()
             "{}-day-{:02}-seat-{}",
             outcome.source_game_id, outcome.day, outcome.focal_seat
         );
+        let mut sorted_seats = arm_manifest.seats.clone();
+        sorted_seats.sort_by_key(|s| s.seat);
+        let seat_signature: Vec<(String, String)> = sorted_seats
+            .into_iter()
+            .map(|s| (s.backend, s.model))
+            .collect();
         acc.leaves.push(DiscoveredLeafOutcome {
             state_id,
             seed: arm_manifest.seed,
+            table_id: arm_manifest.table_id,
+            seat_signature,
+            branch_dir: dir.to_path_buf(),
             outcome,
             is_voided,
         });
@@ -710,6 +793,288 @@ fn append_aligned_table<const N: usize>(
     }
 }
 
+fn format_arms_list(arms: &[EvalArm]) -> String {
+    if arms.is_empty() {
+        "-".to_owned()
+    } else {
+        arms.iter()
+            .map(|a| a.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+fn mean_f64_slice(vals: &[f64]) -> Option<f64> {
+    (!vals.is_empty()).then(|| vals.iter().copied().sum::<f64>() / (vals.len() as f64))
+}
+
+#[derive(Default)]
+struct JoinedArmAccum {
+    prescreened_excluded: usize,
+    rev_gain_sum: f64,
+    rev_gain_count: usize,
+    reasoning_sum: u128,
+    reasoning_count: usize,
+    honoured_sum: u64,
+    applicable_sum: u64,
+}
+
+#[derive(Default)]
+struct SeedRotationAccum {
+    valid_arms: BTreeSet<EvalArm>,
+    voided_arms: BTreeSet<EvalArm>,
+    matched_game_ids: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy)]
+struct CoverageLeafView<'a> {
+    seed: u64,
+    table_id: u64,
+    source_game_id: &'a str,
+    branch_dir: &'a Path,
+    arm: EvalArm,
+    seat_signature: &'a [(String, String)],
+    is_voided: bool,
+}
+
+fn build_seed_block_coverage(
+    manifest: &SeedBlockManifest,
+    leaves: &[DiscoveredLeafOutcome],
+    evaluated_arms: &[EvalArm],
+) -> SeedBlockCoverageSummary {
+    let views: Vec<CoverageLeafView<'_>> = leaves
+        .iter()
+        .map(|l| CoverageLeafView {
+            seed: l.seed,
+            table_id: l.table_id,
+            source_game_id: &l.outcome.source_game_id,
+            branch_dir: &l.branch_dir,
+            arm: l.outcome.arm,
+            seat_signature: &l.seat_signature,
+            is_voided: l.is_voided,
+        })
+        .collect();
+    build_seed_block_coverage_from_views(manifest, &views, evaluated_arms)
+}
+
+fn build_seed_block_coverage_from_views(
+    manifest: &SeedBlockManifest,
+    leaves: &[CoverageLeafView<'_>],
+    evaluated_arms: &[EvalArm],
+) -> SeedBlockCoverageSummary {
+    let mut block_by_key: BTreeMap<(u64, u64), usize> = BTreeMap::new();
+    let mut expected_sigs: Vec<Vec<Vec<(String, String)>>> =
+        Vec::with_capacity(manifest.blocks.len());
+    let mut cell_accum: Vec<Vec<SeedRotationAccum>> = Vec::with_capacity(manifest.blocks.len());
+
+    for (b_idx, block) in manifest.blocks.iter().enumerate() {
+        block_by_key.insert((block.seed, block.table_id), b_idx);
+        let mut sigs_for_block = Vec::with_capacity(block.games.len());
+        let mut accs_for_block = Vec::with_capacity(block.games.len());
+        for game in &block.games {
+            let sig: Vec<(String, String)> = game
+                .seat_entrants
+                .iter()
+                .filter_map(|&entrant_idx| {
+                    manifest
+                        .entrants
+                        .get(usize::from(entrant_idx))
+                        .map(|e| (e.backend.clone(), e.model.clone()))
+                })
+                .collect();
+            sigs_for_block.push(sig);
+            accs_for_block.push(SeedRotationAccum::default());
+        }
+        expected_sigs.push(sigs_for_block);
+        cell_accum.push(accs_for_block);
+    }
+
+    let mut leaf_indices: Vec<usize> = (0..leaves.len()).collect();
+    leaf_indices.sort_by(|&a, &b| {
+        let la = &leaves[a];
+        let lb = &leaves[b];
+        (
+            la.seed,
+            la.table_id,
+            la.source_game_id,
+            la.branch_dir.as_os_str(),
+            la.arm,
+        )
+            .cmp(&(
+                lb.seed,
+                lb.table_id,
+                lb.source_game_id,
+                lb.branch_dir.as_os_str(),
+                lb.arm,
+            ))
+    });
+
+    let mut leaf_candidates: Vec<Option<(usize, Vec<usize>)>> = vec![None; leaves.len()];
+    let mut assignments: Vec<Option<(usize, usize)>> = vec![None; leaves.len()];
+    let mut game_id_rot: BTreeMap<(usize, String), usize> = BTreeMap::new();
+    let mut used_rots: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+
+    // Pass 1: assign unique seat-signature matches and explicit `rot-<r>` path-hinted matches
+    // before falling back to first-free slots in Pass 2.
+    for &idx in &leaf_indices {
+        let leaf = &leaves[idx];
+        let Some(&b_idx) = block_by_key.get(&(leaf.seed, leaf.table_id)) else {
+            continue;
+        };
+        let candidates: Vec<usize> = expected_sigs[b_idx]
+            .iter()
+            .enumerate()
+            .filter_map(|(r_idx, sig)| (sig.as_slice() == leaf.seat_signature).then_some(r_idx))
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        if candidates.len() == 1 {
+            let rot_idx = candidates[0];
+            used_rots.entry(b_idx).or_default().insert(rot_idx);
+            game_id_rot
+                .entry((b_idx, leaf.source_game_id.to_owned()))
+                .or_insert(rot_idx);
+            assignments[idx] = Some((b_idx, rot_idx));
+            continue;
+        }
+        let block_games = &manifest.blocks[b_idx].games;
+        let path_hits: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|&c_idx| {
+                let tag = format!("rot-{}", block_games[c_idx].rotation_index);
+                leaf.branch_dir
+                    .components()
+                    .any(|comp| comp.as_os_str() == std::ffi::OsStr::new(&tag))
+            })
+            .collect();
+        if path_hits.len() == 1 {
+            let rot_idx = path_hits[0];
+            used_rots.entry(b_idx).or_default().insert(rot_idx);
+            game_id_rot
+                .entry((b_idx, leaf.source_game_id.to_owned()))
+                .or_insert(rot_idx);
+            assignments[idx] = Some((b_idx, rot_idx));
+        } else {
+            leaf_candidates[idx] = Some((b_idx, candidates));
+        }
+    }
+
+    // Pass 2: group remaining ambiguous leaves by `(block, source_game_id)` into unclaimed slots.
+    for &idx in &leaf_indices {
+        if assignments[idx].is_some() {
+            continue;
+        }
+        let Some((b_idx, ref candidates)) = leaf_candidates[idx] else {
+            continue;
+        };
+        let leaf = &leaves[idx];
+        let picked =
+            if let Some(&prev_rot) = game_id_rot.get(&(b_idx, leaf.source_game_id.to_owned())) {
+                Some(prev_rot)
+            } else {
+                let used = used_rots.entry(b_idx).or_default();
+                let chosen = candidates
+                    .iter()
+                    .copied()
+                    .find(|c_idx| !used.contains(c_idx));
+                if let Some(rot_idx) = chosen {
+                    used.insert(rot_idx);
+                    game_id_rot.insert((b_idx, leaf.source_game_id.to_owned()), rot_idx);
+                }
+                chosen
+            };
+        if let Some(rot_idx) = picked {
+            assignments[idx] = Some((b_idx, rot_idx));
+        }
+    }
+
+    let mut unmatched_leaf_outcomes = 0_usize;
+    for idx in leaf_indices {
+        let leaf = &leaves[idx];
+        let Some((b_idx, matched_rot)) = assignments[idx] else {
+            unmatched_leaf_outcomes += 1;
+            continue;
+        };
+        let cell = &mut cell_accum[b_idx][matched_rot];
+        cell.matched_game_ids.insert(leaf.source_game_id.to_owned());
+        if leaf.is_voided {
+            cell.voided_arms.insert(leaf.arm);
+        } else {
+            cell.valid_arms.insert(leaf.arm);
+        }
+    }
+
+    let mut rotations = Vec::new();
+    let mut expected_rotations = 0_usize;
+    let mut observed_rotations = 0_usize;
+    let mut complete_rotations = 0_usize;
+    let mut incomplete_rotations = 0_usize;
+    let mut voided_rotations = 0_usize;
+    let mut missing_rotations = 0_usize;
+
+    for (b_idx, block) in manifest.blocks.iter().enumerate() {
+        for (r_idx, game) in block.games.iter().enumerate() {
+            expected_rotations += 1;
+            let cell = &cell_accum[b_idx][r_idx];
+            let observed_valid_arms: Vec<EvalArm> = cell.valid_arms.iter().copied().collect();
+            let observed_voided_arms: Vec<EvalArm> = cell.voided_arms.iter().copied().collect();
+            let missing_arms: Vec<EvalArm> = evaluated_arms
+                .iter()
+                .copied()
+                .filter(|arm| !cell.valid_arms.contains(arm))
+                .collect();
+            let matched_game_ids: Vec<String> = cell.matched_game_ids.iter().cloned().collect();
+
+            let status = if observed_valid_arms.is_empty() && observed_voided_arms.is_empty() {
+                missing_rotations += 1;
+                "missing"
+            } else {
+                observed_rotations += 1;
+                if !observed_voided_arms.is_empty() {
+                    voided_rotations += 1;
+                    if observed_valid_arms.is_empty() {
+                        "voided"
+                    } else {
+                        "partially_voided"
+                    }
+                } else if !evaluated_arms.is_empty() && missing_arms.is_empty() {
+                    complete_rotations += 1;
+                    "complete"
+                } else {
+                    incomplete_rotations += 1;
+                    "incomplete"
+                }
+            };
+
+            rotations.push(SeedBlockRotationCoverage {
+                seed: block.seed,
+                table_id: block.table_id,
+                rotation_index: game.rotation_index,
+                expected_game_dir: game.game_dir.clone(),
+                observed_valid_arms,
+                observed_voided_arms,
+                missing_arms,
+                matched_game_ids,
+                status: status.to_owned(),
+            });
+        }
+    }
+
+    SeedBlockCoverageSummary {
+        expected_blocks: manifest.blocks.len(),
+        expected_rotations,
+        observed_rotations,
+        complete_rotations,
+        incomplete_rotations,
+        voided_rotations,
+        missing_rotations,
+        unmatched_leaf_outcomes,
+        rotations,
+    }
+}
+
 /// Format an [`EvalBranchReport`] as an aligned plain-text summary table.
 #[must_use]
 pub fn render_report_text(report: &EvalBranchReport) -> String {
@@ -775,6 +1140,97 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
         [true, false, false, false, false, false, false, false, false],
         &arm_rows,
     );
+
+    let has_joined = report.arms.iter().any(|row| {
+        row.n_prescreened_excluded > 0
+            || row.mean_ev_total_equity.is_some()
+            || row.mean_score_norm.is_some()
+            || row.mean_regret_equity.is_some()
+            || row.mean_sensitivity_indep_percentile.is_some()
+            || row.mean_revision_gain_ev.is_some()
+            || row.mean_reasoning_chars.is_some()
+            || row.honour_rate.is_some()
+    });
+    if has_joined {
+        let _ = writeln!(out, "\nJOINED SCORING & MECHANISMS");
+        let joined_rows: Vec<[String; 7]> = report
+            .arms
+            .iter()
+            .map(|row| {
+                [
+                    row.arm.as_str().to_owned(),
+                    row.n_prescreened_excluded.to_string(),
+                    row.mean_regret_equity
+                        .map_or_else(|| "NA".to_owned(), |v| format!("{v:.3}")),
+                    row.mean_sensitivity_indep_percentile
+                        .map_or_else(|| "NA".to_owned(), |v| format!("{v:.2}")),
+                    row.mean_revision_gain_ev
+                        .map_or_else(|| "NA".to_owned(), |v| format!("{v:.3}")),
+                    row.mean_reasoning_chars
+                        .map_or_else(|| "NA".to_owned(), |v| format!("{v:.1}")),
+                    row.honour_rate
+                        .map_or_else(|| "NA".to_owned(), |v| format!("{v:.4}")),
+                ]
+            })
+            .collect();
+        append_aligned_table(
+            &mut out,
+            [
+                "arm",
+                "prescr",
+                "mean_regret",
+                "pct_rank",
+                "rev_gain_ev",
+                "reason_ch",
+                "honour",
+            ],
+            [true, false, false, false, false, false, false],
+            &joined_rows,
+        );
+    }
+
+    if let Some(ref cov) = report.seed_block_coverage {
+        let _ = writeln!(
+            out,
+            "\nSEED-BLOCK COVERAGE (blocks={}, expected={}, complete={}, incomplete={}, voided={}, missing={}, unmatched={})",
+            cov.expected_blocks,
+            cov.expected_rotations,
+            cov.complete_rotations,
+            cov.incomplete_rotations,
+            cov.voided_rotations,
+            cov.missing_rotations,
+            cov.unmatched_leaf_outcomes
+        );
+        let cov_rows: Vec<[String; 7]> = cov
+            .rotations
+            .iter()
+            .map(|r| {
+                [
+                    r.seed.to_string(),
+                    r.table_id.to_string(),
+                    format!("rot-{}", r.rotation_index),
+                    r.status.clone(),
+                    format_arms_list(&r.observed_valid_arms),
+                    format_arms_list(&r.observed_voided_arms),
+                    format_arms_list(&r.missing_arms),
+                ]
+            })
+            .collect();
+        append_aligned_table(
+            &mut out,
+            [
+                "seed",
+                "table_id",
+                "rot",
+                "status",
+                "valid_arms",
+                "voided_arms",
+                "missing_arms",
+            ],
+            [false, false, true, true, true, true, true],
+            &cov_rows,
+        );
+    }
 
     let _ = writeln!(out, "\nPAIRWISE SEED-CLUSTER CONTRASTS (arm_b - arm_a)");
     if report.contrasts.is_empty() {
@@ -871,6 +1327,28 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
         .next()
         .unwrap_or(CommunicationMode::Talk);
 
+    let seed_block_manifest = if let Some(ref sb_path) = opts.seed_block_path {
+        let raw = fs::read_to_string(sb_path)
+            .map_err(|e| EvalError::Io(format!("read {}: {e}", sb_path.display())))?;
+        let sb: SeedBlockManifest = parse_json_prose_safe(&raw, sb_path)?;
+        if sb.schema_version != SEED_BLOCK_SCHEMA_VERSION {
+            return Err(EvalError::SchemaValidation(format!(
+                "unsupported seed-block manifest schema_version {} (expected {SEED_BLOCK_SCHEMA_VERSION})",
+                sb.schema_version
+            )));
+        }
+        if sb.communication != communication {
+            return Err(EvalError::MixedCommunicationConditions(format!(
+                "`--seed-block` communication '{}' disagrees with `--branches` '{}'",
+                sb.communication.as_str(),
+                communication.as_str()
+            )));
+        }
+        Some(sb)
+    } else {
+        None
+    };
+
     let mut valid_state_seed: BTreeMap<String, u64> = BTreeMap::new();
     let mut valid_state_arms: BTreeSet<(String, EvalArm)> = BTreeSet::new();
     let mut valid_outcomes_for_wrong_part = Vec::new();
@@ -883,11 +1361,14 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
     let mut voided_count_by_arm: BTreeMap<EvalArm, u64> = BTreeMap::new();
     let mut voided_games_distinct_by_arm: BTreeMap<EvalArm, BTreeSet<String>> = BTreeMap::new();
     let mut valid_leaves_by_arm: BTreeMap<EvalArm, Vec<&DiscoveredLeafOutcome>> = BTreeMap::new();
+    let mut joined_accum_by_arm: BTreeMap<EvalArm, JoinedArmAccum> = BTreeMap::new();
 
     // Metric maps: `(state_id, seed, arm) -> Vec<f64>`
     let mut pbrs_by_state: BTreeMap<(String, u64, EvalArm), Vec<f64>> = BTreeMap::new();
     let mut ev_by_state: BTreeMap<(String, u64, EvalArm), Vec<f64>> = BTreeMap::new();
     let mut norm_by_state: BTreeMap<(String, u64, EvalArm), Vec<f64>> = BTreeMap::new();
+    let mut regret_by_state: BTreeMap<(String, u64, EvalArm), Vec<f64>> = BTreeMap::new();
+    let mut pct_by_state: BTreeMap<(String, u64, EvalArm), Vec<f64>> = BTreeMap::new();
 
     for leaf in &scanned.leaves {
         let arm = leaf.outcome.arm;
@@ -934,28 +1415,52 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
             if !valid_state_arms.contains(&(row.state_id.clone(), row.arm)) {
                 continue;
             }
+            let acc = joined_accum_by_arm.entry(row.arm).or_default();
             if row.excluded_by_prescreen {
+                acc.prescreened_excluded += 1;
                 continue;
             }
             let Some(&seed) = valid_state_seed.get(&row.state_id) else {
                 continue;
             };
+            let key = (row.state_id.clone(), seed, row.arm);
             ev_by_state
-                .entry((row.state_id.clone(), seed, row.arm))
+                .entry(key.clone())
                 .or_default()
                 .push(row.committed_ev_total_equity);
             if !row.degenerate_flat_set
                 && let Some(norm) = row.committed_score_norm
             {
-                norm_by_state
-                    .entry((row.state_id.clone(), seed, row.arm))
-                    .or_default()
-                    .push(norm);
+                norm_by_state.entry(key.clone()).or_default().push(norm);
+            }
+            regret_by_state
+                .entry(key.clone())
+                .or_default()
+                .push(row.committed_regret_equity);
+            if let Some(pct) = row.committed_sensitivity_indep_percentile {
+                pct_by_state.entry(key).or_default().push(pct);
+            }
+            if let Some(rev_ev) = row.mechanisms.revision_gain_ev_total_equity {
+                acc.rev_gain_sum += rev_ev;
+                acc.rev_gain_count += 1;
+            }
+            if let Some(chars) = row.mechanisms.total_reasoning_chars {
+                acc.reasoning_sum = acc.reasoning_sum.saturating_add(u128::from(chars));
+                acc.reasoning_count += 1;
+            }
+            if let Some(applicable) = row.mechanisms.applicable_commitments {
+                acc.applicable_sum = acc.applicable_sum.saturating_add(u64::from(applicable));
+                acc.honoured_sum = acc
+                    .honoured_sum
+                    .saturating_add(u64::from(row.mechanisms.honoured_commitments.unwrap_or(0)));
             }
         }
     }
 
     let evaluated_arms: Vec<EvalArm> = evaluated_arms_set.into_iter().collect();
+    let seed_block_coverage = seed_block_manifest
+        .as_ref()
+        .map(|sb| build_seed_block_coverage(sb, &scanned.leaves, &evaluated_arms));
     let mut voided_games_by_arm = BTreeMap::new();
     let mut arm_rows = Vec::with_capacity(evaluated_arms.len());
 
@@ -1013,21 +1518,28 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
             None
         };
 
-        let ev_vals: Vec<f64> = ev_by_state
-            .iter()
-            .filter(|((_, _, a), _)| *a == arm)
-            .flat_map(|(_, vs)| vs.iter().copied())
-            .collect();
-        let mean_ev_total_equity = (!ev_vals.is_empty())
-            .then(|| ev_vals.iter().copied().sum::<f64>() / (ev_vals.len() as f64));
+        let collect_arm = |map: &BTreeMap<(String, u64, EvalArm), Vec<f64>>| -> Vec<f64> {
+            map.iter()
+                .filter(|((_, _, a), _)| *a == arm)
+                .flat_map(|(_, vs)| vs.iter().copied())
+                .collect()
+        };
+        let ev_vals = collect_arm(&ev_by_state);
+        let norm_vals = collect_arm(&norm_by_state);
+        let regret_vals = collect_arm(&regret_by_state);
+        let pct_vals = collect_arm(&pct_by_state);
 
-        let norm_vals: Vec<f64> = norm_by_state
-            .iter()
-            .filter(|((_, _, a), _)| *a == arm)
-            .flat_map(|(_, vs)| vs.iter().copied())
-            .collect();
-        let mean_score_norm = (!norm_vals.is_empty())
-            .then(|| norm_vals.iter().copied().sum::<f64>() / (norm_vals.len() as f64));
+        let j_acc = joined_accum_by_arm.get(&arm);
+        let n_prescreened_excluded = j_acc.map_or(0, |a| a.prescreened_excluded);
+        let mean_revision_gain_ev = j_acc.and_then(|a| {
+            (a.rev_gain_count > 0).then(|| a.rev_gain_sum / (a.rev_gain_count as f64))
+        });
+        let mean_reasoning_chars = j_acc.and_then(|a| {
+            (a.reasoning_count > 0).then(|| (a.reasoning_sum as f64) / (a.reasoning_count as f64))
+        });
+        let honour_rate = j_acc.and_then(|a| {
+            (a.applicable_sum > 0).then(|| (a.honoured_sum as f64) / (a.applicable_sum as f64))
+        });
 
         arm_rows.push(ReportArmSummary {
             arm,
@@ -1042,8 +1554,14 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
             n_bundle_rejections,
             mean_tool_calls_used,
             mean_pbrs_delta,
-            mean_ev_total_equity,
-            mean_score_norm,
+            mean_ev_total_equity: mean_f64_slice(&ev_vals),
+            mean_score_norm: mean_f64_slice(&norm_vals),
+            n_prescreened_excluded,
+            mean_regret_equity: mean_f64_slice(&regret_vals),
+            mean_sensitivity_indep_percentile: mean_f64_slice(&pct_vals),
+            mean_revision_gain_ev,
+            mean_reasoning_chars,
+            honour_rate,
         });
     }
 
@@ -1061,6 +1579,8 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
                 ("pbrs_delta", &pbrs_by_state),
                 ("ev_total_equity", &ev_by_state),
                 ("score_norm", &norm_by_state),
+                ("regret_equity", &regret_by_state),
+                ("sensitivity_indep_percentile", &pct_by_state),
             ] {
                 if let Some(c) = aggregate_metric_contrast(
                     metric,
@@ -1090,6 +1610,7 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
         wrong_part_refusals,
         arms: arm_rows,
         contrasts,
+        seed_block_coverage,
     };
 
     let json = format!("{}\n", to_sorted_pretty_json(&report)?);
@@ -1126,6 +1647,7 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::seed_block::{SeedBlockEntrant, SeedBlockEntry, SeedBlockGameSpec};
 
     #[test]
     fn render_report_text_aligns_large_milli_cred_columns_and_formats_ci_level() {
@@ -1156,6 +1678,12 @@ mod tests {
                     mean_pbrs_delta: Some(-123_456.789),
                     mean_ev_total_equity: Some(987_654.321),
                     mean_score_norm: Some(0.5123),
+                    n_prescreened_excluded: 0,
+                    mean_regret_equity: None,
+                    mean_sensitivity_indep_percentile: None,
+                    mean_revision_gain_ev: None,
+                    mean_reasoning_chars: None,
+                    honour_rate: None,
                 },
                 ReportArmSummary {
                     arm: EvalArm::On,
@@ -1172,6 +1700,12 @@ mod tests {
                     mean_pbrs_delta: None,
                     mean_ev_total_equity: Some(-12.345),
                     mean_score_norm: None,
+                    n_prescreened_excluded: 0,
+                    mean_regret_equity: None,
+                    mean_sensitivity_indep_percentile: None,
+                    mean_revision_gain_ev: None,
+                    mean_reasoning_chars: None,
+                    honour_rate: None,
                 },
             ],
             contrasts: vec![
@@ -1214,6 +1748,7 @@ mod tests {
                     seed_diffs: Vec::new(),
                 },
             ],
+            seed_block_coverage: None,
         };
 
         let rendered = render_report_text(&report);
@@ -1251,5 +1786,302 @@ mod tests {
             contrast_header_len,
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn render_report_text_formats_joined_mechanisms_and_seed_block_coverage_tables() {
+        let report = EvalBranchReport {
+            schema_version: REPORT_SCHEMA_VERSION,
+            communication: CommunicationMode::Talk,
+            bootstrap_seed: DEFAULT_REPORT_BOOTSTRAP_SEED,
+            bootstrap_samples: DEFAULT_REPORT_BOOTSTRAP_SAMPLES,
+            ci_level: DEFAULT_REPORT_CI_LEVEL,
+            evaluated_arms: vec![EvalArm::Off, EvalArm::On],
+            n_seeds: 1,
+            n_states: 4,
+            voided_games_by_arm: BTreeMap::new(),
+            wrong_part_refusals: WrongPartCounter::default(),
+            arms: vec![
+                ReportArmSummary {
+                    arm: EvalArm::Off,
+                    n_total_outcomes: 4,
+                    n_valid_outcomes: 4,
+                    n_voided_outcomes: 0,
+                    voided_games: 0,
+                    n_seeds: 1,
+                    n_states: 4,
+                    n_no_reply: 0,
+                    n_reply_refusals: 0,
+                    n_bundle_rejections: 0,
+                    mean_tool_calls_used: Some(1.0),
+                    mean_pbrs_delta: Some(12.5),
+                    mean_ev_total_equity: Some(4500.0),
+                    mean_score_norm: Some(0.65),
+                    n_prescreened_excluded: 2,
+                    mean_regret_equity: Some(1234.567),
+                    mean_sensitivity_indep_percentile: Some(42.5),
+                    mean_revision_gain_ev: Some(-18.25),
+                    mean_reasoning_chars: Some(9876.5),
+                    honour_rate: Some(0.75),
+                },
+                ReportArmSummary {
+                    arm: EvalArm::On,
+                    n_total_outcomes: 4,
+                    n_valid_outcomes: 4,
+                    n_voided_outcomes: 0,
+                    voided_games: 0,
+                    n_seeds: 1,
+                    n_states: 4,
+                    n_no_reply: 0,
+                    n_reply_refusals: 0,
+                    n_bundle_rejections: 0,
+                    mean_tool_calls_used: Some(2.0),
+                    mean_pbrs_delta: Some(15.0),
+                    mean_ev_total_equity: None,
+                    mean_score_norm: None,
+                    n_prescreened_excluded: 0,
+                    mean_regret_equity: None,
+                    mean_sensitivity_indep_percentile: None,
+                    mean_revision_gain_ev: None,
+                    mean_reasoning_chars: None,
+                    honour_rate: None,
+                },
+            ],
+            contrasts: Vec::new(),
+            seed_block_coverage: Some(SeedBlockCoverageSummary {
+                expected_blocks: 1,
+                expected_rotations: 4,
+                observed_rotations: 3,
+                complete_rotations: 2,
+                incomplete_rotations: 1,
+                voided_rotations: 0,
+                missing_rotations: 1,
+                unmatched_leaf_outcomes: 1,
+                rotations: vec![
+                    SeedBlockRotationCoverage {
+                        seed: 301,
+                        table_id: 800,
+                        rotation_index: 0,
+                        expected_game_dir: "seeds/seed-301/rot-0".to_owned(),
+                        observed_valid_arms: vec![EvalArm::Off, EvalArm::On],
+                        observed_voided_arms: Vec::new(),
+                        missing_arms: Vec::new(),
+                        matched_game_ids: vec!["g0".to_owned()],
+                        status: "complete".to_owned(),
+                    },
+                    SeedBlockRotationCoverage {
+                        seed: 301,
+                        table_id: 800,
+                        rotation_index: 1,
+                        expected_game_dir: "seeds/seed-301/rot-1".to_owned(),
+                        observed_valid_arms: vec![EvalArm::Off],
+                        observed_voided_arms: Vec::new(),
+                        missing_arms: vec![EvalArm::On],
+                        matched_game_ids: vec!["g1".to_owned()],
+                        status: "incomplete".to_owned(),
+                    },
+                ],
+            }),
+        };
+
+        let rendered = render_report_text(&report);
+        assert!(rendered.contains("1234.567"), "{rendered}");
+        assert!(rendered.contains("42.50"), "{rendered}");
+        assert!(rendered.contains("-18.250"), "{rendered}");
+        assert!(rendered.contains("9876.5"), "{rendered}");
+        assert!(rendered.contains("0.7500"), "{rendered}");
+
+        let lines: Vec<&str> = rendered.lines().collect();
+        let joined_idx = lines
+            .iter()
+            .position(|l| *l == "JOINED SCORING & MECHANISMS")
+            .unwrap_or(usize::MAX);
+        assert!(joined_idx.saturating_add(3) < lines.len(), "{rendered}");
+        let joined_header_len = lines[joined_idx + 1].len();
+        assert_eq!(lines[joined_idx + 2].len(), joined_header_len, "{rendered}");
+        assert_eq!(lines[joined_idx + 3].len(), joined_header_len, "{rendered}");
+
+        let cov_idx = lines
+            .iter()
+            .position(|l| {
+                l.starts_with("SEED-BLOCK COVERAGE (blocks=1, expected=4, complete=2, incomplete=1, voided=0, missing=1, unmatched=1)")
+            })
+            .unwrap_or(usize::MAX);
+        assert!(cov_idx.saturating_add(3) < lines.len(), "{rendered}");
+        let cov_header_len = lines[cov_idx + 1].len();
+        assert_eq!(lines[cov_idx + 2].len(), cov_header_len, "{rendered}");
+        assert_eq!(lines[cov_idx + 3].len(), cov_header_len, "{rendered}");
+    }
+
+    #[test]
+    fn build_seed_block_coverage_disambiguates_duplicate_models_and_classifies_statuses() {
+        let guilds = ["Foundry", "Quarry", "Harbor", "Mint"];
+        let entrants: Vec<SeedBlockEntrant> = guilds
+            .iter()
+            .enumerate()
+            .map(|(i, g)| SeedBlockEntrant {
+                entrant_index: i as u8,
+                label_guild: (*g).to_owned(),
+                backend: "file".to_owned(),
+                model: "ClubBot".to_owned(),
+            })
+            .collect();
+        let square = [[0, 1, 2, 3], [1, 2, 3, 0], [2, 3, 0, 1], [3, 0, 1, 2]];
+        let games: Vec<SeedBlockGameSpec> = square
+            .iter()
+            .enumerate()
+            .map(|(r, row)| SeedBlockGameSpec {
+                rotation_index: r as u8,
+                game_dir: format!("seeds/seed-10/rot-{r}"),
+                seats_file: format!("seeds/seed-10/rot-{r}.seats.json"),
+                seats_sha256: "0".repeat(64),
+                seat_entrants: *row,
+                seat_entrant_guilds: [
+                    guilds[usize::from(row[0])].to_owned(),
+                    guilds[usize::from(row[1])].to_owned(),
+                    guilds[usize::from(row[2])].to_owned(),
+                    guilds[usize::from(row[3])].to_owned(),
+                ],
+            })
+            .collect();
+
+        let manifest = SeedBlockManifest {
+            schema_version: SEED_BLOCK_SCHEMA_VERSION,
+            block_seed: DEFAULT_SEED_BLOCK_RNG_SEED,
+            communication: CommunicationMode::Talk,
+            arm: EvalArm::Off,
+            turns: 1,
+            source_seats_sha256: "0".repeat(64),
+            table_guilds: [
+                "Foundry".to_owned(),
+                "Quarry".to_owned(),
+                "Harbor".to_owned(),
+                "Mint".to_owned(),
+            ],
+            entrants,
+            blocks: vec![
+                SeedBlockEntry {
+                    seed: 10,
+                    table_id: 50,
+                    turn0_dir: "seeds/seed-10/turn0".to_owned(),
+                    latin_square: square,
+                    games: games.clone(),
+                },
+                SeedBlockEntry {
+                    seed: 11,
+                    table_id: 51,
+                    turn0_dir: "seeds/seed-11/turn0".to_owned(),
+                    latin_square: square,
+                    games,
+                },
+            ],
+        };
+
+        let same_sig = vec![
+            ("file".to_owned(), "ClubBot".to_owned()),
+            ("file".to_owned(), "ClubBot".to_owned()),
+            ("file".to_owned(), "ClubBot".to_owned()),
+            ("file".to_owned(), "ClubBot".to_owned()),
+        ];
+        // Note: `game_a` has no `rot-<r>` in its path and sorts before `game_z` (in `rot-0`),
+        // testing 2-pass matching: Pass 1 binds `game_z` -> rot-0 & `game_pv` -> rot-2,
+        // `game_v` -> rot-3, while Pass 2 assigns `game_a` cleanly to remaining free slot rot-1!
+        let p_rot0_off = PathBuf::from("branches/rot-0/off");
+        let p_rot0_on = PathBuf::from("branches/rot-0/on");
+        let p_custom_off = PathBuf::from("branches/custom_dir/off");
+        let p_rot2_off = PathBuf::from("branches/rot-2/off");
+        let p_rot2_on = PathBuf::from("branches/rot-2/on");
+        let p_rot3_on = PathBuf::from("branches/rot-3/on");
+        let p_unknown = PathBuf::from("branches/unknown/off");
+
+        let views = vec![
+            CoverageLeafView {
+                seed: 10,
+                table_id: 50,
+                source_game_id: "game_a",
+                branch_dir: &p_custom_off,
+                arm: EvalArm::Off,
+                seat_signature: &same_sig,
+                is_voided: false,
+            },
+            CoverageLeafView {
+                seed: 10,
+                table_id: 50,
+                source_game_id: "game_z",
+                branch_dir: &p_rot0_off,
+                arm: EvalArm::Off,
+                seat_signature: &same_sig,
+                is_voided: false,
+            },
+            CoverageLeafView {
+                seed: 10,
+                table_id: 50,
+                source_game_id: "game_z",
+                branch_dir: &p_rot0_on,
+                arm: EvalArm::On,
+                seat_signature: &same_sig,
+                is_voided: false,
+            },
+            CoverageLeafView {
+                seed: 10,
+                table_id: 50,
+                source_game_id: "game_pv",
+                branch_dir: &p_rot2_off,
+                arm: EvalArm::Off,
+                seat_signature: &same_sig,
+                is_voided: false,
+            },
+            CoverageLeafView {
+                seed: 10,
+                table_id: 50,
+                source_game_id: "game_pv",
+                branch_dir: &p_rot2_on,
+                arm: EvalArm::On,
+                seat_signature: &same_sig,
+                is_voided: true,
+            },
+            CoverageLeafView {
+                seed: 10,
+                table_id: 50,
+                source_game_id: "game_v",
+                branch_dir: &p_rot3_on,
+                arm: EvalArm::On,
+                seat_signature: &same_sig,
+                is_voided: true,
+            },
+            CoverageLeafView {
+                seed: 999,
+                table_id: 50,
+                source_game_id: "game_unknown",
+                branch_dir: &p_unknown,
+                arm: EvalArm::Off,
+                seat_signature: &same_sig,
+                is_voided: false,
+            },
+        ];
+
+        let summary =
+            build_seed_block_coverage_from_views(&manifest, &views, &[EvalArm::Off, EvalArm::On]);
+        assert_eq!(summary.expected_blocks, 2);
+        assert_eq!(summary.expected_rotations, 8);
+        assert_eq!(summary.observed_rotations, 4);
+        assert_eq!(summary.complete_rotations, 1);
+        assert_eq!(summary.incomplete_rotations, 1);
+        assert_eq!(summary.voided_rotations, 2);
+        assert_eq!(summary.missing_rotations, 4);
+        assert_eq!(summary.unmatched_leaf_outcomes, 1);
+
+        assert_eq!(summary.rotations[0].status, "complete");
+        assert_eq!(summary.rotations[0].matched_game_ids, vec!["game_z"]);
+        assert_eq!(summary.rotations[1].status, "incomplete");
+        assert_eq!(summary.rotations[1].matched_game_ids, vec!["game_a"]);
+        assert_eq!(summary.rotations[1].missing_arms, vec![EvalArm::On]);
+        assert_eq!(summary.rotations[2].status, "partially_voided");
+        assert_eq!(summary.rotations[2].observed_valid_arms, vec![EvalArm::Off]);
+        assert_eq!(summary.rotations[2].observed_voided_arms, vec![EvalArm::On]);
+        assert_eq!(summary.rotations[3].status, "voided");
+        assert_eq!(summary.rotations[3].observed_voided_arms, vec![EvalArm::On]);
+        assert_eq!(summary.rotations[4].status, "missing");
+        assert_eq!(summary.rotations[4].seed, 11);
     }
 }

@@ -320,7 +320,7 @@ fn memory_mode_str(mode: MemoryMode) -> &'static str {
     }
 }
 
-fn draw_os_bot_tie_seed() -> Result<u64, EvalError> {
+pub(crate) fn draw_os_bot_tie_seed() -> Result<u64, EvalError> {
     let mut buf = [0_u8; 8];
     for _ in 0..8 {
         getrandom::fill(&mut buf)
@@ -1594,7 +1594,7 @@ fn find_model_seat_regent_intervention(
     }
 }
 
-fn seat_suppresses_regent_flags(
+pub(crate) fn seat_suppresses_regent_flags(
     seats_file: &SeatFile,
 ) -> Result<(Vec<bool>, Vec<bool>), EvalError> {
     let mut model_seats = Vec::with_capacity(seats_file.seats.len());

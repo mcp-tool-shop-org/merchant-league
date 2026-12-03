@@ -25,7 +25,9 @@ use crate::report::{
     DEFAULT_REPORT_BOOTSTRAP_SAMPLES, DEFAULT_REPORT_BOOTSTRAP_SEED, ReportOptions,
     ReportOutputFormat, run_report,
 };
-use crate::seed_block::{DEFAULT_SEED_BLOCK_RNG_SEED, SeedBlockOptions, run_seed_block};
+use crate::seed_block::{
+    DEFAULT_SEED_BLOCK_RNG_SEED, SeedBlockOptions, run_seed_block_with_git_sha,
+};
 use crate::select::{SelectOptions, run_select};
 use crate::serving::CrateGitShaSource;
 use crate::verify_checkpoints::{VerifyCheckpointsOptions, run_verify_checkpoints};
@@ -172,6 +174,10 @@ OPTIONS:
   --block-seed <u64>            Deterministic RNG seed for Latin squares (default: `20261127`)
   --allow-vm-host <host>        Non-loopback local host allowance forwarded to seat validation
                                 (repeatable)
+  --init-turn0                  Create master Turn-0 save/seal in `turn0/` and fork 4 duplicate
+                                Turn-0 checkpoints into `seeds/seed-<n>/rot-<r>`
+  --bot-tie-seed <u64>          Deterministic bot tie-break seed for `--init-turn0`
+                                (default: OS CSPRNG)
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-eval` version
@@ -288,6 +294,8 @@ REQUIRED:
 
 OPTIONS:
   --joined <file>               Optional `joined_decisions.json` written by `league-eval join`
+  --seed-block <file>           Optional `seed_block_manifest.json` for `(seed, rotation)`
+                                Latin-square coverage reporting
   --bootstrap-seed <u64>        Deterministic RNG seed for bootstrap & sign-flips
                                 (default: `20261127`)
   --bootstrap-samples <usize>   Bootstrap resample count >= 1 (default: `10000`)
@@ -523,7 +531,7 @@ fn run_cli_args(
         "play" => cmd_play(&rest, error_format, redaction_keys, git_sha, stdout),
         "branch" => cmd_branch(&rest, error_format, redaction_keys, git_sha, stdout),
         "select" => cmd_select(&rest, error_format, stdout),
-        "seed-block" => cmd_seed_block(&rest, error_format, redaction_keys, stdout),
+        "seed-block" => cmd_seed_block(&rest, error_format, redaction_keys, git_sha, stdout),
         "build-blind-inputs" => cmd_build_blind_inputs(&rest, error_format, stdout),
         "verify-checkpoints" => cmd_verify_checkpoints(&rest, error_format, git_sha, stdout),
         "freeze" => cmd_freeze(&rest, error_format, git_sha, stdout),
@@ -1362,6 +1370,7 @@ fn cmd_report(
 ) -> Result<(), EvalError> {
     let mut branch_dirs: Vec<PathBuf> = Vec::new();
     let mut joined_path: Option<PathBuf> = None;
+    let mut seed_block_path: Option<PathBuf> = None;
     let mut bootstrap_seed: Option<u64> = None;
     let mut bootstrap_samples: Option<usize> = None;
     let mut format: Option<ReportOutputFormat> = None;
@@ -1398,6 +1407,11 @@ fn cmd_report(
                 &mut joined_path,
                 PathBuf::from(take_value(&mut iter, "--joined")?),
                 "--joined",
+            )?,
+            "--seed-block" => set_unique(
+                &mut seed_block_path,
+                PathBuf::from(take_value(&mut iter, "--seed-block")?),
+                "--seed-block",
             )?,
             "--bootstrap-seed" => {
                 let raw = take_value(&mut iter, "--bootstrap-seed")?;
@@ -1446,6 +1460,7 @@ fn cmd_report(
     let opts = ReportOptions {
         branch_dirs,
         joined_path,
+        seed_block_path,
         bootstrap_seed: bootstrap_seed.unwrap_or(DEFAULT_REPORT_BOOTSTRAP_SEED),
         bootstrap_samples: bootstrap_samples.unwrap_or(DEFAULT_REPORT_BOOTSTRAP_SAMPLES),
         out_dir,
@@ -1467,6 +1482,7 @@ fn cmd_seed_block(
     args: &[OsString],
     mut error_format: Option<ErrorFormat>,
     redaction_keys: &[ApiKey],
+    git_sha: &CrateGitShaSource<'_>,
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
     let mut seeds: Vec<u64> = Vec::new();
@@ -1478,6 +1494,8 @@ fn cmd_seed_block(
     let mut block_seed: Option<u64> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut allowed_vm_hosts: Vec<String> = Vec::new();
+    let mut init_turn0: Option<bool> = None;
+    let mut bot_tie_seed: Option<u64> = None;
 
     let mut iter = args.iter().cloned();
     while let Some(arg_os) = iter.next() {
@@ -1545,6 +1563,14 @@ fn cmd_seed_block(
                 "--out",
             )?,
             "--allow-vm-host" => allowed_vm_hosts.push(take_value(&mut iter, "--allow-vm-host")?),
+            "--init-turn0" => set_unique(&mut init_turn0, true, "--init-turn0")?,
+            "--bot-tie-seed" => {
+                let raw = take_value(&mut iter, "--bot-tie-seed")?;
+                let parsed = raw
+                    .parse()
+                    .map_err(|_| EvalError::Usage(format!("invalid --bot-tie-seed '{raw}'")))?;
+                set_unique(&mut bot_tie_seed, parsed, "--bot-tie-seed")?;
+            }
             other => {
                 return Err(EvalError::Usage(format!(
                     "unknown `seed-block` flag '{other}'"
@@ -1572,8 +1598,10 @@ fn cmd_seed_block(
         out_dir: out_dir
             .ok_or_else(|| EvalError::Usage("`seed-block` requires `--out <dir>`".to_owned()))?,
         allowed_vm_hosts,
+        init_turn0: init_turn0.unwrap_or(false),
+        bot_tie_seed,
     };
-    let manifest = run_seed_block(&opts, redact_ref)?;
+    let manifest = run_seed_block_with_git_sha(&opts, redact_ref, git_sha)?;
     let total_games: usize = manifest.blocks.iter().map(|b| b.games.len()).sum();
     writeln!(
         stdout,
@@ -1727,6 +1755,8 @@ mod tests {
                     "default: `1`",
                     "--turns",
                     "default: `32`",
+                    "--init-turn0",
+                    "--bot-tie-seed",
                 ],
             ),
             (
@@ -1767,6 +1797,7 @@ mod tests {
                     "--branches",
                     "multi-arg",
                     "comma-separated",
+                    "--seed-block",
                     "--bootstrap-seed",
                     "default: `20261127`",
                     "--bootstrap-samples",
@@ -1816,5 +1847,70 @@ mod tests {
             1
         );
         assert!(String::from_utf8_lossy(&err).contains("INVALID_USAGE"));
+    }
+
+    #[test]
+    fn seed_block_and_report_new_flag_parse_rejections() {
+        let cases: &[&[&str]] = &[
+            &[
+                "seed-block",
+                "--seeds",
+                "1",
+                "--seats",
+                "s.json",
+                "--out",
+                "o",
+                "--bot-tie-seed",
+                "abc",
+            ],
+            &[
+                "seed-block",
+                "--seeds",
+                "1",
+                "--seats",
+                "s.json",
+                "--out",
+                "o",
+                "--init-turn0",
+                "--init-turn0",
+            ],
+            &[
+                "seed-block",
+                "--seeds",
+                "1",
+                "--seats",
+                "s.json",
+                "--out",
+                "o",
+                "--init-turn0",
+                "--bot-tie-seed",
+                "1",
+                "--bot-tie-seed",
+                "2",
+            ],
+            &[
+                "report",
+                "--branches",
+                "b",
+                "--seed-block",
+                "a.json",
+                "--seed-block",
+                "b.json",
+            ],
+        ];
+        for argv in cases {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(
+                execute_cli(argv.iter().copied().map(OsString::from), &mut out, &mut err),
+                1,
+                "expected failure for {argv:?}"
+            );
+            let err_s = String::from_utf8_lossy(&err);
+            assert!(
+                err_s.contains("INVALID_USAGE"),
+                "expected INVALID_USAGE for {argv:?}, got: {err_s}"
+            );
+        }
     }
 }
