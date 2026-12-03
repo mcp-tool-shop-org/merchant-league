@@ -17,7 +17,7 @@ export const config: SiteConfig = {
     description:
       'A slow-turn game for four to six seats. Each seat makes what its neighbours need, so every deal matters and nobody wins alone. Offline <strong>Club Mode</strong> in <code>league-tui</code>, automated <strong>Evaluation Mode</strong> (<code>league-eval</code> + <code>league-scorer</code>), and <strong>Game Mode Phases 0–4</strong> (<code>league-steward</code> daemon binary qualified live on public XRPL Testnet <code>network_id = 1</code>, live <code>drand quicknet</code> anchoring, hardened <code>hyper 1.12</code> + Ed25519 read auth, single-writer SQLite WAL + 5-step crash reconciler, 3-wave Phoenix wipe recovery, and Linux VPS + Caddy 2 Auto-TLS pack) are built and verified from source. Live VPS Playtest 1 deployment is next. Source-only prototype, with no published binaries or container image. Testnet only, with no real money.',
     primaryCta: { href: 'https://github.com/mcp-tool-shop-org/merchant-league', label: 'View on GitHub' },
-    secondaryCta: { href: 'handbook/', label: 'Read the Handbook' },
+    secondaryCta: { href: '/merchant-league/handbook/', label: 'Read the Handbook' },
     previews: [
       { label: 'Clone', code: 'git clone https://github.com/mcp-tool-shop-org/merchant-league.git' },
       { label: 'Play', code: 'cargo run -p league-tui --locked -- --save-dir ./saves' },

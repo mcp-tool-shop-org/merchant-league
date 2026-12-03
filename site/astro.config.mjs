@@ -17,7 +17,6 @@ export default defineConfig({
         href: '/merchant-league/',
         replacesTitle: false,
       },
-      disable404Route: true,
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/mcp-tool-shop-org/merchant-league' },
       ],
