@@ -113,45 +113,63 @@
     "fileCounts": {
       "added": 0,
       "assigned": 0,
-      "changed": 1,
+      "changed": 29,
       "moved": 0,
-      "parts": 1,
+      "parts": 9,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
+        "kind": "door",
+        "sentence": "CI's push trigger now also names `deploy/**`.",
+        "subjects": [
+          ".github/workflows/ci.yml"
+        ]
+      },
+      {
+        "kind": "sequence",
+        "sentence": "In crates/league-eval/src/cli.rs, `main_entry` gained a step, `from_env`, after `Usage`.",
+        "subjects": [
+          "crates/league-eval/src/cli.rs"
+        ]
+      },
+      {
+        "kind": "sequence",
+        "sentence": "In crates/league-eval/src/cli.rs, `main_entry` lost a step, `Usage`.",
+        "subjects": [
+          "crates/league-eval/src/cli.rs"
+        ]
+      },
+      {
+        "kind": "sequence",
+        "sentence": "In crates/league-scorer/src/cli.rs, `main_entry` gained a step, `Io`, before `Io`.",
+        "subjects": [
+          "crates/league-scorer/src/cli.rs"
+        ]
+      },
+      {
+        "kind": "sequence",
+        "sentence": "And 3 more changes to the order of work.",
+        "subjects": []
+      },
+      {
         "kind": "counts",
-        "sentence": "Nothing structural changed since 2026-12-03; 1 file changed content.",
+        "sentence": "29 files changed content, across 9 parts.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "6b37b69d417a2a4123ae702dcd9ed26a7f4db63f",
-      "generatedAt": "2026-12-03T06:16:18.887Z"
+      "commit": "6ac5958a2e55bf174a8b3727745ee8f51512349b",
+      "generatedAt": "2026-12-03T06:18:15.788Z"
     },
-    "unchanged": true
+    "unchanged": false
   },
   "changesTogether": [
     {
-      "a": "crates/league-eval/src/cli.rs",
-      "b": "crates/league-eval/src/lib.rs",
-      "either": 8,
-      "partLabels": [
-        "league-eval",
-        "league-eval"
-      ],
-      "parts": [
-        "league-eval",
-        "league-eval"
-      ],
-      "relation": "inside",
-      "shared": 8
-    },
-    {
       "a": "crates/league-eval/src/driver.rs",
       "b": "crates/league-eval/tests/play_and_branch.rs",
-      "either": 8,
+      "either": 9,
       "partLabels": [
         "league-eval",
         "league-eval"
@@ -161,7 +179,7 @@
         "league-eval"
       ],
       "relation": "inside",
-      "shared": 8
+      "shared": 9
     },
     {
       "a": "crates/league-seat-ui/src/composer.rs",
@@ -194,27 +212,42 @@
       "shared": 6
     },
     {
-      "a": "crates/league-scorer/src/cli.rs",
-      "b": "crates/league-scorer/src/lib.rs",
+      "a": "crates/league-eval/src/freeze_gate.rs",
+      "b": "crates/league-eval/tests/scorer_s3a_pipeline.rs",
       "either": 5,
       "partLabels": [
-        "league-scorer",
-        "league-scorer"
+        "league-eval",
+        "league-eval"
       ],
       "parts": [
-        "league-scorer",
-        "league-scorer"
+        "league-eval",
+        "league-eval"
       ],
       "relation": "inside",
       "shared": 5
+    },
+    {
+      "a": "crates/league-eval/src/cli.rs",
+      "b": "crates/league-eval/src/lib.rs",
+      "either": 9,
+      "partLabels": [
+        "league-eval",
+        "league-eval"
+      ],
+      "parts": [
+        "league-eval",
+        "league-eval"
+      ],
+      "relation": "inside",
+      "shared": 8
     }
   ],
   "changesTogetherNote": [
     "Confidence is low: fewer than 25 source files reach 10 revisions in the window.",
-    "Window: 180 days; a pair counts from 3 shared commits, since 17 source files reach 10 revisions; the floor rises to 10 when 25 do."
+    "Window: 180 days; a pair counts from 3 shared commits, since 19 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "6ac5958a2e55bf174a8b3727745ee8f51512349b",
+  "commit": "7d7b5d2a5d6cf2b82a7477269ff6b12960cb5cef",
   "defaultBranch": "main",
   "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
@@ -402,7 +435,7 @@
       "stages": [],
       "triggers": [
         "on a pull request",
-        "on a push to main touching 16 paths",
+        "on a push to main touching 17 paths",
         "or by hand"
       ],
       "untracked": "site/audit-report.json, which is not tracked"
@@ -946,13 +979,13 @@
   ],
   "engine": "1.27.0",
   "generated": [],
-  "generatedAt": "2026-12-03T06:18:15.788Z",
+  "generatedAt": "2026-12-03T07:08:29.405Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
-    "77 writes and 83 reads use paths built at run time and are not named here.",
+    "66 writes and 87 reads use paths built at run time and are not named here.",
     "1 write goes to places this repository does not track, so it is not listed as generated.",
-    "34 writes and 99 reads go to a path their caller passes, not to this repository.",
+    "34 writes and 100 reads go to a path their caller passes, not to this repository.",
     "3 writes and 1 read go to a temporary directory, not to this repository.",
     "4 commands are built at run time and not followed.",
     "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
@@ -1022,7 +1055,7 @@
     "league-seat-ui",
     "league-tui"
   ],
-  "unnamedWrites": 77,
+  "unnamedWrites": 66,
   "unread": [],
   "unreadFiles": 1,
   "unreadNote": [],
