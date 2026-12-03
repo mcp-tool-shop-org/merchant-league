@@ -4232,4 +4232,241 @@ mod tests {
         );
         assert!(13 - table_len < panel.rows.len());
     }
+
+    #[test]
+    fn help_modal_toggles_scrolls_respects_text_edit_and_screen_reader() {
+        let obs = sample_seat_observation();
+        let vp_80 = ViewportSize::new(80, 24);
+        let vp_100 = ViewportSize::new(100, 30);
+
+        // 1. Wide and compact turn status bars include ?:Help cleanly without overflow.
+        for vp in [vp_80, vp_100] {
+            let view = render_turn_screen(&obs, &SeatUiState::new(), PassKind::SubPassA, None, vp);
+            let Some(st_line) = &view.status_line else {
+                panic!("missing status_line at {:?}", vp);
+            };
+            let right_s: String = st_line.right.iter().map(|s| s.text.as_str()).collect();
+            assert!(
+                right_s.chars().count() <= usize::from(vp.width),
+                "overflow at {:?}: {right_s}",
+                vp
+            );
+            assert!(right_s.contains("?:Help"), "missing ?:Help in {right_s}");
+            assert!(right_s.ends_with("Ctrl+L:Lock q:Quit"));
+        }
+
+        // 2. `?` opens ViewModal, repeat `?` does not bounce-close, scrolling works & clamps, `Esc`/`q`/`?`/`F1` closes.
+        let opened = handle_seat_key(
+            &obs,
+            SeatUiState::new(),
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+        );
+        assert!(opened.state.help_open());
+        assert_eq!(
+            opened.intent.as_ref().map(|i| i.kind),
+            Some(SeatIntentKind::OpenHelpModal)
+        );
+        assert!(opened.view.modal.is_some());
+        let opened_txt = opened.view.plain_text();
+        assert!(opened_txt.contains("Keybindings & Phase Quick Reference"));
+        assert!(opened_txt.contains("TalkAndMarket"));
+        assert!(opened_txt.contains("AwaitingMandateReveal"));
+
+        let mut rep_st = handle_seat_key(
+            &obs,
+            opened.state,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            SeatKeyEvent::repeated(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        assert!(rep_st.help_open());
+
+        let max_scroll = render::help_modal_total_rows().saturating_sub(1);
+        for _ in 0..8 {
+            rep_st = handle_seat_key(
+                &obs,
+                rep_st,
+                PassKind::SubPassA,
+                None,
+                vp_100,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        assert_eq!(rep_st.help_scroll, max_scroll);
+        let step_up = handle_seat_key(
+            &obs,
+            rep_st,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Up, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(step_up.state.help_scroll, max_scroll - 1);
+        let step_home = handle_seat_key(
+            &obs,
+            step_up.state,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Home, SeatKeyModifiers::NONE),
+        );
+        assert_eq!(step_home.state.help_scroll, 0);
+
+        let closed_q = handle_seat_key(
+            &obs,
+            step_home.state,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Char('q'), SeatKeyModifiers::NONE),
+        );
+        assert!(!closed_q.state.help_open());
+        assert_eq!(
+            closed_q.intent.as_ref().map(|i| i.kind),
+            Some(SeatIntentKind::CloseHelpModal)
+        );
+
+        // 3. `F1` opens Help, `--no-color` strips modal palette styling, and `Ctrl+L` closes & locks.
+        let mut nc_state = SeatUiState::new();
+        nc_state.set_no_color(true);
+        let f1_open = handle_seat_key(
+            &obs,
+            nc_state,
+            PassKind::SubPassA,
+            None,
+            vp_80,
+            key(SeatKeyCode::F(1), SeatKeyModifiers::NONE),
+        );
+        assert!(f1_open.state.help_open());
+        let Some(modal) = &f1_open.view.modal else {
+            panic!("expected help ViewModal");
+        };
+        if let Some(title) = &modal.panel.title {
+            assert_eq!(title.style.fg, ViewColor::Reset);
+            assert_eq!(title.style.bg, ViewColor::Reset);
+        }
+        let handoff = handle_seat_key(
+            &obs,
+            f1_open.state,
+            PassKind::SubPassA,
+            None,
+            vp_80,
+            key(SeatKeyCode::Char('l'), SeatKeyModifiers::CTRL),
+        );
+        assert!(!handoff.state.help_open());
+        assert_eq!(
+            handoff.intent.as_ref().map(|i| i.kind),
+            Some(SeatIntentKind::LockAndHandOff)
+        );
+
+        // 4. Typing `?` during whisper/composer/notes editing inserts `?` instead of opening Help.
+        for edit_key in ['e', 'n'] {
+            let mut st = SeatUiState::new();
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp_100,
+                key(SeatKeyCode::Char(edit_key), SeatKeyModifiers::NONE),
+            )
+            .state;
+            let typed = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp_100,
+                key(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+            );
+            assert!(!typed.state.help_open());
+            assert!(typed.intent.is_none());
+            if edit_key == 'e' {
+                assert!(typed.state.composer_draft().contains('?'));
+            } else {
+                assert!(typed.state.notes_draft().contains('?'));
+            }
+        }
+        let mut w_st = SeatUiState::new();
+        w_st = handle_seat_key(
+            &obs,
+            w_st,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Char('4'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        w_st = handle_seat_key(
+            &obs,
+            w_st,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Char('e'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        let w_typed = handle_seat_key(
+            &obs,
+            w_st,
+            PassKind::SubPassA,
+            None,
+            vp_100,
+            key(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+        );
+        assert!(!w_typed.state.help_open());
+        assert_eq!(w_typed.state.whisper_draft(), "?");
+
+        // 5. `--screen-reader` mode renders linear header & scrolls cleanly without overshoot.
+        let mut sr_st = SeatUiState::new();
+        sr_st.set_screen_reader(true);
+        sr_st.screen_reader_scroll = 9;
+        let mut sr_open = handle_seat_key(
+            &obs,
+            sr_st,
+            PassKind::SubPassA,
+            None,
+            vp_80,
+            key(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+        );
+        assert!(sr_open.state.help_open());
+        assert_eq!(sr_open.state.screen_reader_scroll(), 0);
+        assert!(
+            sr_open
+                .view
+                .plain_text()
+                .contains("=== ACTIVE MODAL: KEYBINDINGS & HELP ===")
+        );
+        let help_sr_max = render::help_modal_total_rows();
+        for _ in 0..8 {
+            sr_open = handle_seat_key(
+                &obs,
+                sr_open.state,
+                PassKind::SubPassA,
+                None,
+                vp_80,
+                key(SeatKeyCode::PageDown, SeatKeyModifiers::NONE),
+            );
+        }
+        assert_eq!(sr_open.state.screen_reader_scroll(), help_sr_max);
+        let sr_close = handle_seat_key(
+            &obs,
+            sr_open.state,
+            PassKind::SubPassA,
+            None,
+            vp_80,
+            key(SeatKeyCode::Esc, SeatKeyModifiers::NONE),
+        );
+        assert!(!sr_close.state.help_open());
+        assert_eq!(
+            sr_close.intent.as_ref().map(|i| i.kind),
+            Some(SeatIntentKind::CloseHelpModal)
+        );
+    }
 }

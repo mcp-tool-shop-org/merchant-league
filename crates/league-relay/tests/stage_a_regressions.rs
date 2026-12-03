@@ -693,3 +693,372 @@ fn run_turn_emc_compacts_atomically_and_surfaces_unwritable_sidecar_error() {
         SeatOutcome::Delivered { .. }
     ));
 }
+
+#[test]
+fn remote_ai_join_retries_all_idempotent_rpcs_and_exports_verified_replay() {
+    use league_core::{Seat, SeatIdentity, TableId, TableSpec, TurnEngine, TurnPhase};
+    use league_relay::cli::{EXIT_OK, EXIT_RUNTIME_ERROR, execute_cli};
+    use league_relay::{
+        RemoteTableInfo, encode_remote_snapshot_json, encode_remote_table_info_json,
+    };
+    use league_seat_types::{
+        DEALT_MANDATE_COMMIT_SENTINEL, EndOfSeasonData, FinalScoreboard, LedgerProofView,
+        RemoteSeatObservationEnvelope, RemoteTableSnapshot, ReplayExportState, TableMode,
+        TranscriptExportState, Turn, TurnClockDisplay, TurnPacePreset, WhisperInboxSnapshot,
+    };
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, AtomicUsize, Ordering as AtomicOrdering},
+    };
+
+    let tmp = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+    let save_ok = tmp.path().join("save_ok");
+    let save_bad_sb = tmp.path().join("save_bad_sb");
+    let save_corrupt = tmp.path().join("save_corrupt");
+    for d in [&save_ok, &save_bad_sb, &save_corrupt] {
+        fs::create_dir_all(d).unwrap_or_else(|e| panic!("mkdir: {e}"));
+    }
+
+    let tid = TableId(772);
+    let info = RemoteTableInfo {
+        table_id: tid,
+        mode: TableMode::Game,
+        seat_count: 4,
+        preset: TurnPacePreset::SeasonMode,
+        clock_scale: 1,
+        turn: 1,
+        phase: TurnPhase::TalkAndMarket,
+        seat_identities: vec![
+            SeatIdentity::Human,
+            SeatIdentity::AiSyndicate,
+            SeatIdentity::AiSyndicate,
+            SeatIdentity::AiSyndicate,
+        ],
+        initial_seat_identities: vec![
+            SeatIdentity::Human,
+            SeatIdentity::AiSyndicate,
+            SeatIdentity::AiSyndicate,
+            SeatIdentity::AiSyndicate,
+        ],
+    };
+    let spec = TableSpec::standard_chiral_ring(tid, 4, 7).unwrap_or_else(|e| panic!("spec: {e}"));
+    let engine = TurnEngine::new(spec).unwrap_or_else(|e| panic!("engine: {e}"));
+    let obs1 = engine
+        .observe_seat(Seat(1))
+        .unwrap_or_else(|e| panic!("observe_seat: {e}"));
+    let env1 = RemoteSeatObservationEnvelope {
+        preview: obs1.to_public_preview_state(),
+        public_forecasts: obs1.public_forecasts.clone(),
+        auditor_hints: obs1.auditor_hints().to_vec(),
+        public_receipts: obs1.public_receipts.clone(),
+        mandate_commitment: DEALT_MANDATE_COMMIT_SENTINEL,
+        own_mandate: None,
+        own_mandate_salt_hex: None,
+    };
+    let base_snap = RemoteTableSnapshot {
+        table_id: tid,
+        seat: 1,
+        seat_identity: SeatIdentity::AiSyndicate,
+        preset: TurnPacePreset::SeasonMode,
+        clock_scale: 1,
+        clock: TurnClockDisplay::timed(43_200, 43_200),
+        seat_submitted_this_turn: false,
+        submitted_seat_count: 0,
+        early_advanced_turns: Vec::new(),
+        regent_timeout_turns: Vec::new(),
+        ledger_proof: LedgerProofView::default(),
+        whisper_inbox: WhisperInboxSnapshot::default(),
+        commodities: None,
+        observation: Some(env1),
+        end_of_season: None,
+    };
+    let mut submitted_snap = base_snap.clone();
+    submitted_snap.seat_submitted_this_turn = true;
+    let eos_sb = FinalScoreboard {
+        table_id: tid,
+        closed_turn: 32,
+        standings: Vec::new(),
+    };
+    let eos_snap = RemoteTableSnapshot {
+        observation: None,
+        seat_submitted_this_turn: true,
+        end_of_season: Some(EndOfSeasonData {
+            table_id: tid,
+            closed_turn: Turn(32),
+            scoreboard: eos_sb.clone(),
+            revealed_mandates: Vec::new(),
+            close_predicates: Vec::new(),
+            season_metrics: Vec::new(),
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        }),
+        ..base_snap.clone()
+    };
+
+    let info_bytes = encode_remote_table_info_json(&info).unwrap_or_default();
+    let base_bytes = encode_remote_snapshot_json(&base_snap).unwrap_or_default();
+    let sub_bytes = encode_remote_snapshot_json(&submitted_snap).unwrap_or_default();
+    let eos_bytes = encode_remote_snapshot_json(&eos_snap).unwrap_or_default();
+    let turns_json: Vec<serde_json::Value> = (1..=32u8)
+        .map(|t| serde_json::json!({ "turn": t }))
+        .collect();
+    let valid_replay_bytes = serde_json::to_vec(&serde_json::json!({
+        "format_version": 1,
+        "spec": {
+            "table_id": tid,
+            "mode": TableMode::Game,
+            "seat_count": 4,
+            "seats": [{}, {}, {}, {}]
+        },
+        "mode": TableMode::Game,
+        "seed": 7,
+        "beacon_mode": "ExternalDrand",
+        "eval_vrf_pubkey": serde_json::Value::Null,
+        "sealed_mandate_deal": {},
+        "mandate_commits": [null, null, null, null],
+        "turns": turns_json,
+        "mandate_reveals": [null, null, null, null],
+        "scoreboard": eos_sb
+    }))
+    .unwrap_or_default();
+    let diverged_replay_bytes = serde_json::to_vec(&serde_json::json!({
+        "format_version": 1,
+        "spec": {
+            "table_id": tid,
+            "mode": TableMode::Game,
+            "seat_count": 4,
+            "seats": [{}, {}, {}, {}]
+        },
+        "mode": TableMode::Game,
+        "seed": 7,
+        "beacon_mode": "ExternalDrand",
+        "eval_vrf_pubkey": serde_json::Value::Null,
+        "sealed_mandate_deal": {},
+        "mandate_commits": [null, null, null, null],
+        "turns": turns_json,
+        "mandate_reveals": [null, null, null, null],
+        "scoreboard": {
+            "table_id": tid,
+            "closed_turn": 24,
+            "standings": []
+        }
+    }))
+    .unwrap_or_default();
+    let corrupt_replay_bytes = b"{not-valid-replay".to_vec();
+    let transcript_src_bytes = serde_json::to_vec(&serde_json::json!({
+        "table_id": tid,
+        "perspective_seat": 1,
+        "entries": []
+    }))
+    .unwrap_or_default();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("addr: {e}"));
+    listener
+        .set_nonblocking(true)
+        .unwrap_or_else(|e| panic!("nonblocking: {e}"));
+
+    let replay_mode = Arc::new(AtomicU8::new(0));
+    let replay_mode_bg = Arc::clone(&replay_mode);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+
+    let info_hits = Arc::new(AtomicUsize::new(0));
+    let join_hits = Arc::new(AtomicUsize::new(0));
+    let state_hits = Arc::new(AtomicUsize::new(0));
+    let submit_hits = Arc::new(AtomicUsize::new(0));
+    let replay_hits = Arc::new(AtomicUsize::new(0));
+    let tx_hits = Arc::new(AtomicUsize::new(0));
+
+    let info_hits_bg = Arc::clone(&info_hits);
+    let join_hits_bg = Arc::clone(&join_hits);
+    let state_hits_bg = Arc::clone(&state_hits);
+    let submit_hits_bg = Arc::clone(&submit_hits);
+    let replay_hits_bg = Arc::clone(&replay_hits);
+    let tx_hits_bg = Arc::clone(&tx_hits);
+
+    let valid_replay_bg = valid_replay_bytes.clone();
+    let th = std::thread::spawn(move || {
+        while !stop_bg.load(AtomicOrdering::SeqCst) {
+            match listener.accept() {
+                Ok((mut s, _)) => {
+                    let _ = s.set_nonblocking(false);
+                    let mut rdr = BufReader::new(&s);
+                    let mut req_line = String::new();
+                    if rdr.read_line(&mut req_line).is_err() {
+                        continue;
+                    }
+                    let path = req_line.split_whitespace().nth(1).unwrap_or("").to_owned();
+                    let mut cl = 0usize;
+                    loop {
+                        let mut l = String::new();
+                        if rdr.read_line(&mut l).is_err() || l.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = l.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            cl = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    if cl > 0 {
+                        let mut buf = vec![0u8; cl];
+                        let _ = rdr.read_exact(&mut buf);
+                    }
+
+                    let send_503 = match path.as_str() {
+                        "/v1/table-info" => info_hits_bg.fetch_add(1, AtomicOrdering::SeqCst) == 0,
+                        "/v1/join" => {
+                            if join_hits_bg.fetch_add(1, AtomicOrdering::SeqCst) == 0 {
+                                drop(s);
+                                continue;
+                            }
+                            false
+                        }
+                        "/v1/state/1" => state_hits_bg.fetch_add(1, AtomicOrdering::SeqCst) == 0,
+                        "/v1/submit-turn" => {
+                            submit_hits_bg.fetch_add(1, AtomicOrdering::SeqCst) == 0
+                        }
+                        "/v1/replay-bytes" => {
+                            replay_hits_bg.fetch_add(1, AtomicOrdering::SeqCst) == 0
+                                && replay_mode_bg.load(AtomicOrdering::SeqCst) == 0
+                        }
+                        "/v1/transcript-source/1" => {
+                            tx_hits_bg.fetch_add(1, AtomicOrdering::SeqCst) == 0
+                        }
+                        _ => false,
+                    };
+                    if send_503 {
+                        let body = br#"{"error":"temporary 503 outage"}"#;
+                        let hdr = format!(
+                            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = s.write_all(hdr.as_bytes());
+                        let _ = s.write_all(body);
+                        let _ = s.flush();
+                        let _ = s.shutdown(std::net::Shutdown::Write);
+                        continue;
+                    }
+
+                    let (status, reason, body): (u16, &str, &[u8]) = match path.as_str() {
+                        "/v1/table-info" => (200, "OK", &info_bytes),
+                        "/v1/join" => (200, "OK", &base_bytes),
+                        "/v1/whisper/submit" => (200, "OK", br#"{"accepted":true}"#),
+                        "/v1/submit-turn" => (200, "OK", &sub_bytes),
+                        "/v1/state/1" => (200, "OK", &eos_bytes),
+                        "/v1/replay-bytes" => match replay_mode_bg.load(AtomicOrdering::SeqCst) {
+                            0 => (200, "OK", &valid_replay_bg),
+                            1 => (200, "OK", &diverged_replay_bytes),
+                            _ => (200, "OK", &corrupt_replay_bytes),
+                        },
+                        "/v1/transcript-source/1" => (200, "OK", &transcript_src_bytes),
+                        _ => (404, "Not Found", b"{}"),
+                    };
+                    let hdr = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(hdr.as_bytes());
+                    let _ = s.write_all(body);
+                    let _ = s.flush();
+                    let _ = s.shutdown(std::net::Shutdown::Write);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let url = format!("http://{addr}");
+    let mut out_ok = Vec::new();
+    let mut err_ok = Vec::new();
+    let code_ok = execute_cli(
+        [
+            "--join",
+            &url,
+            "--seat",
+            "1",
+            "--save-dir",
+            &save_ok.to_string_lossy(),
+            "--export-replay",
+            "--export-transcript",
+            "--verbose",
+        ],
+        |_| None,
+        &mut out_ok,
+        &mut err_ok,
+    );
+    assert_eq!(code_ok, EXIT_OK);
+    let out_str = String::from_utf8_lossy(&out_ok);
+    let err_str = String::from_utf8_lossy(&err_ok);
+    assert!(out_str.contains("REMOTE_JOIN_OK"), "stdout={out_str}");
+    assert!(out_str.contains("game-772.replay.json"), "stdout={out_str}");
+    for tag in [
+        "fetch_table_info_retry",
+        "fetch_table_info_recovered",
+        "join_seat_retry",
+        "join_seat_recovered",
+        "submit_turn_bundle_retry",
+        "submit_turn_bundle_recovered",
+        "fetch_state_retry",
+        "fetch_state_recovered",
+        "fetch_replay_bytes_retry",
+        "fetch_replay_bytes_recovered",
+        "fetch_transcript_source_retry",
+        "fetch_transcript_source_recovered",
+    ] {
+        assert!(
+            err_str.contains(tag),
+            "missing `{tag}` in stderr:\n{err_str}"
+        );
+    }
+    let exported_replay = save_ok.join("game-772.replay.json");
+    assert_eq!(
+        fs::read(&exported_replay).unwrap_or_default(),
+        valid_replay_bytes
+    );
+    assert!(save_ok.join("game-772-seat-1.transcript.json").exists());
+
+    for (mode, save_dir, name) in [
+        (1u8, &save_bad_sb, "diverged.replay.json"),
+        (2u8, &save_corrupt, "corrupt.replay.json"),
+    ] {
+        replay_mode.store(mode, AtomicOrdering::SeqCst);
+        let target_file = save_dir.join(name);
+        let export_arg = format!("--export-replay={}", target_file.display());
+        let mut out_bad = Vec::new();
+        let mut err_bad = Vec::new();
+        let code_bad = execute_cli(
+            [
+                "--join",
+                &url,
+                "--seat",
+                "1",
+                "--save-dir",
+                &save_dir.to_string_lossy(),
+                &export_arg,
+            ],
+            |_| None,
+            &mut out_bad,
+            &mut err_bad,
+        );
+        assert_eq!(code_bad, EXIT_RUNTIME_ERROR, "mode={mode}");
+        assert!(
+            !target_file.exists(),
+            "mode={mode} must refuse before writing {}",
+            target_file.display()
+        );
+    }
+
+    stop.store(true, AtomicOrdering::SeqCst);
+    let _ = th.join();
+}

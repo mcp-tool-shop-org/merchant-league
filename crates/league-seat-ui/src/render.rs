@@ -500,17 +500,27 @@ fn turn_status_right(state: &SeatUiState, max_width: usize) -> String {
 
     let mut candidates = Vec::new();
     candidates.push(format!(
-        "[{full_mode}] c:Codes {digest_full} r:Chron {proof_full} p:WhatIf Ctrl+L:Lock q:Quit"
+        "[{full_mode}] c:Codes {digest_full} r:Chron {proof_full} p:WhatIf ?:Help Ctrl+L:Lock q:Quit"
     ));
     if max_width >= 100 {
         candidates.push(format!(
-            "[{full_mode}] {digest_full} {proof_full} p:WhatIf Ctrl+L:Lock q:Quit"
+            "[{full_mode}] {digest_full} {proof_full} p:WhatIf ?:Help Ctrl+L:Lock q:Quit"
         ));
         candidates.push(format!(
-            "[{full_mode}] {digest_full} {proof_full} Ctrl+L:Lock q:Quit"
+            "[{full_mode}] {digest_full} {proof_full} ?:Help Ctrl+L:Lock q:Quit"
         ));
+        candidates.push(format!("[{full_mode}] ?:Help Ctrl+L:Lock q:Quit"));
         candidates.push(format!("[{full_mode}] Ctrl+L:Lock q:Quit"));
     }
+    candidates.push(format!(
+        "[{compact_mode}] c:Codes {digest_short} r:Chron {proof_short} p:WhatIf ?:Help Ctrl+L:Lock q:Quit"
+    ));
+    candidates.push(format!(
+        "[{compact_mode}] {digest_short} r:Chron {proof_short} p:WhatIf ?:Help Ctrl+L:Lock q:Quit"
+    ));
+    candidates.push(format!(
+        "[{compact_mode}] {digest_short} {proof_short} ?:Help Ctrl+L:Lock q:Quit"
+    ));
     candidates.push(format!(
         "[{compact_mode}] c:Codes {digest_short} r:Chron {proof_short} p:WhatIf Ctrl+L:Lock q:Quit"
     ));
@@ -520,6 +530,7 @@ fn turn_status_right(state: &SeatUiState, max_width: usize) -> String {
     candidates.push(format!(
         "[{compact_mode}] {digest_short} {proof_short} Ctrl+L:Lock q:Quit"
     ));
+    candidates.push(format!("[{compact_mode}] ?:Help Ctrl+L:Lock q:Quit"));
     candidates.push(format!("[{compact_mode}] Ctrl+L:Lock q:Quit"));
     candidates.push("Ctrl+L:Lock q:Quit".to_owned());
 
@@ -581,6 +592,8 @@ pub(crate) fn build_turn_screen(
         Some(build_chronicle_modal(obs, state, commodities))
     } else if state.ledger_drawer_open {
         Some(build_ledger_drawer_modal(obs, state))
+    } else if state.help_open {
+        Some(build_help_modal(state))
     } else {
         None
     };
@@ -2264,6 +2277,78 @@ fn build_ledger_drawer_modal(_obs: &SeatObservation, state: &SeatUiState) -> Vie
     }
 }
 
+fn help_modal_rows() -> Vec<ViewRow> {
+    let lines = [
+        "Scroll: Up/Down/PgUp/PgDn/Home | Close: Esc / q / ? / F1",
+        "",
+        "--- Turn Phases & Season Flow ---",
+        "1. TalkAndMarket (Sub-Pass A): offers, checks, escrows, whispers.",
+        "2. Sub-Pass B (Post-Lock): CancelOffer locked; stage Tab 2 bundle.",
+        "3. Commit/Reveal/Sweep: batch trades, swaps, upkeep, spoilage.",
+        "4. Close T24..32 -> AwaitingMandateReveal -> Completed.",
+        "   Closing rolls begin T24 (35.00% each Sweep, hard cap T32).",
+        "",
+        "--- Global & Panel Navigation ---",
+        "1-4 / Tab / BackTab : Switch Center Tab (1..4)",
+        "F6                  : Cycle Zone (Ledger -> Center -> Private)",
+        "Up/Down/PgUp/PgDn   : Move row / scroll zone (Home: top)",
+        "? / F1              : Toggle this Keybindings & Phase Reference",
+        "r / F2              : Sweep Chronicle ([/] steps turn receipts)",
+        "v / F3              : Verified XRPL Ledger proof drawer modal",
+        "c / d               : Toggle plain codes (c) / Season Digest (d)",
+        "Ctrl+L / q / Ctrl+C : Lock & hand off (Ctrl+L) | Quit (q/Ctrl+C)",
+        "",
+        "--- Composer & Diplomatic Desk Tabs ---",
+        "[ / ]               : Cycle action (T1), section (T2), intent (T4)",
+        "Left/Right/+/-/Space: Adjust field or toggle What-If row (Tab 3)",
+        "Enter               : Apply T1, stage T2, What-If T3, send T4",
+        "p                   : Jump to What-If Sandbox & compute preview",
+        "e / w / n           : Edit draft (e), whisper (w), notes (n)",
+        "Ctrl+U / Del / X    : Clear whisper (^U), section (Del), all (X)",
+        "t (Tab 4)           : Release sub-round whisper barrier tick",
+        "",
+        "--- Post-Season Screens ---",
+        "AwaitingMandateReveal: Enter or Space reveals Turn-1 Mandate.",
+        "Completed (EOS 1-4)  : 1-4/Tab scroll | c:Codes e:Replay t:Tx",
+    ];
+    lines
+        .into_iter()
+        .map(|s| ViewRow::from_plain(s.to_owned()))
+        .collect()
+}
+
+pub(crate) fn help_modal_total_rows() -> usize {
+    help_modal_rows().len()
+}
+
+fn build_help_modal(state: &SeatUiState) -> ViewModal {
+    let rows = help_modal_rows();
+    let total = rows.len();
+    let offset = state.help_scroll.min(total.saturating_sub(1));
+    ViewModal {
+        width_pct: 88,
+        height_pct: 82,
+        panel: ViewPanel {
+            title: Some(ViewLabel::styled(
+                "Keybindings & Phase Quick Reference (? / F1)".to_owned(),
+                ViewStyle {
+                    fg: ViewColor::Cyan,
+                    bg: ViewColor::Reset,
+                    bold: true,
+                    ..ViewStyle::plain()
+                },
+            )),
+            alignment: ViewAlign::Left,
+            bordered: true,
+            tabs: None,
+            table: None,
+            rows,
+            selected_row: None,
+            scroll: Some(ViewScroll { offset, total }),
+        },
+    }
+}
+
 fn append_what_if_preview_result(
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
@@ -3584,6 +3669,12 @@ fn build_screen_reader_turn_rows(
             "=== ACTIVE MODAL: {title} ==="
         )));
         rows.extend(ledger_drawer_rows(state));
+        rows.push(ViewRow::from_plain(String::new()));
+    } else if state.help_open {
+        rows.push(ViewRow::from_plain(
+            "=== ACTIVE MODAL: KEYBINDINGS & HELP ===".to_owned(),
+        ));
+        rows.extend(help_modal_rows());
         rows.push(ViewRow::from_plain(String::new()));
     }
 

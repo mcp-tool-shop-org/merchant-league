@@ -1184,6 +1184,8 @@ mod tests {
             SeatIntent::lock_and_hand_off(),
             SeatIntent::open_chronicle_modal(),
             SeatIntent::close_chronicle_modal(),
+            SeatIntent::open_help_modal(),
+            SeatIntent::close_help_modal(),
             SeatIntent::quit(),
         ];
         assert_eq!(intents[0].kind, SeatIntentKind::SubmitMarketAction);
@@ -1192,7 +1194,9 @@ mod tests {
         assert_eq!(intents[3].kind, SeatIntentKind::LockAndHandOff);
         assert_eq!(intents[4].kind, SeatIntentKind::OpenChronicleModal);
         assert_eq!(intents[5].kind, SeatIntentKind::CloseChronicleModal);
-        assert_eq!(intents[6].kind, SeatIntentKind::Quit);
+        assert_eq!(intents[6].kind, SeatIntentKind::OpenHelpModal);
+        assert_eq!(intents[7].kind, SeatIntentKind::CloseHelpModal);
+        assert_eq!(intents[8].kind, SeatIntentKind::Quit);
         let encoded = match serde_json::to_string(&intents) {
             Ok(s) => s,
             Err(err) => panic!("encode intents failed: {err}"),

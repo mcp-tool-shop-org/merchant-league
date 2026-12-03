@@ -9,8 +9,8 @@ use league_seat_types::{
 
 use crate::render::{
     center_tab_prefix_len, center_tab_total_rows, chronicle_modal_total_rows,
-    end_of_season_total_rows, ledger_drawer_total_rows, private_drawer_total_rows,
-    public_ledger_total_rows,
+    end_of_season_total_rows, help_modal_total_rows, ledger_drawer_total_rows,
+    private_drawer_total_rows, public_ledger_total_rows,
 };
 use crate::state::{
     ALL_DIPLOMATIC_INTENTS, ALL_MARKET_KINDS, BundleComposerFields, BundleSection, CenterTab,
@@ -114,6 +114,9 @@ pub(crate) fn apply_seat_key(
     }
     if state.ledger_drawer_open {
         return handle_ledger_drawer_key(state, viewport, key);
+    }
+    if state.help_open {
+        return handle_help_modal_key(state, viewport, key);
     }
     if state.whisper_edit_active {
         return handle_whisper_text_key(state, key);
@@ -245,6 +248,8 @@ fn apply_seat_key_body(
             | SeatKeyCode::Char('L')
             | SeatKeyCode::Char('r')
             | SeatKeyCode::Char('v')
+            | SeatKeyCode::Char('?')
+            | SeatKeyCode::F(1)
             | SeatKeyCode::F(2)
             | SeatKeyCode::F(3)
             | SeatKeyCode::Char('t')
@@ -270,6 +275,10 @@ fn apply_seat_key_body(
         SeatKeyCode::Char('v') | SeatKeyCode::F(3) => {
             state.set_ledger_drawer_open(true);
             Some(SeatIntent::open_ledger_drawer())
+        }
+        SeatKeyCode::Char('?') | SeatKeyCode::F(1) => {
+            state.set_help_open(true);
+            Some(SeatIntent::open_help_modal())
         }
         SeatKeyCode::Char('c') => {
             state.plain_codes = !state.plain_codes;
@@ -487,6 +496,51 @@ fn handle_ledger_drawer_key(
         {
             state.set_ledger_drawer_open(false);
             Some(SeatIntent::close_ledger_drawer())
+        }
+        _ => None,
+    }
+}
+
+fn handle_help_modal_key(
+    state: &mut SeatUiState,
+    viewport: ViewportSize,
+    key: SeatKeyEvent,
+) -> Option<SeatIntent> {
+    let body_rows = help_modal_total_rows();
+    let page_step = if state.screen_reader {
+        usize::from(viewport.height.saturating_sub(4)).max(4)
+    } else {
+        6
+    };
+    let max_scroll = if state.screen_reader {
+        // Linear screen-reader view prepends `"=== ACTIVE MODAL: KEYBINDINGS & HELP ==="` above `body_rows`.
+        body_rows
+    } else {
+        body_rows.saturating_sub(1)
+    };
+    if apply_modal_scroll_key(
+        if state.screen_reader {
+            &mut state.screen_reader_scroll
+        } else {
+            &mut state.help_scroll
+        },
+        max_scroll,
+        page_step,
+        key.code,
+    ) {
+        return None;
+    }
+    match key.code {
+        SeatKeyCode::Char('c') if !key.is_repeat && key.modifiers.ctrl => Some(SeatIntent::quit()),
+        SeatKeyCode::Char('l') | SeatKeyCode::Char('L') if !key.is_repeat && key.modifiers.ctrl => {
+            state.set_help_open(false);
+            Some(SeatIntent::lock_and_hand_off())
+        }
+        SeatKeyCode::Esc | SeatKeyCode::Char('q') | SeatKeyCode::Char('?') | SeatKeyCode::F(1)
+            if !key.is_repeat =>
+        {
+            state.set_help_open(false);
+            Some(SeatIntent::close_help_modal())
         }
         _ => None,
     }

@@ -886,6 +886,8 @@ pub struct SeatUiState {
     pub(crate) chronicle_open: bool,
     pub(crate) ledger_drawer_open: bool,
     pub(crate) ledger_drawer_scroll: usize,
+    pub(crate) help_open: bool,
+    pub(crate) help_scroll: usize,
     pub(crate) ledger_proof: Option<LedgerProofView>,
     pub(crate) plain_codes: bool,
     pub(crate) no_color: bool,
@@ -966,6 +968,7 @@ impl SeatUiState {
             self.ledger_drawer_scroll = 0;
             self.screen_reader_scroll = 0;
             self.chronicle_open = false;
+            self.help_open = false;
         }
     }
 
@@ -973,6 +976,23 @@ impl SeatUiState {
     #[must_use]
     pub const fn ledger_drawer_open(&self) -> bool {
         self.ledger_drawer_open
+    }
+
+    /// Opens or closes the `?` / `F1` keybinding & phase quick-reference help modal.
+    pub fn set_help_open(&mut self, open: bool) {
+        self.help_open = open;
+        if open {
+            self.help_scroll = 0;
+            self.screen_reader_scroll = 0;
+            self.chronicle_open = false;
+            self.ledger_drawer_open = false;
+        }
+    }
+
+    /// Returns `true` when the `?` / `F1` keybinding & phase quick-reference help modal is open.
+    #[must_use]
+    pub const fn help_open(&self) -> bool {
+        self.help_open
     }
 
     /// Updates the host-supplied turn clock countdown display.
@@ -1021,6 +1041,7 @@ impl SeatUiState {
             self.chronicle_scroll = 0;
             self.screen_reader_scroll = 0;
             self.ledger_drawer_open = false;
+            self.help_open = false;
         }
     }
 
@@ -1149,6 +1170,7 @@ impl fmt::Debug for SeatUiState {
             .field("active_tab", &self.active_tab)
             .field("selection", &self.selection)
             .field("chronicle_open", &self.chronicle_open)
+            .field("help_open", &self.help_open)
             .field("plain_codes", &self.plain_codes)
             .field("clock_display", &self.clock_display)
             .field("composer_draft", &"<redacted>")

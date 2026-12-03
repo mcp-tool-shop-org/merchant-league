@@ -2973,6 +2973,8 @@ impl TuiHostSession {
             | SeatIntentKind::ReleaseWhisperTick
             | SeatIntentKind::OpenLedgerDrawer
             | SeatIntentKind::CloseLedgerDrawer
+            | SeatIntentKind::OpenHelpModal
+            | SeatIntentKind::CloseHelpModal
             | SeatIntentKind::SubmitMandateReveal
             | SeatIntentKind::ExportReplay
             | SeatIntentKind::ExportTranscript
@@ -3114,6 +3116,14 @@ impl TuiHostSession {
             }
             SeatIntentKind::CloseLedgerDrawer => {
                 self.seat_states[idx].set_ledger_drawer_open(false);
+                Ok(())
+            }
+            SeatIntentKind::OpenHelpModal => {
+                self.seat_states[idx].set_help_open(true);
+                Ok(())
+            }
+            SeatIntentKind::CloseHelpModal => {
+                self.seat_states[idx].set_help_open(false);
                 Ok(())
             }
             SeatIntentKind::SendWhisper => {
@@ -5351,6 +5361,14 @@ impl RemoteTuiSession {
             }
             SeatIntentKind::CloseLedgerDrawer => {
                 self.seat_state.set_ledger_drawer_open(false);
+                Ok(())
+            }
+            SeatIntentKind::OpenHelpModal => {
+                self.seat_state.set_help_open(true);
+                Ok(())
+            }
+            SeatIntentKind::CloseHelpModal => {
+                self.seat_state.set_help_open(false);
                 Ok(())
             }
             SeatIntentKind::SendWhisper => {
@@ -11596,6 +11614,22 @@ mod tests {
             session.apply_seat_intent(Seat(0), SeatIntent::close_ledger_drawer()),
             "close drawer",
         );
+        must_ok(
+            session.apply_seat_intent(Seat(0), SeatIntent::open_help_modal()),
+            "open help modal",
+        );
+        assert_eq!(
+            session.seat_ui_state(Seat(0)).map(|s| s.help_open()),
+            Some(true)
+        );
+        must_ok(
+            session.apply_seat_intent(Seat(0), SeatIntent::close_help_modal()),
+            "close help modal",
+        );
+        assert_eq!(
+            session.seat_ui_state(Seat(0)).map(|s| s.help_open()),
+            Some(false)
+        );
         let bad_missing = SeatIntent {
             kind: SeatIntentKind::SendWhisper,
             market_action: None,
@@ -12203,6 +12237,14 @@ mod tests {
         must_ok(
             remote.apply_remote_intent(&obs, SeatIntent::close_ledger_drawer()),
             "close drawer",
+        );
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::open_help_modal()),
+            "open help modal",
+        );
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::close_help_modal()),
+            "close help modal",
         );
 
         // Whisper missing/bad header/over-word-limit/relay 422 + tick 409
@@ -14163,5 +14205,56 @@ mod tests {
         assert!(tab4_panel.rows.len() > 5);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_help_modal_key_flow_renders_and_preserves_notes_question_mark() {
+        let vp_100 = ViewportSize::new(100, 30);
+        let mut terminal = must_ok(Terminal::new(TestBackend::new(100, 30)), "tb 100x30");
+        let mut session = must_ok(
+            TuiHostSession::from_standard_setup(TableId(81_653), 4, 1, 11),
+            "setup 1 human",
+        );
+        must_ok(session.advance_bots_without_curtain(), "lift curtain");
+
+        must_ok(
+            terminal.draw(|f| must_ok(session.render_current_frame(f), "draw base")),
+            "draw base",
+        );
+        let base_txt = screen_text(&terminal);
+        assert!(base_txt.contains("?:Help"), "missing ?:Help:\n{base_txt}");
+
+        let _ = must_ok(session.handle_key_event(key('?'), vp_100), "open help");
+        assert_eq!(
+            session.seat_ui_state(Seat(0)).map(|s| s.help_open()),
+            Some(true)
+        );
+        must_ok(
+            terminal.draw(|f| must_ok(session.render_current_frame(f), "draw help")),
+            "draw help",
+        );
+        let help_txt = screen_text(&terminal);
+        assert!(help_txt.contains("Keybindings & Phase Quick Reference"));
+        assert!(help_txt.contains("TalkAndMarket"));
+
+        let _ = must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::Esc), vp_100),
+            "close help",
+        );
+        assert_eq!(
+            session.seat_ui_state(Seat(0)).map(|s| s.help_open()),
+            Some(false)
+        );
+
+        let _ = must_ok(session.handle_key_event(key('n'), vp_100), "notes edit");
+        let _ = must_ok(session.handle_key_event(key('?'), vp_100), "type question");
+        assert_eq!(
+            session.seat_ui_state(Seat(0)).map(|s| s.help_open()),
+            Some(false)
+        );
+        assert_eq!(
+            session.seat_ui_state(Seat(0)).map(|s| s.notes_draft()),
+            Some("?")
+        );
     }
 }

@@ -567,6 +567,10 @@ pub enum SeatIntentKind {
     OpenLedgerDrawer,
     /// Closes the `[Verified on XRPL Ledger #...]` drawer modal.
     CloseLedgerDrawer,
+    /// Opens the keybinding & phase quick-reference help modal (`?` or `F1`).
+    OpenHelpModal,
+    /// Closes the keybinding & phase quick-reference help modal.
+    CloseHelpModal,
     /// Submits Turn-1 Private Charter Mandate reveals once the season enters `AwaitingMandateReveal`.
     SubmitMandateReveal,
     /// Exports the verified `SeasonReplayLog` (or replay file) at `Completed` season close.
@@ -710,6 +714,30 @@ impl SeatIntent {
     pub const fn close_ledger_drawer() -> Self {
         Self {
             kind: SeatIntentKind::CloseLedgerDrawer,
+            market_action: None,
+            bundle_action: None,
+            what_if: None,
+            whisper: None,
+        }
+    }
+
+    /// Constructs an intent to open the keybinding & phase quick-reference help modal.
+    #[must_use]
+    pub const fn open_help_modal() -> Self {
+        Self {
+            kind: SeatIntentKind::OpenHelpModal,
+            market_action: None,
+            bundle_action: None,
+            what_if: None,
+            whisper: None,
+        }
+    }
+
+    /// Constructs an intent to close the keybinding & phase quick-reference help modal.
+    #[must_use]
+    pub const fn close_help_modal() -> Self {
+        Self {
+            kind: SeatIntentKind::CloseHelpModal,
             market_action: None,
             bundle_action: None,
             what_if: None,
