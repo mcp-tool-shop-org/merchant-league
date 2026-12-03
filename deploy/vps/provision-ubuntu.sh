@@ -67,8 +67,9 @@ if ! command -v caddy >/dev/null 2>&1; then
     echo "[provision] ERROR: downloaded Caddy archive key is not a valid PGP public key" >&2
     exit 1
   fi
+  OBSERVED_CADDY_FPRS="$(printf '%s\n' "$CADDY_KEY_META" | awk -F: '/^fpr:/ { print toupper($10) }' | paste -sd, -)"
   if ! printf '%s\n' "$CADDY_KEY_META" | awk -F: '/^fpr:/ { print toupper($10) }' | grep -Fxq "$EXPECTED_CADDY_FPR"; then
-    echo "[provision] ERROR: downloaded Caddy PGP key fingerprint does not match expected $EXPECTED_CADDY_FPR" >&2
+    echo "[provision] ERROR: downloaded Caddy PGP key fingerprint(s) [${OBSERVED_CADDY_FPRS}] do not match expected $EXPECTED_CADDY_FPR (if Caddy rotated its signing key, verify the new fingerprint and pass CADDY_EXPECTED_PGP_FPR=<40-hex>)" >&2
     exit 1
   fi
   echo "[provision] Verified Caddy PGP public key fingerprint: $EXPECTED_CADDY_FPR"
