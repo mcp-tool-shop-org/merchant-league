@@ -22,18 +22,18 @@ Run `league-eval <COMMAND> --help` for full per-command flags, defaults, and mul
   `silent` with `BASELINE_REQUIRES_TALK`) file-backed policies alongside `"local"` OpenAI-compatible
   model seats.
   ```bash
-  league-eval play --seats seats.json --wrapper wrapper.md --arm off --communication talk --out runs/g01
+  league-eval play --game-dir runs/g01 --seats seats.json --wrapper wrapper.md --arm off --communication talk --seed 1
   ```
 - **`select`** — Deterministically sample stratified early/mid/late pre-act checkpoints across games
-  (`manifest.json`).
+  (`selection_list.json`).
   ```bash
-  league-eval select --games runs/g01,runs/g02 --per-game 6 --strata 2,2,2 --seed 42 --out selected/manifest.json
+  league-eval select --games runs/g01,runs/g02 --per-game 6 --strata 2,2,2 --selection-seed 42 --out selected/selection_list.json
   ```
 - **`branch`** — Replay frozen pre-act checkpoints across `--arms <off,control,on>` and
   `--communication <talk|silent>` while holding peer actions fixed (`COMMUNICATION_CONDITION_MISMATCH`
   if the source checkpoint disagrees).
   ```bash
-  league-eval branch --list selected/manifest.json --seats seats.json --wrapper wrapper.md --arms off,control,on --out branches/
+  league-eval branch --list selected/selection_list.json --seats seats.json --wrapper wrapper.md --arms off,control,on --out branches/
   ```
 - **`seed-block`** — Generate a deterministic 4-seat Latin-square rotational seed-block manifest and
   rotated `*.seats.json` files (`4` seat rotations per seed) for full-season cross-play blocks.
