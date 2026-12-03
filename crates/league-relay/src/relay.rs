@@ -10193,5 +10193,178 @@ mod timestamp_tests {
 }
 
 #[cfg(test)]
-#[path = "relay_stage_a_tests.rs"]
-mod stage_a_tests;
+mod stage_a_tests {
+    use super::{
+        ResponseFormatConfig, Round, append_transcript_turn, load_transcript,
+        rollback_transcript_to_len, validate_structured_reply,
+    };
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn validate_structured_reply_enforces_refs_arrays_dependencies_patterns_and_type_arrays() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "additionalProperties": { "type": ["string", "null"] },
+            "required": ["items", "tuple"],
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/OrderItem" }
+                },
+                "tuple": {
+                    "type": "array",
+                    "prefixItems": [
+                        { "type": "string", "const": "open" },
+                        { "$ref": "#/definitions/Qty" }
+                    ],
+                    "items": { "type": "boolean" }
+                },
+                "trigger": { "type": "string" },
+                "dep_a": { "type": "string" },
+                "dep_b": { "type": "integer" }
+            },
+            "dependentRequired": {
+                "trigger": ["dep_a"]
+            },
+            "dependentSchemas": {
+                "trigger": {
+                    "required": ["dep_b"]
+                }
+            },
+            "patternProperties": {
+                "^meta_[a-z]+$": { "type": "integer" }
+            },
+            "propertyNames": { "pattern": "^[a-z_]+$" },
+            "$defs": {
+                "OrderItem": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["good"],
+                    "properties": {
+                        "good": { "type": "string" }
+                    }
+                }
+            },
+            "definitions": {
+                "Qty": { "type": "integer" }
+            }
+        });
+        let rf = ResponseFormatConfig::from_json_str(&schema.to_string(), None)
+            .unwrap_or_else(|e| panic!("from_json_str: {e}"));
+
+        let valid_reply = serde_json::json!({
+            "items": [{ "good": "Raw(0)" }],
+            "tuple": ["open", 3, true],
+            "trigger": "on",
+            "dep_a": "ok",
+            "dep_b": 7,
+            "meta_tag": 42,
+            "extra_note": null
+        });
+        assert!(validate_structured_reply(&valid_reply.to_string(), &rf).is_ok());
+
+        for bad in [
+            serde_json::json!({ "items": [{ "good": 123 }], "tuple": ["open", 1] }),
+            serde_json::json!({ "items": [{ "good": "x", "extra": 1 }], "tuple": ["open", 1] }),
+            serde_json::json!({ "items": [], "tuple": ["open", "not_int"] }),
+            serde_json::json!({ "items": [], "tuple": ["open", 1, "not_bool"] }),
+            serde_json::json!({ "items": [], "tuple": ["open", 1], "trigger": "on", "dep_b": 1 }),
+            serde_json::json!({ "items": [], "tuple": ["open", 1], "trigger": "on", "dep_a": "ok" }),
+            serde_json::json!({ "items": [], "tuple": ["open", 1], "meta_foo": "not_int" }),
+            serde_json::json!({ "items": [], "tuple": ["open", 1], "BadKey": "ok" }),
+            serde_json::json!({ "items": [], "tuple": ["open", 1], "extra_field": 99 }),
+        ] {
+            assert!(
+                validate_structured_reply(&bad.to_string(), &rf).is_err(),
+                "invalid reply must fail validation: {bad}"
+            );
+        }
+
+        let strict_empty = ResponseFormatConfig::from_json_str(
+            &serde_json::json!({ "type": "object", "additionalProperties": false }).to_string(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("strict_empty: {e}"));
+        assert!(validate_structured_reply("{}", &strict_empty).is_ok());
+        assert!(validate_structured_reply(r#"{"x":1}"#, &strict_empty).is_err());
+
+        let cyclic_rf = ResponseFormatConfig {
+            name: "cyclic".to_owned(),
+            strict: Some(true),
+            schema: serde_json::json!({
+                "$ref": "#/$defs/A",
+                "$defs": {
+                    "A": { "$ref": "#/$defs/B" },
+                    "B": { "$ref": "#/$defs/A" }
+                }
+            }),
+        };
+        let cyc_err = validate_structured_reply("{}", &cyclic_rf)
+            .err()
+            .unwrap_or_else(|| panic!("cyclic $ref must fail"));
+        assert!(cyc_err.contains("cyclic $ref"));
+
+        let recursive_rf = ResponseFormatConfig::from_json_str(
+            &serde_json::json!({
+                "$ref": "#/$defs/Node",
+                "$defs": {
+                    "Node": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["val"],
+                        "properties": {
+                            "val": { "type": "integer" },
+                            "next": {
+                                "type": ["object", "null"],
+                                "properties": {
+                                    "child": { "$ref": "#/$defs/Node" }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("recursive_rf: {e}"));
+        assert!(
+            validate_structured_reply(
+                r#"{"val":1,"next":{"child":{"val":2,"next":null}}}"#,
+                &recursive_rf
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_structured_reply(r#"{"val":1,"next":{"child":{"val":"bad"}}}"#, &recursive_rf)
+                .is_err()
+        );
+
+        let tmp = TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let tx_path = tmp.path().join("tx_durability.jsonl");
+        append_transcript_turn(
+            &tx_path,
+            "01",
+            Round::Talk,
+            Some("SYS"),
+            "U1",
+            "A1",
+            None,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("append turn 1: {e}"));
+        let len_after_t1 = fs::metadata(&tx_path)
+            .unwrap_or_else(|e| panic!("meta t1: {e}"))
+            .len();
+        append_transcript_turn(&tx_path, "02", Round::Talk, None, "U2", "A2", None, None)
+            .unwrap_or_else(|e| panic!("append turn 2: {e}"));
+        let loaded_both =
+            load_transcript(&tx_path, None).unwrap_or_else(|e| panic!("load 2 turns: {e}"));
+        assert_eq!(loaded_both.turns.len(), 2);
+        rollback_transcript_to_len(&tx_path, Some(len_after_t1));
+        let loaded_one =
+            load_transcript(&tx_path, None).unwrap_or_else(|e| panic!("load after rollback: {e}"));
+        assert_eq!(loaded_one.turns.len(), 1);
+    }
+}

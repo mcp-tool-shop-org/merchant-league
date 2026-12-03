@@ -1,157 +1,16 @@
-use super::*;
+//! Stage A regression tests for `league-relay` (`run_turn` worker panic capture and
+//! scratchpad write-failure rollback before `"OK"` call-log billing).
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use league_relay::relay::{
+    CallLogEntry, ResponseFormatConfig, Round, SeatOutcome, TurnConfig, run_turn,
+};
+use league_relay::seats::SeatFile;
+use league_relay::transport::{RawHttpResponse, Transport, TransportError};
 use tempfile::TempDir;
-
-#[test]
-fn validate_structured_reply_enforces_refs_arrays_dependencies_patterns_and_type_arrays() {
-    let schema = serde_json::json!({
-        "type": "object",
-        "additionalProperties": { "type": ["string", "null"] },
-        "required": ["items", "tuple"],
-        "properties": {
-            "items": {
-                "type": "array",
-                "items": { "$ref": "#/$defs/OrderItem" }
-            },
-            "tuple": {
-                "type": "array",
-                "prefixItems": [
-                    { "type": "string", "const": "open" },
-                    { "$ref": "#/definitions/Qty" }
-                ],
-                "items": { "type": "boolean" }
-            },
-            "trigger": { "type": "string" },
-            "dep_a": { "type": "string" },
-            "dep_b": { "type": "integer" }
-        },
-        "dependentRequired": {
-            "trigger": ["dep_a"]
-        },
-        "dependentSchemas": {
-            "trigger": {
-                "required": ["dep_b"]
-            }
-        },
-        "patternProperties": {
-            "^meta_[a-z]+$": { "type": "integer" }
-        },
-        "propertyNames": { "pattern": "^[a-z_]+$" },
-        "$defs": {
-            "OrderItem": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["good"],
-                "properties": {
-                    "good": { "type": "string" }
-                }
-            }
-        },
-        "definitions": {
-            "Qty": { "type": "integer" }
-        }
-    });
-    let rf = ResponseFormatConfig::from_json_str(&schema.to_string(), None)
-        .unwrap_or_else(|e| panic!("from_json_str: {e}"));
-
-    let valid_reply = serde_json::json!({
-        "items": [{ "good": "Raw(0)" }],
-        "tuple": ["open", 3, true],
-        "trigger": "on",
-        "dep_a": "ok",
-        "dep_b": 7,
-        "meta_tag": 42,
-        "extra_note": null
-    });
-    assert!(validate_structured_reply(&valid_reply.to_string(), &rf).is_ok());
-
-    for bad in [
-        // Bad $ref item property type
-        serde_json::json!({ "items": [{ "good": 123 }], "tuple": ["open", 1] }),
-        // Extra disallowed property inside $ref target
-        serde_json::json!({ "items": [{ "good": "x", "extra": 1 }], "tuple": ["open", 1] }),
-        // Bad prefixItems[1] ($ref to #/definitions/Qty)
-        serde_json::json!({ "items": [], "tuple": ["open", "not_int"] }),
-        // Bad trailing items element after prefixItems
-        serde_json::json!({ "items": [], "tuple": ["open", 1, "not_bool"] }),
-        // Missing dependentRequired property
-        serde_json::json!({ "items": [], "tuple": ["open", 1], "trigger": "on", "dep_b": 1 }),
-        // Missing dependentSchemas required property
-        serde_json::json!({ "items": [], "tuple": ["open", 1], "trigger": "on", "dep_a": "ok" }),
-        // patternProperties mismatch
-        serde_json::json!({ "items": [], "tuple": ["open", 1], "meta_foo": "not_int" }),
-        // propertyNames pattern violation
-        serde_json::json!({ "items": [], "tuple": ["open", 1], "BadKey": "ok" }),
-        // additionalProperties schema type array violation
-        serde_json::json!({ "items": [], "tuple": ["open", 1], "extra_field": 99 }),
-    ] {
-        assert!(
-            validate_structured_reply(&bad.to_string(), &rf).is_err(),
-            "invalid reply must fail validation: {bad}"
-        );
-    }
-
-    // Strict additionalProperties: false without `properties` rejects unknown keys.
-    let strict_empty = ResponseFormatConfig::from_json_str(
-        &serde_json::json!({ "type": "object", "additionalProperties": false }).to_string(),
-        None,
-    )
-    .unwrap_or_else(|e| panic!("strict_empty: {e}"));
-    assert!(validate_structured_reply("{}", &strict_empty).is_ok());
-    assert!(validate_structured_reply(r#"{"x":1}"#, &strict_empty).is_err());
-
-    // Cyclic $ref is rejected cleanly without stack overflow, while recursive child $ref works.
-    let cyclic_rf = ResponseFormatConfig {
-        name: "cyclic".to_owned(),
-        strict: Some(true),
-        schema: serde_json::json!({
-            "$ref": "#/$defs/A",
-            "$defs": {
-                "A": { "$ref": "#/$defs/B" },
-                "B": { "$ref": "#/$defs/A" }
-            }
-        }),
-    };
-    let cyc_err = validate_structured_reply("{}", &cyclic_rf)
-        .err()
-        .unwrap_or_else(|| panic!("cyclic $ref must fail"));
-    assert!(cyc_err.contains("cyclic $ref"));
-
-    let recursive_rf = ResponseFormatConfig::from_json_str(
-        &serde_json::json!({
-            "$ref": "#/$defs/Node",
-            "$defs": {
-                "Node": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["val"],
-                    "properties": {
-                        "val": { "type": "integer" },
-                        "next": {
-                            "type": ["object", "null"],
-                            "properties": {
-                                "child": { "$ref": "#/$defs/Node" }
-                            }
-                        }
-                    }
-                }
-            }
-        })
-        .to_string(),
-        None,
-    )
-    .unwrap_or_else(|e| panic!("recursive_rf: {e}"));
-    assert!(
-        validate_structured_reply(
-            r#"{"val":1,"next":{"child":{"val":2,"next":null}}}"#,
-            &recursive_rf
-        )
-        .is_ok()
-    );
-    assert!(
-        validate_structured_reply(r#"{"val":1,"next":{"child":{"val":"bad"}}}"#, &recursive_rf)
-            .is_err()
-    );
-}
 
 struct StageAPanicAndReplyTransport;
 
@@ -284,7 +143,7 @@ fn run_turn_captures_worker_panic_and_rolls_back_before_ok_ledger() {
     write_test_to_seat(&g_panic, "01", "Alpha", "ALPHA_PROMPT");
     write_test_to_seat(&g_panic, "01", "Beta", "BETA_PROMPT");
     let cfg_panic = TurnConfig::new(
-        g_panic.clone(),
+        g_panic,
         "01".to_owned(),
         Round::Talk,
         seats.clone(),
@@ -320,9 +179,10 @@ fn run_turn_captures_worker_panic_and_rolls_back_before_ok_ledger() {
     let g_ro = tmp.path().join("g_readonly_pad");
     write_test_to_seat(&g_ro, "01", "Alpha", "BETA_PROMPT");
     write_test_to_seat(&g_ro, "01", "Beta", "BETA_PROMPT");
-    let alpha_pad = scratchpad_file_path(&g_ro, "Alpha");
-    write_text_atomic_synced(&alpha_pad, "PRIOR_SAFE_PAD", None)
-        .unwrap_or_else(|e| panic!("seed pad: {e}"));
+    let alpha_pad = g_ro.join("relay").join("seats").join("Alpha.scratchpad.md");
+    fs::create_dir_all(alpha_pad.parent().unwrap_or_else(|| panic!("pad parent")))
+        .unwrap_or_else(|e| panic!("mkdir seats: {e}"));
+    fs::write(&alpha_pad, "PRIOR_SAFE_PAD").unwrap_or_else(|e| panic!("seed pad: {e}"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -352,7 +212,6 @@ fn run_turn_captures_worker_panic_and_rolls_back_before_ok_ledger() {
     .with_response_format(Some(rf));
     let ro_summary = run_turn(&cfg_ro, &StageAPanicAndReplyTransport, None)
         .unwrap_or_else(|e| panic!("run_turn readonly test: {e}"));
-    // Restore permissions before TempDir drops.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -390,30 +249,4 @@ fn run_turn_captures_worker_panic_and_rolls_back_before_ok_ledger() {
     assert_eq!(alpha_entries.len(), 1);
     assert_eq!(alpha_entries[0].outcome, "SEAT_OUTPUT_WRITE_FAILED");
     assert!(alpha_entries[0].reply_sha256.is_none());
-
-    // 3. Direct synced transcript append + rollback truncation leaves valid transcript log.
-    let tx_path = tmp.path().join("tx_durability.jsonl");
-    append_transcript_turn(
-        &tx_path,
-        "01",
-        Round::Talk,
-        Some("SYS"),
-        "U1",
-        "A1",
-        None,
-        None,
-    )
-    .unwrap_or_else(|e| panic!("append turn 1: {e}"));
-    let len_after_t1 = fs::metadata(&tx_path)
-        .unwrap_or_else(|e| panic!("meta t1: {e}"))
-        .len();
-    append_transcript_turn(&tx_path, "02", Round::Talk, None, "U2", "A2", None, None)
-        .unwrap_or_else(|e| panic!("append turn 2: {e}"));
-    let loaded_both =
-        load_transcript(&tx_path, None).unwrap_or_else(|e| panic!("load 2 turns: {e}"));
-    assert_eq!(loaded_both.turns.len(), 2);
-    rollback_transcript_to_len(&tx_path, Some(len_after_t1));
-    let loaded_one =
-        load_transcript(&tx_path, None).unwrap_or_else(|e| panic!("load after rollback: {e}"));
-    assert_eq!(loaded_one.turns.len(), 1);
 }

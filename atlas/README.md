@@ -1,6 +1,6 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-03 from commit 8469faf by Atlas 1.27.0.
+Mapped at 2026-12-03 from commit 5060bcf by Atlas 1.27.0.
 
 ## What this is
 
@@ -8,10 +8,10 @@ Merchant League: a slow-turn trading game for 2 to 6 players, played only on the
 
 20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-12-03 (51ab515)
+## What changed since 2026-12-03 (8469faf)
 
-- CI now also runs crates/league-relay/src/relay_stage_a_tests.rs.
-- 1 file added and 4 changed content, across 4 parts.
+- CI no longer runs crates/league-relay/src/relay_stage_a_tests.rs.
+- 1 file added, 1 removed and 1 changed content, across 1 part.
 
 ## What comes in
 
@@ -121,7 +121,7 @@ Read those in order to follow one run of league-steward end to end. This path fo
 - 1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.
 - 77 writes and 83 reads use paths built at run time and are not named here.
 - 1 write goes to places this repository does not track, so it is not listed as generated.
-- 36 writes and 99 reads go to a path their caller passes, not to this repository.
+- 34 writes and 99 reads go to a path their caller passes, not to this repository.
 - 3 writes and 1 read go to a temporary directory, not to this repository.
 - 4 commands are built at run time and not followed.
 - There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.

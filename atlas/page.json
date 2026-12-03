@@ -113,16 +113,16 @@
     "fileCounts": {
       "added": 1,
       "assigned": 0,
-      "changed": 4,
+      "changed": 1,
       "moved": 0,
-      "parts": 4,
-      "removed": 0,
+      "parts": 1,
+      "removed": 1,
       "unassigned": 0
     },
     "items": [
       {
         "kind": "door",
-        "sentence": "CI now also runs crates/league-relay/src/relay_stage_a_tests.rs.",
+        "sentence": "CI no longer runs crates/league-relay/src/relay_stage_a_tests.rs.",
         "subjects": [
           ".github/workflows/ci.yml",
           "crates/league-relay/src/relay_stage_a_tests.rs"
@@ -130,13 +130,13 @@
       },
       {
         "kind": "counts",
-        "sentence": "1 file added and 4 changed content, across 4 parts.",
+        "sentence": "1 file added, 1 removed and 1 changed content, across 1 part.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "51ab515b28f2f27a4f49d4ac1bd1ee4bb7c77d70",
-      "generatedAt": "2026-12-03T03:58:31.061Z"
+      "commit": "8469faf675e32d77d39b30df50cf8be68402ee7c",
+      "generatedAt": "2026-12-03T04:43:00.363Z"
     },
     "unchanged": false
   },
@@ -222,7 +222,7 @@
     "Window: 180 days; a pair counts from 3 shared commits, since 17 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "8469faf675e32d77d39b30df50cf8be68402ee7c",
+  "commit": "5060bcf6609722a3ae01c586f71cfd2bf7247df7",
   "defaultBranch": "main",
   "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
@@ -366,7 +366,6 @@
         "crates/league-relay/src/cli.rs",
         "crates/league-relay/src/keystore.rs",
         "crates/league-relay/src/relay.rs",
-        "crates/league-relay/src/relay_stage_a_tests.rs",
         "crates/league-relay/src/remote_table.rs",
         "crates/league-relay/src/secret.rs",
         "crates/league-relay/src/transport.rs",
@@ -403,7 +402,7 @@
         "site/astro.config.mjs",
         "site/src/"
       ],
-      "runsCount": 79,
+      "runsCount": 78,
       "runsMore": 111,
       "sends": [
         "uploads coverage to Codecov"
@@ -481,7 +480,7 @@
         {
           "boundary": "league-relay",
           "depth": 2,
-          "files": 12
+          "files": 11
         },
         {
           "boundary": "league-seat-types",
@@ -538,7 +537,7 @@
         {
           "boundary": "league-relay",
           "depth": 1,
-          "files": 12
+          "files": 11
         },
         {
           "boundary": "league-seat-types",
@@ -600,7 +599,7 @@
         {
           "boundary": "league-relay",
           "depth": 1,
-          "files": 12
+          "files": 11
         },
         {
           "boundary": "league-seat-types",
@@ -646,7 +645,7 @@
         {
           "boundary": "league-relay",
           "depth": 1,
-          "files": 12
+          "files": 11
         },
         {
           "boundary": "league-core",
@@ -692,7 +691,7 @@
         {
           "boundary": "league-relay",
           "depth": 0,
-          "files": 13
+          "files": 12
         },
         {
           "boundary": "league-core",
@@ -955,13 +954,13 @@
   ],
   "engine": "1.27.0",
   "generated": [],
-  "generatedAt": "2026-12-03T04:43:00.363Z",
+  "generatedAt": "2026-12-03T04:49:29.185Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
     "77 writes and 83 reads use paths built at run time and are not named here.",
     "1 write goes to places this repository does not track, so it is not listed as generated.",
-    "36 writes and 99 reads go to a path their caller passes, not to this repository.",
+    "34 writes and 99 reads go to a path their caller passes, not to this repository.",
     "3 writes and 1 read go to a temporary directory, not to this repository.",
     "4 commands are built at run time and not followed.",
     "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
@@ -1010,7 +1009,7 @@
   "summaryFrom": "person",
   "testFiles": 387,
   "testedBy": {
-    "league-core": 39,
+    "league-core": 40,
     "league-error": 14,
     "league-eval": 17,
     "league-gen": 11,
