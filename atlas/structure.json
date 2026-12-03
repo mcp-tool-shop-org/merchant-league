@@ -25694,152 +25694,137 @@
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2014
+              "line": 2030
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2020
+              "line": 2036
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "err",
-              "line": 2020
+              "line": 2036
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "err",
-              "line": 2043
+              "line": 2059
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2071
+              "line": 2087
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2077
+              "line": 2093
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "err",
-              "line": 2077
+              "line": 2093
             },
             {
               "in": "settle_active_turn",
               "kind": "match-err",
-              "line": 2158
+              "line": 2174
             },
             {
               "in": "settle_active_turn",
               "kind": "err",
-              "line": 2160
+              "line": 2176
             },
             {
               "in": "settle_active_turn",
               "kind": "match-err",
-              "line": 2190
+              "line": 2206
             },
             {
               "in": "settle_active_turn",
               "kind": "err",
-              "line": 2192
+              "line": 2208
             },
             {
               "in": "extract_single_header",
               "kind": "err",
-              "line": 2338
+              "line": 2354
             },
             {
               "in": "extract_read_auth_headers",
               "kind": "match-err",
-              "line": 2358
-            },
-            {
-              "in": "parse_canonical_i64",
-              "kind": "err",
               "line": 2374
             },
             {
               "in": "parse_canonical_i64",
               "kind": "err",
-              "line": 2378
+              "line": 2390
             },
             {
               "in": "parse_canonical_i64",
               "kind": "err",
-              "line": 2381
+              "line": 2394
             },
             {
               "in": "parse_canonical_i64",
               "kind": "err",
-              "line": 2384
+              "line": 2397
+            },
+            {
+              "in": "parse_canonical_i64",
+              "kind": "err",
+              "line": 2400
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2407
+              "line": 2423
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2413
+              "line": 2429
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2420
+              "line": 2436
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2426
+              "line": 2442
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2435
+              "line": 2451
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2445
+              "line": 2461
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2456
+              "line": 2472
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2469
+              "line": 2485
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2477
+              "line": 2493
             },
             {
               "in": "dispatch_steward_request_at",
               "kind": "match-err",
-              "line": 2589
-            },
-            {
-              "in": "dispatch_steward_request_at",
-              "kind": "match-err",
-              "line": 2604
-            },
-            {
-              "in": "dispatch_steward_request_at",
-              "kind": "match-err",
-              "line": 2606
-            },
-            {
-              "in": "dispatch_steward_request_at",
-              "kind": "match-err",
-              "line": 2612
+              "line": 2605
             },
             {
               "in": "dispatch_steward_request_at",
@@ -25849,17 +25834,17 @@
             {
               "in": "dispatch_steward_request_at",
               "kind": "match-err",
-              "line": 2629
+              "line": 2622
             },
             {
               "in": "dispatch_steward_request_at",
               "kind": "match-err",
-              "line": 2631
+              "line": 2628
             },
             {
               "in": "dispatch_steward_request_at",
               "kind": "match-err",
-              "line": 2643
+              "line": 2636
             },
             {
               "in": "dispatch_steward_request_at",
@@ -25869,60 +25854,75 @@
             {
               "in": "dispatch_steward_request_at",
               "kind": "match-err",
-              "line": 2654
+              "line": 2647
             },
             {
               "in": "dispatch_steward_request_at",
               "kind": "match-err",
-              "line": 2656
+              "line": 2659
             },
             {
               "in": "dispatch_steward_request_at",
               "kind": "match-err",
-              "line": 2669
+              "line": 2661
+            },
+            {
+              "in": "dispatch_steward_request_at",
+              "kind": "match-err",
+              "line": 2670
+            },
+            {
+              "in": "dispatch_steward_request_at",
+              "kind": "match-err",
+              "line": 2672
+            },
+            {
+              "in": "dispatch_steward_request_at",
+              "kind": "match-err",
+              "line": 2685
             },
             {
               "in": "handle_hyper_request",
               "kind": "match-err",
-              "line": 2759
+              "line": 2775
             },
             {
               "in": "handle_hyper_request",
               "kind": "match-err",
-              "line": 2773
+              "line": 2789
             },
             {
               "in": "handle_hyper_request",
               "kind": "match-err",
-              "line": 2812
+              "line": 2828
             },
             {
               "in": "bind_loopback_ip_with_config",
               "kind": "err",
-              "line": 2906
+              "line": 2922
             },
             {
               "in": "bind_loopback_ip_with_config",
               "kind": "match-err",
-              "line": 2960
+              "line": 2976
             },
             {
               "in": "poll_once",
               "kind": "match-err",
-              "line": 3074
+              "line": 3090
             },
             {
               "in": "poll_once",
               "kind": "match-err",
-              "line": 3075
+              "line": 3091
             },
             {
               "in": "poll_once",
               "kind": "err",
-              "line": 3076
+              "line": 3092
             }
           ],
-          "hash": "036a5d33f68db2ac2d2e9c8bf25960ee9bb74de2387d0a5b02f536a9f224d1c0",
+          "hash": "0eb3d380eaceb8bd163f9f4f4733bce4570e88959cd73e2b5dd98e508737ef63",
           "importOrder": [
             "crates/league-steward/src/ledger_client.rs",
             "crates/league-core/src/lib.rs",
@@ -25937,7 +25937,8 @@
             "crates/league-steward/src/store.rs",
             "crates/league-steward/src/testnet_submit.rs",
             "crates/league-standalone/src/lib.rs",
-            "crates/league-standalone/src/client.rs"
+            "crates/league-standalone/src/client.rs",
+            "crates/league-steward/src/reconcile.rs"
           ],
           "importsFiles": [
             "crates/league-core/src/lib.rs",
@@ -25950,6 +25951,7 @@
             "crates/league-steward/src/drand.rs",
             "crates/league-steward/src/error.rs",
             "crates/league-steward/src/ledger_client.rs",
+            "crates/league-steward/src/reconcile.rs",
             "crates/league-steward/src/reserve.rs",
             "crates/league-steward/src/steward.rs",
             "crates/league-steward/src/store.rs",
@@ -40162,7 +40164,7 @@
   ],
   "engine": "1.27.0",
   "generatedFrom": {
-    "commit": "f07743cf84f405a9fca1e512c146fd1e56a9f963",
+    "commit": "6b37b69d417a2a4123ae702dcd9ed26a7f4db63f",
     "tracked": 739
   },
   "landings": [

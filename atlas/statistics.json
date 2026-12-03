@@ -285,7 +285,7 @@
       "confidence": "low",
       "highWater": null,
       "name": "league-steward",
-      "qualifyingSourceCommits": 15,
+      "qualifyingSourceCommits": 17,
       "rebaseline": null
     },
     {
@@ -491,8 +491,8 @@
         "path": "SHIP_GATE.md"
       },
       {
-        "commits": 109,
-        "lines": 2409,
+        "commits": 110,
+        "lines": 2415,
         "path": "atlas/README.md"
       },
       {
@@ -501,18 +501,18 @@
         "path": "atlas/boundaries.yaml"
       },
       {
-        "commits": 109,
-        "lines": 8868,
+        "commits": 110,
+        "lines": 8882,
         "path": "atlas/page.json"
       },
       {
-        "commits": 109,
-        "lines": 30384,
+        "commits": 110,
+        "lines": 30450,
         "path": "atlas/statistics.json"
       },
       {
-        "commits": 109,
-        "lines": 163442,
+        "commits": 110,
+        "lines": 163520,
         "path": "atlas/structure.json"
       },
       {
@@ -1606,8 +1606,8 @@
         "path": "crates/league-steward/src/codec.rs"
       },
       {
-        "commits": 6,
-        "lines": 6819,
+        "commits": 7,
+        "lines": 6830,
         "path": "crates/league-steward/src/daemon.rs"
       },
       {
@@ -1626,8 +1626,8 @@
         "path": "crates/league-steward/src/firewall.rs"
       },
       {
-        "commits": 7,
-        "lines": 6798,
+        "commits": 8,
+        "lines": 6802,
         "path": "crates/league-steward/src/ledger_client.rs"
       },
       {
@@ -1636,13 +1636,13 @@
         "path": "crates/league-steward/src/lib.rs"
       },
       {
-        "commits": 5,
-        "lines": 2497,
+        "commits": 6,
+        "lines": 2499,
         "path": "crates/league-steward/src/phoenix.rs"
       },
       {
-        "commits": 5,
-        "lines": 3473,
+        "commits": 6,
+        "lines": 3477,
         "path": "crates/league-steward/src/reconcile.rs"
       },
       {
@@ -1651,8 +1651,8 @@
         "path": "crates/league-steward/src/reserve.rs"
       },
       {
-        "commits": 14,
-        "lines": 9812,
+        "commits": 15,
+        "lines": 9878,
         "path": "crates/league-steward/src/steward.rs"
       },
       {
@@ -1661,8 +1661,8 @@
         "path": "crates/league-steward/src/store.rs"
       },
       {
-        "commits": 10,
-        "lines": 9060,
+        "commits": 12,
+        "lines": 9432,
         "path": "crates/league-steward/src/table_server.rs"
       },
       {
@@ -4141,9 +4141,9 @@
     "level": "low",
     "reason": "fewer than 25 source files reach 10 revisions in the window"
   },
-  "generatedAt": "2026-12-03T05:46:42.208Z",
+  "generatedAt": "2026-12-03T06:16:18.887Z",
   "generatedFrom": {
-    "commit": "f07743cf84f405a9fca1e512c146fd1e56a9f963"
+    "commit": "6b37b69d417a2a4123ae702dcd9ed26a7f4db63f"
   },
   "packageImports": {
     "filesWithLeftOutImports": 0,
@@ -4157,30 +4157,30 @@
     {
       "a": "CHANGELOG.md",
       "b": "atlas/README.md",
-      "either": 115,
+      "either": 116,
       "shared": 58,
-      "strength": 0.504348
+      "strength": 0.5
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/page.json",
-      "either": 115,
+      "either": 116,
       "shared": 58,
-      "strength": 0.504348
+      "strength": 0.5
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/statistics.json",
-      "either": 115,
+      "either": 116,
       "shared": 58,
-      "strength": 0.504348
+      "strength": 0.5
     },
     {
       "a": "CHANGELOG.md",
       "b": "atlas/structure.json",
-      "either": 115,
+      "either": 116,
       "shared": 58,
-      "strength": 0.504348
+      "strength": 0.5
     },
     {
       "a": "README.es.md",
@@ -4388,43 +4388,43 @@
     {
       "a": "atlas/README.md",
       "b": "atlas/page.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/statistics.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/structure.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/statistics.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/structure.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
       "a": "atlas/statistics.json",
       "b": "atlas/structure.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
@@ -5114,6 +5114,13 @@
       "strength": 0.5
     },
     {
+      "a": "crates/league-steward/src/daemon.rs",
+      "b": "crates/league-steward/src/ledger_client.rs",
+      "either": 6,
+      "shared": 5,
+      "strength": 0.833333
+    },
+    {
       "a": "crates/league-steward/src/error.rs",
       "b": "crates/league-steward/src/lib.rs",
       "either": 9,
@@ -5121,24 +5128,17 @@
       "strength": 0.555556
     },
     {
-      "a": "crates/league-steward/src/lib.rs",
-      "b": "crates/league-steward/src/steward.rs",
-      "either": 14,
-      "shared": 7,
-      "strength": 0.5
+      "a": "crates/league-steward/src/ledger_client.rs",
+      "b": "crates/league-steward/src/phoenix.rs",
+      "either": 7,
+      "shared": 4,
+      "strength": 0.571429
     },
     {
       "a": "crates/league-steward/src/lib.rs",
       "b": "crates/league-steward/tests/steward_live.rs",
       "either": 10,
       "shared": 5,
-      "strength": 0.5
-    },
-    {
-      "a": "crates/league-steward/src/steward.rs",
-      "b": "crates/league-steward/tests/steward_live.rs",
-      "either": 12,
-      "shared": 6,
       "strength": 0.5
     },
     {
@@ -5173,16 +5173,16 @@
     "floor": "fallen",
     "floorHeld": false,
     "floorTrigger": "revision-depth",
-    "headDate": "2026-12-03T00:41:06-05:00",
+    "headDate": "2026-12-03T01:16:11-05:00",
     "inScopeFiles": 744,
     "pinnedStart": null,
     "priorFloor": "fallen",
-    "qualifyingCommits": 149,
+    "qualifyingCommits": 151,
     "qualifyingMinimum": 30,
     "revisions": 5,
     "shared": 10,
     "sharedFloorUsed": 3,
-    "since": "2026-06-06T05:41:06.000Z",
+    "since": "2026-06-06T06:16:11.000Z",
     "sourceExtensions": [
       ".js",
       ".mjs",
