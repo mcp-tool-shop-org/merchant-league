@@ -805,11 +805,11 @@ const fn map_axis(axis: ViewAxis) -> Direction {
     }
 }
 
-fn render_tab_bar(frame: &mut Frame<'_>, area: Rect, tab_bar: &ViewTabBar) -> u16 {
+fn build_tab_bar_lines(area: Rect, tab_bar: &ViewTabBar) -> Vec<Line<'static>> {
     if area.width == 0 || area.height == 0 || tab_bar.tabs.is_empty() {
-        return 0;
+        return Vec::new();
     }
-    let mut lines: Vec<Vec<Span<'_>>> = vec![Vec::new()];
+    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
     let mut line_width = 0_usize;
     let max_width = usize::from(area.width);
 
@@ -836,6 +836,9 @@ fn render_tab_bar(frame: &mut Frame<'_>, area: Rect, tab_bar: &ViewTabBar) -> u1
             if idx == tab_bar.active_index {
                 st = st.add_modifier(Modifier::BOLD | Modifier::REVERSED);
             } else if !item.enabled {
+                if st.fg == Some(Color::DarkGray) {
+                    st.fg = Some(Color::Reset);
+                }
                 st = st.add_modifier(Modifier::DIM);
             }
             let safe_chip = strip_terminal_controls(&chip);
@@ -844,20 +847,11 @@ fn render_tab_bar(frame: &mut Frame<'_>, area: Rect, tab_bar: &ViewTabBar) -> u1
         }
     }
 
-    let used_rows = u16::try_from(lines.len()).unwrap_or(1).min(area.height);
-    let rendered_lines: Vec<Line<'_>> = lines
+    lines
         .into_iter()
-        .take(usize::from(used_rows))
+        .take(usize::from(area.height))
         .map(Line::from)
-        .collect();
-    let tab_rect = Rect {
-        x: area.x,
-        y: area.y,
-        width: area.width,
-        height: used_rows,
-    };
-    frame.render_widget(Paragraph::new(Text::from(rendered_lines)), tab_rect);
-    used_rows
+        .collect()
 }
 
 fn render_view_table(
@@ -975,11 +969,39 @@ fn render_view_table(
     allocated
 }
 
+fn panel_overflow_badge(panel: &ViewPanel, content_height: usize) -> Option<String> {
+    let scroll = panel.scroll?;
+    if scroll.total == 0 || content_height == 0 {
+        return None;
+    }
+    let table_has_header = panel.table.as_ref().is_some_and(|t| {
+        !t.columns.is_empty() && scroll.offset < t.rows.len() && content_height >= 2
+    });
+    let visible_span = if table_has_header {
+        content_height.saturating_sub(1).max(1)
+    } else {
+        content_height
+    };
+    if scroll.total <= visible_span && scroll.offset == 0 {
+        return None;
+    }
+    let clamped_offset = scroll.offset.min(scroll.total.saturating_sub(1));
+    let start = clamped_offset.saturating_add(1);
+    let end = clamped_offset
+        .saturating_add(visible_span)
+        .min(scroll.total);
+    if start == end {
+        Some(format!(" [{start} / {}] ", scroll.total))
+    } else {
+        Some(format!(" [{start}-{end} / {}] ", scroll.total))
+    }
+}
+
 fn render_view_panel(frame: &mut Frame<'_>, area: Rect, panel: &ViewPanel) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let mut inner = if panel.bordered {
+    let (mut inner, tab_lines, used_tab_rows) = if panel.bordered {
         if area.width < 2 || area.height < 2 {
             return;
         }
@@ -990,21 +1012,47 @@ fn render_view_panel(frame: &mut Frame<'_>, area: Rect, panel: &ViewPanel) {
                 map_style(title.style),
             ));
         }
-        let inner_rect = block.inner(area);
+        let inner_raw = block.inner(area);
+        let tab_lines = panel
+            .tabs
+            .as_ref()
+            .map(|tb| build_tab_bar_lines(inner_raw, tb))
+            .unwrap_or_default();
+        let used_tab_rows = u16::try_from(tab_lines.len())
+            .unwrap_or(1)
+            .min(inner_raw.height);
+        let content_h = usize::from(inner_raw.height.saturating_sub(used_tab_rows));
+        if let Some(badge) = panel_overflow_badge(panel, content_h)
+            && badge.chars().count().saturating_add(2) <= usize::from(area.width)
+        {
+            block = block.title_bottom(Line::from(Span::raw(badge)).right_aligned());
+        }
         frame.render_widget(block, area);
-        inner_rect
+        (inner_raw, tab_lines, used_tab_rows)
     } else {
-        area
+        let tab_lines = panel
+            .tabs
+            .as_ref()
+            .map(|tb| build_tab_bar_lines(area, tb))
+            .unwrap_or_default();
+        let used_tab_rows = u16::try_from(tab_lines.len()).unwrap_or(1).min(area.height);
+        (area, tab_lines, used_tab_rows)
     };
 
     if inner.width == 0 || inner.height == 0 {
         return;
     }
 
-    if let Some(tab_bar) = &panel.tabs {
-        let used = render_tab_bar(frame, inner, tab_bar);
-        inner.y = inner.y.saturating_add(used);
-        inner.height = inner.height.saturating_sub(used);
+    if used_tab_rows > 0 {
+        let tab_rect = Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: used_tab_rows,
+        };
+        frame.render_widget(Paragraph::new(Text::from(tab_lines)), tab_rect);
+        inner.y = inner.y.saturating_add(used_tab_rows);
+        inner.height = inner.height.saturating_sub(used_tab_rows);
     }
     if inner.height == 0 {
         return;
@@ -1054,6 +1102,44 @@ fn render_view_panel(frame: &mut Frame<'_>, area: Rect, panel: &ViewPanel) {
     frame.render_widget(paragraph, inner);
 }
 
+fn fit_status_line_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
+    let total_chars: usize = spans.iter().map(|sp| sp.content.chars().count()).sum();
+    if total_chars <= max_width || max_width == 0 {
+        return spans;
+    }
+    let base_style = spans.first().map_or_else(Style::default, |sp| sp.style);
+    let combined: String = spans.iter().map(|sp| sp.content.as_ref()).collect();
+    for suffix in [
+        "Ctrl+L:Lock q:Quit",
+        "t(Tab4):Tx | q/Esc:Quit",
+        "q/Esc: Quit",
+        "q/Esc:Quit",
+        "q:Quit",
+    ] {
+        if combined.ends_with(suffix) {
+            let suffix_len = suffix.chars().count();
+            if suffix_len >= max_width {
+                return vec![Span::styled(clip_text_right(suffix, max_width), base_style)];
+            }
+            let keep_prefix = max_width.saturating_sub(suffix_len + 2);
+            let mut prefix: String = combined.chars().take(keep_prefix).collect();
+            while prefix.ends_with(' ') {
+                prefix.pop();
+            }
+            let fitted = if prefix.is_empty() {
+                suffix.to_owned()
+            } else {
+                format!("{prefix}… {suffix}")
+            };
+            return vec![Span::styled(fitted, base_style)];
+        }
+    }
+    vec![Span::styled(
+        clip_text_right(&combined, max_width),
+        base_style,
+    )]
+}
+
 fn render_status_line(frame: &mut Frame<'_>, area: Rect, view: &SeatScreenView) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -1061,31 +1147,35 @@ fn render_status_line(frame: &mut Frame<'_>, area: Rect, view: &SeatScreenView) 
     let Some(status) = &view.status_line else {
         return;
     };
-    let alert_spans: Option<Vec<Span<'_>>> = status.alert.as_ref().map(|alert| {
+    let alert_spans: Option<Vec<Span<'static>>> = status.alert.as_ref().map(|alert| {
         alert
             .spans
             .iter()
             .map(|sp| Span::styled(strip_terminal_controls(&sp.text), map_style(sp.style)))
             .collect()
     });
-    let left_spans: Vec<Span<'_>> = status
+    let left_spans: Vec<Span<'static>> = status
         .left
         .iter()
         .map(|sp| Span::styled(strip_terminal_controls(&sp.text), map_style(sp.style)))
         .collect();
-    let right_spans: Vec<Span<'_>> = status
+    let right_spans: Vec<Span<'static>> = status
         .right
         .iter()
         .map(|sp| Span::styled(strip_terminal_controls(&sp.text), map_style(sp.style)))
         .collect();
+    let max_width = usize::from(area.width);
 
     let lines = if area.height >= 2 {
         let top = if let Some(alert) = alert_spans {
             Line::from(alert)
         } else {
-            Line::from(right_spans)
+            Line::from(fit_status_line_to_width(right_spans, max_width))
         };
-        vec![top, Line::from(left_spans)]
+        vec![
+            top,
+            Line::from(fit_status_line_to_width(left_spans, max_width)),
+        ]
     } else {
         let mut combined = Vec::new();
         if let Some(alert) = alert_spans {
@@ -1103,7 +1193,7 @@ fn render_status_line(frame: &mut Frame<'_>, area: Rect, view: &SeatScreenView) 
                 combined.extend(right_spans);
             }
         }
-        vec![Line::from(combined)]
+        vec![Line::from(fit_status_line_to_width(combined, max_width))]
     };
 
     frame.render_widget(
@@ -13833,5 +13923,115 @@ mod tests {
         stop.store(true, AtomicOrdering::SeqCst);
         let _ = th.join();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bordered_scrollable_panels_render_overflow_badge_and_preserve_quit_status() {
+        let ring = dev_ring_table(1);
+        let mut session = must_ok(
+            TuiHostSession::from_ring_table(&ring, TableId(81_650), &[0], 61),
+            "session",
+        );
+        let vp_80 = ViewportSize::new(80, 24);
+        let mut terminal = must_ok(Terminal::new(TestBackend::new(80, 24)), "tb");
+        must_ok(
+            terminal.draw(|f| must_ok(session.render_current_frame(f), "draw 80x24")),
+            "draw 80x24",
+        );
+        let txt_top = screen_text(&terminal);
+        assert!(
+            txt_top.contains("[1-") && txt_top.contains(" / "),
+            "expected bottom-border overflow badge on 80x24:\n{txt_top}"
+        );
+
+        // Scroll PrivateDrawer (`F6` once from CenterTabs -> PrivateDrawer, then PageDown) updates range cleanly.
+        must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::F(6)), vp_80),
+            "focus drawer",
+        );
+        must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::PageDown), vp_80),
+            "scroll drawer page down",
+        );
+        must_ok(
+            terminal.draw(|f| must_ok(session.render_current_frame(f), "draw drawer scrolled")),
+            "draw drawer scrolled",
+        );
+        let txt_scrolled = screen_text(&terminal);
+        assert!(
+            txt_scrolled.contains("[2-4 / "),
+            "expected updated [2-4 / total] overflow badge:\n{txt_scrolled}"
+        );
+
+        // Overflow badge preserves `--no-color` (zero fg/bg leakage).
+        session.configure_accessibility(true, false);
+        must_ok(
+            terminal.draw(|f| must_ok(session.render_current_frame(f), "draw no_color badge")),
+            "draw no_color badge",
+        );
+        assert_buffer_no_color(&terminal, "overflow badge no_color");
+
+        // Disabled tab never stacks DarkGray + DIM, and overlong right status line preserves Ctrl+L:Lock q:Quit.
+        let layout = league_seat_types::ScreenLayout::layout_for_viewport(vp_80);
+        let view = SeatScreenView {
+            layout,
+            zones: vec![ViewZonePanel {
+                zone: ViewZoneId::CenterTabs,
+                panel: ViewPanel {
+                    title: Some(ViewLabel::plain("Tabs".to_owned())),
+                    alignment: ViewAlign::Left,
+                    bordered: true,
+                    tabs: Some(ViewTabBar {
+                        tabs: vec![
+                            ViewTabItem {
+                                label: ViewLabel::plain("Active".to_owned()),
+                                enabled: true,
+                            },
+                            ViewTabItem {
+                                label: ViewLabel::styled(
+                                    "DisabledTab".to_owned(),
+                                    ViewStyle::plain().with_fg(ViewColor::DarkGray),
+                                ),
+                                enabled: false,
+                            },
+                        ],
+                        active_index: 0,
+                    }),
+                    table: None,
+                    rows: vec![ViewRow::from_plain("Body".to_owned())],
+                    selected_row: None,
+                    scroll: None,
+                },
+            }],
+            status_line: Some(ViewStatusLine {
+                alert: None,
+                left: vec![ViewSpan::plain("LeftHints".to_owned())],
+                right: vec![ViewSpan::plain(format!(
+                    "[EDIT WHISPER (Enter/Esc done | Ctrl+U clear)] {} Ctrl+L:Lock q:Quit",
+                    "X".repeat(60)
+                ))],
+                style: ViewStyle::plain(),
+            }),
+            modal: None,
+        };
+        must_ok(
+            terminal.draw(|f| draw_screen_view(f, &view)),
+            "draw status guard",
+        );
+        let rendered = screen_text(&terminal);
+        assert!(
+            rendered.contains("Ctrl+L:Lock q:Quit"),
+            "missing Lock/Quit suffix:\n{rendered}"
+        );
+        let buf = terminal.backend().buffer();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let cell = &buf[(x, y)];
+                assert!(
+                    !(cell.fg == Color::DarkGray && cell.modifier.contains(Modifier::DIM)),
+                    "cell ({x},{y}) stacked DarkGray + DIM"
+                );
+            }
+        }
     }
 }
