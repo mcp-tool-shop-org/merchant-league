@@ -33,10 +33,11 @@ use crate::archivist::{
 use crate::codec::{
     REGENT_DELEGATE_PERMISSIONS, TF_SET_AUTH, TF_SET_NO_RIPPLE, TicketPool, clawback_iou_json,
     configure_steward_authority, delete_credential, issue_and_accept_credential,
-    open_authorized_trust_line, payment_iou_json, publish_oracle_prices, set_permissioned_domain,
-    split_batch_chunks, submit_check_cancel, submit_check_cash, submit_check_create,
-    submit_delegate_set, submit_escrow_cancel, submit_escrow_create, submit_escrow_finish,
-    submit_single_clawback, submit_single_payment,
+    open_authorized_trust_line, payment_iou_json, publish_oracle_prices, reply_transaction_result,
+    set_permissioned_domain, split_batch_chunks, submit_check_cancel, submit_check_cash,
+    submit_check_create, submit_delegate_set, submit_escrow_cancel, submit_escrow_create,
+    submit_escrow_finish, submit_escrow_finish_with_hash, submit_single_clawback,
+    submit_single_payment,
 };
 use crate::error::StewardError;
 use crate::firewall::{MemoFirewall, VerifiedCommitIngress, encode_commit_memos_json};
@@ -280,6 +281,7 @@ struct CommitEscrowRecord {
     sequence: u32,
     condition_hex: String,
     fulfillment_hex: String,
+    create_tx_hash: Option<String>,
 }
 
 /// Stateful Phase-1 Game Mode Steward bridging `TurnEngine` onto any checked
@@ -972,6 +974,28 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                 )
             })
             .collect();
+        let current_turn = mat.engine.state().turn;
+        let mut current_turn_commit_hashes = BTreeMap::<u8, String>::new();
+        for ev in archivist.events() {
+            match ev {
+                ArchivistEvent::SeatCommitAccepted {
+                    turn,
+                    seat,
+                    tx_hash,
+                    commit_escrow: Some(_),
+                    ..
+                } if *turn == current_turn => {
+                    current_turn_commit_hashes.insert(*seat, tx_hash.clone());
+                }
+                ArchivistEvent::SeatRevealAccepted { seat, .. } => {
+                    current_turn_commit_hashes.remove(seat);
+                }
+                ArchivistEvent::PhoenixRehydrated { .. } => {
+                    current_turn_commit_hashes.clear();
+                }
+                _ => {}
+            }
+        }
         let active_commit_escrows = mat
             .active_commit_escrows
             .into_iter()
@@ -982,6 +1006,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                         sequence: v.sequence,
                         condition_hex: v.condition_hex,
                         fulfillment_hex: v.fulfillment_hex,
+                        create_tx_hash: current_turn_commit_hashes.get(&k).cloned(),
                     },
                 )
             })
@@ -992,8 +1017,6 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             &mat.seat_addresses,
             mat.dropped_records,
         );
-
-        let current_turn = mat.engine.state().turn;
         let last_charter_holders = mat
             .active_charters
             .iter()
@@ -1103,6 +1126,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             &self.regent_accounts,
             &mut self.reserve_pool,
         )?;
+        let remapped_commit_create_hashes = exec.remapped_commit_create_hashes;
         let outcome = exec.outcome;
 
         self.engine = mat.engine;
@@ -1180,6 +1204,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     sequence: new_seq,
                     condition_hex: ce.condition_hex,
                     fulfillment_hex: ce.fulfillment_hex,
+                    create_tx_hash: remapped_commit_create_hashes.get(&seat).cloned(),
                 },
             );
         }
@@ -1988,6 +2013,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                 sequence: seq,
                 condition_hex: cond_hex,
                 fulfillment_hex: fulfil_hex,
+                create_tx_hash: Some(verified.tx_hash.clone()),
             },
         );
         Ok(verified)
@@ -2051,18 +2077,173 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         Ok(())
     }
 
-    /// Finish the seat's live `PREIMAGE-SHA-256` commit escrow on `xrpld` (`Fee = "350"` drops)
-    /// and record the revealed [`OrderReveal`] in `TurnEngine`.
-    pub fn submit_seat_reveal_via_xrpld(
+    fn record_validated_seat_reveal(
         &mut self,
         seat: u8,
         reveal: OrderReveal,
     ) -> Result<(), StewardError> {
+        let turn = self.engine.state().turn;
+        self.engine
+            .submit_order_reveal(Seat(seat), reveal.clone())?;
+        self.active_commit_escrows.remove(&seat);
+        self.turn_reveals.insert(seat, reveal.clone());
+        self.archivist
+            .append(ArchivistEvent::SeatRevealAccepted { turn, seat, reveal })?;
+        Ok(())
+    }
+
+    fn verify_commit_escrow_consumed_on_ledger(
+        &self,
+        seat: u8,
+        commit_escrow: &CommitEscrowRecord,
+    ) -> Result<bool, StewardError> {
+        let Some(ref create_tx_hash) = commit_escrow.create_tx_hash else {
+            return Ok(false);
+        };
         let s_idx = usize::from(seat);
         let seat_acc = self
             .seat_accounts
             .get(s_idx)
             .ok_or(StewardError::Engine(EngineError::InvalidSeat(seat)))?;
+
+        let tx_reply = match self.client.lookup_tx(create_tx_hash) {
+            Ok(reply) => reply,
+            Err(StewardError::StandAlone(StandAloneError::Rpc { ref error, .. }))
+            | Err(StewardError::Ledger(LedgerError::Rpc { ref error, .. }))
+                if error == "txnNotFound" =>
+            {
+                return Ok(false);
+            }
+            Err(err) => return Err(err),
+        };
+        if tx_reply.get("validated").and_then(Value::as_bool) != Some(true) {
+            return Ok(false);
+        }
+        let create_result = tx_reply
+            .get("meta")
+            .and_then(|m| m.get("TransactionResult"))
+            .and_then(Value::as_str);
+        if create_result != Some("tesSUCCESS") {
+            return Ok(false);
+        }
+        let tx_obj = tx_reply
+            .get("tx_json")
+            .or_else(|| tx_reply.get("tx"))
+            .unwrap_or(&tx_reply);
+        if tx_obj.get("TransactionType").and_then(Value::as_str) != Some("EscrowCreate") {
+            return Ok(false);
+        }
+        if tx_obj.get("Account").and_then(Value::as_str) != Some(seat_acc.address()) {
+            return Ok(false);
+        }
+        if !tx_obj
+            .get("Condition")
+            .and_then(Value::as_str)
+            .is_some_and(|cond| cond.eq_ignore_ascii_case(&commit_escrow.condition_hex))
+        {
+            return Ok(false);
+        }
+        let created_seq = tx_obj
+            .get("TicketSequence")
+            .and_then(Value::as_u64)
+            .filter(|&seq| seq > 0)
+            .or_else(|| tx_obj.get("Sequence").and_then(Value::as_u64));
+        if created_seq != Some(u64::from(commit_escrow.sequence)) {
+            return Ok(false);
+        }
+
+        let mut marker: Option<Value> = None;
+        for _ in 0..64 {
+            let mut req = json!({
+                "account": seat_acc.address(),
+                "type": "escrow",
+                "ledger_index": "validated",
+                "limit": 400
+            });
+            if let Some(m) = marker.take()
+                && let Some(obj) = req.as_object_mut()
+            {
+                obj.insert("marker".to_string(), m);
+            }
+            let reply = self.client.rpc_call("account_objects", req)?;
+            let Some(objs) = reply.get("account_objects").and_then(Value::as_array) else {
+                return Err(StewardError::Protocol(
+                    "account_objects reply missing account_objects array".into(),
+                ));
+            };
+            for obj in objs {
+                let entry_type = obj
+                    .get("LedgerEntryType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Escrow");
+                if entry_type != "Escrow" {
+                    continue;
+                }
+                let matches_condition = obj
+                    .get("Condition")
+                    .and_then(Value::as_str)
+                    .is_some_and(|cond| cond.eq_ignore_ascii_case(&commit_escrow.condition_hex));
+                let matches_prev_tx = obj
+                    .get("PreviousTxnID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|h| h.eq_ignore_ascii_case(create_tx_hash));
+                let matches_seq = obj.get("OfferSequence").and_then(Value::as_u64)
+                    == Some(u64::from(commit_escrow.sequence));
+                if matches_condition || matches_prev_tx || matches_seq {
+                    return Ok(false);
+                }
+            }
+            match reply.get("marker").filter(|v| !v.is_null()) {
+                Some(next) => marker = Some(next.clone()),
+                None => return Ok(true),
+            }
+        }
+        Err(StewardError::Protocol(
+            "account_objects escrow pagination exceeded 64 pages".into(),
+        ))
+    }
+
+    fn is_escrow_finish_no_target_err(err: &StewardError) -> bool {
+        matches!(
+            err,
+            StewardError::StandAlone(StandAloneError::TxFailed { result, .. })
+                if result == "tecNO_TARGET"
+        )
+    }
+
+    fn recover_consumed_commit_reveal(
+        &mut self,
+        seat: u8,
+        reveal: OrderReveal,
+        commit_escrow: &CommitEscrowRecord,
+        orig_err: StewardError,
+    ) -> Result<(), StewardError> {
+        if self.verify_commit_escrow_consumed_on_ledger(seat, commit_escrow)? {
+            self.record_validated_seat_reveal(seat, reveal)?;
+            return Ok(());
+        }
+        Err(orig_err)
+    }
+
+    fn submit_seat_reveal_via_xrpld_inner(
+        &mut self,
+        seat: u8,
+        reveal: OrderReveal,
+    ) -> Result<Option<String>, StewardError> {
+        let s_idx = usize::from(seat);
+        let seat_acc = self
+            .seat_accounts
+            .get(s_idx)
+            .ok_or(StewardError::Engine(EngineError::InvalidSeat(seat)))?;
+        if self.has_seat_reveal(seat) {
+            if self.turn_reveals.get(&seat) == Some(&reveal) {
+                self.active_commit_escrows.remove(&seat);
+                return Ok(None);
+            }
+            self.engine.submit_order_reveal(Seat(seat), reveal)?;
+            return Ok(None);
+        }
+
         if let Some(commit_escrow) = self.active_commit_escrows.get(&seat).cloned() {
             self.seat_tickets[s_idx].ensure_headroom(
                 self.client,
@@ -2071,32 +2252,74 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                 INITIAL_TICKET_COUNT,
             )?;
             let ticket = self.seat_tickets[s_idx].pop();
-            let result = submit_escrow_finish(
+            let fields = json!({
+                "Owner": seat_acc.address(),
+                "OfferSequence": commit_escrow.sequence,
+                "Condition": commit_escrow.condition_hex,
+                "Fulfillment": commit_escrow.fulfillment_hex
+            });
+            match submit_escrow_finish_with_hash(
                 self.client,
                 seat_acc,
-                json!({
-                    "Owner": seat_acc.address(),
-                    "OfferSequence": commit_escrow.sequence,
-                    "Condition": commit_escrow.condition_hex,
-                    "Fulfillment": commit_escrow.fulfillment_hex
-                }),
+                fields,
                 PREIMAGE_32_FINISH_FEE_DROPS,
                 ticket,
-            )?;
-            if result != "tesSUCCESS" {
-                return Err(StewardError::StandAlone(StandAloneError::TxFailed {
-                    tx_type: "EscrowFinish(commit)".to_string(),
-                    result,
-                }));
+            ) {
+                Ok((tx_hash, result)) if result == "tesSUCCESS" => {
+                    self.record_validated_seat_reveal(seat, reveal)?;
+                    return Ok(Some(tx_hash));
+                }
+                Ok((_, result)) if result == "tecNO_TARGET" => {
+                    let tx_err = StewardError::StandAlone(StandAloneError::TxFailed {
+                        tx_type: "EscrowFinish(commit)".to_string(),
+                        result,
+                    });
+                    if let Err(err) =
+                        self.recover_consumed_commit_reveal(seat, reveal, &commit_escrow, tx_err)
+                    {
+                        let _ = self.seat_tickets[s_idx]
+                            .refresh_from_ledger(self.client, seat_acc.address());
+                        return Err(err);
+                    }
+                    return Ok(None);
+                }
+                Ok((_, result)) => {
+                    let _ = self.seat_tickets[s_idx]
+                        .refresh_from_ledger(self.client, seat_acc.address());
+                    return Err(StewardError::StandAlone(StandAloneError::TxFailed {
+                        tx_type: "EscrowFinish(commit)".to_string(),
+                        result,
+                    }));
+                }
+                Err(err) if Self::is_escrow_finish_no_target_err(&err) => {
+                    if let Err(rec_err) =
+                        self.recover_consumed_commit_reveal(seat, reveal, &commit_escrow, err)
+                    {
+                        let _ = self.seat_tickets[s_idx]
+                            .refresh_from_ledger(self.client, seat_acc.address());
+                        return Err(rec_err);
+                    }
+                    return Ok(None);
+                }
+                Err(err) => {
+                    let _ = self.seat_tickets[s_idx]
+                        .refresh_from_ledger(self.client, seat_acc.address());
+                    return Err(err);
+                }
             }
-            self.active_commit_escrows.remove(&seat);
         }
-        let turn = self.engine.state().turn;
-        self.engine
-            .submit_order_reveal(Seat(seat), reveal.clone())?;
-        self.turn_reveals.insert(seat, reveal.clone());
-        self.archivist
-            .append(ArchivistEvent::SeatRevealAccepted { turn, seat, reveal })?;
+        self.record_validated_seat_reveal(seat, reveal)?;
+        Ok(None)
+    }
+
+    /// Finish the seat's live `PREIMAGE-SHA-256` commit escrow on `xrpld` (`Fee = "350"` drops)
+    /// and record the revealed [`OrderReveal`] in `TurnEngine`.
+    pub fn submit_seat_reveal_via_xrpld(
+        &mut self,
+        seat: u8,
+        reveal: OrderReveal,
+    ) -> Result<(), StewardError> {
+        let _ = self.submit_seat_reveal_via_xrpld_inner(seat, reveal)?;
         Ok(())
     }
 
@@ -2240,6 +2463,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     sequence: seq,
                     condition_hex: cond_hex,
                     fulfillment_hex: fulfil_hex,
+                    create_tx_hash: Some(verified.tx_hash.clone()),
                 },
             );
             verified_all.push(verified);
@@ -2254,21 +2478,91 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         &mut self,
         reveals: Vec<(u8, OrderReveal)>,
     ) -> Result<(), StewardError> {
+        let _ = self.submit_seat_reveals_wave_with_hashes(reveals)?;
+        Ok(())
+    }
+
+    pub(crate) fn submit_seat_reveals_wave_with_hashes(
+        &mut self,
+        reveals: Vec<(u8, OrderReveal)>,
+    ) -> Result<Vec<String>, StewardError> {
+        let mut validated_hashes = Vec::new();
         if self.client.is_standalone() || reveals.len() <= 1 {
             for (seat, reveal) in reveals {
-                self.submit_seat_reveal_via_xrpld(seat, reveal)?;
+                if let Some(tx_hash) = self.submit_seat_reveal_via_xrpld_inner(seat, reveal)? {
+                    validated_hashes.push(tx_hash);
+                }
             }
-            return Ok(());
+            return Ok(validated_hashes);
         }
 
-        let mut finish_items = Vec::new();
-        let mut finished_escrow_seats = Vec::new();
-        for &(seat, _) in &reveals {
+        // Validate all seat indices and deduplicate entries up front before popping tickets.
+        let mut seen = BTreeMap::<u8, OrderReveal>::new();
+        let mut unique_reveals = Vec::with_capacity(reveals.len());
+        for (seat, reveal) in reveals {
             let s_idx = usize::from(seat);
             if s_idx >= self.seat_accounts.len() {
                 return Err(StewardError::Engine(EngineError::InvalidSeat(seat)));
             }
+            if let Some(prev) = seen.get(&seat) {
+                if prev != &reveal {
+                    self.engine.submit_order_reveal(Seat(seat), reveal)?;
+                }
+                continue;
+            }
+            seen.insert(seat, reveal.clone());
+            unique_reveals.push((seat, reveal));
+        }
+
+        let mut pending = Vec::new();
+        for (seat, reveal) in unique_reveals {
+            if self.has_seat_reveal(seat) {
+                if self.turn_reveals.get(&seat) == Some(&reveal) {
+                    self.active_commit_escrows.remove(&seat);
+                    continue;
+                }
+                self.engine.submit_order_reveal(Seat(seat), reveal)?;
+                continue;
+            }
+            pending.push((seat, reveal));
+        }
+
+        let mut replenish_indices = Vec::new();
+        for &(seat, _) in &pending {
+            let s_idx = usize::from(seat);
+            if self.active_commit_escrows.contains_key(&seat)
+                && self.seat_tickets[s_idx].remaining() < TICKET_REPLENISH_THRESHOLD
+            {
+                replenish_indices.push(s_idx);
+            }
+        }
+        if !replenish_indices.is_empty() {
+            let ticket_items: Vec<WaveTxItem<'_>> = replenish_indices
+                .iter()
+                .map(|&s_idx| WaveTxItem {
+                    signer: &self.seat_accounts[s_idx],
+                    tx_json: json!({
+                        "TransactionType": "TicketCreate",
+                        "Account": self.seat_accounts[s_idx].address(),
+                        "TicketCount": INITIAL_TICKET_COUNT
+                    }),
+                    fee_floor_drops: None,
+                    ticket_sequence: None,
+                    require_tes_success: true,
+                })
+                .collect();
+            let _ = self.client.submit_raw_tx_wave(ticket_items)?;
+            for s_idx in replenish_indices {
+                self.seat_tickets[s_idx]
+                    .refresh_from_ledger(self.client, self.seat_accounts[s_idx].address())?;
+            }
+        }
+
+        let mut finish_items = Vec::new();
+        let mut finish_meta = Vec::new();
+        for (seat, reveal) in pending {
             if let Some(commit_escrow) = self.active_commit_escrows.get(&seat).cloned() {
+                let s_idx = usize::from(seat);
                 let ticket = self.seat_tickets[s_idx].pop();
                 let seat_acc = &self.seat_accounts[s_idx];
                 finish_items.push(WaveTxItem {
@@ -2283,36 +2577,79 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     }),
                     fee_floor_drops: Some(500),
                     ticket_sequence: ticket,
-                    require_tes_success: true,
+                    require_tes_success: false,
                 });
-                finished_escrow_seats.push(seat);
+                finish_meta.push((seat, reveal, commit_escrow));
+            } else {
+                self.record_validated_seat_reveal(seat, reveal)?;
             }
         }
-        if !finish_items.is_empty()
-            && let Err(err) = self.client.submit_raw_tx_wave(finish_items)
-        {
-            for &seat in &finished_escrow_seats {
+
+        if !finish_items.is_empty() {
+            let outcomes = self.client.submit_raw_tx_wave_progress(finish_items);
+            let mut first_err: Option<StewardError> = None;
+            let mut failed_seats = Vec::new();
+            for ((seat, reveal, commit_escrow), outcome) in finish_meta.into_iter().zip(outcomes) {
+                match outcome {
+                    Ok((tx_hash, reply)) => {
+                        let tx_result = reply_transaction_result(&reply);
+                        if tx_result == "tesSUCCESS" {
+                            if let Err(err) = self.record_validated_seat_reveal(seat, reveal) {
+                                first_err.get_or_insert(err);
+                            } else {
+                                validated_hashes.push(tx_hash);
+                            }
+                        } else if tx_result == "tecNO_TARGET" {
+                            let tx_err = StewardError::StandAlone(StandAloneError::TxFailed {
+                                tx_type: "EscrowFinish(commit)".to_string(),
+                                result: tx_result,
+                            });
+                            if let Err(err) = self.recover_consumed_commit_reveal(
+                                seat,
+                                reveal,
+                                &commit_escrow,
+                                tx_err,
+                            ) {
+                                failed_seats.push(seat);
+                                first_err.get_or_insert(err);
+                            }
+                        } else {
+                            failed_seats.push(seat);
+                            first_err.get_or_insert_with(|| {
+                                StewardError::StandAlone(StandAloneError::TxFailed {
+                                    tx_type: "EscrowFinish(commit)".to_string(),
+                                    result: tx_result,
+                                })
+                            });
+                        }
+                    }
+                    Err(err) if Self::is_escrow_finish_no_target_err(&err) => {
+                        if let Err(rec_err) =
+                            self.recover_consumed_commit_reveal(seat, reveal, &commit_escrow, err)
+                        {
+                            failed_seats.push(seat);
+                            first_err.get_or_insert(rec_err);
+                        }
+                    }
+                    Err(err) => {
+                        failed_seats.push(seat);
+                        first_err.get_or_insert(err);
+                    }
+                }
+            }
+            for seat in failed_seats {
                 let s_idx = usize::from(seat);
                 if let Some(acc) = self.seat_accounts.get(s_idx) {
                     let _ =
                         self.seat_tickets[s_idx].refresh_from_ledger(self.client, acc.address());
                 }
             }
-            return Err(err);
-        }
-        for seat in finished_escrow_seats {
-            self.active_commit_escrows.remove(&seat);
+            if let Some(err) = first_err {
+                return Err(err);
+            }
         }
 
-        let turn = self.engine.state().turn;
-        for (seat, reveal) in reveals {
-            self.engine
-                .submit_order_reveal(Seat(seat), reveal.clone())?;
-            self.turn_reveals.insert(seat, reveal.clone());
-            self.archivist
-                .append(ArchivistEvent::SeatRevealAccepted { turn, seat, reveal })?;
-        }
-        Ok(())
+        Ok(validated_hashes)
     }
 
     /// Exercise `PermissionDelegationV1_1` (`DelegateSet`) on `xrpld` by having `seat`'s Standing
@@ -3852,6 +4189,7 @@ pub(crate) mod tests {
         credentials: BTreeSet<(String, String, String)>,
         obj_seq: u64,
         enable_consensus_headers: bool,
+        strict_escrow_finish_target: bool,
         ledger_history: BTreeMap<u64, u64>,
         fail_submit_skip: usize,
         fail_next_submits: usize,
@@ -3915,6 +4253,10 @@ pub(crate) mod tests {
             st.fail_next_submits = count;
         }
 
+        pub(crate) fn set_strict_escrow_finish_target(&self, strict: bool) {
+            self.state.borrow_mut().strict_escrow_finish_target = strict;
+        }
+
         pub(crate) fn wipe_to_fresh_testnet(&self, treasury_addr: &str) {
             let mut st = self.state.borrow_mut();
             st.ledger_seq = 2;
@@ -3925,6 +4267,7 @@ pub(crate) mod tests {
             st.fail_next_submits = 0;
             st.rewind_next = false;
             st.force_batch_inner_fail = false;
+            st.strict_escrow_finish_target = false;
             st.testnet_check_funded = true;
             st.funded_accounts.clear();
             st.funded_accounts.insert(treasury_addr.to_owned());
@@ -3952,6 +4295,7 @@ pub(crate) mod tests {
             st.fail_next_submits = 0;
             st.rewind_next = false;
             st.force_batch_inner_fail = false;
+            st.strict_escrow_finish_target = false;
             st.strict_accounts = true;
             st.funded_accounts.clear();
             st.funded_accounts
@@ -4178,15 +4522,18 @@ pub(crate) mod tests {
                         .get("OfferSequence")
                         .and_then(Value::as_u64)
                         .unwrap_or(0) as u32;
-                    if let Some((dest, cur, val, issuer)) = st.escrows.remove(&(owner, offer_seq))
-                        && cur != "XRP"
-                    {
-                        let prev = st
-                            .lines
-                            .get(&(dest.clone(), issuer.clone(), cur.clone()))
-                            .copied()
-                            .unwrap_or(0);
-                        st.lines.insert((dest, issuer, cur), prev + val);
+                    if let Some((dest, cur, val, issuer)) = st.escrows.remove(&(owner, offer_seq)) {
+                        if cur != "XRP" {
+                            let prev = st
+                                .lines
+                                .get(&(dest.clone(), issuer.clone(), cur.clone()))
+                                .copied()
+                                .unwrap_or(0);
+                            st.lines.insert((dest, issuer, cur), prev + val);
+                        }
+                    } else if st.strict_escrow_finish_target {
+                        result_code = "tecNO_TARGET".to_string();
+                        meta = json!({ "TransactionResult": "tecNO_TARGET" });
                     }
                 }
                 "EscrowCancel" => {
@@ -4693,13 +5040,31 @@ pub(crate) mod tests {
                         .get("account")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    let objs: Vec<Value> = st
-                        .tickets
-                        .get(acct)
-                        .into_iter()
-                        .flatten()
-                        .map(|t| json!({ "LedgerEntryType": "Ticket", "TicketSequence": t }))
-                        .collect();
+                    let obj_type = params.get("type").and_then(Value::as_str);
+                    let mut objs: Vec<Value> = Vec::new();
+                    if obj_type.is_none() || obj_type == Some("ticket") {
+                        objs.extend(
+                            st.tickets.get(acct).into_iter().flatten().map(
+                                |t| json!({ "LedgerEntryType": "Ticket", "TicketSequence": t }),
+                            ),
+                        );
+                    }
+                    if obj_type.is_none() || obj_type == Some("escrow") {
+                        for ((owner, seq), (dest, cur, _val, cond_or_issuer)) in &st.escrows {
+                            if owner == acct {
+                                let mut entry = json!({
+                                    "LedgerEntryType": "Escrow",
+                                    "Account": owner,
+                                    "Destination": dest,
+                                    "OfferSequence": seq,
+                                });
+                                if cur == "XRP" && !cond_or_issuer.is_empty() {
+                                    entry["Condition"] = Value::String(cond_or_issuer.clone());
+                                }
+                                objs.push(entry);
+                            }
+                        }
+                    }
                     Ok(json!({
                         "result": {
                             "status": "success",
@@ -7080,6 +7445,169 @@ pub(crate) mod tests {
         )?;
         assert_eq!(edge_outcome.remapped_check_ids.len(), 1);
         assert!(edge_outcome.remapped_escrow_sequences.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn testnet_reveal_wave_partial_failure_and_consumed_escrow_retry_are_idempotent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ledger_client::{TestnetFundingConfig, TestnetLedgerClient};
+        use crate::testnet_submit::SubmitPolicy;
+        use league_ledger::TESTNET_FAUCET;
+        use league_ledger::client::Testnet;
+        use std::time::Duration;
+
+        let treasury = StandAloneAccount::generate_ed25519()?;
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        let testnet =
+            Testnet::with_transport(node.clone(), "https://mock.testnet.invalid", TESTNET_FAUCET)?;
+        let client = TestnetLedgerClient::with_config(
+            &testnet,
+            treasury.clone_ed25519()?,
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_attempts: 2,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 10,
+                ..TestnetFundingConfig::default()
+            },
+        );
+        let schedule = DrandSchedule {
+            turn_1_close_unix: league_core::DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let table_id = TableId(7409);
+        let (mut spec, deal) =
+            TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 29, schedule)?;
+        for seat in &mut spec.seats {
+            seat.initial_cred = 100 * UNIT_SCALE;
+        }
+        let mut steward = GameTableSteward::bootstrap(&client, spec, 29, deal)?;
+
+        // Part A: Partial EscrowFinish(commit) wave failure — seats 0, 1, 3 complete while seat 2 fails.
+        steward.advance_to_commit()?;
+        let mut t1_commits = Vec::new();
+        let mut t1_reveals = Vec::new();
+        for s in 0..4_u8 {
+            let reveal = OrderReveal {
+                bundle: SealedOrderBundle::default(),
+                salt: RevealSalt([s.wrapping_add(11); 32]),
+            };
+            let ch = compute_order_commitment(table_id, Turn(1), Seat(s), &reveal)?;
+            t1_commits.push((s, ch, [s.wrapping_add(21); 32]));
+            t1_reveals.push((s, reveal));
+        }
+        let _ = steward.submit_seat_commits_wave(&t1_commits)?;
+        steward.advance_to_reveal()?;
+
+        node.set_strict_escrow_finish_target(true);
+        // Seats 0 and 1 succeed cleanly; seat 2 fails transiently on submit; seat 3 succeeds.
+        node.set_fail_after_submits(2, 1);
+        let partial_err = steward.submit_seat_reveals_wave(t1_reveals.clone());
+        assert!(partial_err.is_err());
+        assert!(steward.has_seat_reveal(0));
+        assert!(steward.has_seat_reveal(1));
+        assert!(steward.has_seat_reveal(3));
+        assert!(!steward.has_seat_reveal(2));
+        assert!(!steward.active_commit_escrows.contains_key(&0));
+        assert!(steward.active_commit_escrows.contains_key(&2));
+
+        // Retrying full `t1_reveals` must skip already-revealed seats without hitting `tecNO_TARGET`!
+        let hashes = steward.submit_seat_reveals_wave_with_hashes(t1_reveals)?;
+        assert_eq!(hashes.len(), 1);
+        assert!(steward.has_seat_reveal(2));
+        let r1 = steward.current_window().expected_drand_round;
+        let _ = steward.sweep_turn(r1, &quicknet_sig_for_round(r1))?;
+
+        // Part B: Crash between XRPL EscrowFinish validation and Archivist persistence -> retry hits `tecNO_TARGET`.
+        steward.advance_to_commit()?;
+        let mut t2_commits = Vec::new();
+        let mut t2_reveals = Vec::new();
+        for s in 0..4_u8 {
+            let reveal = OrderReveal {
+                bundle: SealedOrderBundle::default(),
+                salt: RevealSalt([s.wrapping_add(41); 32]),
+            };
+            let ch = compute_order_commitment(table_id, Turn(2), Seat(s), &reveal)?;
+            t2_commits.push((s, ch, [s.wrapping_add(51); 32]));
+            t2_reveals.push((s, reveal));
+        }
+        let _ = steward.submit_seat_commits_wave(&t2_commits)?;
+        steward.advance_to_reveal()?;
+        let arch_before_finish = steward.archivist().to_json_bytes()?;
+        let kr = steward.keyring_clone()?;
+        let reserve = steward.reserve_pool().clone();
+        let prev_ledger = steward.last_observed_ledger;
+
+        // Seat 0 consumes its EscrowCreate on-ledger while persisted `archivist` is still un-revealed.
+        let seat0_escrow = steward
+            .active_commit_escrows
+            .get(&0)
+            .cloned()
+            .ok_or("missing seat 0 commit escrow")?;
+        let ticket0 = steward.seat_tickets[0].pop();
+        let (_, fin_res) = submit_escrow_finish_with_hash(
+            &client,
+            &kr.seat_accounts[0],
+            json!({
+                "Owner": kr.seat_accounts[0].address(),
+                "OfferSequence": seat0_escrow.sequence,
+                "Condition": seat0_escrow.condition_hex,
+                "Fulfillment": seat0_escrow.fulfillment_hex
+            }),
+            PREIMAGE_32_FINISH_FEE_DROPS,
+            ticket0,
+        )?;
+        assert_eq!(fin_res, "tesSUCCESS");
+
+        let mut recovered = GameTableSteward::from_archivist_bytes(
+            &client,
+            &arch_before_finish,
+            kr,
+            reserve,
+            prev_ledger,
+        )?;
+        assert!(!recovered.has_seat_reveal(0));
+        assert!(
+            recovered
+                .active_commit_escrows
+                .get(&0)
+                .and_then(|rec| rec.create_tx_hash.as_ref())
+                .is_some()
+        );
+        // Retry sees `tecNO_TARGET` on seat 0, verifies consumed escrow on-ledger, and finishes Turn 2!
+        recovered.submit_seat_reveals_wave(t2_reveals)?;
+        let r2 = recovered.current_window().expected_drand_round;
+        let _ = recovered.sweep_turn(r2, &quicknet_sig_for_round(r2))?;
+        recovered.assert_account_lines_parity()?;
+
+        // Part C: Fabricated non-existent commit escrow MUST STILL fail closed on `tecNO_TARGET`!
+        recovered.advance_to_commit()?;
+        recovered.advance_to_reveal()?;
+        recovered.active_commit_escrows.insert(
+            0,
+            CommitEscrowRecord {
+                sequence: 999_999,
+                condition_hex: seat0_escrow.condition_hex,
+                fulfillment_hex: seat0_escrow.fulfillment_hex,
+                create_tx_hash: None,
+            },
+        );
+        let fabricated = recovered.submit_seat_reveal_via_xrpld(
+            0,
+            OrderReveal {
+                bundle: SealedOrderBundle::default(),
+                salt: RevealSalt([0x99u8; 32]),
+            },
+        );
+        assert!(matches!(
+            fabricated,
+            Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
+                if result == "tecNO_TARGET"
+        ));
         Ok(())
     }
 }

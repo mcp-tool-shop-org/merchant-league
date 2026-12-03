@@ -603,6 +603,80 @@ where
             .map(|s| s.identity)
             .collect();
 
+        let mut regent_timeout_turns = Vec::new();
+        for t in 1..=clock_state.turn {
+            for intent in store.list_tx_intents_for_turn(t)? {
+                if intent.tx_kind == "Delegate"
+                    && intent.status == TxIntentStatus::ValidatedSuccess
+                    && intent.step_idx >= 10
+                    && let Ok(seat) = u8::try_from(intent.step_idx - 10)
+                    && seat < seat_count
+                {
+                    regent_timeout_turns.push(RegentTimeoutRecord { turn: t, seat });
+                }
+            }
+        }
+
+        let mut early_advanced_turns = Vec::new();
+        let mut clock_state = clock_state;
+        let post_sweep_already_applied = clock_state.phase == TableClockPhase::Settling
+            && (steward.turn() > clock_state.turn
+                || matches!(
+                    steward.phase(),
+                    TurnPhase::AwaitingMandateReveal | TurnPhase::Completed
+                ));
+        if post_sweep_already_applied {
+            steward.assert_account_lines_parity()?;
+            if turn_bundles.len() >= usize::from(seat_count)
+                && clock_state.effective_t_commit_close_unix.is_some()
+            {
+                early_advanced_turns.push(clock_state.turn);
+            }
+            turn_bundles.clear();
+            if matches!(
+                steward.phase(),
+                TurnPhase::AwaitingMandateReveal | TurnPhase::Completed
+            ) {
+                clock_state.phase = TableClockPhase::Completed;
+            } else {
+                let next_turn = steward.turn();
+                let next_open_unix_from_xrpld = steward
+                    .current_window()
+                    .open_ripple_close
+                    .saturating_add(XRPL_RIPPLE_EPOCH_UNIX);
+                let next_open_unix = next_open_unix_from_xrpld.max(last_validated_close_time_unix);
+                let next_open_ledger = clock_state.last_validated_ledger_index.max(u64::from(
+                    steward
+                        .ledger_proof_view(config.network_id)
+                        .validated_ledger_index,
+                ));
+                let prev_hash = clock_state.last_validated_ledger_hash.clone();
+                clock_state = TableClockStateRow::from_open_unix(
+                    steward.table_id(),
+                    next_turn,
+                    config.preset,
+                    next_open_ledger,
+                    next_open_unix,
+                    prev_hash,
+                );
+                clock_state.phase = TableClockPhase::from(steward.phase());
+                last_validated_close_time_unix = next_open_unix;
+                whisper_schedule = WhisperTickSchedule::for_preset(config.preset, next_open_unix);
+                let _ = whisper_coord.advance_window(next_turn, 1);
+            }
+            store.save_table_clock_state(&clock_state)?;
+        }
+
+        let completed = if clock_state.phase == TableClockPhase::Completed
+            && steward.phase() == TurnPhase::AwaitingMandateReveal
+        {
+            let (report, log, eos) = steward.finalize_season_artifacts()?;
+            let replay_bytes = SeasonReplayLog::to_json_pretty_bytes(&log)?;
+            Some((report, replay_bytes, eos))
+        } else {
+            None
+        };
+
         let pending_settlement = if clock_state.phase == TableClockPhase::Settling {
             let all_sub = turn_bundles.len() >= usize::from(seat_count);
             let early = all_sub && clock_state.effective_t_commit_close_unix.is_some();
@@ -619,7 +693,7 @@ where
                 clock_state.open_ledger_index
             };
 
-        Ok(Self {
+        let coord = Self {
             steward,
             config: StewardTableConfig {
                 clock_scale: config.clock_scale.max(1),
@@ -644,10 +718,16 @@ where
             turn_bundles,
             pending_settlement,
             state_persister: None,
-            early_advanced_turns: Vec::new(),
-            regent_timeout_turns: Vec::new(),
-            completed: None,
-        })
+            early_advanced_turns,
+            regent_timeout_turns,
+            completed,
+        };
+        if post_sweep_already_applied {
+            for seat_id in 0..seat_count {
+                coord.persist_seat_row(seat_id)?;
+            }
+        }
+        Ok(coord)
     }
 
     /// Configures whether turn settlement requires XRPL consensus-anchored `drand` proofs
@@ -1863,15 +1943,15 @@ where
         let Some(ref store) = self.store else {
             return Ok(());
         };
+        let Some(precomputed_outer_hash) = candidate_hashes.iter().find(|h| !h.is_empty()).cloned()
+        else {
+            return Ok(());
+        };
         let submitted_at_ledger_a = self.clock_state.last_validated_ledger_index;
         let last_ledger_seq = u32::try_from(
             submitted_at_ledger_a.saturating_add(u64::from(TESTNET_LAST_LEDGER_OFFSET)),
         )
         .unwrap_or(u32::MAX);
-        let precomputed_outer_hash = candidate_hashes
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "00".repeat(32));
         store.upsert_tx_intent(&XrplTxIntentRow {
             turn,
             step_idx,
@@ -2060,22 +2140,27 @@ where
                 .filter(|&(seat, _, _)| !self.steward.has_seat_commitment(seat))
                 .collect();
             if !pending_commits.is_empty() {
-                self.upsert_step_intent(
-                    turn,
-                    0,
-                    "CommitWave",
-                    TxIntentStatus::Submitted,
-                    Vec::new(),
-                )?;
-                let _ = self.steward.submit_seat_commits_wave(&pending_commits)?;
+                match self.steward.submit_seat_commits_wave(&pending_commits) {
+                    Ok(verified) => {
+                        let commit_hashes: Vec<String> = verified
+                            .into_iter()
+                            .map(|v| v.tx_hash)
+                            .filter(|h| !h.is_empty())
+                            .collect();
+                        self.upsert_step_intent(
+                            turn,
+                            0,
+                            "CommitWave",
+                            TxIntentStatus::ValidatedSuccess,
+                            commit_hashes,
+                        )?;
+                    }
+                    Err(err) => {
+                        let _ = self.pin_archivist_and_flush();
+                        return Err(err);
+                    }
+                }
             }
-            self.upsert_step_intent(
-                turn,
-                0,
-                "CommitWave",
-                TxIntentStatus::ValidatedSuccess,
-                Vec::new(),
-            )?;
             self.steward.advance_to_reveal()?;
             self.pin_archivist_and_flush()?;
         }
@@ -2089,22 +2174,25 @@ where
                 .filter(|(seat, _)| !self.steward.has_seat_reveal(*seat))
                 .collect();
             if !pending_reveals.is_empty() {
-                self.upsert_step_intent(
-                    turn,
-                    1,
-                    "RevealWave",
-                    TxIntentStatus::Submitted,
-                    Vec::new(),
-                )?;
-                self.steward.submit_seat_reveals_wave(pending_reveals)?;
+                match self
+                    .steward
+                    .submit_seat_reveals_wave_with_hashes(pending_reveals)
+                {
+                    Ok(reveal_hashes) => {
+                        self.upsert_step_intent(
+                            turn,
+                            1,
+                            "RevealWave",
+                            TxIntentStatus::ValidatedSuccess,
+                            reveal_hashes,
+                        )?;
+                    }
+                    Err(err) => {
+                        let _ = self.pin_archivist_and_flush();
+                        return Err(err);
+                    }
+                }
             }
-            self.upsert_step_intent(
-                turn,
-                1,
-                "RevealWave",
-                TxIntentStatus::ValidatedSuccess,
-                Vec::new(),
-            )?;
 
             if timed_out {
                 for seat in 0..seat_count {
@@ -2116,13 +2204,6 @@ where
                             .any(|rec| rec.turn == turn && rec.seat == seat)
                     {
                         let step_idx = 10_u32.saturating_add(u32::from(seat));
-                        self.upsert_step_intent(
-                            turn,
-                            step_idx,
-                            "Delegate",
-                            TxIntentStatus::Submitted,
-                            Vec::new(),
-                        )?;
                         let (tx_hash, _) =
                             self.steward.exercise_regent_delegation_on_xrpld(seat)?;
                         self.upsert_step_intent(
@@ -2144,7 +2225,6 @@ where
                 .effective_deadline_unix()
                 .min(self.clock_state.t_commit_close_unix)
                 .max(self.clock_state.open_close_time_unix);
-            self.upsert_step_intent(turn, 100, "Sweep", TxIntentStatus::Submitted, Vec::new())?;
             let summary = if let Some((anchor, target_round)) =
                 self.try_resolve_consensus_anchor(commit_cutoff_unix)?
             {
@@ -2156,13 +2236,17 @@ where
                 let drand_sig = (self.beacon_provider)(expected_round)?;
                 self.steward.sweep_turn(expected_round, &drand_sig)?
             };
+            let mut sweep_hashes = summary.oracle_tx_hashes.clone();
+            sweep_hashes.extend(summary.batch_hashes.clone());
+            sweep_hashes.retain(|h| !h.is_empty());
             self.upsert_step_intent(
                 turn,
                 100,
                 "Sweep",
                 TxIntentStatus::ValidatedSuccess,
-                summary.batch_hashes.clone(),
+                sweep_hashes,
             )?;
+            self.pin_archivist_and_flush()?;
             season_closed_after_sweep = summary.public_receipt.season_closed;
             settled_ledger_idx = summary.settled_ledger_index;
         }
@@ -5963,11 +6047,11 @@ mod tests {
                 panic!("missing store");
             };
             let intents = must(st.list_tx_intents_for_turn(1), "intents after reveal fail");
-            assert_eq!(intents.len(), 2);
+            assert_eq!(intents.len(), 1);
             assert_eq!(intents[0].tx_kind, "CommitWave");
             assert_eq!(intents[0].status, TxIntentStatus::ValidatedSuccess);
-            assert_eq!(intents[1].tx_kind, "RevealWave");
-            assert_eq!(intents[1].status, TxIntentStatus::Submitted);
+            assert_ne!(intents[0].precomputed_outer_hash, "00".repeat(32));
+            assert!(!intents[0].candidate_outer_hashes.is_empty());
         }
 
         // Now fail inside Sweep (after all 4 RevealWave submits finish cleanly).
@@ -5983,11 +6067,17 @@ mod tests {
                 panic!("missing store");
             };
             let intents = must(st.list_tx_intents_for_turn(1), "intents after sweep fail");
-            assert_eq!(intents.len(), 3);
+            assert_eq!(intents.len(), 2);
+            assert_eq!(intents[0].tx_kind, "CommitWave");
             assert_eq!(intents[0].status, TxIntentStatus::ValidatedSuccess);
+            assert_eq!(intents[1].tx_kind, "RevealWave");
             assert_eq!(intents[1].status, TxIntentStatus::ValidatedSuccess);
-            assert_eq!(intents[2].tx_kind, "Sweep");
-            assert_eq!(intents[2].status, TxIntentStatus::Submitted);
+            assert_ne!(intents[1].precomputed_outer_hash, "00".repeat(32));
+            assert!(
+                intents
+                    .iter()
+                    .all(|row| row.status != TxIntentStatus::Submitted)
+            );
         }
 
         // Final retry completes Sweep cleanly and advances to Turn 2.
@@ -6009,9 +6099,257 @@ mod tests {
             assert!(
                 intents
                     .iter()
-                    .all(|row| row.status == TxIntentStatus::ValidatedSuccess)
+                    .all(|row| row.status == TxIntentStatus::ValidatedSuccess
+                        && row.precomputed_outer_hash != "00".repeat(32)
+                        && !row.candidate_outer_hashes.is_empty())
             );
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_from_store_recovers_post_delegate_and_post_sweep_settling_states() {
+        let dir = std::env::temp_dir().join(format!("ml_restore_settling_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for s in 0..4_u8 {
+            must(std::fs::create_dir_all(dir.join(format!("s{s}"))), "mkdir");
+        }
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(TableId(9799), &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 31, deal),
+            "bootstrap",
+        );
+        let store_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&store_path), "open store");
+        let table_cfg = StewardTableConfig {
+            network_id: STANDALONE_NETWORK_ID,
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 1,
+            commodities: None,
+        };
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                table_cfg.clone(),
+                vendored_quicknet_sig,
+                store,
+            ),
+            "coord",
+        );
+
+        let mut key_stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(LocalKeyStore::open(&dir.join(format!("s{seat}"))), "ks");
+            let pk = must(ks.ensure_seat_key(TableId(9799), seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    TableId(9799),
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(TableId(9799), seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id: TableId(9799),
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            key_stores.push(ks);
+        }
+
+        // Only seat 0 submits; seat 2 (regent) times out.
+        let bundle0 = SealedOrderBundle::default();
+        let payload0 = must(
+            remote_turn_bundle_signing_bytes(TableId(9799), 1, 0, &bundle0),
+            "bundle payload",
+        );
+        let sig0 = must(
+            key_stores[0].sign_domain_bytes(
+                TableId(9799),
+                0,
+                REMOTE_TURN_BUNDLE_DOMAIN_TAG,
+                &payload0,
+            ),
+            "sig0",
+        );
+        must(
+            coord
+                .handle_submit_turn(&SignedTurnSubmissionRequest {
+                    table_id: TableId(9799),
+                    turn: 1,
+                    seat: 0,
+                    bundle: bundle0,
+                    signature: sig0,
+                })
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "submit seat 0",
+        );
+
+        // Simulate crash in `post-delegate`: seat 2 already recorded Delegate ValidatedSuccess,
+        // clock_state is still Settling Turn 1 before Sweep!
+        must(coord.steward.advance_to_commit(), "commit phase");
+        let reveal0 = OrderReveal {
+            bundle: SealedOrderBundle::default(),
+            salt: RevealSalt([2u8; 32]),
+        };
+        let comm0 = must(
+            league_core::compute_order_commitment(
+                TableId(9799),
+                league_core::Turn(1),
+                league_core::Seat(0),
+                &reveal0,
+            ),
+            "comm0",
+        );
+        let commit_ver = must(
+            coord
+                .steward
+                .submit_seat_commit_via_xrpld(0, comm0, [3u8; 32]),
+            "commit 0",
+        );
+        must(coord.steward.advance_to_reveal(), "reveal phase");
+        must(
+            coord.steward.submit_seat_reveal_via_xrpld(0, reveal0),
+            "reveal 0",
+        );
+        let (del_hash, _) = must(
+            coord.steward.exercise_regent_delegation_on_xrpld(2),
+            "delegate seat 2",
+        );
+        must(
+            coord.upsert_step_intent(
+                1,
+                0,
+                "CommitWave",
+                TxIntentStatus::ValidatedSuccess,
+                vec![commit_ver.tx_hash],
+            ),
+            "commit intent",
+        );
+        must(
+            coord.upsert_step_intent(
+                1,
+                12,
+                "Delegate",
+                TxIntentStatus::ValidatedSuccess,
+                vec![del_hash],
+            ),
+            "delegate intent",
+        );
+        let mut settling_clock = coord.clock_state().clone();
+        settling_clock.phase = TableClockPhase::Settling;
+        let Some(ref st) = coord.store else {
+            panic!("missing store");
+        };
+        must(
+            st.save_table_clock_state(&settling_clock),
+            "save settling clock",
+        );
+        let arch_bytes = must(coord.steward.archivist().to_json_bytes(), "arch bytes");
+        let kr_delegate = must(coord.steward.keyring_clone(), "clone kr");
+        let prev_ledger = u64::from(
+            coord
+                .steward
+                .ledger_proof_view(STANDALONE_NETWORK_ID)
+                .validated_ledger_index,
+        );
+        let reserve = coord.steward.reserve_pool().clone();
+        drop(coord);
+
+        // Restore directly from store in `post-delegate`: `regent_timeout_turns` must include seat 2!
+        let restored_store = must(StewardStore::open(&store_path), "reopen store");
+        let restored_steward = must(
+            GameTableSteward::from_archivist_bytes(
+                &client,
+                &arch_bytes,
+                kr_delegate,
+                reserve,
+                prev_ledger,
+            ),
+            "restore steward post-delegate",
+        );
+        let mut restored = must(
+            StewardTableCoordinator::restore_from_store(
+                restored_steward,
+                table_cfg.clone(),
+                vendored_quicknet_sig,
+                restored_store,
+            ),
+            "restore coordinator post-delegate",
+        );
+        assert_eq!(restored.clock_state().phase, TableClockPhase::Settling);
+        assert!(
+            restored
+                .regent_timeout_turns()
+                .contains(&RegentTimeoutRecord { turn: 1, seat: 2 })
+        );
+
+        // Simulate crash in `post-sweep`: Sweep finishes and TurnSwept lands in Archivist while
+        // `table_clock_state` in SQLite was still `Turn 1 Settling`.
+        let round = restored.steward().current_window().expected_drand_round;
+        let sig_r = must(vendored_quicknet_sig(round), "sig");
+        let _ = must(restored.steward.sweep_turn(round, &sig_r), "sweep");
+        let post_sweep_bytes = must(
+            restored.steward.archivist().to_json_bytes(),
+            "post sweep bytes",
+        );
+        let kr_post = must(restored.steward.keyring_clone(), "clone kr post");
+        let post_sweep_reserve = restored.steward.reserve_pool().clone();
+        let post_sweep_ledger = u64::from(
+            restored
+                .steward
+                .ledger_proof_view(STANDALONE_NETWORK_ID)
+                .validated_ledger_index,
+        );
+        drop(restored);
+
+        let store_post = must(StewardStore::open(&store_path), "reopen post-sweep store");
+        let steward_post = must(
+            GameTableSteward::from_archivist_bytes(
+                &client,
+                &post_sweep_bytes,
+                kr_post,
+                post_sweep_reserve,
+                post_sweep_ledger,
+            ),
+            "restore steward post-sweep",
+        );
+        let coord_post = must(
+            StewardTableCoordinator::restore_from_store(
+                steward_post,
+                table_cfg,
+                vendored_quicknet_sig,
+                store_post,
+            ),
+            "restore coordinator post-sweep",
+        );
+        assert_eq!(coord_post.steward().turn(), 2);
+        assert_eq!(coord_post.clock_state().turn, 2);
+        assert_eq!(
+            coord_post.clock_state().phase,
+            TableClockPhase::TalkAndMarket
+        );
+        assert!(coord_post.pending_settlement.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

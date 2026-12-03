@@ -225,6 +225,13 @@ pub trait StewardLedgerClient: XrplRpcClient {
         items: Vec<WaveTxItem<'_>>,
     ) -> Result<Vec<(String, Value)>, StewardError>;
 
+    /// Submit a wave of independent raw transactions concurrently and return per-item results
+    /// in input order so validated sibling completions are preserved if another item fails.
+    fn submit_raw_tx_wave_progress(
+        &self,
+        items: Vec<WaveTxItem<'_>>,
+    ) -> Vec<Result<(String, Value), StewardError>>;
+
     /// Submit a wave of independent ticketed `BatchV1_1` envelopes in bounded chunks (`<= 8` per
     /// chunk on Testnet) and return verified batch results in input order.
     fn submit_batch_wave(
@@ -374,17 +381,27 @@ impl<T: Transport> StewardLedgerClient for StandAlone<T> {
         &self,
         items: Vec<WaveTxItem<'_>>,
     ) -> Result<Vec<(String, Value)>, StewardError> {
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            out.push(self.submit_raw_signed_tx(
-                item.signer,
-                item.tx_json,
-                item.fee_floor_drops,
-                item.ticket_sequence,
-                item.require_tes_success,
-            )?);
-        }
-        Ok(out)
+        self.submit_raw_tx_wave_progress(items)
+            .into_iter()
+            .collect()
+    }
+
+    fn submit_raw_tx_wave_progress(
+        &self,
+        items: Vec<WaveTxItem<'_>>,
+    ) -> Vec<Result<(String, Value), StewardError>> {
+        items
+            .into_iter()
+            .map(|item| {
+                self.submit_raw_signed_tx(
+                    item.signer,
+                    item.tx_json,
+                    item.fee_floor_drops,
+                    item.ticket_sequence,
+                    item.require_tes_success,
+                )
+            })
+            .collect()
     }
 
     fn submit_batch_wave(
@@ -1099,31 +1116,67 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
         &self,
         items: Vec<WaveTxItem<'_>>,
     ) -> Result<Vec<(String, Value)>, StewardError> {
+        self.submit_raw_tx_wave_progress(items)
+            .into_iter()
+            .collect()
+    }
+
+    fn submit_raw_tx_wave_progress(
+        &self,
+        items: Vec<WaveTxItem<'_>>,
+    ) -> Vec<Result<(String, Value), StewardError>> {
         if items.is_empty() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
         if items.len() == 1 {
             let item = &items[0];
-            return Ok(vec![self.submit_raw_signed_tx(
+            return vec![self.submit_raw_signed_tx(
                 item.signer,
                 item.tx_json.clone(),
                 item.fee_floor_drops,
                 item.ticket_sequence,
                 item.require_tes_success,
-            )?]);
+            )];
         }
 
         let policy = self.submitter.policy;
-        let mut results: Vec<Option<(String, Value)>> = vec![None; items.len()];
+        let mut results: Vec<Option<Result<(String, Value), StewardError>>> =
+            (0..items.len()).map(|_| None).collect();
         let mut offset = 0_usize;
 
         let item_accounts: Vec<&str> = items.iter().map(|i| i.signer.address()).collect();
         while offset < items.len() {
             let end = next_wave_chunk_end(&item_accounts, offset);
             let chunk = &items[offset..end];
-            let (validated_a, _) = query_validated_head_and_complete(self)?;
-            let lls = u32::try_from(validated_a.saturating_add(u64::from(policy.lls_offset)))
-                .map_err(|_| StewardError::Protocol("wave LastLedgerSequence overflow".into()))?;
+            let validated_a = match query_validated_head_and_complete(self) {
+                Ok((seq, _)) => seq,
+                Err(err) => {
+                    let msg = err.to_string();
+                    let mut first = Some(err);
+                    for slot in &mut results[offset..] {
+                        if slot.is_none() {
+                            *slot = Some(Err(first
+                                .take()
+                                .unwrap_or_else(|| StewardError::Protocol(msg.clone()))));
+                        }
+                    }
+                    break;
+                }
+            };
+            let lls = match u32::try_from(validated_a.saturating_add(u64::from(policy.lls_offset)))
+            {
+                Ok(v) => v,
+                Err(_) => {
+                    for slot in &mut results[offset..] {
+                        if slot.is_none() {
+                            *slot = Some(Err(StewardError::Protocol(
+                                "wave LastLedgerSequence overflow".into(),
+                            )));
+                        }
+                    }
+                    break;
+                }
+            };
             let fee_snap = query_fee_snapshot_rpc(self);
             let mut seq_cursor = BTreeMap::<String, u32>::new();
 
@@ -1152,18 +1205,29 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                     });
                     continue;
                 }
-                let acct = item
+                let Some(acct) = item
                     .tx_json
                     .get("Account")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| StewardError::Protocol("wave tx missing Account".into()))?
-                    .to_string();
+                    .map(ToOwned::to_owned)
+                else {
+                    results[global_idx] = Some(Err(StewardError::Protocol(
+                        "wave tx missing Account".into(),
+                    )));
+                    continue;
+                };
                 let seq_or_ticket = match item.ticket_sequence {
                     Some(t) => SeqOrTicket::Ticket(t),
                     None => {
                         let seq = match seq_cursor.get(&acct).copied() {
                             Some(s) => s,
-                            None => self.account_sequence(&acct)?,
+                            None => match self.account_sequence(&acct) {
+                                Ok(s) => s,
+                                Err(err) => {
+                                    results[global_idx] = Some(Err(err));
+                                    continue;
+                                }
+                            },
                         };
                         seq_cursor.insert(acct, seq.saturating_add(1));
                         SeqOrTicket::Sequence(seq)
@@ -1179,16 +1243,28 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                     policy.fee_safety_num,
                     policy.fee_safety_den,
                 );
-                let prepared = prepare_raw_json_tx_for_network(
+                let prepared = match prepare_raw_json_tx_for_network(
                     item.signer,
                     item.tx_json.clone(),
                     TESTNET_NETWORK_ID,
                     fee_drops,
                     lls,
                     seq_or_ticket,
-                )?;
+                ) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        results[global_idx] = Some(Err(err));
+                        continue;
+                    }
+                };
                 let submit_reply =
-                    self.rpc_call("submit", json!({ "tx_blob": prepared.blob_hex }))?;
+                    match self.rpc_call("submit", json!({ "tx_blob": prepared.blob_hex })) {
+                        Ok(reply) => reply,
+                        Err(err) => {
+                            results[global_idx] = Some(Err(err));
+                            continue;
+                        }
+                    };
                 let prelim = submit_reply
                     .get("engine_result")
                     .and_then(Value::as_str)
@@ -1215,10 +1291,11 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                         }),
                     });
                 } else {
-                    return Err(StewardError::StandAlone(StandAloneError::TxFailed {
-                        tx_type: prepared.tx_type,
-                        result: prelim.to_string(),
-                    }));
+                    results[global_idx] =
+                        Some(Err(StewardError::StandAlone(StandAloneError::TxFailed {
+                            tx_type: prepared.tx_type,
+                            result: prelim.to_string(),
+                        })));
                 }
             }
 
@@ -1233,47 +1310,17 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                 }
                 let mut still_pending = Vec::new();
                 for entry in pending {
-                    match lookup_validated_tx_primary(self, &entry.hash)? {
-                        Some((ledger_index, engine_result, meta)) => {
+                    match lookup_validated_tx_primary(self, &entry.hash) {
+                        Ok(Some((ledger_index, engine_result, meta))) => {
                             if entry.require_tes_success && engine_result != "tesSUCCESS" {
-                                return Err(StewardError::StandAlone(StandAloneError::TxFailed {
-                                    tx_type: entry.tx_type,
-                                    result: engine_result,
-                                }));
-                            }
-                            results[entry.global_idx] = Some((
-                                entry.hash.clone(),
-                                json!({
-                                    "hash": entry.hash,
-                                    "validated": true,
-                                    "ledger_index": ledger_index,
-                                    "meta": meta
-                                }),
-                            ));
-                        }
-                        None => still_pending.push(entry),
-                    }
-                }
-                pending = still_pending;
-                if pending.is_empty() {
-                    break;
-                }
-                let (val_seq, complete_ledgers) = query_validated_head_and_complete(self)?;
-                if val_seq > u64::from(lls) {
-                    // Re-check once after crossing LLS before declaring expiry.
-                    let mut expired = Vec::new();
-                    for entry in pending {
-                        match lookup_validated_tx(self, &entry.hash)? {
-                            Some((ledger_index, engine_result, meta)) => {
-                                if entry.require_tes_success && engine_result != "tesSUCCESS" {
-                                    return Err(StewardError::StandAlone(
-                                        StandAloneError::TxFailed {
-                                            tx_type: entry.tx_type,
-                                            result: engine_result,
-                                        },
-                                    ));
-                                }
-                                results[entry.global_idx] = Some((
+                                results[entry.global_idx] = Some(Err(StewardError::StandAlone(
+                                    StandAloneError::TxFailed {
+                                        tx_type: entry.tx_type,
+                                        result: engine_result,
+                                    },
+                                )));
+                            } else {
+                                results[entry.global_idx] = Some(Ok((
                                     entry.hash.clone(),
                                     json!({
                                         "hash": entry.hash,
@@ -1281,33 +1328,88 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
                                         "ledger_index": ledger_index,
                                         "meta": meta
                                     }),
-                                ));
+                                )));
                             }
-                            None => expired.push(entry),
+                        }
+                        Ok(None) => still_pending.push(entry),
+                        Err(err) => {
+                            results[entry.global_idx] = Some(Err(err));
+                        }
+                    }
+                }
+                pending = still_pending;
+                if pending.is_empty() {
+                    break;
+                }
+                let (val_seq, complete_ledgers) = match query_validated_head_and_complete(self) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        let mut first = Some(err);
+                        for entry in pending.drain(..) {
+                            results[entry.global_idx] = Some(Err(first
+                                .take()
+                                .unwrap_or_else(|| StewardError::Protocol(msg.clone()))));
+                        }
+                        break;
+                    }
+                };
+                if val_seq > u64::from(lls) {
+                    // Re-check once after crossing LLS before declaring expiry.
+                    let mut expired = Vec::new();
+                    for entry in pending {
+                        match lookup_validated_tx(self, &entry.hash) {
+                            Ok(Some((ledger_index, engine_result, meta))) => {
+                                if entry.require_tes_success && engine_result != "tesSUCCESS" {
+                                    results[entry.global_idx] = Some(Err(
+                                        StewardError::StandAlone(StandAloneError::TxFailed {
+                                            tx_type: entry.tx_type,
+                                            result: engine_result,
+                                        }),
+                                    ));
+                                } else {
+                                    results[entry.global_idx] = Some(Ok((
+                                        entry.hash.clone(),
+                                        json!({
+                                            "hash": entry.hash,
+                                            "validated": true,
+                                            "ledger_index": ledger_index,
+                                            "meta": meta
+                                        }),
+                                    )));
+                                }
+                            }
+                            Ok(None) => expired.push(entry),
+                            Err(err) => {
+                                results[entry.global_idx] = Some(Err(err));
+                            }
                         }
                     }
                     pending = Vec::new();
                     if !expired.is_empty() {
                         if !complete_ledgers_covers(&complete_ledgers, validated_a, u64::from(lls))
                         {
-                            return Err(StewardError::HistoryGap {
-                                start_ledger: validated_a,
-                                end_ledger: u64::from(lls),
-                                complete_ledgers,
-                            });
-                        }
-                        for e in expired {
-                            fallback_entries.push(RawFallbackEntry {
-                                global_idx: e.global_idx,
-                                seed: Some(RawTxRetrySeed {
-                                    candidate_hashes: vec![e.hash],
-                                    seq_or_ticket: Some(e.seq_or_ticket),
-                                    submitted_at_ledger_a: validated_a,
-                                    last_ledger_seq: lls,
-                                    last_fee_drops: Some(e.fee_drops),
-                                    confirmed_expired: true,
-                                }),
-                            });
+                            for e in expired {
+                                results[e.global_idx] = Some(Err(StewardError::HistoryGap {
+                                    start_ledger: validated_a,
+                                    end_ledger: u64::from(lls),
+                                    complete_ledgers: complete_ledgers.clone(),
+                                }));
+                            }
+                        } else {
+                            for e in expired {
+                                fallback_entries.push(RawFallbackEntry {
+                                    global_idx: e.global_idx,
+                                    seed: Some(RawTxRetrySeed {
+                                        candidate_hashes: vec![e.hash],
+                                        seq_or_ticket: Some(e.seq_or_ticket),
+                                        submitted_at_ledger_a: validated_a,
+                                        last_ledger_seq: lls,
+                                        last_fee_drops: Some(e.fee_drops),
+                                        confirmed_expired: true,
+                                    }),
+                                });
+                            }
                         }
                     }
                     break;
@@ -1338,20 +1440,22 @@ impl<T: Transport> StewardLedgerClient for TestnetLedgerClient<'_, T> {
             fallback_entries.dedup_by_key(|entry| entry.global_idx);
             for entry in fallback_entries {
                 let item = &items[entry.global_idx];
-                let res = self.submit_raw_signed_tx_seeded(item, entry.seed)?;
-                results[entry.global_idx] = Some(res);
+                results[entry.global_idx] =
+                    Some(self.submit_raw_signed_tx_seeded(item, entry.seed));
             }
             offset = end;
         }
 
-        let mut finalized = Vec::with_capacity(results.len());
-        for opt in results {
-            let pair = opt.ok_or_else(|| {
-                StewardError::Protocol("missing wave tx result after chunk completion".into())
-            })?;
-            finalized.push(pair);
-        }
-        Ok(finalized)
+        results
+            .into_iter()
+            .map(|opt| {
+                opt.unwrap_or_else(|| {
+                    Err(StewardError::Protocol(
+                        "missing wave tx result after chunk completion".into(),
+                    ))
+                })
+            })
+            .collect()
     }
 
     fn submit_batch_wave(
@@ -5054,5 +5158,64 @@ mod tests {
         // Only 1 outer (502) + 1 inner (503) popped for steward and 1 inner (102) for seat0.
         assert_eq!(outer_pool.remaining(), 1);
         assert_eq!(inner_pools[seat0.address()].remaining(), 1);
+    }
+
+    #[test]
+    fn raw_tx_wave_progress_retains_sibling_completions_when_another_item_fails() {
+        let steward = must(StandAloneAccount::generate_ed25519(), "steward");
+        let seat0 = must(StandAloneAccount::generate_ed25519(), "seat0");
+        let seat1 = must(StandAloneAccount::generate_ed25519(), "seat1");
+        let rpc = ScriptedWaveTimeoutRpc::new();
+        let tn = must(
+            Testnet::with_transport(rpc.clone(), "https://s.altnet", "https://faucet"),
+            "testnet",
+        );
+        let client = TestnetLedgerClient::with_config(
+            &tn,
+            must(steward.clone_ed25519(), "clone steward"),
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 1,
+                max_attempts: 1,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 2,
+                ..TestnetFundingConfig::default()
+            },
+        );
+
+        let outcomes = client.submit_raw_tx_wave_progress(vec![
+            WaveTxItem {
+                signer: &seat0,
+                tx_json: json!({
+                    "TransactionType": "Payment",
+                    "Account": seat0.address(),
+                    "Destination": steward.address(),
+                    "Amount": "100"
+                }),
+                fee_floor_drops: None,
+                ticket_sequence: Some(101),
+                require_tes_success: true,
+            },
+            WaveTxItem {
+                signer: &seat1,
+                tx_json: json!({
+                    "TransactionType": "Payment",
+                    "Destination": steward.address(),
+                    "Amount": "100"
+                }),
+                fee_floor_drops: None,
+                ticket_sequence: Some(102),
+                require_tes_success: true,
+            },
+        ]);
+        assert_eq!(outcomes.len(), 2);
+        assert!(
+            outcomes[0].is_ok(),
+            "first sibling tx completion must be retained even when sibling lacks Account"
+        );
+        assert!(matches!(outcomes[1], Err(StewardError::Protocol(_))));
     }
 }
