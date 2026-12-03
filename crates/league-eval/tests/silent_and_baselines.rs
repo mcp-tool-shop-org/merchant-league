@@ -1308,7 +1308,8 @@ fn talk_model_seat_turn1_byte_identical_to_d902d04() -> Result<(), Box<dyn std::
         assert_eq!(actual_bytes, exp_bytes, "bytes diverged for {rel}");
     }
 
-    // Check wire request digests (exact Talk prompt/schema, Act tool+schema, Act follow-up bytes).
+    // Check wire request digests (exact Talk prompt/schema byte-identical to d902d04; Act tool
+    // and tool_followup omit `response_format` on `BackendKind::Local` per v0.5.1 llama-server fix).
     let expected_reqs: Vec<Value> = serde_json::from_str(&fs::read_to_string(
         exp_dir.join("request_body_sha256s.json"),
     )?)?;

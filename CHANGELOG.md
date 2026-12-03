@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-03
+
+**Real `llama-server` `tools` + `response_format` compatibility fix for Evaluation Mode `branch` (`control` / `on`) and local preview-tool turns.**
+
+- **Omit `response_format` on `BackendKind::Local` tool-carrying rounds + single `SCHEMA_COMMIT` finalization (`crates/league-relay/src/relay.rs`, `crates/league-eval/src/driver.rs`):**
+  - Real `llama.cpp` `llama-server` (`server-common.cpp`, `b11433` and `b12969`) rejects combining `response_format`/`json_schema` with `tools` (`HTTP 400: Cannot use response_format or json_schema with tools.`) on both `POST /apply-template` and `POST /v1/chat/completions`.
+  - On `BackendKind::Local` rounds carrying `tools` (`control`/`on`), `league-relay` now omits `response_format` on the wire while keeping client-side schema validation (`validate_structured_reply`). After `MAX_PREVIEW_TOOL_CALLS_PER_TURN` (`3`), `tools` drops to `None` and `response_format` restores automatically.
+  - If a model stops calling tools early (`< 3` tool calls) and emits non-JSON or schema-invalid text (excluding wrong-round `ACT_REPLY_HAS_MESSAGES` JSON replies, which still fail immediately in 1 HTTP call), `league-relay` records `"SCHEMA_COMMIT"` (`error: None`), persists the draft sidecar, and runs at most one `trigger: "schema_commit"` finalization round (`tools: None`, `response_format: Some(json_schema)`, preserving exact prior `tool_history` with zero synthetic wording).
+  - Updated `league-eval`'s `read_round_attempt_diagnostics` and `league-relay`'s `entry_marks_cost_unknown` to treat `"SCHEMA_COMMIT"` as a non-failure intermediate round alongside `"TOOL_CALL"` so all tokens, latency, prompt digests, and logprobs aggregate cleanly across rounds.
+  - Added strict `llama-server` mutual-exclusion end-to-end tests (`llama_server_tools_and_schema_commit_end_to_end_across_off_control_on`) and verified against a real local CPU `llama-server.exe` binary.
+
 ## [0.5.0] - 2026-12-03
 
 **Workspace-wide dogfood hardening (`134` Stages A–D findings resolved), Steward `reconcile` and `cleanup --dry-run` operator tooling, Evaluation Mode `seed-block --init-turn0` and joined `report` summaries, and in-TUI `?`/`F1` quick-reference modal + remote `--export-replay`.** Completes a 25-wave verification pass across all 13 workspace crates, `deploy/vps/`, `scripts/`, and the Starlight handbook (`997` workspace tests passing, zero `vendor/` edits, `#![no_std]` and `raw_api_backdoor_guard` isolation intact). Still a source-only prototype (`publish = false`, zero published binaries or container images); live VPS Playtest 1 deployment comes next.

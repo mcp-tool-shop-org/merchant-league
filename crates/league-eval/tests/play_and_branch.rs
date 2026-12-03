@@ -1150,8 +1150,10 @@ fn items_12_and_13_branch_prompt_parity_off_and_on_single_diff() {
         "Item 12: branch off HTTP request body must match play (day 02, act) byte-for-byte"
     );
 
-    // Item 13: Diff `branch off` vs `branch on` HTTP request JSON -> ONLY `messages[0].content` (system
-    // prompt preview call-budget suffix) and `tools` (`preview_turn_orders`) differ!
+    // Item 13: Diff `branch off` vs `branch on` HTTP request JSON -> ONLY `messages[0].content`
+    // (system prompt preview call-budget suffix), `tools` (`preview_turn_orders`), and
+    // `response_format` (omitted on `BackendKind::Local` tool-carrying rounds because real
+    // `llama-server` rejects combining `response_format`/`json_schema` with `tools`) differ!
     let off_val: Value = must_ok(serde_json::from_str(&branch_bodies[0]), "parse off body");
     let on_val: Value = must_ok(serde_json::from_str(&branch_bodies[1]), "parse on body");
 
@@ -1173,20 +1175,31 @@ fn items_12_and_13_branch_prompt_parity_off_and_on_single_diff() {
     assert!(on_sys.starts_with(off_sys));
 
     assert!(off_val.get("tools").is_none());
+    assert!(
+        off_val.get("response_format").is_some(),
+        "Item 13: off arm must carry response_format"
+    );
     let tools = must_some(on_val["tools"].as_array(), "on arm must attach tools array");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["function"]["name"], json!("preview_turn_orders"));
+    assert!(
+        on_val.get("response_format").is_none(),
+        "Item 13: local on arm tool round must omit response_format for llama-server compatibility"
+    );
 
-    // Normalize ONLY `messages[0].content` and `tools`, then confirm EVERY other field (including
-    // user message, prior turns, scratchpad, response_format, model, temperature) is identical!
+    // Normalize ONLY `messages[0].content`, `tools`, and `response_format`, then confirm EVERY
+    // other field (including user message, prior turns, scratchpad, model, temperature) is identical!
     off_norm["messages"][0]["content"] = Value::Null;
     on_norm["messages"][0]["content"] = Value::Null;
+    if let Some(obj) = off_norm.as_object_mut() {
+        obj.remove("response_format");
+    }
     if let Some(obj) = on_norm.as_object_mut() {
         obj.remove("tools");
     }
     assert_eq!(
         off_norm, on_norm,
-        "Item 13: off vs on HTTP requests must differ ONLY in messages[0].content and tools"
+        "Item 13: off vs on HTTP requests must differ ONLY in messages[0].content, tools, and response_format"
     );
     assert_eq!(play_d2_act_body["messages"], off_val["messages"]);
 
@@ -5597,6 +5610,325 @@ fn branch_refuses_missing_history_uses_relative_pad_key_and_protects_summary() {
         Err(e) => e,
     };
     assert_eq!(tx_err.code(), "MISSING_BRANCH_TRANSCRIPT");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+struct StrictLlamaServerQueueTransport {
+    responses: Mutex<std::collections::VecDeque<String>>,
+    chat_bodies: Mutex<Vec<String>>,
+    apply_template_bodies: Mutex<Vec<String>>,
+}
+
+impl StrictLlamaServerQueueTransport {
+    fn new(responses: Vec<String>) -> Self {
+        Self {
+            responses: Mutex::new(responses.into()),
+            chat_bodies: Mutex::new(Vec::new()),
+            apply_template_bodies: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn reject_if_tools_and_response_format(endpoint: &str, body: &str) -> Result<(), String> {
+        let v: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+        let has_tools = v
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        let has_rf = v.get("response_format").is_some_and(|rf| !rf.is_null());
+        if has_tools && has_rf {
+            return Err(format!(
+                "{endpoint} returned HTTP 400: Cannot use response_format or json_schema with tools."
+            ));
+        }
+        Ok(())
+    }
+
+    fn recorded_chat_bodies(&self) -> Vec<String> {
+        must_ok(self.chat_bodies.lock(), "lock chat_bodies").clone()
+    }
+
+    fn recorded_apply_template_bodies(&self) -> Vec<String> {
+        must_ok(
+            self.apply_template_bodies.lock(),
+            "lock apply_template_bodies",
+        )
+        .clone()
+    }
+}
+
+impl Transport for StrictLlamaServerQueueTransport {
+    fn post_chat_completions(
+        &self,
+        _url: &str,
+        body: &str,
+        _timeout: Duration,
+    ) -> Result<RawHttpResponse, TransportError> {
+        if let Err(msg) =
+            Self::reject_if_tools_and_response_format("POST /v1/chat/completions", body)
+        {
+            return Ok(RawHttpResponse {
+                status: 400,
+                body: json!({"error": {"code": 400, "message": msg}}).to_string(),
+            });
+        }
+        must_ok(self.chat_bodies.lock(), "lock chat_bodies").push(body.to_owned());
+        let next = must_ok(self.responses.lock(), "lock responses")
+            .pop_front()
+            .ok_or_else(|| TransportError::Network("strict mock queue exhausted".to_owned()))?;
+        Ok(RawHttpResponse {
+            status: 200,
+            body: next,
+        })
+    }
+
+    fn count_tokens(
+        &self,
+        _tokenize_url: &str,
+        _model: &str,
+        text: &str,
+        _timeout: Duration,
+    ) -> Result<usize, TransportError> {
+        Ok(text.split_whitespace().count())
+    }
+
+    fn apply_template(
+        &self,
+        _apply_template_url: &str,
+        body: &str,
+        _timeout: Duration,
+    ) -> Result<String, TransportError> {
+        if let Err(msg) = Self::reject_if_tools_and_response_format("POST /apply-template", body) {
+            return Err(TransportError::Network(msg));
+        }
+        must_ok(
+            self.apply_template_bodies.lock(),
+            "lock apply_template_bodies",
+        )
+        .push(body.to_owned());
+        Ok(format!("TEMPLATED:{body}"))
+    }
+
+    fn tokenize_prompt(
+        &self,
+        _tokenize_url: &str,
+        _content: &str,
+        add_special: bool,
+        parse_special: bool,
+        _timeout: Duration,
+    ) -> Result<Vec<u64>, TransportError> {
+        assert!(add_special && parse_special);
+        Ok((100_u64..140).collect())
+    }
+}
+
+fn mock_tool_call_response_body(
+    id: &str,
+    call_id: &str,
+    tool_name: &str,
+    args_json: &str,
+) -> String {
+    let top_logprobs: Vec<Value> = (0_u64..5)
+        .map(|k| {
+            json!({
+                "token": format!("t{k}"),
+                "id": 200 + k,
+                "token_id": 200 + k,
+                "logprob": -0.05 * ((k + 1) as f64)
+            })
+        })
+        .collect();
+    json!({
+        "id": id,
+        "model": "Qwen/Qwen3-32B",
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": tool_name,
+                        "arguments": args_json
+                    }
+                }]
+            },
+            "logprobs": {
+                "content": [{
+                    "token": "<tool_call>",
+                    "id": 19,
+                    "logprob": -0.01,
+                    "top_logprobs": top_logprobs
+                }]
+            },
+            "finish_reason": "tool_calls"
+        }],
+        "usage": {
+            "prompt_tokens": 40,
+            "completion_tokens": 12,
+            "total_tokens": 52
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn llama_server_tools_and_schema_commit_end_to_end_across_off_control_on() {
+    let tmp = fresh_tmp_dir("llama_tools_schema_commit");
+    let wrapper_path = write_wrapper(&tmp);
+    let seats_path = write_seats(&tmp, "seats.json", focal_local_three_clubbot_seats());
+    let clean_act = json!({
+        "messages": [],
+        "market_actions": [],
+        "bundle": {},
+        "notes": "clean"
+    })
+    .to_string();
+    let fenced_act = format!("```json\n{clean_act}\n```");
+    let clean_chat =
+        mock_chat_response_value("m-clean", "Qwen/Qwen3-32B", &clean_act, 40, 15, None).to_string();
+    let fenced_chat =
+        mock_chat_response_value("m-fenced", "Qwen/Qwen3-32B", &fenced_act, 40, 18, None)
+            .to_string();
+
+    // 1. Play 1-turn clean source game on `off`.
+    let src_game = tmp.join("src_game");
+    let src_tx = StrictLlamaServerQueueTransport::new(vec![clean_chat.clone(), clean_chat.clone()]);
+    let _ = must_ok(
+        run_play_with_transport(
+            &PlayOptions {
+                game_dir: src_game.clone(),
+                seats_path: seats_path.clone(),
+                wrapper_path: wrapper_path.clone(),
+                wrapper_version: None,
+                serving_manifest_path: Some(write_valid_serving_manifest(&tmp)),
+                arm: EvalArm::Off,
+                table_id: 701,
+                seed: 101,
+                turns: 1,
+                memory_mode: league_relay::MemoryMode::Snapshot,
+                live: false,
+                cap_credits: None,
+                cap_gpu_secs: None,
+                allowed_vm_hosts: Vec::new(),
+            },
+            &src_tx,
+            None,
+        ),
+        "play source game under strict llama-server guard",
+    );
+
+    // 2. Branch across [Off, Control, On] under strict llama-server guard:
+    //    - Off (1 call): response_format present, tools absent -> OK.
+    //    - Control (3 calls):
+    //        round 0 (tools, no rf) -> draft_turn_orders tool call (TOOL_CALL)
+    //        round 1 (tools, no rf) -> fenced draft reply (SCHEMA_COMMIT)
+    //        round 2 (no tools, rf; tool history preserved) -> clean JSON (OK)
+    //    - On (4 calls):
+    //        rounds 0..2 (tools, no rf) -> 3x preview_turn_orders tool calls (TOOL_CALL)
+    //        round 3 (no tools, rf after MAX_PREVIEW_TOOL_CALLS_PER_TURN) -> clean JSON (OK)
+    let tool_args = json!({
+        "market_actions": [],
+        "bundle": {}
+    })
+    .to_string();
+    let branch_tx = StrictLlamaServerQueueTransport::new(vec![
+        // Off (1 call)
+        clean_chat.clone(),
+        // Control (3 calls: 1 tool call + 1 fenced draft -> SCHEMA_COMMIT + 1 schema-committed JSON)
+        mock_tool_call_response_body("m-c0", "call_c0", "draft_turn_orders", &tool_args),
+        fenced_chat,
+        clean_chat.clone(),
+        // On (4 calls: 3 preview tool calls -> round 3 omits tools & restores response_format -> OK)
+        mock_tool_call_response_body("m-o0", "call_o0", "preview_turn_orders", &tool_args),
+        mock_tool_call_response_body("m-o1", "call_o1", "preview_turn_orders", &tool_args),
+        mock_tool_call_response_body("m-o2", "call_o2", "preview_turn_orders", &tool_args),
+        clean_chat,
+    ]);
+    let branch_out = tmp.join("branch_out");
+    let outcomes = must_ok(
+        run_branch_with_transport(
+            &BranchOptions {
+                checkpoint_prefix: Some(src_game.join("checkpoints/day-01-pre-act")),
+                list_path: None,
+                focal_seat: Some("Foundry".to_owned()),
+                seats_path,
+                wrapper_path,
+                serving_manifest_path: Some(write_valid_serving_manifest(&tmp)),
+                arms: vec![EvalArm::Off, EvalArm::Control, EvalArm::On],
+                out_dir: branch_out.clone(),
+                memory_mode: league_relay::MemoryMode::Snapshot,
+                live: false,
+                cap_credits: None,
+                cap_gpu_secs: None,
+                allowed_vm_hosts: Vec::new(),
+            },
+            &branch_tx,
+            None,
+        ),
+        "branch off,control,on under strict llama-server guard",
+    );
+    assert_eq!(outcomes.len(), 3);
+
+    // Off arm
+    assert!(!outcomes[0].decision.no_reply);
+    assert_eq!(outcomes[0].decision.attempts, 1);
+    assert_eq!(outcomes[0].decision.tool_calls_used, 0);
+    assert!(outcomes[0].decision.failed_attempts.is_empty());
+
+    // Control arm: tool call -> SCHEMA_COMMIT -> OK
+    assert!(!outcomes[1].decision.no_reply);
+    assert_eq!(outcomes[1].decision.attempts, 3);
+    assert_eq!(outcomes[1].decision.tool_calls_used, 1);
+    assert!(outcomes[1].decision.failed_attempts.is_empty());
+    assert_eq!(outcomes[1].decision.prompt_token_ids_sha256s.len(), 3);
+    assert_eq!(outcomes[1].decision.reply_token_ids.len(), 3);
+
+    let control_calls: Vec<league_relay::CallLogEntry> = must_ok(
+        fs::read_to_string(branch_out.join("control/relay/calls.jsonl")),
+        "read control calls.jsonl",
+    )
+    .lines()
+    .filter(|l| !l.trim().is_empty())
+    .map(|l| must_ok(serde_json::from_str(l), "parse control call row"))
+    .collect();
+    assert_eq!(control_calls.len(), 3);
+    assert_eq!(control_calls[0].outcome, "TOOL_CALL");
+    assert_eq!(control_calls[1].outcome, "SCHEMA_COMMIT");
+    assert!(control_calls[1].error.is_none());
+    assert_eq!(control_calls[2].trigger, "schema_commit");
+    assert_eq!(control_calls[2].outcome, "OK");
+
+    // On arm: 3 preview tool calls -> round 3 restores response_format directly -> OK
+    assert!(!outcomes[2].decision.no_reply);
+    assert_eq!(outcomes[2].decision.attempts, 4);
+    assert_eq!(outcomes[2].decision.tool_calls_used, 3);
+    assert!(outcomes[2].decision.failed_attempts.is_empty());
+    assert_eq!(outcomes[2].decision.prompt_token_ids_sha256s.len(), 4);
+    assert_eq!(outcomes[2].decision.reply_token_ids.len(), 4);
+
+    // Inspect exact wire bodies sent across all 8 branch chat calls (and 16 apply-template calls):
+    let chat_bodies = branch_tx.recorded_chat_bodies();
+    assert_eq!(chat_bodies.len(), 8);
+    assert_eq!(branch_tx.recorded_apply_template_bodies().len(), 16);
+
+    // Control round 2 (index 3, schema_commit) must omit tools, include response_format, and
+    // preserve the prior assistant(tool_calls) + tool(result) history without synthetic text!
+    let ctrl_commit_req: Value =
+        must_ok(serde_json::from_str(&chat_bodies[3]), "parse ctrl commit");
+    assert!(ctrl_commit_req.get("tools").is_none());
+    assert!(ctrl_commit_req.get("response_format").is_some());
+    let ctrl_msgs = must_some(ctrl_commit_req["messages"].as_array(), "ctrl messages");
+    assert_eq!(ctrl_msgs.len(), 4); // system, user, assistant(tool_calls), tool(result)
+    assert_eq!(ctrl_msgs[2]["role"], json!("assistant"));
+    assert_eq!(ctrl_msgs[3]["role"], json!("tool"));
+
+    // On round 3 (index 7, post-call-3) must omit tools and restore response_format.
+    let on_final_req: Value = must_ok(serde_json::from_str(&chat_bodies[7]), "parse on final");
+    assert!(on_final_req.get("tools").is_none());
+    assert!(on_final_req.get("response_format").is_some());
 
     let _ = fs::remove_dir_all(&tmp);
 }

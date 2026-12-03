@@ -15,7 +15,7 @@
     "attempt": 1,
     "trigger": "turn",
     "outcome": "TOOL_CALL",
-    "request_body_sha256": "cdab704957b01dbebc35ee6203c81b38e3208368b304dcc078c11c4dd0a6e2ff"
+    "request_body_sha256": "9a58fed3e2c554840f1d2d55cfd28057afaf84ee7501b7580af456ca9087e8d9"
   },
   {
     "day": "01",
@@ -24,6 +24,6 @@
     "attempt": 1,
     "trigger": "tool_followup",
     "outcome": "OK",
-    "request_body_sha256": "1d8860c65237093ef54acc936014c7e0f515f73ca0f8a91ac40f7b56d06a6744"
+    "request_body_sha256": "62dadd5fb02ce56686003a9bcdb034c8431fa796af95b466c831d8618492504c"
   }
 ]

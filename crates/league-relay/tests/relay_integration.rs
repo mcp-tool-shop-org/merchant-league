@@ -34115,13 +34115,13 @@ fn eval_local_apply_template_body_matches_chat_body_without_generation_fields() 
         "01".to_owned(),
         Round::Act,
         seats,
-        Some(wrapper),
+        Some(wrapper.clone()),
         false,
         None,
     )
     .with_cap_gpu_secs(Some(20.0))
     .with_preview_tool(PreviewToolMode::Control)
-    .with_response_format(Some(rf))
+    .with_response_format(Some(rf.clone()))
     .with_eval_mode(true)
     .with_local_reasoning_budget_key(LocalReasoningBudgetKey::ReasoningBudgetTokens);
     let tx = LocalOpenAiTransport::new(LocalGate::acquire(false, Some(20.0), false, &[])?);
@@ -34158,7 +34158,10 @@ fn eval_local_apply_template_body_matches_chat_body_without_generation_fields() 
         );
     }
     assert!(tpl_val.get("messages").is_some());
-    assert!(tpl_val.get("response_format").is_some());
+    assert!(
+        tpl_val.get("response_format").is_none(),
+        "local tool-carrying round must omit response_format for llama-server compatibility"
+    );
     assert!(tpl_val.get("tools").is_some());
     assert_eq!(tpl_val.get("reasoning_effort"), Some(&json!("medium")));
     assert_eq!(tpl_val.get("reasoning_budget_tokens"), Some(&json!(256)));
@@ -34169,6 +34172,89 @@ fn eval_local_apply_template_body_matches_chat_body_without_generation_fields() 
     );
     assert_eq!(tpl_val.get("include_reasoning"), Some(&json!(true)));
     assert_eq!(chat_val, tpl_val);
+
+    // Non-tool round (`PreviewToolMode::Off`) carries `response_format` and omits `tools` on
+    // both `/apply-template` and `/v1/chat/completions`, with identical parity.
+    let srv_off = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![MockHttpStep::Json {
+            status: 200,
+            delay: Duration::from_millis(1),
+            body: local_completion_body(
+                r#"{"market_actions":[],"bundle":{}}"#,
+                "Qwen/Qwen3-14B",
+                40,
+                10,
+                None,
+                None,
+            ),
+        }],
+        TokenizeBehavior::WordCount,
+    )?;
+    let seats_off_path = tmp.path().join("seats_off.json");
+    fs::write(
+        &seats_off_path,
+        json!({
+            "seats": [
+                {
+                    "guild": "Foundry",
+                    "backend": "local",
+                    "base_url": srv_off.base_url,
+                    "model": "Qwen/Qwen3-14B",
+                    "temperature": 0.2,
+                    "max_output_tokens": 128,
+                    "timeout_secs": 10.0,
+                    "max_gpu_secs_per_call": 10.0,
+                    "scratchpad": false,
+                    "reasoning": {
+                        "effort": "medium",
+                        "budget_tokens": 256,
+                        "exclude_from_transcript": false,
+                        "chat_template_kwargs": { "enable_thinking": true }
+                    }
+                },
+                { "guild": "Quarry", "backend": "file" },
+                { "guild": "Harbor", "backend": "file" },
+                { "guild": "Mint", "backend": "file" }
+            ]
+        })
+        .to_string(),
+    )?;
+    let seats_off = SeatFile::load(&seats_off_path, None)?;
+    let g_off = tmp.path().join("g_off");
+    write_to_seat(&g_off, "01", "act", "Foundry", "ACT BOARD STATE")?;
+    let cfg_off = TurnConfig::new(
+        g_off,
+        "01".to_owned(),
+        Round::Act,
+        seats_off,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_response_format(Some(rf.clone()))
+    .with_preview_tool(PreviewToolMode::Off)
+    .with_eval_mode(true)
+    .with_local_reasoning_budget_key(LocalReasoningBudgetKey::ReasoningBudgetTokens);
+    assert!(run_turn(&cfg_off, &tx, None)?.all_clean());
+    let tpl_off_reqs = srv_off.apply_template_requests()?;
+    let chat_off_reqs = srv_off.recorded_requests()?;
+    let tpl_off_val: Json = serde_json::from_str(&tpl_off_reqs[0].body)?;
+    let mut chat_off_val: Json = serde_json::from_str(&chat_off_reqs[0].body)?;
+    let chat_off_obj = chat_off_val.as_object_mut().ok_or("chat off object")?;
+    for gen_field in [
+        "model",
+        "temperature",
+        "max_tokens",
+        "logprobs",
+        "top_logprobs",
+        "cache_prompt",
+    ] {
+        chat_off_obj.remove(gen_field);
+    }
+    assert!(tpl_off_val.get("response_format").is_some());
+    assert!(tpl_off_val.get("tools").is_none());
+    assert_eq!(chat_off_val, tpl_off_val);
 
     Ok(())
 }

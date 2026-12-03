@@ -721,8 +721,8 @@ fn read_round_attempt_diagnostics(
                 saw_wall = true;
             }
         }
-        let is_success =
-            entry.error.is_none() && matches!(entry.outcome.as_str(), "OK" | "TOOL_CALL");
+        let is_success = entry.error.is_none()
+            && matches!(entry.outcome.as_str(), "OK" | "TOOL_CALL" | "SCHEMA_COMMIT");
         if !is_success {
             let reason = entry.error.clone().unwrap_or_else(|| entry.outcome.clone());
             // Always lock the first actual failed call attempt; reconciled orphaned RESERVED rows

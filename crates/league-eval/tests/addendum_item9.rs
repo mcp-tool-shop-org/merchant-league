@@ -1837,9 +1837,27 @@ fn a1_e2e_fenced_think_and_trailing_replies_across_play_and_branch() {
             let (wrapper_path, _) = write_wrapper(&tmp);
             let seats_path = write_seats_file(&tmp, one_local_no_notes_three_clubbot_seats());
 
-            // Queue an extra clean reply behind the malformed reply to prove `eval_mode` never
-            // triggers a second HTTP call for that round.
-            let play_queue = vec![valid_clean.clone(), raw_reply.clone(), valid_clean.clone()];
+            // On `Off`, `response_format` is active on round 0 so a malformed reply fails in 1
+            // HTTP call. On `On`, `BackendKind::Local` suppresses `response_format` on tool rounds
+            // (`llama-server` forbids combining both) and runs at most one `SCHEMA_COMMIT` round
+            // (`tools: None`, `response_format: Some(...)`); if that schema-commit round ALSO
+            // returns a malformed reply, `eval_mode` stops immediately as `NO_REPLY` without
+            // consuming the extra `valid_clean` queued behind it.
+            let arm_expect_calls = if arm == EvalArm::On {
+                expect_calls + 1
+            } else {
+                expect_calls
+            };
+            let play_queue = if arm == EvalArm::On {
+                vec![
+                    valid_clean.clone(),
+                    raw_reply.clone(),
+                    raw_reply.clone(),
+                    valid_clean.clone(),
+                ]
+            } else {
+                vec![valid_clean.clone(), raw_reply.clone(), valid_clean.clone()]
+            };
             let play_transport = MockTransport::from_contents(play_queue);
             let manifest = must_ok(
                 run_play_with_transport(
@@ -1866,7 +1884,7 @@ fn a1_e2e_fenced_think_and_trailing_replies_across_play_and_branch() {
             );
             assert_eq!(
                 play_transport.recorded_requests().len(),
-                1 + expect_calls,
+                1 + arm_expect_calls,
                 "mock HTTP call count mismatch in play {shape_name}/{}",
                 arm.as_str()
             );
@@ -1878,21 +1896,26 @@ fn a1_e2e_fenced_think_and_trailing_replies_across_play_and_branch() {
                 )),
                 "parse play act decision",
             );
-            assert_eq!(act_dec.attempts, expect_calls as u32);
+            assert_eq!(act_dec.attempts, arm_expect_calls as u32);
             assert_eq!(act_dec.no_reply, expect_no_reply);
             assert_eq!(act_dec.refusal_code.as_deref(), expect_code);
             let play_calls_raw = must_ok(
                 fs::read_to_string(play_dir.join("relay/calls.jsonl")),
                 "read calls",
             );
-            let play_act_call: CallLogEntry = must_some(
-                play_calls_raw
-                    .lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .filter_map(|l| serde_json::from_str::<CallLogEntry>(l).ok())
-                    .find(|e| e.guild == "Foundry" && e.round == Round::Act),
-                "Foundry Day 1 Act call log row",
-            );
+            let play_act_calls: Vec<CallLogEntry> = play_calls_raw
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .filter_map(|l| serde_json::from_str::<CallLogEntry>(l).ok())
+                .filter(|e| e.guild == "Foundry" && e.round == Round::Act)
+                .collect();
+            let play_act_call =
+                must_some(play_act_calls.last(), "Foundry Day 1 Act final call row");
+            if arm == EvalArm::On {
+                assert_eq!(play_act_calls.len(), 2);
+                assert_eq!(play_act_calls[0].outcome, "SCHEMA_COMMIT");
+                assert_eq!(play_act_calls[1].trigger, "schema_commit");
+            }
             assert_eq!(play_act_call.attempt, 1);
             assert_eq!(play_act_call.outcome, "NO_REPLY");
             if expect_no_reply {
@@ -1907,9 +1930,12 @@ fn a1_e2e_fenced_think_and_trailing_replies_across_play_and_branch() {
                     act_dec.discarded_reply_sha256.as_deref(),
                     "play discarded_reply_sha256",
                 );
+                let expect_disc_round = if arm == EvalArm::On { 1 } else { 0 };
                 assert_eq!(
                     disc_rel,
-                    "relay/seats/Foundry.day-01-act.discarded-round-0-attempt-1.json"
+                    format!(
+                        "relay/seats/Foundry.day-01-act.discarded-round-{expect_disc_round}-attempt-1.json"
+                    )
                 );
                 let disc_bytes = must_ok(fs::read(play_dir.join(disc_rel)), "read play discarded");
                 assert_eq!(sha256_hex(&disc_bytes), disc_sha);
@@ -1985,7 +2011,11 @@ fn a1_e2e_fenced_think_and_trailing_replies_across_play_and_branch() {
             );
 
             let branch_out = tmp.join("branch_out");
-            let branch_queue = vec![raw_reply.clone(), valid_clean.clone()];
+            let branch_queue = if arm == EvalArm::On {
+                vec![raw_reply.clone(), raw_reply.clone(), valid_clean.clone()]
+            } else {
+                vec![raw_reply.clone(), valid_clean.clone()]
+            };
             let branch_transport = MockTransport::from_contents(branch_queue);
             let outcomes = must_ok(
                 run_branch_with_transport(
@@ -2009,24 +2039,27 @@ fn a1_e2e_fenced_think_and_trailing_replies_across_play_and_branch() {
                 ),
                 &format!("branch a1 {shape_name} {}", arm.as_str()),
             );
-            assert_eq!(branch_transport.recorded_requests().len(), expect_calls);
+            assert_eq!(branch_transport.recorded_requests().len(), arm_expect_calls);
             assert_eq!(outcomes.len(), 1);
             let b_dec = &outcomes[0].decision;
-            assert_eq!(b_dec.attempts, expect_calls as u32);
+            assert_eq!(b_dec.attempts, arm_expect_calls as u32);
             assert_eq!(b_dec.no_reply, expect_no_reply);
             assert_eq!(b_dec.refusal_code.as_deref(), expect_code);
             let b_calls_raw = must_ok(
                 fs::read_to_string(branch_out.join(arm.as_str()).join("relay/calls.jsonl")),
                 "read branch calls",
             );
-            let b_call: CallLogEntry = must_some(
-                b_calls_raw
-                    .lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .filter_map(|l| serde_json::from_str::<CallLogEntry>(l).ok())
-                    .next(),
-                "branch call log row",
-            );
+            let b_calls: Vec<CallLogEntry> = b_calls_raw
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .filter_map(|l| serde_json::from_str::<CallLogEntry>(l).ok())
+                .collect();
+            let b_call = must_some(b_calls.last(), "branch final call log row");
+            if arm == EvalArm::On {
+                assert_eq!(b_calls.len(), 2);
+                assert_eq!(b_calls[0].outcome, "SCHEMA_COMMIT");
+                assert_eq!(b_calls[1].trigger, "schema_commit");
+            }
             assert_eq!(b_call.attempt, 1);
             assert_eq!(b_call.outcome, "NO_REPLY");
             if expect_no_reply {
@@ -2217,8 +2250,11 @@ fn b1_e2e_wrong_round_wins_over_parse_and_branch_counts_both_denominators() {
     })
     .to_string();
     let branch_out = tmp.join("branch_out");
-    let branch_transport =
-        MockTransport::from_contents(vec![wrong_act_with_bad_orders, bad_fenced_act]);
+    let branch_transport = MockTransport::from_contents(vec![
+        wrong_act_with_bad_orders,
+        bad_fenced_act.clone(),
+        bad_fenced_act,
+    ]);
     let outcomes = must_ok(
         run_branch_with_transport(
             &BranchOptions {
@@ -2246,7 +2282,7 @@ fn b1_e2e_wrong_round_wins_over_parse_and_branch_counts_both_denominators() {
         outcomes[0].decision.refusal_code.as_deref(),
         Some("ACT_REPLY_HAS_MESSAGES")
     );
-    assert_eq!(outcomes[1].decision.attempts, 1);
+    assert_eq!(outcomes[1].decision.attempts, 2);
     assert_eq!(
         outcomes[1].decision.refusal_code.as_deref(),
         Some("REPLY_SCHEMA_INVALID")
@@ -2534,10 +2570,21 @@ fn relay1_1a_e2e_wrong_round_precedes_schema_in_both_arms_and_single_call() {
                 .exceeds_five_percent_preflight_stop_line_all_rounds
         );
 
-        // 3. Non-JSON reply -> REPLY_SCHEMA_INVALID (1 call, not wrong-round), in play & branch.
+        // 3. Non-JSON reply -> REPLY_SCHEMA_INVALID (not wrong-round), in play & branch.
+        //    On `Off`: 1 call; on `On`: round 0 suppresses `response_format` for `tools` and
+        //    runs at most one `SCHEMA_COMMIT` round (2 calls when that round also fails).
+        let expect_nonjson_calls = if arm == EvalArm::On { 2_usize } else { 1_usize };
         let play_nonjson_dir = tmp.join("play_nonjson");
-        let nonjson_transport =
-            MockTransport::from_contents(vec![clean.clone(), non_json.clone(), clean.clone()]);
+        let nonjson_transport = if arm == EvalArm::On {
+            MockTransport::from_contents(vec![
+                clean.clone(),
+                non_json.clone(),
+                non_json.clone(),
+                clean.clone(),
+            ])
+        } else {
+            MockTransport::from_contents(vec![clean.clone(), non_json.clone(), clean.clone()])
+        };
         let nonjson_manifest = must_ok(
             run_play_with_transport(
                 &PlayOptions {
@@ -2561,7 +2608,10 @@ fn relay1_1a_e2e_wrong_round_precedes_schema_in_both_arms_and_single_call() {
             ),
             "1a non-json play",
         );
-        assert_eq!(nonjson_transport.recorded_requests().len(), 2);
+        assert_eq!(
+            nonjson_transport.recorded_requests().len(),
+            1 + expect_nonjson_calls
+        );
         let d1_nonjson: EvalDecisionRecord = must_ok(
             serde_json::from_str(&must_ok(
                 fs::read_to_string(play_nonjson_dir.join("decisions/day-01-act-Foundry.json")),
@@ -2570,7 +2620,7 @@ fn relay1_1a_e2e_wrong_round_precedes_schema_in_both_arms_and_single_call() {
             "parse non-json decision",
         );
         assert!(d1_nonjson.no_reply);
-        assert_eq!(d1_nonjson.attempts, 1);
+        assert_eq!(d1_nonjson.attempts, expect_nonjson_calls as u32);
         assert_eq!(
             d1_nonjson.refusal_code.as_deref(),
             Some("REPLY_SCHEMA_INVALID")
@@ -2585,8 +2635,11 @@ fn relay1_1a_e2e_wrong_round_precedes_schema_in_both_arms_and_single_call() {
         );
 
         let branch_nonjson_out = tmp.join("branch_nonjson");
-        let branch_nonjson_transport =
-            MockTransport::from_contents(vec![non_json.clone(), clean.clone()]);
+        let branch_nonjson_transport = if arm == EvalArm::On {
+            MockTransport::from_contents(vec![non_json.clone(), non_json.clone(), clean.clone()])
+        } else {
+            MockTransport::from_contents(vec![non_json.clone(), clean.clone()])
+        };
         let branch_nonjson_outcomes = must_ok(
             run_branch_with_transport(
                 &BranchOptions {
@@ -2609,12 +2662,18 @@ fn relay1_1a_e2e_wrong_round_precedes_schema_in_both_arms_and_single_call() {
             ),
             "1a non-json branch",
         );
-        assert_eq!(branch_nonjson_transport.recorded_requests().len(), 1);
+        assert_eq!(
+            branch_nonjson_transport.recorded_requests().len(),
+            expect_nonjson_calls
+        );
         assert_eq!(
             branch_nonjson_outcomes[0].decision.refusal_code.as_deref(),
             Some("REPLY_SCHEMA_INVALID")
         );
-        assert_eq!(branch_nonjson_outcomes[0].decision.attempts, 1);
+        assert_eq!(
+            branch_nonjson_outcomes[0].decision.attempts,
+            expect_nonjson_calls as u32
+        );
         let branch_nonjson_summary: BranchSummary = must_ok(
             serde_json::from_str(&must_ok(
                 fs::read_to_string(branch_nonjson_out.join("branch_summary.json")),
