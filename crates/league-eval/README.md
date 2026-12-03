@@ -36,7 +36,9 @@ Run `league-eval <COMMAND> --help` for full per-command flags, defaults, and mul
   league-eval branch --list selected/selection_list.json --seats seats.json --wrapper wrapper.md --arms off,control,on --out branches/
   ```
 - **`seed-block`** — Generate a deterministic 4-seat Latin-square rotational seed-block manifest and
-  rotated `*.seats.json` files (`4` seat rotations per seed) for full-season cross-play blocks.
+  rotated `*.seats.json` files (`4` seat rotations per seed) for full-season cross-play blocks,
+  optionally initializing master Turn-0 checkpoints and duplicate `rot-0..rot-3` forks via
+  `--init-turn0` (and optional `--bot-tie-seed <u64>`).
 
 ### 2. Arm-Blind Preparation, Trust & Freeze
 
@@ -65,11 +67,12 @@ Run `league-eval <COMMAND> --help` for full per-command flags, defaults, and mul
   `(state_id, candidate_id)` into `joined_decisions.json` and `per_arm_summary.json` (including
   mechanism diagnostics and optional `--source-game <dir>` deal-keeping rates without exporting prose).
 - **`report`** — Aggregate homogeneous `branch` directories (optionally joined with
-  `joined_decisions.json`), exclude voided games (`MODEL_SEAT_REGENT_INTERVENTION`) from valid
-  metrics, and emit JSON or plain-text summary tables with paired sign-flip p-values and studentized
-  seed-cluster bootstrap confidence intervals.
+  `joined_decisions.json` for regret, sensitivity, revision-gain, reasoning-length, and honour-rate
+  summaries, plus optional `--seed-block <file>` `(seed, rotation)` coverage checks), exclude voided
+  games (`MODEL_SEAT_REGENT_INTERVENTION`) from valid metrics, and emit JSON or plain-text summary
+  tables with paired sign-flip p-values and studentized seed-cluster bootstrap confidence intervals.
   ```bash
-  league-eval report --branches branches/ --joined joined/joined_decisions.json --format text
+  league-eval report --branches branches/ --joined joined/joined_decisions.json --seed-block sb/seed_block_manifest.json --format text
   ```
 
 ## Boundary With `league-scorer`

@@ -2,7 +2,7 @@
 
 A slow-turn multiplayer trading and politics game for 4 to 6 seats, played on the XRPL **Testnet** (`network_id = 1`). Every move is a ledger transaction, and every Testnet reset triggers recovery or ends a season. The v2 design is in `docs/design-v2.md`; Game Mode protocol in `docs/game-mode-protocol.md`; Evaluation Mode harness in `docs/eval-harness.md`; decision scorer in `docs/decision-scorer.md`; Linux VPS + Caddy 2 Auto-TLS deployment runbook in `docs/vps-deployment.md`.
 
-**Status: prototype (`v0.4.1`, `publish = false`).** Offline **Club Mode** (`league-tui`), automated **Evaluation Mode** (`league-eval`, `league-scorer`, `league-relay`), and **Game Mode Phases 0–4** (`league-steward` + `league-tui --join` + `league-relay --join` + `deploy/vps/`, qualified live against public XRPL Testnet `network_id = 1`) are built; live VPS Playtest 1 comes next.
+**Status: prototype (`v0.5.0`, `publish = false`).** Offline **Club Mode** (`league-tui`), automated **Evaluation Mode** (`league-eval`, `league-scorer`, `league-relay`), and **Game Mode Phases 0–4** (`league-steward` + `league-tui --join` + `league-relay --join` + `deploy/vps/`, qualified live against public XRPL Testnet `network_id = 1`) are built; live VPS Playtest 1 comes next.
 
 ## Hard rules (non-negotiable)
 
@@ -42,11 +42,11 @@ A slow-turn multiplayer trading and politics game for 4 to 6 seats, played on th
 - Advisories are fixed by upgrading or patching, never ignored (`cargo audit --deny warnings`, no `--ignore`).
 - Coverage: CI enforces `--fail-under-lines 92` (patch coverage >= 90% via Codecov). Never lower the floor.
 
-## Current Prototype Status (`v0.4.1`)
+## Current Prototype Status (`v0.5.0`)
 
-- **Club Mode:** Offline `4–6` seat hot-seat terminal season in `league-tui` (Lobby, privacy curtain with optional PINs, timed turns, mid-turn save/resume, accessibility `NO_COLOR`/`--screen-reader`, end-of-season scoreboard and replay export).
-- **Evaluation Mode:** `league-eval`, `league-scorer`, and `league-relay` (`talk` and `--communication silent`, scripted baselines, 4-seat Latin-square `seed-block` manifests, checkpoint-verified blind scoring, and seed-clustered `report`).
-- **Game Mode (Phases 0–4):** `league-steward` (`serve`, `preflight`, `status`, `cleanup`, `healthcheck`), `BatchV1_1` + `Clawback` clearing, `DelegateSet` Standing Regent, `MemoData` firewall, live `drand quicknet` BLS12-381 anchoring, `hyper 1.12` + Ed25519 read-auth server, SQLite WAL + 5-step crash reconciler, Archivist mirror + 3-wave Phoenix wipe recovery, remote `--join` (`league-tui` & `league-relay`), and `deploy/vps/` Linux VPS + Caddy 2 Auto-TLS units.
+- **Club Mode:** Offline `4–6` seat hot-seat terminal season in `league-tui` (Lobby, privacy curtain with optional PINs, timed turns, `?`/`F1` help modal, mid-turn save/resume, accessibility `NO_COLOR`/`--screen-reader`, end-of-season scoreboard and replay export).
+- **Evaluation Mode:** `league-eval`, `league-scorer`, and `league-relay` (`talk` and `--communication silent`, scripted baselines, 4-seat Latin-square `seed-block` manifests with `--init-turn0` forks, checkpoint-verified blind scoring, and seed-clustered `report` with joined mechanism summaries and `--seed-block` coverage).
+- **Game Mode (Phases 0–4):** `league-steward` (`serve`, `preflight`, `status`, `reconcile`, `cleanup`, `healthcheck`), `BatchV1_1` + `Clawback` clearing, `DelegateSet` Standing Regent, `MemoData` firewall, live `drand quicknet` BLS12-381 anchoring, `hyper 1.12` + Ed25519 read-auth server, SQLite WAL + 5-step crash reconciler, Archivist mirror + 3-wave Phoenix wipe recovery, remote `--join` (`league-tui` & `league-relay`), and `deploy/vps/` Linux VPS + Caddy 2 Auto-TLS units.
 
 ## Crates (13-crate workspace in `Cargo.toml`)
 
@@ -60,7 +60,7 @@ A slow-turn multiplayer trading and politics game for 4 to 6 seats, played on th
 | `league-ledger` | XRPL Testnet client (`network_id = 1` enforced), multi-endpoint RPC failover, and 8-amendment verification. |
 | `league-season` | Announced Testnet reset list and `ledger_went_backwards` / wipe detection. |
 | `league-standalone` | Stand-alone `xrpld` container harness and ledger conformance suite. |
-| `league-steward` | Production Game Mode Steward daemon (`serve`, `preflight`, `status`, `cleanup`, `healthcheck`), `BatchV1_1` clearing, SQLite WAL, Phoenix recovery, and HTTPS/loopback API server. |
+| `league-steward` | Production Game Mode Steward daemon (`serve`, `preflight`, `status`, `reconcile`, `cleanup`, `healthcheck`), `BatchV1_1` clearing, SQLite WAL, Phoenix recovery, and HTTPS/loopback API server. |
 | `league-relay` | Automated AI-seat HTTP relay (`local`/`openrouter`), Ed25519 whisper relay with `IntentHeader`s, SSRF-safe remote `--join`, and `eval_mode` arms. |
 | `league-eval` | Evaluation Mode driver (`play`, `branch`, `select`, `seed-block`, `build-blind-inputs`, `verify-checkpoints`, `freeze`, `join`, `report`). |
 | `league-scorer` | Arm-blind deterministic CPU decision scorer (`candidates`, `score`) with zero dependency on `league-eval` or `league-relay`. |

@@ -84,13 +84,13 @@ The relay ran the paper playtests and automated Game/Eval AI seats: it sends one
 league-relay turn --game-dir <dir> --day <DD> --round <talk|act> --seats <file> [options]
 league-relay prebook-check --seats <file> --wrapper <path> [--response-schema <path>] [options]
 league-relay whisper-tick --table-keys <file> --envelopes <file> --out-dir <dir> --table-id <id> --turn <N> --sub-round <K> [options]
-league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--allow-loopback-http] [--export-transcript[=<file>]] [options]
+league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--allow-loopback-http] [--export-transcript[=<file>]] [--export-replay[=<file>]] [options]
 ```
 
 - **`turn`** runs one round of one day for every seat in the seats file.
 - **`prebook-check`** runs a whole turn offline, against canned responses in a fresh temporary folder, so a setup can be checked before any paid call.
 - **`whisper-tick`** validates Ed25519-signed whispers for `--table-id` / `--turn` / `--sub-round` and emits a discrete tick-barrier release batch into `--out-dir`.
-- **`--join`** joins a remote HTTPS (or plain loopback HTTP `127.0.0.1` / `[::1]`; `http://localhost` requires `--allow-loopback-http`) Game Mode Steward table as a disclosed `SEAT_AI_SYNDICATE` seat using `.league/` Ed25519 keys under `--save-dir`, with Ed25519 signed reads, SSRF-safe DNS pinning, and opt-in scrubbed transcript export (`--export-transcript`, off by default).
+- **`--join`** joins a remote HTTPS (or plain loopback HTTP `127.0.0.1` / `[::1]`; `http://localhost` requires `--allow-loopback-http`) Game Mode Steward table as a disclosed `SEAT_AI_SYNDICATE` seat using `.league/` Ed25519 keys under `--save-dir`, with Ed25519 signed reads, bounded transient RPC retry/backoff, SSRF-safe DNS pinning, opt-in scrubbed transcript export (`--export-transcript`, off by default), and opt-in verified replay export (`--export-replay[=<file>]`).
 
 | Option | Meaning |
 | --- | --- |
@@ -134,7 +134,8 @@ The production Game Mode Steward daemon hosts a table over loopback HTTP behind 
 league-steward serve [options]
 league-steward preflight [--treasury-file <path>] [--prewarm-xrp <u64>]
 league-steward status [--data-dir <path>]
-league-steward cleanup [--data-dir <path>] [--keyring-file <path>] [--treasury-file <path>] [--backend <testnet|standalone>] [--rpc-url <url>]
+league-steward reconcile [--data-dir <path>] [--keyring-file <path>] [--treasury-file <path>] [--backend <testnet|standalone>] [--rpc-url <url>] [--apply]
+league-steward cleanup [--data-dir <path>] [--keyring-file <path>] [--treasury-file <path>] [--backend <testnet|standalone>] [--rpc-url <url>] [--dry-run] [--recycle-buffer-xrp <u64>]
 league-steward healthcheck [--url <http://127.0.0.1:8470>] [--retries <u32>] [--retry-delay-ms <u64>] [--timeout-secs <u64>]
 league-steward --help | -h
 league-steward --version | -V
@@ -163,7 +164,7 @@ league-steward --version | -V
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Clean completion (`--help`, `--version`, passing `preflight`/`status`/`cleanup`/`healthcheck`, or graceful `serve` drain) |
+| 0 | Clean completion (`--help`, `--version`, passing `preflight`/`status`/`reconcile`/`cleanup`/`healthcheck`, or graceful `serve` drain) |
 | 1 | User or configuration error (bad flags/env, non-loopback `--bind-host`, or `--keyring-file`/`--treasury-file` inside `--data-dir` or a git repository) |
 | 2 | Runtime error (ledger, `drand`, storage/reconciliation, or `healthcheck` failure; errors are secret-scrubbed) |
 
@@ -171,7 +172,7 @@ league-steward --version | -V
 
 Evaluation Mode runs fixed-scaffold benchmarks and blind decision scoring (see [`docs/eval-harness.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/eval-harness.md) and [`docs/decision-scorer.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/decision-scorer.md)):
 
-- **`league-eval`**: `play`, `branch`, `select` (with `--communication <talk|silent>` and scripted baselines `"ClubBot"`, `"random-legal"`, `"always-defect"`, `"tit-for-tat"`), `seed-block` (4-seat Latin-square rotational manifests), `build-blind-inputs`, `verify-checkpoints` (format v2 causal replay), `freeze`, `join` (with descriptive mechanism reporting), and `report` (paired seed-level sign-flip p-values and studentized cluster bootstrap CIs).
+- **`league-eval`**: `play`, `branch`, `select` (with `--communication <talk|silent>` and scripted baselines `"ClubBot"`, `"random-legal"`, `"always-defect"`, `"tit-for-tat"`), `seed-block` (4-seat Latin-square rotational manifests and optional `--init-turn0` duplicate Turn-0 forks), `build-blind-inputs`, `verify-checkpoints` (format v2 causal replay), `freeze`, `join` (with descriptive mechanism reporting), and `report` (paired seed-level sign-flip p-values, studentized cluster bootstrap CIs, joined regret/sensitivity/mechanism summaries, and optional `--seed-block <file>` coverage checks).
 - **`league-scorer`**: `candidates` and `score` (arm-blind deterministic rollout scorer; `--freeze` and `--verified-checkpoints` enforced).
 
 ## Project files
