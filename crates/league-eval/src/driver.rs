@@ -1,4 +1,4 @@
-//! Core Evaluation Mode driver (`play`, `branch`, `select` helper) for `league-eval`.
+//! Core Evaluation Mode driver (`play`, `branch`, and shared atomic write / seat-validation helpers) for `league-eval`.
 //!
 //! Coordinates [`league_core::EvalHost`], [`league_core::ClubBot`], and `league-relay` without ever
 //! invoking non-eval host APIs (`ClubHost`), `write_save_and_seal`, or `engine-internals`.

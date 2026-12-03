@@ -26,15 +26,95 @@ const HELP_TEXT: &str = "\
 Merchant League blind decision scorer
 
 USAGE:
-  league-scorer [--error-format[=text|json]] score --blind-inputs <dir> --checkpoints <dir> --config <file> --out <dir> [--freeze <file>] [--verified-checkpoints <file>] [--scorer-crate-dir <dir>]
-  league-scorer [--error-format[=text|json]] candidates --checkpoints <dir> --save-sha256 <hex> --seal-sha256 <hex> --focal-seat <n> --state-id <id> --config <file> --scorer-seed <u64> --out <dir> [--verified-checkpoints <file>]
-  league-scorer [<COMMAND>] --help | -h
-  league-scorer [<COMMAND>] --version | -V
+  league-scorer [--error-format[=text|json]] <COMMAND> [OPTIONS]
+  league-scorer <COMMAND> --help | -h
+  league-scorer --help | -h
+  league-scorer --version | -V
+
+COMMANDS:
+  score       Evaluate counterfactual scenarios over `blind_inputs/` requests (`score --help`)
+  candidates  Generate arm-independent counterfactual candidates JSON (`candidates --help`)
+
+SCORE OPTIONS:
+  --blind-inputs <dir> --checkpoints <dir> --config <file> --out <dir>
+  [--freeze <file>] [--verified-checkpoints <file>] [--scorer-crate-dir <dir>]
+
+CANDIDATES OPTIONS:
+  --checkpoints <dir> --save-sha256 <hex> --seal-sha256 <hex> --focal-seat <n>
+  --state-id <id> --config <file> --scorer-seed <u64> --out <dir> [--verified-checkpoints <file>]
 
 NOTES:
-  `--freeze <file>` strictly requires `--verified-checkpoints <file>` (`MISSING_VERIFIED_CHECKPOINTS` if omitted); `--verified-checkpoints <file>` may also be passed without `--freeze`.
-  `--scorer-crate-dir <dir>` hashes the given crate source tree on disk, not the running binary (with `--freeze`, defaults to the build-time `crates/league-scorer` path when omitted).
-  `--error-format` defaults to `text` and accepts `text` or `json` via `--error-format <val>` or `--error-format=<val>`, before or after the subcommand.
+  `--freeze <file>` strictly requires `--verified-checkpoints <file>`
+  (`MISSING_VERIFIED_CHECKPOINTS` if omitted); `--verified-checkpoints <file>` may also be
+  passed without `--freeze`.
+  `--scorer-crate-dir <dir>` hashes the given crate source tree on disk, not the running binary
+  (with `--freeze`, defaults to the build-time `crates/league-scorer` path when omitted).
+  `--error-format` defaults to `text` and accepts `text` or `json` via `--error-format <val>`
+  or `--error-format=<val>`, before or after the subcommand.
+";
+
+const SCORE_HELP_TEXT: &str = "\
+Evaluate counterfactual scenarios across anonymized `blind_inputs/*.json` requests
+
+USAGE:
+  league-scorer [--error-format[=text|json]] score --blind-inputs <dir> --checkpoints <dir>
+    --config <file> --out <dir> [--freeze <file>] [--verified-checkpoints <file>]
+    [--scorer-crate-dir <dir>]
+
+REQUIRED:
+  --blind-inputs <dir>          Directory containing anonymized `<state_id>.json` requests
+  --checkpoints <dir>           Directory of `<64-hex>.{save.json,seal}` pairs
+  --config <file>               Frozen `ScorerConfig` JSON file
+  --out <dir>                   Fresh output root directory (writes `<out>/scores/*.json`)
+
+OPTIONS:
+  --freeze <file>               Optional write-once `scorer_freeze.json` pre-registration gate
+  --verified-checkpoints <file> Preflight `verified_checkpoints.json` from `verify-checkpoints`
+  --scorer-crate-dir <dir>      Source directory hashed on disk (defaults to build-time path)
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-scorer` version
+
+NOTES:
+  `--freeze <file>` strictly requires `--verified-checkpoints <file>`
+  (`MISSING_VERIFIED_CHECKPOINTS` if omitted); `--verified-checkpoints <file>` may also be
+  passed without `--freeze`.
+  `--scorer-crate-dir <dir>` hashes the given crate source tree on disk, not the running binary
+  (with `--freeze`, defaults to the build-time `crates/league-scorer` path when omitted).
+  `--error-format` defaults to `text` and accepts `text` or `json` via `--error-format <val>`
+  or `--error-format=<val>`, before or after the subcommand.
+";
+
+const CANDIDATES_HELP_TEXT: &str = "\
+Generate arm-independent counterfactual candidates JSON for a single pre-act state
+
+USAGE:
+  league-scorer [--error-format[=text|json]] candidates --checkpoints <dir> --save-sha256 <hex>
+    --seal-sha256 <hex> --focal-seat <n> --state-id <id> --config <file> --scorer-seed <u64>
+    --out <dir> [--verified-checkpoints <file>]
+
+REQUIRED:
+  --checkpoints <dir>           Directory of `<64-hex>.{save.json,seal}` pairs
+  --save-sha256 <hex>           64-hex SHA-256 digest of the target `.save.json` file
+  --seal-sha256 <hex>           64-hex SHA-256 digest of the target `.seal` file
+  --focal-seat <n>              Zero-based focal seat index (`0..4`)
+  --state-id <id>               Canonical state identifier (`<game_id>-day-<DD>-seat-<idx>`)
+  --config <file>               Frozen `ScorerConfig` JSON file
+  --scorer-seed <u64>           Deterministic scenario RNG seed
+  --out <dir>                   Output directory for `<state_id>.json`
+
+OPTIONS:
+  --verified-checkpoints <file> Optional preflight `verified_checkpoints.json` check
+  --error-format[=text|json]    Stderr error format (default: `text`)
+  --help | -h                   Print this subcommand help
+  --version | -V                Print `league-scorer` version
+
+NOTES:
+  Batch scoring via `score --freeze <file>` strictly requires `--verified-checkpoints <file>`
+  (`MISSING_VERIFIED_CHECKPOINTS` if omitted), while `--scorer-crate-dir <dir>` hashes the
+  given crate source tree on disk, not the running binary.
+  `--error-format` defaults to `text` and accepts `text` or `json` via `--error-format <val>`
+  or `--error-format=<val>`, before or after the subcommand.
 ";
 
 /// CLI error output mode (`--error-format text|json`).
@@ -300,10 +380,11 @@ where
 
 fn handle_post_subcommand_meta(
     rest: &[OsString],
+    help_text: &str,
     stdout: &mut dyn Write,
 ) -> Result<bool, ScorerError> {
     if rest.iter().any(|a| a == "--help" || a == "-h") {
-        writeln!(stdout, "{HELP_TEXT}").map_err(|e| ScorerError::Io(format!("write help: {e}")))?;
+        writeln!(stdout, "{help_text}").map_err(|e| ScorerError::Io(format!("write help: {e}")))?;
         return Ok(true);
     }
     if rest.iter().any(|a| a == "--version" || a == "-V") {
@@ -349,14 +430,14 @@ fn run_cli_args(
     let rest: Vec<OsString> = iter.collect();
     match command.as_deref() {
         Some("score") => {
-            if handle_post_subcommand_meta(&rest, stdout)? {
+            if handle_post_subcommand_meta(&rest, SCORE_HELP_TEXT, stdout)? {
                 return Ok(());
             }
             let parsed = parse_score_flags(rest.into_iter(), &mut error_format)?;
             execute_score_command(&parsed, scorer_build_id, after_each_state_hook, stdout)
         }
         Some("candidates") => {
-            if handle_post_subcommand_meta(&rest, stdout)? {
+            if handle_post_subcommand_meta(&rest, CANDIDATES_HELP_TEXT, stdout)? {
                 return Ok(());
             }
             let parsed = parse_candidates_flags(rest.into_iter(), &mut error_format)?;

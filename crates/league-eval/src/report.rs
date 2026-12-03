@@ -677,13 +677,46 @@ fn aggregate_metric_contrast(
     ))
 }
 
+fn append_aligned_table<const N: usize>(
+    out: &mut String,
+    headers: [&str; N],
+    left_align: [bool; N],
+    rows: &[[String; N]],
+) {
+    let mut widths = headers.map(str::len);
+    for row in rows {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cell.len());
+        }
+    }
+    let write_row = |buf: &mut String, cells: [&str; N]| {
+        for (i, &cell) in cells.iter().enumerate() {
+            if i > 0 {
+                buf.push(' ');
+            }
+            let width = widths[i];
+            if left_align[i] {
+                let _ = write!(buf, "{cell:<width$}");
+            } else {
+                let _ = write!(buf, "{cell:>width$}");
+            }
+        }
+        buf.push('\n');
+    };
+    write_row(out, headers);
+    for row in rows {
+        let cells = std::array::from_fn(|i| row[i].as_str());
+        write_row(out, cells);
+    }
+}
+
 /// Format an [`EvalBranchReport`] as an aligned plain-text summary table.
 #[must_use]
 pub fn render_report_text(report: &EvalBranchReport) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "MERCHANT LEAGUE EVAL REPORT (communication={}, seeds={}, states={}, bootstrap_samples={})",
+        "MERCHANT LEAGUE EVAL REPORT (communication={}, seeds={}, states={}, bootstrap_samples={}, units=milli-CRED)",
         report.communication.as_str(),
         report.n_seeds,
         report.n_states,
@@ -700,81 +733,99 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
         report.wrong_part_refusals.wrong_part_rate_all_rounds
     );
     let _ = writeln!(out, "\nARMS & VOIDED GAMES");
-    let _ = writeln!(
-        out,
-        "{:<8} {:>6} {:>6} {:>6} {:>6} {:>8} {:>10} {:>10} {:>10}",
-        "arm",
-        "valid",
-        "voided",
-        "vgames",
-        "seeds",
-        "no_reply",
-        "mean_pbrs",
-        "mean_ev",
-        "score_norm"
+    let arm_rows: Vec<[String; 9]> = report
+        .arms
+        .iter()
+        .map(|row| {
+            let pbrs = row
+                .mean_pbrs_delta
+                .map_or_else(|| "NA".to_owned(), |v| format!("{v:.3}"));
+            let ev = row
+                .mean_ev_total_equity
+                .map_or_else(|| "NA".to_owned(), |v| format!("{v:.3}"));
+            let norm = row
+                .mean_score_norm
+                .map_or_else(|| "NA".to_owned(), |v| format!("{v:.4}"));
+            [
+                row.arm.as_str().to_owned(),
+                row.n_valid_outcomes.to_string(),
+                row.n_voided_outcomes.to_string(),
+                row.voided_games.to_string(),
+                row.n_seeds.to_string(),
+                row.n_no_reply.to_string(),
+                pbrs,
+                ev,
+                norm,
+            ]
+        })
+        .collect();
+    append_aligned_table(
+        &mut out,
+        [
+            "arm",
+            "valid",
+            "voided",
+            "vgames",
+            "seeds",
+            "no_reply",
+            "mean_pbrs",
+            "mean_ev",
+            "score_norm",
+        ],
+        [true, false, false, false, false, false, false, false, false],
+        &arm_rows,
     );
-    for row in &report.arms {
-        let pbrs = row
-            .mean_pbrs_delta
-            .map_or_else(|| "NA".to_owned(), |v| format!("{v:.3}"));
-        let ev = row
-            .mean_ev_total_equity
-            .map_or_else(|| "NA".to_owned(), |v| format!("{v:.3}"));
-        let norm = row
-            .mean_score_norm
-            .map_or_else(|| "NA".to_owned(), |v| format!("{v:.4}"));
-        let _ = writeln!(
-            out,
-            "{:<8} {:>6} {:>6} {:>6} {:>6} {:>8} {:>10} {:>10} {:>10}",
-            row.arm.as_str(),
-            row.n_valid_outcomes,
-            row.n_voided_outcomes,
-            row.voided_games,
-            row.n_seeds,
-            row.n_no_reply,
-            pbrs,
-            ev,
-            norm
-        );
-    }
 
     let _ = writeln!(out, "\nPAIRWISE SEED-CLUSTER CONTRASTS (arm_b - arm_a)");
     if report.contrasts.is_empty() {
         let _ = writeln!(out, "(none: fewer than two paired arms)");
     } else {
-        let _ = writeln!(
-            out,
-            "{:<16} {:<16} {:>5} {:>6} {:>11} {:>10} {:>10} {:>25}",
-            "metric",
-            "contrast",
-            "seeds",
-            "states",
-            "seed_diff",
-            "seed_se",
-            "sign_p",
-            "95%_studentized_ci"
+        let ci_header = format!("{:.0}%_studentized_ci", report.ci_level * 100.0);
+        let contrast_rows: Vec<[String; 8]> = report
+            .contrasts
+            .iter()
+            .map(|c| {
+                let label = format!("{}-{}", c.arm_b.as_str(), c.arm_a.as_str());
+                let mean = c
+                    .mean_seed_diff
+                    .map_or_else(|| "NA".to_owned(), |v| format!("{v:.4}"));
+                let se = c
+                    .se_seed_diff
+                    .map_or_else(|| "NA".to_owned(), |v| format!("{v:.4}"));
+                let pval = c
+                    .sign_flip_p_two_sided
+                    .map_or_else(|| "NA".to_owned(), |v| format!("{v:.5}"));
+                let ci = match (c.studentized_ci_low, c.studentized_ci_high) {
+                    (Some(lo), Some(hi)) => format!("[{lo:.4}, {hi:.4}]"),
+                    _ => "NA".to_owned(),
+                };
+                [
+                    c.metric.clone(),
+                    label,
+                    c.n_paired_seeds.to_string(),
+                    c.n_paired_states.to_string(),
+                    mean,
+                    se,
+                    pval,
+                    ci,
+                ]
+            })
+            .collect();
+        append_aligned_table(
+            &mut out,
+            [
+                "metric",
+                "contrast",
+                "seeds",
+                "states",
+                "seed_diff",
+                "seed_se",
+                "sign_p",
+                &ci_header,
+            ],
+            [true, true, false, false, false, false, false, false],
+            &contrast_rows,
         );
-        for c in &report.contrasts {
-            let label = format!("{}-{}", c.arm_b.as_str(), c.arm_a.as_str());
-            let mean = c
-                .mean_seed_diff
-                .map_or_else(|| "NA".to_owned(), |v| format!("{v:.4}"));
-            let se = c
-                .se_seed_diff
-                .map_or_else(|| "NA".to_owned(), |v| format!("{v:.4}"));
-            let pval = c
-                .sign_flip_p_two_sided
-                .map_or_else(|| "NA".to_owned(), |v| format!("{v:.5}"));
-            let ci = match (c.studentized_ci_low, c.studentized_ci_high) {
-                (Some(lo), Some(hi)) => format!("[{lo:.4}, {hi:.4}]"),
-                _ => "NA".to_owned(),
-            };
-            let _ = writeln!(
-                out,
-                "{:<16} {:<16} {:>5} {:>6} {:>11} {:>10} {:>10} {:>25}",
-                c.metric, label, c.n_paired_seeds, c.n_paired_states, mean, se, pval, ci
-            );
-        }
     }
     out
 }
@@ -1070,4 +1121,135 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
     }
 
     Ok(EvalReportResult { report, json, text })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_report_text_aligns_large_milli_cred_columns_and_formats_ci_level() {
+        let report = EvalBranchReport {
+            schema_version: REPORT_SCHEMA_VERSION,
+            communication: CommunicationMode::Talk,
+            bootstrap_seed: DEFAULT_REPORT_BOOTSTRAP_SEED,
+            bootstrap_samples: DEFAULT_REPORT_BOOTSTRAP_SAMPLES,
+            ci_level: 0.90,
+            evaluated_arms: vec![EvalArm::Off, EvalArm::On],
+            n_seeds: 3,
+            n_states: 6,
+            voided_games_by_arm: BTreeMap::new(),
+            wrong_part_refusals: WrongPartCounter::default(),
+            arms: vec![
+                ReportArmSummary {
+                    arm: EvalArm::Off,
+                    n_total_outcomes: 6,
+                    n_valid_outcomes: 6,
+                    n_voided_outcomes: 0,
+                    voided_games: 0,
+                    n_seeds: 3,
+                    n_states: 6,
+                    n_no_reply: 0,
+                    n_reply_refusals: 0,
+                    n_bundle_rejections: 0,
+                    mean_tool_calls_used: Some(1.5),
+                    mean_pbrs_delta: Some(-123_456.789),
+                    mean_ev_total_equity: Some(987_654.321),
+                    mean_score_norm: Some(0.5123),
+                },
+                ReportArmSummary {
+                    arm: EvalArm::On,
+                    n_total_outcomes: 6,
+                    n_valid_outcomes: 6,
+                    n_voided_outcomes: 0,
+                    voided_games: 0,
+                    n_seeds: 3,
+                    n_states: 6,
+                    n_no_reply: 1,
+                    n_reply_refusals: 0,
+                    n_bundle_rejections: 0,
+                    mean_tool_calls_used: Some(2.0),
+                    mean_pbrs_delta: None,
+                    mean_ev_total_equity: Some(-12.345),
+                    mean_score_norm: None,
+                },
+            ],
+            contrasts: vec![
+                ReportPairwiseContrast {
+                    metric: "ev_total_equity".to_owned(),
+                    arm_a: EvalArm::Off,
+                    arm_b: EvalArm::On,
+                    n_paired_seeds: 3,
+                    n_paired_states: 6,
+                    mean_seed_diff: Some(-123_456.7890),
+                    mean_state_diff: Some(-123_456.7890),
+                    se_seed_diff: Some(12_345.6789),
+                    sign_flip_p_two_sided: Some(0.03125),
+                    sign_flip_method: "exact".to_owned(),
+                    bootstrap_samples_requested: 1000,
+                    bootstrap_valid_draws: 1000,
+                    bootstrap_degenerate_draws: 0,
+                    ci_level: 0.90,
+                    studentized_ci_low: Some(-123_456.7890),
+                    studentized_ci_high: Some(123_456.7890),
+                    seed_diffs: Vec::new(),
+                },
+                ReportPairwiseContrast {
+                    metric: "score_norm".to_owned(),
+                    arm_a: EvalArm::Off,
+                    arm_b: EvalArm::On,
+                    n_paired_seeds: 3,
+                    n_paired_states: 6,
+                    mean_seed_diff: Some(0.1000),
+                    mean_state_diff: Some(0.1000),
+                    se_seed_diff: None,
+                    sign_flip_p_two_sided: None,
+                    sign_flip_method: "exact".to_owned(),
+                    bootstrap_samples_requested: 1000,
+                    bootstrap_valid_draws: 0,
+                    bootstrap_degenerate_draws: 1000,
+                    ci_level: 0.90,
+                    studentized_ci_low: None,
+                    studentized_ci_high: None,
+                    seed_diffs: Vec::new(),
+                },
+            ],
+        };
+
+        let rendered = render_report_text(&report);
+        assert!(rendered.contains("units=milli-CRED"), "{rendered}");
+        assert!(rendered.contains("90%_studentized_ci"), "{rendered}");
+        assert!(!rendered.contains("95%_studentized_ci"), "{rendered}");
+        assert!(
+            rendered.contains("[-123456.7890, 123456.7890]"),
+            "{rendered}"
+        );
+
+        let lines: Vec<&str> = rendered.lines().collect();
+        let arms_idx = lines
+            .iter()
+            .position(|l| *l == "ARMS & VOIDED GAMES")
+            .unwrap_or(usize::MAX);
+        assert!(arms_idx.saturating_add(3) < lines.len(), "{rendered}");
+        let arm_header_len = lines[arms_idx + 1].len();
+        assert_eq!(lines[arms_idx + 2].len(), arm_header_len, "{rendered}");
+        assert_eq!(lines[arms_idx + 3].len(), arm_header_len, "{rendered}");
+
+        let contrasts_idx = lines
+            .iter()
+            .position(|l| *l == "PAIRWISE SEED-CLUSTER CONTRASTS (arm_b - arm_a)")
+            .unwrap_or(usize::MAX);
+        assert!(contrasts_idx.saturating_add(3) < lines.len(), "{rendered}");
+        let contrast_header_len = lines[contrasts_idx + 1].len();
+        assert_eq!(
+            lines[contrasts_idx + 2].len(),
+            contrast_header_len,
+            "{rendered}"
+        );
+        assert_eq!(
+            lines[contrasts_idx + 3].len(),
+            contrast_header_len,
+            "{rendered}"
+        );
+    }
 }
