@@ -7669,21 +7669,24 @@ pub(crate) mod tests {
     fn sync_credentials_ignores_only_tecnoentry_and_propagates_other_errors()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::ledger_client::{TestnetFundingConfig, TestnetLedgerClient};
+        use crate::testnet_submit::SubmitPolicy;
         use league_ledger::client::Testnet;
         use std::time::Duration;
-        use xrpl::constants::CryptoAlgorithm;
-        use xrpl::wallet::Wallet;
 
-        let treasury_wallet = Wallet::create(Some(CryptoAlgorithm::ED25519))?;
-        let treasury = StandAloneAccount::from_ed25519_seed(&treasury_wallet.seed)?;
+        let treasury = StandAloneAccount::generate_ed25519()?;
         let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
         let testnet = Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet")?;
-        let client = TestnetLedgerClient::with_funding_config(
+        let client = TestnetLedgerClient::with_config(
             &testnet,
             treasury,
-            TestnetFundingConfig {
+            SubmitPolicy {
                 poll_interval: Duration::ZERO,
-                max_polls: 3,
+                max_polls_per_attempt: 3,
+                max_attempts: 1,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
                 close_time_max_polls: 10,
                 ..TestnetFundingConfig::default()
             },
@@ -7766,11 +7769,38 @@ pub(crate) mod tests {
                 .contains(&(CharterRole::ClearinghouseBroker, 1))
         );
 
-        // Handoff to seat 2 while `CredentialDelete` fails with `tecINTERNAL` MUST propagate `TxFailed`.
-        let mut synthetic = s12.public_receipt;
-        synthetic.charters_awarded = vec![(CharterRole::ClearinghouseBroker, 2)];
+        // Advance to Turn 18 (`turn % 6 == 0`) and stage seat 2's charter bid.
+        for t in 13..=17_u8 {
+            let _ = run_charter_turn(&mut steward, t, None)?;
+        }
+        steward.advance_to_commit()?;
+        let mut commits_18 = Vec::new();
+        let mut reveals_18 = Vec::new();
+        for s in 0..4_u8 {
+            let mut bundle = SealedOrderBundle::default();
+            if s == 2 {
+                bundle.charter_bids.push(CharterBidOrder {
+                    role: CharterRole::ClearinghouseBroker,
+                    bid_cred: UNIT_SCALE,
+                });
+            }
+            let reveal = OrderReveal {
+                bundle,
+                salt: RevealSalt([s.wrapping_add(18).wrapping_mul(7).max(1); 32]),
+            };
+            let ch = compute_order_commitment(table_id, Turn(18), Seat(s), &reveal)?;
+            commits_18.push((s, ch, [s.wrapping_add(18).wrapping_add(3).max(1); 32]));
+            reveals_18.push((s, reveal));
+        }
+        let _ = steward.submit_seat_commits_wave(&commits_18)?;
+        steward.advance_to_reveal()?;
+        steward.submit_seat_reveals_wave(reveals_18)?;
+
+        // Handoff to seat 2 while `CredentialDelete` fails with `tecINTERNAL` MUST propagate `TxFailed`
+        // (and `sweep_turn` rolls back engine state so Turn 18 remains retryable!).
         node.set_fail_credential_delete_result(Some("tecINTERNAL".to_owned()));
-        let tx_err = steward.sync_credentials_and_domains(&synthetic);
+        let round_18 = steward.current_window().expected_drand_round;
+        let tx_err = steward.sweep_turn(round_18, &quicknet_sig_for_round(round_18));
         assert!(matches!(
             tx_err,
             Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
@@ -7780,7 +7810,7 @@ pub(crate) mod tests {
         // Transport failure on `CredentialDelete` MUST also propagate (never silently ignored).
         node.set_fail_credential_delete_result(None);
         node.set_fail_credential_delete_transport(true);
-        let transport_err = steward.sync_credentials_and_domains(&synthetic);
+        let transport_err = steward.sweep_turn(round_18, &quicknet_sig_for_round(round_18));
         assert!(transport_err.is_err());
         assert!(!matches!(
             transport_err,

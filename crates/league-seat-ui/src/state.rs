@@ -10,7 +10,7 @@ use league_seat_types::{
     IntentPledge, IntentTarget, LedgerProofView, MarketAction, OfferProposal, OfferSide,
     PreimageSecret, PreviewTieMode, ProjectDeliveryOrder, SealedOrderBundle, Seat, SeatIntent,
     SeatKeyCode, SeatKeyEvent, SeatObservation, SeatScreenView, SwapLeg, TurnClockDisplay, Units,
-    WhatIfPreview, WhisperInboxSnapshot,
+    WhatIfPreview, WhisperDeskStatus, WhisperInboxSnapshot,
 };
 
 /// Pass label rendered inside the Curtain hand-off screen and header banner.

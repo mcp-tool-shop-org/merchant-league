@@ -6998,7 +6998,7 @@ mod tests {
             let mut_resp = must(
                 agent
                     .post(&format!("{base_url}/v1/submit-turn"))
-                    .send_json(&serde_json::json!({})),
+                    .send_json(serde_json::json!({})),
                 "submit-turn while degraded",
             );
             assert_eq!(mut_resp.status().as_u16(), 503);

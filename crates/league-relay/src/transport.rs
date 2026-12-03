@@ -877,12 +877,14 @@ mod tests {
         };
 
         let secret = "sk-or-v1-liveTransportTestSecret99";
-        let key_res = ApiKey::from_env_reader(|_| Some(secret.to_owned()));
-        let gate = match LiveGate::acquire(true, Some(2.5), key_res) {
-            Ok(g) => g,
-            Err(e) => panic!("LiveGate::acquire: {e}"),
+        let acquire_gate = || {
+            let key_res = ApiKey::from_env_reader(|_| Some(secret.to_owned()));
+            match LiveGate::acquire(true, Some(2.5), key_res) {
+                Ok(g) => g,
+                Err(e) => panic!("LiveGate::acquire: {e}"),
+            }
         };
-        let tx = UreqTransport::new(gate.clone());
+        let tx = UreqTransport::new(acquire_gate());
         assert!(!format!("{tx:?}").contains(secret));
 
         // Plain http:// and userinfo@ are refused before touching the wire.
@@ -964,7 +966,7 @@ mod tests {
                 };
                 let mut tmp = [0_u8; 512];
                 let mut buf = Vec::new();
-                while buf.windows(4).position(|w| w == b"\r\n\r\n").is_none() {
+                while !buf.ends_with(b"}") {
                     match stream.read(&mut tmp) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => buf.extend_from_slice(&tmp[..n]),
@@ -979,10 +981,11 @@ mod tests {
                 };
                 let _ = stream.write_all(wire.as_bytes());
                 let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
             }
         });
 
-        let loopback_tx = UreqTransport::new_allow_http_for_loopback_test(gate);
+        let loopback_tx = UreqTransport::new_allow_http_for_loopback_test(acquire_gate());
         let redir_resp = match loopback_tx.post_chat_completions(
             &format!("http://{src_addr}/v1/chat/completions"),
             r#"{"ping":1}"#,

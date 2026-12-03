@@ -3066,7 +3066,7 @@
       "testRunners": [
         "cargo test"
       ],
-      "testedBy": 14,
+      "testedBy": 15,
       "unresolvedSites": 0
     },
     {
@@ -7087,7 +7087,7 @@
           "testsInside": true
         },
         {
-          "hash": "bb8f99d17a55daf8ba7d0416a0f8c8caf7726fff344fadc0fce8987d082db8b0",
+          "hash": "f2d200fd8fed695bc47facf3e23ef800e161bd5516a7cb1ddaa2e7ae70132c89",
           "importsFiles": [
             "crates/league-core/src/lib.rs",
             "crates/league-eval/src/lib.rs",
@@ -8787,7 +8787,7 @@
               "line": 2426
             }
           ],
-          "hash": "cd222aee4a374edc58a5652e5675e34a6a44e8c83bb26ad360190af1b7a6abbf",
+          "hash": "d41816872c4a938ed8b80981649961c3de5921dcab1a06d4d9ee0d6065364ff9",
           "importsFiles": [
             "crates/league-core/src/lib.rs",
             "crates/league-relay/src/error.rs",
@@ -13503,7 +13503,7 @@
               "line": 582
             }
           ],
-          "hash": "b1101d6fc43b86e27ff60cc91b0e6a020320a38b718c26f8800f45c662c761b3",
+          "hash": "807f95900eaeddc12377bc1d8b23ed1d98e3aa0e82ed382fd801c980bcac89ae",
           "importsFiles": [
             "crates/league-relay/src/error.rs",
             "crates/league-relay/src/seats.rs",
@@ -14257,11 +14257,24 @@
           "testsInside": true
         },
         {
-          "hash": "018b2d62d580da47ec83c494cba1d693ee25f8d0dbfc00ba71ae63de903b0308",
-          "importsFiles": [
+          "hash": "ea253b88ae2641e01945610eb6d97ba637f3a11569931031e2f263e81dfddcea",
+          "importOrder": [
             "crates/league-relay/src/relay.rs",
             "crates/league-relay/src/seats.rs",
-            "crates/league-relay/src/transport.rs"
+            "crates/league-relay/src/transport.rs",
+            "crates/league-core/src/lib.rs",
+            "crates/league-relay/src/cli.rs",
+            "crates/league-relay/src/lib.rs",
+            "crates/league-seat-types/src/lib.rs"
+          ],
+          "importsFiles": [
+            "crates/league-core/src/lib.rs",
+            "crates/league-relay/src/cli.rs",
+            "crates/league-relay/src/lib.rs",
+            "crates/league-relay/src/relay.rs",
+            "crates/league-relay/src/seats.rs",
+            "crates/league-relay/src/transport.rs",
+            "crates/league-seat-types/src/lib.rs"
           ],
           "library": "crates/league-relay/src/lib.rs",
           "path": "crates/league-relay/tests/stage_a_regressions.rs",
@@ -17846,7 +17859,7 @@
       "testRunners": [
         "cargo test"
       ],
-      "testedBy": 14,
+      "testedBy": 15,
       "unresolvedSites": 0
     },
     {
@@ -18291,7 +18304,7 @@
           "exports": [
             "visible_bundle_sections"
           ],
-          "hash": "27ce77192636d5143a7721c8d40cf76dd2015568eeef3b11ccce23a84c9c374a",
+          "hash": "c9d479307fddaf2d24d21d892c9dd3cfb11612a0287d6c2c9e5325aa8907a7fd",
           "importsFiles": [
             "crates/league-seat-types/src/lib.rs"
           ],
@@ -20724,7 +20737,7 @@
               "line": 323
             }
           ],
-          "hash": "35c790c3370f67de409b1f77d94b7d72115d944e70fa840dca4b27455ba1290d",
+          "hash": "fa99a53c4cb23aa211540e3ef9c13edc66a617f3c0c578bc5e942e935d309538",
           "importOrder": [
             "crates/league-standalone/src/client.rs",
             "crates/league-steward/src/amount.rs",
@@ -25960,7 +25973,7 @@
               "line": 4124
             }
           ],
-          "hash": "325dc662a43f5c16af4ab0f2103ee8cc918eecdfa9fbddcad0133da4c6a74306",
+          "hash": "f5330969f03b42b165cbcd41b0c2d2b42f44f0027dad69514966f1ad0fd95395",
           "importOrder": [
             "crates/league-core/src/lib.rs",
             "crates/league-ledger/src/client.rs",
@@ -26551,7 +26564,7 @@
               "line": 3271
             }
           ],
-          "hash": "32ee1ffac3e9188a0f3f7b88bfa554d4786d5b4d88851158c5e54ff7f8283ac8",
+          "hash": "cb4f0874e120ab5fb919879d8b15e86697e65831226dae716114fe5fc4cf2395",
           "importOrder": [
             "crates/league-steward/src/ledger_client.rs",
             "crates/league-core/src/lib.rs",
@@ -30178,7 +30191,7 @@
           "path": "CLAUDE.md"
         },
         {
-          "hash": "fab08857d3f6fae03cdb72ee39bc35839a090a261bce44db44eff47c6899ff5e",
+          "hash": "71ff69c5354383adf86ff631867fa8c76a10d4a8652111f9fd9da33557450ce8",
           "path": "Cargo.lock"
         },
         {
@@ -40848,7 +40861,7 @@
   ],
   "engine": "1.27.0",
   "generatedFrom": {
-    "commit": "7d7b5d2a5d6cf2b82a7477269ff6b12960cb5cef",
+    "commit": "f5ec7e77f34c6f795135b7650aa2930ff0afa47b",
     "tracked": 739
   },
   "landings": [

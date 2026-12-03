@@ -757,11 +757,14 @@ mod tests {
             ..SubmitPolicy::default()
         });
         let plan = SeasonCleanupPlan::new(treasury.address());
+        let seat0_copy = seat0
+            .clone_ed25519()
+            .unwrap_or_else(|e| panic!("clone seat0: {e}"));
         let rep = execute_three_wave_cleanup(
             &client,
             &submitter,
             &steward,
-            &[seat0.clone()],
+            &[seat0_copy],
             &[None],
             &plan,
         )

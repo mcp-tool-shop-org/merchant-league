@@ -5920,7 +5920,7 @@ fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() ->
     let tmp = TmpDir::new("blind_builder_atomic_and_setup")?;
     let git_sha = clean_git_sha_source();
     let cfg = fast_test_scorer_config();
-    let cfg_path = tmp.path.join("cfg.json");
+    let cfg_path = tmp.path().join("cfg.json");
     fs::write(&cfg_path, to_sorted_pretty_json(&cfg)?)?;
 
     let wrapper_path = copy_pinned_wrapper(tmp.path())?;
@@ -5928,7 +5928,7 @@ fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() ->
     let serving_path = write_serving_manifest(tmp.path())?;
     let transport = SyntheticPipelineTransport;
 
-    let play_1 = tmp.path.join("play_1");
+    let play_1 = tmp.path().join("play_1");
     let _ = run_play_with_transport_and_git_sha(
         &PlayOptions {
             game_dir: play_1.clone(),
@@ -5950,7 +5950,7 @@ fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() ->
         None,
         &git_sha,
     )?;
-    let branch_1 = tmp.path.join("branch_1");
+    let branch_1 = tmp.path().join("branch_1");
     let _ = run_branch_with_transport_and_git_sha(
         &BranchOptions {
             checkpoint_prefix: Some(play_1.join("checkpoints/day-01-pre-act")),
@@ -5972,7 +5972,7 @@ fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() ->
         &git_sha,
     )?;
 
-    let play_2 = tmp.path.join("play_2");
+    let play_2 = tmp.path().join("play_2");
     let _ = run_play_with_transport_and_git_sha(
         &PlayOptions {
             game_dir: play_2.clone(),
@@ -5994,7 +5994,7 @@ fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() ->
         None,
         &git_sha,
     )?;
-    let branch_2 = tmp.path.join("branch_2");
+    let branch_2 = tmp.path().join("branch_2");
     let _ = run_branch_with_transport_and_git_sha(
         &BranchOptions {
             checkpoint_prefix: Some(play_2.join("checkpoints/day-01-pre-act")),
@@ -6017,13 +6017,13 @@ fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() ->
     )?;
 
     // 1. Malformed `setup.json` alongside `checkpoints/` fails with EVAL_IO naming `setup.json`.
-    let bad_setup_dir = tmp.path.join("bad_setup_run");
+    let bad_setup_dir = tmp.path().join("bad_setup_run");
     fs::create_dir_all(bad_setup_dir.join("checkpoints"))?;
     fs::write(bad_setup_dir.join("setup.json"), b"{bad-setup-json")?;
     let bad_setup_err = run_build_blind_inputs(&BuildBlindInputsOptions {
         run_dirs: vec![bad_setup_dir, branch_1.clone()],
-        out_blind_dir: tmp.path.join("ob_bs"),
-        out_arm_map_dir: tmp.path.join("oa_bs"),
+        out_blind_dir: tmp.path().join("ob_bs"),
+        out_arm_map_dir: tmp.path().join("oa_bs"),
         out_checkpoints_dir: None,
         config_path: cfg_path.clone(),
         scorer_seed: 7,
@@ -6037,13 +6037,13 @@ fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() ->
     );
 
     // 2. Two distinct source game dirs sharing the same `setup.game_id` refuse with DUPLICATE_STATE_ID.
-    let dup_setup_dir = tmp.path.join("dup_setup_run");
+    let dup_setup_dir = tmp.path().join("dup_setup_run");
     fs::create_dir_all(dup_setup_dir.join("checkpoints"))?;
     fs::copy(play_1.join("setup.json"), dup_setup_dir.join("setup.json"))?;
     let dup_game_err = run_build_blind_inputs(&BuildBlindInputsOptions {
         run_dirs: vec![play_1.clone(), dup_setup_dir, branch_1.clone()],
-        out_blind_dir: tmp.path.join("ob_dup"),
-        out_arm_map_dir: tmp.path.join("oa_dup"),
+        out_blind_dir: tmp.path().join("ob_dup"),
+        out_arm_map_dir: tmp.path().join("oa_dup"),
         out_checkpoints_dir: None,
         config_path: cfg_path.clone(),
         scorer_seed: 7,
@@ -6053,13 +6053,13 @@ fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() ->
     assert_eq!(dup_game_err.code(), "DUPLICATE_STATE_ID");
 
     // 3. Non-empty output directory is rejected before staging or mutating existing files.
-    let non_empty_blind = tmp.path.join("non_empty_blind");
+    let non_empty_blind = tmp.path().join("non_empty_blind");
     fs::create_dir_all(&non_empty_blind)?;
     fs::write(non_empty_blind.join("stale.json"), b"{\"keep\":true}")?;
     let conflict_err = run_build_blind_inputs(&BuildBlindInputsOptions {
         run_dirs: vec![play_1.clone(), branch_1.clone()],
         out_blind_dir: non_empty_blind.clone(),
-        out_arm_map_dir: tmp.path.join("oa_ne"),
+        out_arm_map_dir: tmp.path().join("oa_ne"),
         out_checkpoints_dir: None,
         config_path: cfg_path.clone(),
         scorer_seed: 7,
@@ -6075,9 +6075,9 @@ fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() ->
     // 4. Mid-batch failure on state 2 after state 1 validates cleanly emits ZERO files/dirs across
     // `--out-blind`, `--out-arm-map`, and `--out-checkpoints`.
     fs::remove_file(play_2.join("checkpoints/day-01-pre-act.seal"))?;
-    let staged_blind = tmp.path.join("staged_blind");
-    let staged_arm_map = tmp.path.join("staged_arm_map");
-    let staged_ckpts = tmp.path.join("staged_ckpts");
+    let staged_blind = tmp.path().join("staged_blind");
+    let staged_arm_map = tmp.path().join("staged_arm_map");
+    let staged_ckpts = tmp.path().join("staged_ckpts");
     let mid_fail_err = run_build_blind_inputs(&BuildBlindInputsOptions {
         run_dirs: vec![play_1, branch_1, play_2, branch_2],
         out_blind_dir: staged_blind.clone(),

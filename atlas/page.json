@@ -113,57 +113,24 @@
     "fileCounts": {
       "added": 0,
       "assigned": 0,
-      "changed": 29,
+      "changed": 9,
       "moved": 0,
-      "parts": 9,
+      "parts": 5,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
-        "kind": "door",
-        "sentence": "CI's push trigger now also names `deploy/**`.",
-        "subjects": [
-          ".github/workflows/ci.yml"
-        ]
-      },
-      {
-        "kind": "sequence",
-        "sentence": "In crates/league-eval/src/cli.rs, `main_entry` gained a step, `from_env`, after `Usage`.",
-        "subjects": [
-          "crates/league-eval/src/cli.rs"
-        ]
-      },
-      {
-        "kind": "sequence",
-        "sentence": "In crates/league-eval/src/cli.rs, `main_entry` lost a step, `Usage`.",
-        "subjects": [
-          "crates/league-eval/src/cli.rs"
-        ]
-      },
-      {
-        "kind": "sequence",
-        "sentence": "In crates/league-scorer/src/cli.rs, `main_entry` gained a step, `Io`, before `Io`.",
-        "subjects": [
-          "crates/league-scorer/src/cli.rs"
-        ]
-      },
-      {
-        "kind": "sequence",
-        "sentence": "And 3 more changes to the order of work.",
-        "subjects": []
-      },
-      {
         "kind": "counts",
-        "sentence": "29 files changed content, across 9 parts.",
+        "sentence": "Nothing structural changed since 2026-12-03; 9 files changed content.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "6ac5958a2e55bf174a8b3727745ee8f51512349b",
-      "generatedAt": "2026-12-03T06:18:15.788Z"
+      "commit": "7d7b5d2a5d6cf2b82a7477269ff6b12960cb5cef",
+      "generatedAt": "2026-12-03T07:08:29.405Z"
     },
-    "unchanged": false
+    "unchanged": true
   },
   "changesTogether": [
     {
@@ -247,7 +214,7 @@
     "Window: 180 days; a pair counts from 3 shared commits, since 19 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "7d7b5d2a5d6cf2b82a7477269ff6b12960cb5cef",
+  "commit": "f5ec7e77f34c6f795135b7650aa2930ff0afa47b",
   "defaultBranch": "main",
   "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
@@ -979,7 +946,7 @@
   ],
   "engine": "1.27.0",
   "generated": [],
-  "generatedAt": "2026-12-03T07:08:29.405Z",
+  "generatedAt": "2026-12-03T07:26:39.970Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
@@ -1035,14 +1002,14 @@
   "testFiles": 387,
   "testedBy": {
     "league-core": 40,
-    "league-error": 14,
+    "league-error": 15,
     "league-eval": 17,
     "league-gen": 11,
     "league-ledger": 9,
     "league-relay": 21,
     "league-scorer": 10,
     "league-season": 2,
-    "league-seat-types": 14,
+    "league-seat-types": 15,
     "league-seat-ui": 2,
     "league-standalone": 6,
     "league-steward": 18,
