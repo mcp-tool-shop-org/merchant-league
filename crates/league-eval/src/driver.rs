@@ -1993,6 +1993,25 @@ fn find_report<'a>(summary: &'a TurnSummary, guild: &str) -> Option<&'a SeatOutc
         .map(|r| &r.outcome)
 }
 
+fn short_digest_prefix(digest: &str) -> String {
+    let mut chars = digest.chars();
+    let prefix: String = chars.by_ref().take(12).collect();
+    if prefix.is_empty() {
+        "<empty>".to_owned()
+    } else if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+fn opt_digest_summary(digest: Option<&str>) -> String {
+    match digest {
+        Some(d) => short_digest_prefix(d),
+        None => "none".to_owned(),
+    }
+}
+
 /// Run an Evaluation Mode game cleanly using `transport` (`off` or `on`; offline `NoopTransport` or
 /// mock HTTP `Transport` in tests, real HTTP `Transport` in live runs).
 pub fn run_play_with_transport(
@@ -2088,20 +2107,73 @@ pub fn run_play_with_communication_and_git_sha(
                 host.game_id()
             )));
         }
-        if existing_setup.communication != communication
-            || existing_setup.arm != opts.arm
-            || existing_setup.table_id != opts.table_id
-            || existing_setup.seed != opts.seed
-            || existing_setup.wrapper_sha256 != wrapper_sha256
-            || existing_setup.memory_mode != mem_mode
-            || existing_setup.seats_sha256 != seats_sha256
-            || existing_setup.tool_schema_sha256 != tool_schema_sha256
-            || existing_setup.serving_manifest_sha256 != serving_manifest_sha256
-        {
-            return Err(EvalError::IncompatibleEvalSetup(
-                "cannot resume game_dir with mismatched --communication, --arm, --table-id, --seed, --wrapper, --memory-mode, --seats, or --serving-manifest"
-                    .to_owned(),
+        let mut mismatches = Vec::new();
+        if existing_setup.communication != communication {
+            mismatches.push(format!(
+                "--communication (setup='{}', requested='{}')",
+                existing_setup.communication.as_str(),
+                communication.as_str()
             ));
+        }
+        if existing_setup.arm != opts.arm {
+            mismatches.push(format!(
+                "--arm (setup='{}', requested='{}')",
+                existing_setup.arm.as_str(),
+                opts.arm.as_str()
+            ));
+        }
+        if existing_setup.table_id != opts.table_id {
+            mismatches.push(format!(
+                "--table-id (setup={}, requested={})",
+                existing_setup.table_id, opts.table_id
+            ));
+        }
+        if existing_setup.seed != opts.seed {
+            mismatches.push(format!(
+                "--seed (setup={}, requested={})",
+                existing_setup.seed, opts.seed
+            ));
+        }
+        if existing_setup.wrapper_sha256 != wrapper_sha256 {
+            mismatches.push(format!(
+                "--wrapper wrapper_sha256 (setup={}, requested={})",
+                short_digest_prefix(&existing_setup.wrapper_sha256),
+                short_digest_prefix(&wrapper_sha256)
+            ));
+        }
+        if existing_setup.memory_mode != mem_mode {
+            mismatches.push(format!(
+                "--memory-mode (setup='{}', requested='{}')",
+                existing_setup.memory_mode, mem_mode
+            ));
+        }
+        if existing_setup.seats_sha256 != seats_sha256 {
+            mismatches.push(format!(
+                "--seats seats_sha256 (setup={}, requested={})",
+                short_digest_prefix(&existing_setup.seats_sha256),
+                short_digest_prefix(&seats_sha256)
+            ));
+        }
+        if existing_setup.tool_schema_sha256 != tool_schema_sha256 {
+            mismatches.push(format!(
+                "tool_schema_sha256 (setup={}, requested={})",
+                opt_digest_summary(existing_setup.tool_schema_sha256.as_deref()),
+                opt_digest_summary(tool_schema_sha256.as_deref())
+            ));
+        }
+        if existing_setup.serving_manifest_sha256 != serving_manifest_sha256 {
+            mismatches.push(format!(
+                "--serving-manifest serving_manifest_sha256 (setup={}, requested={})",
+                opt_digest_summary(existing_setup.serving_manifest_sha256.as_deref()),
+                opt_digest_summary(serving_manifest_sha256.as_deref())
+            ));
+        }
+        if !mismatches.is_empty() {
+            return Err(EvalError::IncompatibleEvalSetup(format!(
+                "cannot resume game_dir {} with mismatched setup field(s): {}",
+                opts.game_dir.display(),
+                mismatches.join("; ")
+            )));
         }
         host.set_engine_commit(&crate_git_sha)?;
         host
@@ -3030,18 +3102,54 @@ fn branch_one_target(
             requested_condition: communication.as_str().to_owned(),
         });
     }
-    if source_setup.game_id != source_game_id
-        || source_setup.table_id != table_id
-        || source_setup.wrapper_sha256 != wrapper_sha256
-        || source_setup.memory_mode != expected_memory_mode
-        || source_setup.seats_sha256 != expected_seats_sha256
-        || (communication == CommunicationMode::Silent
-            && source_setup.tool_schema_sha256
-                != silent_tool_schema_sha256(communication, source_setup.arm))
-    {
+    let mut branch_mismatches = Vec::new();
+    if source_setup.game_id != source_game_id {
+        branch_mismatches.push(format!(
+            "game_id (source_setup='{}', checkpoint='{}')",
+            source_setup.game_id, source_game_id
+        ));
+    }
+    if source_setup.table_id != table_id {
+        branch_mismatches.push(format!(
+            "--table-id (source_setup={}, checkpoint={})",
+            source_setup.table_id, table_id
+        ));
+    }
+    if source_setup.wrapper_sha256 != wrapper_sha256 {
+        branch_mismatches.push(format!(
+            "--wrapper wrapper_sha256 (source_setup={}, requested={})",
+            short_digest_prefix(&source_setup.wrapper_sha256),
+            short_digest_prefix(wrapper_sha256)
+        ));
+    }
+    if source_setup.memory_mode != expected_memory_mode {
+        branch_mismatches.push(format!(
+            "--memory-mode (source_setup='{}', requested='{}')",
+            source_setup.memory_mode, expected_memory_mode
+        ));
+    }
+    if source_setup.seats_sha256 != expected_seats_sha256 {
+        branch_mismatches.push(format!(
+            "--seats seats_sha256 (source_setup={}, requested={})",
+            short_digest_prefix(&source_setup.seats_sha256),
+            short_digest_prefix(expected_seats_sha256)
+        ));
+    }
+    if communication == CommunicationMode::Silent {
+        let expected_tool_sha = silent_tool_schema_sha256(communication, source_setup.arm);
+        if source_setup.tool_schema_sha256 != expected_tool_sha {
+            branch_mismatches.push(format!(
+                "tool_schema_sha256 (source_setup={}, expected={})",
+                opt_digest_summary(source_setup.tool_schema_sha256.as_deref()),
+                opt_digest_summary(expected_tool_sha.as_deref())
+            ));
+        }
+    }
+    if !branch_mismatches.is_empty() {
         return Err(EvalError::IncompatibleEvalSetup(format!(
-            "branch options do not match source setup {}: check --communication, --wrapper, --memory-mode, and --seats",
-            source_setup_path.display()
+            "branch options do not match source setup {}: {}",
+            source_setup_path.display(),
+            branch_mismatches.join("; ")
         )));
     }
 

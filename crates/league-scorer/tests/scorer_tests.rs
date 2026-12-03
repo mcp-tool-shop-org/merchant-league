@@ -1935,10 +1935,15 @@ fn cli_covers_all_flag_errors_io_failures_and_formats() -> TestResult {
     let out_dir = tmp.path().join("out");
 
     // Short flags `-h` and `-V` (plus `--help` source-tree hash disclosure), and stdout write failures.
-    for flag in ["-h", "--help"] {
+    for args in [
+        vec!["-h"],
+        vec!["--help"],
+        vec!["score", "--help"],
+        vec!["candidates", "-h"],
+    ] {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        assert_eq!(run_cli([flag], &mut out, &mut err), EXIT_OK);
+        assert_eq!(run_cli(args, &mut out, &mut err), EXIT_OK);
         let text = String::from_utf8_lossy(&out);
         assert!(
             text.contains("--freeze <file>"),
@@ -1951,6 +1956,15 @@ fn cli_covers_all_flag_errors_io_failures_and_formats() -> TestResult {
         assert!(
             text.contains("source tree") && text.contains("not the running binary"),
             "help missing source-tree vs running-binary disclosure: {text}"
+        );
+        assert!(
+            text.contains("--verified-checkpoints <file>")
+                && text.contains("MISSING_VERIFIED_CHECKPOINTS"),
+            "help missing --freeze/--verified-checkpoints pairing note: {text}"
+        );
+        assert!(
+            text.contains("--error-format=<val>") && text.contains("before or after"),
+            "help missing --error-format syntax/placement note: {text}"
         );
     }
     for flag in ["-h", "-V"] {
