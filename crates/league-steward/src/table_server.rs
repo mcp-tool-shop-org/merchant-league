@@ -7394,10 +7394,10 @@ mod tests {
         let action0 = MarketAction::PostOffer {
             seat: 0,
             order: OfferProposal {
-                side: OfferSide::Sell,
-                good: AssetId::Raw(0),
-                amount: 1,
-                price_per_unit_cred: 1_000,
+                side: OfferSide::Buy,
+                good: AssetId::Raw(1),
+                amount: UNIT_SCALE,
+                price_per_unit_cred: UNIT_SCALE,
                 domain_id: None,
                 is_hybrid: false,
             },

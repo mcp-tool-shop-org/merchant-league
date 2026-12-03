@@ -2832,7 +2832,6 @@ pub(crate) fn build_end_of_season_screen(
     viewport: ViewportSize,
 ) -> SeatScreenView {
     use crate::state::{ALL_END_OF_SEASON_TABS, EndOfSeasonTab};
-    use league_seat_types::ReplayExportState;
 
     let layout = ScreenLayout::layout_for_viewport(viewport);
     if layout.mode == ViewLayoutMode::TooSmall {
