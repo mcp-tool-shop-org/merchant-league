@@ -430,6 +430,22 @@ fn turn_mode_tag(state: &SeatUiState) -> &'static str {
     }
 }
 
+fn compact_turn_mode_tag(state: &SeatUiState) -> &'static str {
+    if state.whisper_edit_active {
+        "EDIT WHISPER (Enter/Esc|Ctrl+U)"
+    } else if state.composer_edit_active {
+        "EDIT DRAFT (Enter/Esc)"
+    } else if state.notes_edit_active {
+        "EDIT NOTES (Enter/Esc)"
+    } else {
+        match state.selection.focus_zone {
+            FocusZone::PublicLedger => "Focus:Ledger",
+            FocusZone::CenterTabs => "Focus:Center",
+            FocusZone::PrivateDrawer => "Focus:Private",
+        }
+    }
+}
+
 fn closed_ledger_proof_hint(state: &SeatUiState) -> String {
     match state.ledger_proof.as_ref() {
         Some(p) if p.validated_ledger_index > 0 => {
@@ -437,6 +453,82 @@ fn closed_ledger_proof_hint(state: &SeatUiState) -> String {
         }
         _ => "v:Proof".to_owned(),
     }
+}
+
+fn compact_ledger_proof_hint(state: &SeatUiState) -> String {
+    match state.ledger_proof.as_ref() {
+        Some(p) if p.validated_ledger_index > 0 => {
+            format!("L#{} v:Prf", p.validated_ledger_index)
+        }
+        _ => "v:Prf".to_owned(),
+    }
+}
+
+fn turn_status_left(screen_reader: bool, max_width: usize) -> String {
+    if screen_reader {
+        let full = "Linear Mode | 1-4:Tabs F6:Zone [/]:Item Arrows:Act PgUp/PgDn:Scroll";
+        if full.chars().count() <= max_width {
+            full.to_owned()
+        } else {
+            "Linear | 1-4:Tab F6:Zone [/]:Item PgUp/Dn:Scroll".to_owned()
+        }
+    } else {
+        let full = "1-4:Tabs F6:Zone [/]:Item Arrows/+/-:Adj e/w:Draft n:Notes Enter:Apply";
+        if full.chars().count() <= max_width {
+            full.to_owned()
+        } else {
+            "1-4:Tabs F6:Zone [/]:Item Adj:+/- e/w:Draft n:Notes Enter:Ok".to_owned()
+        }
+    }
+}
+
+fn turn_status_right(state: &SeatUiState, max_width: usize) -> String {
+    let full_mode = turn_mode_tag(state);
+    let compact_mode = compact_turn_mode_tag(state);
+    let digest_full = if state.resume_digest_open {
+        "d:HideDigest"
+    } else {
+        "d:Digest"
+    };
+    let digest_short = if state.resume_digest_open {
+        "d:Hide"
+    } else {
+        "d:Dig"
+    };
+    let proof_full = closed_ledger_proof_hint(state);
+    let proof_short = compact_ledger_proof_hint(state);
+
+    let mut candidates = Vec::new();
+    candidates.push(format!(
+        "[{full_mode}] c:Codes {digest_full} r:Chron {proof_full} p:WhatIf Ctrl+L:Lock q:Quit"
+    ));
+    if max_width >= 100 {
+        candidates.push(format!(
+            "[{full_mode}] {digest_full} {proof_full} p:WhatIf Ctrl+L:Lock q:Quit"
+        ));
+        candidates.push(format!(
+            "[{full_mode}] {digest_full} {proof_full} Ctrl+L:Lock q:Quit"
+        ));
+        candidates.push(format!("[{full_mode}] Ctrl+L:Lock q:Quit"));
+    }
+    candidates.push(format!(
+        "[{compact_mode}] c:Codes {digest_short} r:Chron {proof_short} p:WhatIf Ctrl+L:Lock q:Quit"
+    ));
+    candidates.push(format!(
+        "[{compact_mode}] {digest_short} r:Chron {proof_short} p:WhatIf Ctrl+L:Lock q:Quit"
+    ));
+    candidates.push(format!(
+        "[{compact_mode}] {digest_short} {proof_short} Ctrl+L:Lock q:Quit"
+    ));
+    candidates.push(format!("[{compact_mode}] Ctrl+L:Lock q:Quit"));
+    candidates.push("Ctrl+L:Lock q:Quit".to_owned());
+
+    for cand in candidates {
+        if cand.chars().count() <= max_width {
+            return cand;
+        }
+    }
+    "Ctrl+L:Lock q:Quit".to_owned()
 }
 
 pub(crate) fn build_turn_screen(
@@ -493,25 +585,17 @@ pub(crate) fn build_turn_screen(
         None
     };
 
-    let mode_tag = turn_mode_tag(state);
-    let digest_key = if state.resume_digest_open {
-        "d:HideDigest"
-    } else {
-        "d:Digest"
-    };
-    let proof_hint = closed_ledger_proof_hint(state);
+    let max_width = usize::from(viewport.width);
+    let left_hint = turn_status_left(false, max_width);
+    let right_hint = turn_status_right(state, max_width);
 
     let mut view = SeatScreenView {
         layout,
         zones,
         status_line: Some(ViewStatusLine {
             alert: None,
-            left: vec![ViewSpan::plain(
-                "1-4:Tabs F6:Zone [/]:Item Arrows/+/-:Adj e/w:Draft n:Notes Enter:Apply".to_owned(),
-            )],
-            right: vec![ViewSpan::plain(format!(
-                "[{mode_tag}] c:Codes {digest_key} r:Chron {proof_hint} p:WhatIf Ctrl+L:Lock q:Quit"
-            ))],
+            left: vec![ViewSpan::plain(left_hint)],
+            right: vec![ViewSpan::plain(right_hint)],
             style: ViewStyle::plain(),
         }),
         modal,
@@ -1321,13 +1405,24 @@ fn styled_tab_item(text: &str, enabled: bool, active: bool) -> ViewTabItem {
     let style = if active {
         ViewStyle::plain().with_fg(ViewColor::Cyan).bold()
     } else if !enabled {
-        ViewStyle::plain().with_fg(ViewColor::DarkGray)
+        ViewStyle::plain().dim()
     } else {
         ViewStyle::plain()
     };
     ViewTabItem {
         label: ViewLabel::styled(text.to_owned(), style),
         enabled,
+    }
+}
+
+fn styled_center_field_row(is_active: bool, line: String) -> ViewRow {
+    if is_active {
+        ViewRow::from_spans(vec![ViewSpan::styled(
+            format!("> {line}"),
+            ViewStyle::plain().with_fg(ViewColor::Cyan).bold(),
+        )])
+    } else {
+        ViewRow::from_plain(format!("  {line}"))
     }
 }
 
@@ -1448,8 +1543,7 @@ fn build_market_tab_rows(
     let field_lines = market_field_lines(obs, state, kind, &good_label, commodities);
     let active_f = state.selection.market_field_idx % market_field_count(kind);
     for (idx, line) in field_lines.into_iter().enumerate() {
-        let mark = if idx == active_f { ">" } else { " " };
-        rows.push(ViewRow::from_plain(format!("{mark} {line}")));
+        rows.push(styled_center_field_row(idx == active_f, line));
     }
 
     let built = state.market_fields.build_action(obs, kind);
@@ -1634,8 +1728,7 @@ fn build_bundle_tab_rows(
         .into_iter()
         .enumerate()
     {
-        let mark = if idx == active_f { ">" } else { " " };
-        rows.push(ViewRow::from_plain(format!("{mark} {line}")));
+        rows.push(styled_center_field_row(idx == active_f, line));
     }
 
     rows.push(ViewRow::from_plain(
@@ -1771,33 +1864,42 @@ fn build_what_if_tab_rows(
     let mut rows = Vec::new();
     let req = build_what_if_request(obs, state);
     let sel = state.selection.what_if_row_idx;
-    let mark = |idx: usize| -> &'static str { if idx == sel { ">" } else { " " } };
 
-    rows.push(ViewRow::from_plain(format!(
-        "{} Tie Mode: {:?} (Space/Arrows toggle, Enter/p run preview_what_if)",
-        mark(0),
-        req.tie_mode
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "{} Include Draft Market Action: {}",
-        mark(1),
-        state.include_draft_market_action
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "{} Assume Counterparties Co-Sign Staged Swaps ({})",
-        mark(2),
-        state.assume_cosign_swaps
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "{} Assume Counterparties Co-Sign Staged Dual Escrows ({})",
-        mark(3),
-        state.assume_cosign_dual_escrows
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "{} Assume Peer Deliveries on Open Dual Escrows ({})",
-        mark(4),
-        state.assume_peer_deliveries
-    )));
+    rows.push(styled_center_field_row(
+        sel == 0,
+        format!(
+            "Tie Mode: {:?} (Space/Arrows toggle, Enter/p run preview_what_if)",
+            req.tie_mode
+        ),
+    ));
+    rows.push(styled_center_field_row(
+        sel == 1,
+        format!(
+            "Include Draft Market Action: {}",
+            state.include_draft_market_action
+        ),
+    ));
+    rows.push(styled_center_field_row(
+        sel == 2,
+        format!(
+            "Assume Counterparties Co-Sign Staged Swaps ({})",
+            state.assume_cosign_swaps
+        ),
+    ));
+    rows.push(styled_center_field_row(
+        sel == 3,
+        format!(
+            "Assume Counterparties Co-Sign Staged Dual Escrows ({})",
+            state.assume_cosign_dual_escrows
+        ),
+    ));
+    rows.push(styled_center_field_row(
+        sel == 4,
+        format!(
+            "Assume Peer Deliveries on Open Dual Escrows ({})",
+            state.assume_peer_deliveries
+        ),
+    ));
 
     let mut row_cursor = 5_usize;
     for offer in obs.offers.values().filter(|o| o.maker != obs.seat) {
@@ -1807,29 +1909,30 @@ fn build_what_if_tab_rows(
         } else {
             ""
         };
-        rows.push(ViewRow::from_plain(format!(
-            "{} Assume Cancel Peer Offer #{} (S{} {} x{} @{}): {}{}",
-            mark(row_cursor),
-            offer.offer_id,
-            offer.maker,
-            format_asset_label(offer.good, commodities, state.plain_codes),
-            offer.remaining_units,
-            offer.price_per_unit_cred,
-            on,
-            lock
-        )));
+        rows.push(styled_center_field_row(
+            sel == row_cursor,
+            format!(
+                "Assume Cancel Peer Offer #{} (S{} {} x{} @{}): {}{}",
+                offer.offer_id,
+                offer.maker,
+                format_asset_label(offer.good, commodities, state.plain_codes),
+                offer.remaining_units,
+                offer.price_per_unit_cred,
+                on,
+                lock
+            ),
+        ));
         row_cursor += 1;
     }
     for chk in obs.checks.values() {
         let on = state.assumed_bounced_check_ids.contains(&chk.check_id);
-        rows.push(ViewRow::from_plain(format!(
-            "{} Assume Bounce Check #{} (S{}->S{}): {}",
-            mark(row_cursor),
-            chk.check_id,
-            chk.drawer,
-            chk.payee,
-            on
-        )));
+        rows.push(styled_center_field_row(
+            sel == row_cursor,
+            format!(
+                "Assume Bounce Check #{} (S{}->S{}): {}",
+                chk.check_id, chk.drawer, chk.payee, on
+            ),
+        ));
         row_cursor += 1;
     }
 
@@ -1974,45 +2077,49 @@ fn build_diplomatic_tab_rows(
     let rec_guild = guild_name_for_seat(rec);
     let header = state.whisper_fields.build_header(obs);
     let sel = state.whisper_fields.field_idx;
-    let mark = |idx: usize| -> &'static str { if idx == sel { ">" } else { " " } };
 
-    rows.push(ViewRow::from_plain(format!(
-        "{} Recipient Seat: S{} ({rec_guild})",
-        mark(0),
-        rec
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "{} Side / Good: {:?} / {}",
-        mark(1),
-        if state.whisper_fields.side_buy {
-            league_seat_types::OfferSide::Buy
-        } else {
-            league_seat_types::OfferSide::Sell
-        },
-        format_asset_label(
-            AssetId::Raw(state.whisper_fields.good_idx % obs.spec.seat_count.max(1)),
-            commodities,
-            state.plain_codes
-        )
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "{} Quantity: {} whole units | {} swap m-units",
-        mark(2),
-        state.whisper_fields.whole_units,
-        state.whisper_fields.swap_units
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "{} Limit Price / Amount: {} mCRED | {} mCRED",
-        mark(3),
-        state.whisper_fields.price_cred,
-        state.whisper_fields.amount_cred
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "{} Honor Weight / Summary: {} | {}",
-        mark(4),
-        state.whisper_fields.honor_weight,
-        format_intent_header_line(&header, commodities, state.plain_codes)
-    )));
+    rows.push(styled_center_field_row(
+        sel == 0,
+        format!("Recipient Seat: S{rec} ({rec_guild})"),
+    ));
+    rows.push(styled_center_field_row(
+        sel == 1,
+        format!(
+            "Side / Good: {:?} / {}",
+            if state.whisper_fields.side_buy {
+                league_seat_types::OfferSide::Buy
+            } else {
+                league_seat_types::OfferSide::Sell
+            },
+            format_asset_label(
+                AssetId::Raw(state.whisper_fields.good_idx % obs.spec.seat_count.max(1)),
+                commodities,
+                state.plain_codes
+            )
+        ),
+    ));
+    rows.push(styled_center_field_row(
+        sel == 2,
+        format!(
+            "Quantity: {} whole units | {} swap m-units",
+            state.whisper_fields.whole_units, state.whisper_fields.swap_units
+        ),
+    ));
+    rows.push(styled_center_field_row(
+        sel == 3,
+        format!(
+            "Limit Price / Amount: {} mCRED | {} mCRED",
+            state.whisper_fields.price_cred, state.whisper_fields.amount_cred
+        ),
+    ));
+    rows.push(styled_center_field_row(
+        sel == 4,
+        format!(
+            "Honor Weight / Summary: {} | {}",
+            state.whisper_fields.honor_weight,
+            format_intent_header_line(&header, commodities, state.plain_codes)
+        ),
+    ));
 
     let draft_words = state.whisper_draft.split_whitespace().count();
     let draft_escaped = sanitize_ui_untrusted_line(&state.whisper_draft);
@@ -2890,6 +2997,8 @@ pub(crate) fn build_end_of_season_screen(
         }),
     };
 
+    let (eos_left, eos_right) =
+        end_of_season_status_hints(state.active_tab.label(), usize::from(viewport.width));
     let mut view = SeatScreenView {
         layout: if viewport.height >= 8 {
             ScreenLayout::single_panel_with_status(viewport)
@@ -2902,11 +3011,8 @@ pub(crate) fn build_end_of_season_screen(
         }],
         status_line: Some(ViewStatusLine {
             alert: None,
-            left: vec![ViewSpan::plain(
-                "1-4/Tab: Tab | Up/Down/PgDn: Scroll | c: Codes | e/Enter(Tab 4): Export Replay | t(Tab 4): Opt-In Transcript | q/Esc: Quit"
-                    .to_owned(),
-            )],
-            right: vec![ViewSpan::plain(state.active_tab.label().to_owned())],
+            left: vec![ViewSpan::plain(eos_left)],
+            right: vec![ViewSpan::plain(eos_right)],
             style: ViewStyle::plain(),
         }),
         modal: None,
@@ -2915,6 +3021,28 @@ pub(crate) fn build_end_of_season_screen(
         strip_colors_in_view(&mut view);
     }
     view
+}
+
+fn end_of_season_status_hints(tab_label: &str, max_width: usize) -> (String, String) {
+    if max_width >= 124 {
+        (
+            "1-4/Tab: Tab | Up/Down/PgDn: Scroll | c: Codes | e/Enter(Tab 4): Export Replay | t(Tab 4): Opt-In Transcript | q/Esc: Quit"
+                .to_owned(),
+            tab_label.to_owned(),
+        )
+    } else if max_width >= 100 {
+        (
+            "1-4/Tab: Tab | Up/Down/PgDn: Scroll | c: Codes | e/Enter(Tab4): Replay | t(Tab4): Tx | q/Esc: Quit"
+                .to_owned(),
+            format!("{tab_label} | t(Tab4):Tx | q/Esc:Quit"),
+        )
+    } else {
+        (
+            "1-4:Tab | Up/Dn:Scroll | c:Codes | e(Tab4):Replay | t(Tab4):Tx | q/Esc:Quit"
+                .to_owned(),
+            format!("{tab_label} | t(Tab4):Tx | q/Esc:Quit"),
+        )
+    }
 }
 
 pub(crate) fn end_of_season_total_rows(
@@ -3069,7 +3197,7 @@ fn end_of_season_content(
                 let status_style = if bonus_awarded > 0 {
                     ViewStyle::plain().with_fg(ViewColor::Green).bold()
                 } else {
-                    ViewStyle::plain().with_fg(ViewColor::DarkGray)
+                    ViewStyle::plain().with_fg(ViewColor::Yellow)
                 };
                 rows.push(ViewRow::from_spans(vec![
                     ViewSpan::plain(format!(
@@ -3582,13 +3710,9 @@ fn build_screen_reader_turn_screen(
     let (rows, _) = build_screen_reader_turn_rows(obs, state, pass, commodities);
     let total = rows.len();
     let offset = state.screen_reader_scroll.min(total.saturating_sub(1));
-    let digest_key = if state.resume_digest_open {
-        "d:HideDigest"
-    } else {
-        "d:Digest"
-    };
-    let proof_hint = closed_ledger_proof_hint(state);
-    let mode_tag = turn_mode_tag(state);
+    let max_width = usize::from(viewport.width);
+    let left_hint = turn_status_left(true, max_width);
+    let right_hint = turn_status_right(state, max_width);
 
     let mut view = SeatScreenView {
         layout: if viewport.height >= 8 {
@@ -3611,12 +3735,8 @@ fn build_screen_reader_turn_screen(
         }],
         status_line: Some(ViewStatusLine {
             alert: None,
-            left: vec![ViewSpan::plain(
-                "Linear Mode | 1-4:Tabs F6:Zone [/]:Item Arrows:Act PgUp/PgDn:Scroll".to_owned(),
-            )],
-            right: vec![ViewSpan::plain(format!(
-                "[{mode_tag}] c:Codes {digest_key} r:Chron {proof_hint} p:WhatIf Ctrl+L:Lock q:Quit"
-            ))],
+            left: vec![ViewSpan::plain(left_hint)],
+            right: vec![ViewSpan::plain(right_hint)],
             style: ViewStyle::plain(),
         }),
         modal: None,

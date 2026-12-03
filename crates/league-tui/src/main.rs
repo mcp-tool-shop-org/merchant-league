@@ -1440,6 +1440,65 @@ fn run_interactive(
     loop_res
 }
 
+fn format_help_text() -> String {
+    format!(
+        "\
+league-tui {} - Merchant League interactive Club Mode & remote Game Mode TUI
+
+Usage: league-tui [--save-dir <DIR>] [--turn-clock <180..=300> | --untimed] [--pins]
+                  [--no-color] [--screen-reader] [OPTIONS]
+       league-tui --resume <PATH> [--no-color] [--screen-reader] [OPTIONS]
+       league-tui --join <URL> --seat <0..=5> [--save-dir <DIR>] [--preset <season|live-club>]
+                  [--allow-loopback-http] [--export-transcript[=<FILE>]] [OPTIONS]
+
+Options:
+  --save-dir <DIR>                 Directory for Club saves or remote --join keys and replays
+  --resume <PATH>                  Resume a hot-seat Club Mode season from a .save.json checkpoint
+  --turn-clock <180..=300>         Timed turn duration in seconds for Club Mode
+  --untimed                        Disable turn timers in hot-seat Club Mode
+  --pins                           Enable 4-digit per-seat Privacy Curtain PINs in Club Mode
+  --no-color                       Disable ANSI colors (also honored via {} env var)
+  --screen-reader                  Enable linear plain-text layout for screen readers
+  --join <URL>                     Join a remote Game Mode table (https:// or loopback http://)
+  --seat <0..=5>                   Seat index to claim (required with --join or --script)
+  --preset <season|live-club>      Expected remote turn-pace preset (with --join)
+  --allow-loopback-http            Permit http://localhost for local --join testing
+  --export-transcript[=<FILE>]     Opt-in scrubbed transcript export at remote season close
+  --whisper-relay <URL>            Attach external whisper relay URL for local Club Mode
+  --table-id <N>                   Table ID >= 1 (for --script runs)
+  --ledger-proof <FILE>            Optional verified ledger proof JSON for v/F3 drawer
+  --script <FILE>                  Run non-interactive scripted turn harness from JSON file
+  --frames-out <FILE>              Write rendered frames JSON/text output (requires --script)
+  --error-format <text|json>       Error formatting on stderr: text (default) or json
+  --log-level <LEVEL>              Verbosity: silent, normal (default), verbose, or debug
+  -q, --silent                     Shorthand for --log-level silent
+  -v, --verbose                    Shorthand for --log-level verbose
+  --debug                          Shorthand for --log-level debug
+  --log-file <PATH>                Mirror scrubbed diagnostics to a file (0600 permissions)
+  -h, --help                       Print this help message and exit 0
+  -V, --version                    Print version string and exit 0
+
+Precedence: CLI flags (--turn-clock, --untimed, --pins, --no-color, --screen-reader,
+            --log-level/-q/-v/--debug) override Lobby choices, saved .seal settings, and
+            env vars ({}, {}); `--pin` values are forbidden on CLI.
+
+Save folder (Windows): place `--save-dir` (for local saves or `--join`) inside a user-owned folder
+                       because `.league/` inherits its parent folder's permissions; transcript
+                       export is opt-in and off by default unless `--export-transcript` or
+                       End-of-Season Tab 4 `t` is requested.
+
+Exit codes:
+  0  ok
+  1  user/config error (incl. TTY_REQUIRED)
+  2  runtime error (corrupt save/seal, autosave/terminal error)
+  3  partial success (season finalized, replay export/.seal wipe failed)",
+        env!("CARGO_PKG_VERSION"),
+        host::NO_COLOR_ENV,
+        host::LEAGUE_LOG_LEVEL_ENV,
+        host::NO_COLOR_ENV,
+    )
+}
+
 fn dispatch_cli_with_env<E, F>(
     args: impl IntoIterator<Item = String>,
     mut env_reader: E,
@@ -1459,29 +1518,7 @@ where
 
     match parse_args(tokens) {
         CliAction::Help => {
-            let _ = writeln!(
-                out,
-                "league-tui {} - Merchant League offline Club Mode host (source-only prototype)",
-                env!("CARGO_PKG_VERSION")
-            );
-            let _ = writeln!(
-                out,
-                "Usage: league-tui [-h|--help] [-V|--version] [--save-dir <DIR>] [--resume <PATH>] [--turn-clock <180..=300> | --untimed] [--pins] [--no-color] [--screen-reader] [--join <URL> [--allow-loopback-http] [--preset <season|live-club>] [--export-transcript[=<FILE>]]] [--whisper-relay <URL>] [--seat <0..=5>] [--table-id <N>] [--ledger-proof <FILE>] [--script <FILE>] [--frames-out <FILE>] [--error-format <text|json>] [--log-level <silent|normal|verbose|debug> | -q|--silent | -v|--verbose | --debug] [--log-file <PATH>]"
-            );
-            let _ = writeln!(
-                out,
-                "Precedence: CLI flags (--turn-clock, --untimed, --pins, --no-color, --screen-reader, --log-level/-q/-v/--debug) override Lobby choices, saved .seal settings, and env vars ({}, {}); `--pin` values are forbidden on CLI.",
-                host::LEAGUE_LOG_LEVEL_ENV,
-                host::NO_COLOR_ENV
-            );
-            let _ = writeln!(
-                out,
-                "Save folder (Windows): place `--save-dir` (for local saves or `--join`) inside a user-owned folder because `.league/` inherits its parent folder's permissions; transcript export is opt-in and off by default unless `--export-transcript` or End-of-Season Tab 4 `t` is requested."
-            );
-            let _ = writeln!(
-                out,
-                "Exit codes: 0 ok | 1 user/config error (incl. TTY_REQUIRED) | 2 runtime error (corrupt save/seal, autosave/terminal error) | 3 partial success (season finalized, replay export/.seal wipe failed)"
-            );
+            let _ = writeln!(out, "{}", format_help_text());
             ExitCode::from(host::EXIT_OK)
         }
         CliAction::Version => {
@@ -7470,5 +7507,63 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         let _ = th.join();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn help_text_formats_grouped_usage_and_documents_all_flags() {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let rc = dispatch_cli_with_env(
+            ["league-tui".to_owned(), "--help".to_owned()],
+            |_| None,
+            false,
+            &mut out,
+            &mut err,
+            |_, _, _| Ok(()),
+        );
+        assert_eq!(rc, ExitCode::SUCCESS);
+        let help = String::from_utf8_lossy(&out);
+        assert!(!help.contains("source-only prototype"));
+        assert!(help.contains("Usage: league-tui"));
+        assert!(help.contains("[--no-color] [--screen-reader]"));
+        assert!(help.contains("Options:"));
+        assert!(help.contains("Precedence:"));
+        assert!(help.contains("Exit codes:"));
+        for flag in [
+            "--save-dir",
+            "--resume",
+            "--turn-clock",
+            "--untimed",
+            "--pins",
+            "--no-color",
+            "--screen-reader",
+            "--join",
+            "--seat",
+            "--preset",
+            "--allow-loopback-http",
+            "--export-transcript",
+            "--whisper-relay",
+            "--table-id",
+            "--ledger-proof",
+            "--script",
+            "--frames-out",
+            "--error-format",
+            "--log-level",
+            "--silent",
+            "--verbose",
+            "--debug",
+            "--log-file",
+            "--help",
+            "--version",
+        ] {
+            assert!(help.contains(flag), "missing {flag} from --help:\n{help}");
+        }
+        for line in help.lines() {
+            assert!(
+                line.chars().count() <= 110,
+                "help line exceeded 110 cols ({}): {line}",
+                line.chars().count()
+            );
+        }
     }
 }

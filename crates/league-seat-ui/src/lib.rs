@@ -3951,4 +3951,192 @@ mod tests {
         );
         assert_eq!(drawer_up.state.screen_reader_scroll(), drawer_max - 1);
     }
+
+    #[test]
+    fn dark_contrast_center_field_hierarchy_and_responsive_status_hints() {
+        use league_seat_types::{
+            CreditTier, EndOfSeasonData, FinalScoreboard, LedgerProofView, MandateKind,
+            PrivateMandate, ReplayExportState, TranscriptExportState, Turn, ViewColor,
+        };
+
+        let obs = sample_seat_observation();
+        let vp_compact = ViewportSize::new(80, 24);
+        let vp_wide = ViewportSize::new(100, 30);
+
+        // 1. All 4 CenterTabs highlight their active `> ...` field row with Cyan+Bold (and Bold in --no-color)
+        //    and emit zero ViewColor::DarkGray anywhere.
+        for tab_char in ['1', '2', '3', '4'] {
+            let mut st = SeatUiState::default();
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp_wide,
+                key(SeatKeyCode::Char(tab_char), SeatKeyModifiers::NONE),
+            )
+            .state;
+            let color_view = render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp_wide);
+            let Some(center) = color_view.zone(ViewZoneId::CenterTabs) else {
+                panic!("missing CenterTabs");
+            };
+            if let Some(tabs) = &center.tabs {
+                for item in &tabs.tabs {
+                    assert_ne!(item.label.style.fg, ViewColor::DarkGray);
+                }
+            }
+            let active_rows: Vec<_> = center
+                .rows
+                .iter()
+                .filter(|r| r.plain_text().starts_with("> "))
+                .collect();
+            assert_eq!(active_rows.len(), 1, "tab {tab_char} active row");
+            assert!(
+                active_rows[0]
+                    .spans
+                    .iter()
+                    .any(|sp| { sp.style.fg == ViewColor::Cyan && sp.style.bold })
+            );
+            for row in &center.rows {
+                for sp in &row.spans {
+                    assert_ne!(sp.style.fg, ViewColor::DarkGray);
+                }
+            }
+
+            st.set_no_color(true);
+            let mono_view = render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp_wide);
+            let Some(mono_center) = mono_view.zone(ViewZoneId::CenterTabs) else {
+                panic!("missing mono CenterTabs");
+            };
+            let mono_active: Vec<_> = mono_center
+                .rows
+                .iter()
+                .filter(|r| r.plain_text().starts_with("> "))
+                .collect();
+            assert_eq!(mono_active.len(), 1);
+            assert!(
+                mono_active[0]
+                    .spans
+                    .iter()
+                    .any(|sp| { sp.style.fg == ViewColor::Reset && sp.style.bold })
+            );
+        }
+
+        // 2. EndOfSeason Tab 2 '▼ Unmet (+0)' uses non-DarkGray contrast (Yellow) and fits status bars at 80 & 100.
+        let eos_data = EndOfSeasonData {
+            table_id: TableId(5),
+            closed_turn: Turn(12),
+            scoreboard: FinalScoreboard {
+                table_id: TableId(5),
+                closed_turn: 12,
+                standings: Vec::new(),
+            },
+            revealed_mandates: vec![PrivateMandate {
+                kind: MandateKind::MaintainCleanCredit {
+                    min_tier: CreditTier::Aaa,
+                },
+                bonus_equity: 2_500,
+            }],
+            close_predicates: Vec::new(),
+            season_metrics: Vec::new(),
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        };
+        let mut eos_ui = EndOfSeasonUiState::new();
+        eos_ui = handle_end_of_season_key(
+            &eos_data,
+            eos_ui,
+            None,
+            vp_compact,
+            key(SeatKeyCode::Char('2'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        let eos_80 = render_end_of_season_screen(&eos_data, &eos_ui, None, vp_compact);
+        let Some(eos_panel) = eos_80.zone(ViewZoneId::SingleFull) else {
+            panic!("missing EOS panel");
+        };
+        let unmet_spans: Vec<_> = eos_panel
+            .rows
+            .iter()
+            .flat_map(|r| r.spans.iter())
+            .filter(|sp| sp.text.contains("▼ Unmet (+0)"))
+            .collect();
+        assert_eq!(unmet_spans.len(), 1);
+        assert_eq!(unmet_spans[0].style.fg, ViewColor::Yellow);
+
+        for vp in [vp_compact, vp_wide] {
+            let eos_view = render_end_of_season_screen(&eos_data, &eos_ui, None, vp);
+            let Some(st_line) = &eos_view.status_line else {
+                panic!("missing EOS status line");
+            };
+            let left_s: String = st_line.left.iter().map(|s| s.text.as_str()).collect();
+            let right_s: String = st_line.right.iter().map(|s| s.text.as_str()).collect();
+            assert!(
+                left_s.chars().count() <= usize::from(vp.width),
+                "EOS left too wide at {}: {left_s}",
+                vp.width
+            );
+            assert!(
+                right_s.chars().count() <= usize::from(vp.width),
+                "EOS right too wide at {}: {right_s}",
+                vp.width
+            );
+            assert!(left_s.contains("q/Esc:Quit") || right_s.contains("q/Esc:Quit"));
+            assert!(right_s.contains("t(Tab4):Tx") || left_s.contains("t(Tab4):Tx"));
+        }
+
+        // 3. Turn & ScreenReader status bars keep Ctrl+L:Lock q:Quit within 80 and 100 cols even in edit + proof modes.
+        for vp in [vp_compact, vp_wide] {
+            for sr in [false, true] {
+                for edit_key in [None, Some('e'), Some('n')] {
+                    let mut st = SeatUiState::default();
+                    st.set_screen_reader(sr);
+                    st.set_resume_digest_open(true);
+                    st.set_ledger_proof(Some(LedgerProofView {
+                        validated_ledger_index: 294,
+                        network_id: 21337,
+                        authority_address: "rAuth".to_owned(),
+                        table_domain_id: "aa".repeat(32),
+                        verified_batches: 1,
+                        verified_inner_legs: 2,
+                        last_settled_turn: 3,
+                    }));
+                    if let Some(ch) = edit_key {
+                        st = handle_seat_key(
+                            &obs,
+                            st,
+                            PassKind::SubPassA,
+                            None,
+                            vp,
+                            key(SeatKeyCode::Char(ch), SeatKeyModifiers::NONE),
+                        )
+                        .state;
+                    }
+                    let view = render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp);
+                    let Some(st_line) = &view.status_line else {
+                        panic!("missing turn status_line");
+                    };
+                    let left_s: String = st_line.left.iter().map(|s| s.text.as_str()).collect();
+                    let right_s: String = st_line.right.iter().map(|s| s.text.as_str()).collect();
+                    assert!(
+                        left_s.chars().count() <= usize::from(vp.width),
+                        "turn left overflow w={} sr={sr}: {left_s}",
+                        vp.width
+                    );
+                    assert!(
+                        right_s.chars().count() <= usize::from(vp.width),
+                        "turn right overflow w={} sr={sr}: {right_s}",
+                        vp.width
+                    );
+                    assert!(
+                        right_s.ends_with("Ctrl+L:Lock q:Quit"),
+                        "missing Lock/Quit at w={} sr={sr}: {right_s}",
+                        vp.width
+                    );
+                }
+            }
+        }
+    }
 }
