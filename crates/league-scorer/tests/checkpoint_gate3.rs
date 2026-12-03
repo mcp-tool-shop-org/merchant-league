@@ -637,6 +637,27 @@ fn gate3_manifest_validation_verified_candidate_builder_and_rollout_errors() -> 
         ),
         Err(ScorerError::CheckpointNotFound(_))
     ));
+    let dir_as_save = tmp.path.join("secret_parent_gate3").join("dir_as_save");
+    fs::create_dir_all(&dir_as_save)?;
+    let io_err = build_arm_independent_request_verified(
+        &dir_as_save,
+        &cas_seal,
+        &fix.req.pre_act_save_sha256,
+        &fix.req.pre_act_seal_sha256,
+        0,
+        "gate3_state_01",
+        &fix.cfg,
+        7,
+        &fix.manifest,
+        BUILD_B,
+    )
+    .err()
+    .ok_or("directory save_path must fail with IO error")?;
+    assert_eq!(io_err.code(), "IO_ERROR");
+    assert!(
+        !io_err.to_string().contains("secret_parent_gate3"),
+        "dir leaked in error: {io_err}"
+    );
 
     let mut m_diff_pair = fix.manifest.clone();
     m_diff_pair.entries[0].pre_act_pair_sha256 = "c".repeat(64);

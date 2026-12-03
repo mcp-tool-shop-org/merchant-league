@@ -685,7 +685,7 @@ pub struct BlindScoringRequest {
 pub fn parse_blind_scoring_request_strict(
     bytes: &[u8],
 ) -> Result<BlindScoringRequest, ScorerError> {
-    let raw_val: serde_json::Value = serde_json::from_slice(bytes)
+    let raw_val: serde_json::Value = parse_strict_json_value("blind_scoring_request", bytes)
         .map_err(|e| ScorerError::Json(format!("parse BlindScoringRequest JSON: {e}")))?;
     let parsed: BlindScoringRequest = serde_json::from_value(raw_val.clone())
         .map_err(|e| ScorerError::Json(format!("parse BlindScoringRequest schema: {e}")))?;

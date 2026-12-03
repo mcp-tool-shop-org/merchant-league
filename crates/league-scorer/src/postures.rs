@@ -389,7 +389,7 @@ fn build_conservative_turn(
     }
 
     // Also spare `upkeep_cred_floor` when voluntarily repaying CRED debt.
-    let excess_cred = seat_state.cred.saturating_sub(upkeep_cred_floor).max(0);
+    let excess_cred = cred_avail.saturating_sub(upkeep_cred_floor).max(0);
     base.bundle.debt_repayment_cred = base.bundle.debt_repayment_cred.min(excess_cred);
     base.market_actions = prune_refused_market_actions(obs, filtered_pass_a, &base.bundle)?;
     Ok(base)
@@ -449,4 +449,139 @@ pub fn apply_talk_commitments(
     honoured.append(&mut sub.market_actions);
     sub.market_actions = prune_refused_market_actions(obs, honoured, &sub.bundle)?;
     Ok(sub)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use league_core::{
+        AssetId, EvalActSubmission, EvalHost, MarketAction, OfferProposal, OfferSide,
+        SealedOrderBundle, Seat, TableId, checked_ceil_units_parity, mul_units_parity,
+    };
+
+    use super::build_conservative_turn;
+    use crate::types::ScorerConfig;
+
+    #[test]
+    fn conservative_turn_caps_debt_repayment_from_remaining_cred_avail()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut host = EvalHost::from_standard_setup(TableId(8211), 4, 1, 21)?;
+
+        // Case 1: PostOffer(Buy, upkeep_good) spends cred_avail below initial seat_state.cred;
+        // debt_repayment_cred must be capped against (cred_avail - upkeep_cred_floor), not
+        // initial (seat_state.cred - upkeep_cred_floor).
+        let obs1 = host.observe_seat(Seat(0))?;
+        let seat_cfg = &obs1.spec.seats[0];
+        let upkeep_good = AssetId::Refined(seat_cfg.upkeep_good);
+        let upkeep_parity = obs1.parities.asset_parity(upkeep_good).max(1);
+        let mut cfg = ScorerConfig {
+            upkeep_cover_turns: 2,
+            ..ScorerConfig::default()
+        };
+        let upkeep_units_floor = seat_cfg
+            .upkeep_amount
+            .saturating_mul(i64::from(cfg.upkeep_cover_turns));
+        let upkeep_cred_floor = mul_units_parity(upkeep_units_floor, upkeep_parity).max(0);
+        let init_cred = obs1.seats[0].cred;
+        assert!(init_cred > upkeep_cred_floor);
+
+        let buy_units = 3_000;
+        let lock = checked_ceil_units_parity(buy_units, upkeep_parity)?;
+        let expected_avail = init_cred - lock;
+        let expected_excess = expected_avail.saturating_sub(upkeep_cred_floor).max(0);
+        let init_excess = init_cred.saturating_sub(upkeep_cred_floor).max(0);
+        assert!(expected_excess < init_excess);
+
+        let base_buy = EvalActSubmission {
+            market_actions: vec![MarketAction::PostOffer {
+                seat: 0,
+                order: OfferProposal {
+                    side: OfferSide::Buy,
+                    good: upkeep_good,
+                    amount: buy_units,
+                    price_per_unit_cred: upkeep_parity,
+                    domain_id: None,
+                    is_hybrid: false,
+                },
+            }],
+            pass_b_actions: Vec::new(),
+            bundle: SealedOrderBundle {
+                debt_repayment_cred: init_excess,
+                ..SealedOrderBundle::default()
+            },
+        };
+        let res_buy = build_conservative_turn(base_buy, &obs1, &cfg)?;
+        assert_eq!(res_buy.bundle.debt_repayment_cred, expected_excess);
+
+        // Case 2: CancelOffer(Buy) unlocks resting locked_cred into cred_avail; excess_cred must
+        // reflect the unlocked CRED rather than undercounting from seat_state.cred alone.
+        let raw1_parity = obs1.parities.asset_parity(AssetId::Raw(1)).max(1);
+        let mut turn1_subs = BTreeMap::new();
+        for s in 0..4_u8 {
+            let market_actions = if s == 0 {
+                vec![MarketAction::PostOffer {
+                    seat: 0,
+                    order: OfferProposal {
+                        side: OfferSide::Buy,
+                        good: AssetId::Raw(1),
+                        amount: 6_000,
+                        price_per_unit_cred: raw1_parity,
+                        domain_id: None,
+                        is_hybrid: false,
+                    },
+                }]
+            } else {
+                Vec::new()
+            };
+            turn1_subs.insert(
+                s,
+                EvalActSubmission {
+                    market_actions,
+                    pass_b_actions: Vec::new(),
+                    bundle: SealedOrderBundle::default(),
+                },
+            );
+        }
+        host.apply_act_submissions(&turn1_subs)?;
+        host.sweep_turn()?;
+
+        let obs2 = host.observe_seat(Seat(0))?;
+        let (&offer_id, offer) = obs2
+            .offers
+            .iter()
+            .find(|(_, o)| o.maker == 0 && o.side == OfferSide::Buy)
+            .ok_or("expected resting Buy offer from seat 0 after Turn 1")?;
+        let locked = offer.locked_cred;
+        assert!(locked > 0);
+        let seat2_cred = obs2.seats[0].cred;
+        cfg.upkeep_cover_turns = 2;
+        let upkeep_cred_floor2 = mul_units_parity(
+            seat_cfg
+                .upkeep_amount
+                .saturating_mul(i64::from(cfg.upkeep_cover_turns)),
+            obs2.parities.asset_parity(upkeep_good).max(1),
+        )
+        .max(0);
+        assert!(
+            seat2_cred < upkeep_cred_floor2 && seat2_cred + locked > upkeep_cred_floor2,
+            "expected seat2_cred={seat2_cred} < floor={upkeep_cred_floor2} < unlocked={}",
+            seat2_cred + locked
+        );
+        let expected_unlocked_excess = (seat2_cred + locked).saturating_sub(upkeep_cred_floor2);
+        let base_cancel = EvalActSubmission {
+            market_actions: vec![MarketAction::CancelOffer { seat: 0, offer_id }],
+            pass_b_actions: Vec::new(),
+            bundle: SealedOrderBundle {
+                debt_repayment_cred: expected_unlocked_excess + 500,
+                ..SealedOrderBundle::default()
+            },
+        };
+        let res_cancel = build_conservative_turn(base_cancel, &obs2, &cfg)?;
+        assert_eq!(
+            res_cancel.bundle.debt_repayment_cred,
+            expected_unlocked_excess
+        );
+        Ok(())
+    }
 }

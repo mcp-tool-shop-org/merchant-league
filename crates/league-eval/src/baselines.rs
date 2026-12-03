@@ -1427,7 +1427,13 @@ pub fn decide_always_defect_act(
     }
 
     // High-markup surplus asks for unpromised own goods
-    let own_state = &obs.seats[usize::from(obs.seat)];
+    let own_state = obs.seats.get(usize::from(obs.seat)).ok_or_else(|| {
+        EvalError::UnknownFocalSeat(format!(
+            "seat index {} out of range for observation seats (len={})",
+            obs.seat,
+            obs.seats.len()
+        ))
+    })?;
     for &bps in &ALWAYS_DEFECT_ASK_MARKUP_BPS {
         let good = AssetId::Raw(obs.seat);
         let free = own_state
@@ -2749,5 +2755,19 @@ mod tests {
             panic!("always_defect turn 6");
         };
         assert!(preview_clean(&ad_t6_obs, &ad_t6.market_actions, &ad_t6.bundle).is_some());
+
+        let mut oob_obs = obs.clone();
+        oob_obs.seat = u8::try_from(oob_obs.seats.len()).unwrap_or(u8::MAX);
+        let Err(oob_err) = decide_always_defect_act(
+            9003,
+            &oob_obs,
+            t6_mandate,
+            &guilds,
+            CommunicationMode::Silent,
+            None,
+        ) else {
+            panic!("out-of-bounds obs.seat must return UnknownFocalSeat rather than panicking");
+        };
+        assert_eq!(oob_err.code(), "UNKNOWN_FOCAL_SEAT");
     }
 }

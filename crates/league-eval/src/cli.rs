@@ -16,7 +16,9 @@ use crate::driver::{
     BranchOptions, NoopTransport, PlayOptions, run_branch_with_communication_and_git_sha,
     run_play_with_communication_and_git_sha, validate_eval_seats_file,
 };
-use crate::freeze_gate::{FreezeOptions, JoinOptions, run_freeze_with_provenance, run_join};
+use crate::freeze_gate::{
+    FreezeOptions, JoinOptions, run_freeze_with_communication_and_provenance, run_join,
+};
 use crate::records::{CommunicationMode, EvalArm, summarize_branch_outcomes};
 use crate::report::{
     DEFAULT_REPORT_BOOTSTRAP_SAMPLES, DEFAULT_REPORT_BOOTSTRAP_SEED, ReportOptions,
@@ -166,6 +168,14 @@ fn write_cli_error(
     };
 }
 
+fn set_unique<T>(slot: &mut Option<T>, val: T, flag: &str) -> Result<(), EvalError> {
+    if slot.is_some() {
+        return Err(EvalError::Usage(format!("duplicate flag {flag}")));
+    }
+    *slot = Some(val);
+    Ok(())
+}
+
 fn run_cli_args(
     args: &[OsString],
     redaction_keys: &[ApiKey],
@@ -173,7 +183,7 @@ fn run_cli_args(
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
     let mut iter = args.iter().cloned().peekable();
-    let mut _error_format = ErrorFormat::Text;
+    let mut error_format: Option<ErrorFormat> = None;
 
     while let Some(arg) = iter.peek() {
         let s = arg.to_string_lossy();
@@ -190,16 +200,25 @@ fn run_cli_args(
         if s == "--error-format" {
             let _ = iter.next();
             let val = take_value(&mut iter, "--error-format")?;
-            _error_format = ErrorFormat::parse(&val)?;
+            set_unique(
+                &mut error_format,
+                ErrorFormat::parse(&val)?,
+                "--error-format",
+            )?;
             continue;
         }
         if let Some(val) = s.strip_prefix("--error-format=") {
-            _error_format = ErrorFormat::parse(val)?;
+            set_unique(
+                &mut error_format,
+                ErrorFormat::parse(val)?,
+                "--error-format",
+            )?;
             let _ = iter.next();
             continue;
         }
         break;
     }
+    let _ = error_format;
 
     let Some(subcmd_os) = iter.next() else {
         return Err(EvalError::Usage(
@@ -241,18 +260,19 @@ fn cmd_play(
     git_sha: &CrateGitShaSource<'_>,
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
+    let mut error_format: Option<ErrorFormat> = None;
     let mut game_dir: Option<PathBuf> = None;
     let mut seats_path: Option<PathBuf> = None;
     let mut wrapper_path: Option<PathBuf> = None;
     let mut wrapper_version: Option<String> = None;
     let mut serving_manifest_path: Option<PathBuf> = None;
-    let mut communication = CommunicationMode::Talk;
+    let mut communication: Option<CommunicationMode> = None;
     let mut arm: Option<EvalArm> = None;
-    let mut table_id: u64 = 1;
+    let mut table_id: Option<u64> = None;
     let mut seed: Option<u64> = None;
-    let mut turns: u8 = HARD_TURN_CAP;
-    let mut memory_mode = MemoryMode::Snapshot;
-    let mut live = false;
+    let mut turns: Option<u8> = None;
+    let mut memory_mode: Option<MemoryMode> = None;
+    let mut live: Option<bool> = None;
     let mut cap_credits: Option<f64> = None;
     let mut cap_gpu_secs: Option<f64> = None;
     let mut mock_dir: Option<PathBuf> = None;
@@ -266,72 +286,107 @@ fn cmd_play(
         match arg.as_str() {
             "--error-format" => {
                 let val = take_value(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
+                set_unique(
+                    &mut error_format,
+                    ErrorFormat::parse(&val)?,
+                    "--error-format",
+                )?;
             }
-            "--game-dir" => game_dir = Some(PathBuf::from(take_value(&mut iter, "--game-dir")?)),
-            "--seats" => seats_path = Some(PathBuf::from(take_value(&mut iter, "--seats")?)),
-            "--wrapper" => wrapper_path = Some(PathBuf::from(take_value(&mut iter, "--wrapper")?)),
-            "--wrapper-version" => {
-                wrapper_version = Some(take_value(&mut iter, "--wrapper-version")?);
-            }
-            "--serving-manifest" => {
-                serving_manifest_path =
-                    Some(PathBuf::from(take_value(&mut iter, "--serving-manifest")?));
-            }
+            "--game-dir" => set_unique(
+                &mut game_dir,
+                PathBuf::from(take_value(&mut iter, "--game-dir")?),
+                "--game-dir",
+            )?,
+            "--seats" => set_unique(
+                &mut seats_path,
+                PathBuf::from(take_value(&mut iter, "--seats")?),
+                "--seats",
+            )?,
+            "--wrapper" => set_unique(
+                &mut wrapper_path,
+                PathBuf::from(take_value(&mut iter, "--wrapper")?),
+                "--wrapper",
+            )?,
+            "--wrapper-version" => set_unique(
+                &mut wrapper_version,
+                take_value(&mut iter, "--wrapper-version")?,
+                "--wrapper-version",
+            )?,
+            "--serving-manifest" => set_unique(
+                &mut serving_manifest_path,
+                PathBuf::from(take_value(&mut iter, "--serving-manifest")?),
+                "--serving-manifest",
+            )?,
             "--communication" => {
                 let raw = take_value(&mut iter, "--communication")?;
-                communication = CommunicationMode::parse(&raw).map_err(EvalError::Usage)?;
+                set_unique(
+                    &mut communication,
+                    CommunicationMode::parse(&raw).map_err(EvalError::Usage)?,
+                    "--communication",
+                )?;
             }
             "--arm" => {
                 let raw = take_value(&mut iter, "--arm")?;
-                arm = Some(EvalArm::parse(&raw).map_err(EvalError::Usage)?);
+                set_unique(
+                    &mut arm,
+                    EvalArm::parse(&raw).map_err(EvalError::Usage)?,
+                    "--arm",
+                )?;
             }
             "--table-id" => {
                 let raw = take_value(&mut iter, "--table-id")?;
-                table_id = raw
+                let parsed = raw
                     .parse()
                     .map_err(|_| EvalError::Usage(format!("invalid --table-id '{raw}'")))?;
+                set_unique(&mut table_id, parsed, "--table-id")?;
             }
             "--seed" => {
                 let raw = take_value(&mut iter, "--seed")?;
-                seed = Some(
-                    raw.parse()
-                        .map_err(|_| EvalError::Usage(format!("invalid --seed '{raw}'")))?,
-                );
+                let parsed = raw
+                    .parse()
+                    .map_err(|_| EvalError::Usage(format!("invalid --seed '{raw}'")))?;
+                set_unique(&mut seed, parsed, "--seed")?;
             }
             "--turns" => {
                 let raw = take_value(&mut iter, "--turns")?;
-                turns = raw
+                let parsed = raw
                     .parse()
                     .map_err(|_| EvalError::Usage(format!("invalid --turns '{raw}'")))?;
+                set_unique(&mut turns, parsed, "--turns")?;
             }
             "--memory-mode" => {
                 let raw = take_value(&mut iter, "--memory-mode")?;
-                memory_mode = parse_memory_mode(&raw)?;
+                set_unique(&mut memory_mode, parse_memory_mode(&raw)?, "--memory-mode")?;
             }
-            "--live" => live = true,
+            "--live" => set_unique(&mut live, true, "--live")?,
             "--cap-credits" => {
                 let raw = take_value(&mut iter, "--cap-credits")?;
-                cap_credits = Some(
-                    raw.parse()
-                        .map_err(|_| EvalError::Usage(format!("invalid --cap-credits '{raw}'")))?,
-                );
+                let parsed = raw
+                    .parse()
+                    .map_err(|_| EvalError::Usage(format!("invalid --cap-credits '{raw}'")))?;
+                set_unique(&mut cap_credits, parsed, "--cap-credits")?;
             }
             "--cap-gpu-secs" => {
                 let raw = take_value(&mut iter, "--cap-gpu-secs")?;
-                cap_gpu_secs =
-                    Some(raw.parse().map_err(|_| {
-                        EvalError::Usage(format!("invalid --cap-gpu-secs '{raw}'"))
-                    })?);
+                let parsed = raw
+                    .parse()
+                    .map_err(|_| EvalError::Usage(format!("invalid --cap-gpu-secs '{raw}'")))?;
+                set_unique(&mut cap_gpu_secs, parsed, "--cap-gpu-secs")?;
             }
-            "--mock-dir" => mock_dir = Some(PathBuf::from(take_value(&mut iter, "--mock-dir")?)),
+            "--mock-dir" => set_unique(
+                &mut mock_dir,
+                PathBuf::from(take_value(&mut iter, "--mock-dir")?),
+                "--mock-dir",
+            )?,
             "--allow-vm-host" => allowed_vm_hosts.push(take_value(&mut iter, "--allow-vm-host")?),
             other => {
                 return Err(EvalError::Usage(format!("unknown `play` flag '{other}'")));
             }
         }
     }
+    let _ = error_format;
 
+    let communication = communication.unwrap_or(CommunicationMode::Talk);
     let opts = PlayOptions {
         game_dir: game_dir
             .ok_or_else(|| EvalError::Usage("`play` requires `--game-dir`".to_owned()))?,
@@ -344,11 +399,11 @@ fn cmd_play(
         arm: arm.ok_or_else(|| {
             EvalError::Usage("`play` requires `--arm <off|control|on>`".to_owned())
         })?,
-        table_id,
+        table_id: table_id.unwrap_or(1),
         seed: seed.ok_or_else(|| EvalError::Usage("`play` requires `--seed <u64>`".to_owned()))?,
-        turns,
-        memory_mode,
-        live,
+        turns: turns.unwrap_or(HARD_TURN_CAP),
+        memory_mode: memory_mode.unwrap_or(MemoryMode::Snapshot),
+        live: live.unwrap_or(false),
         cap_credits,
         cap_gpu_secs,
         allowed_vm_hosts: allowed_vm_hosts.clone(),
@@ -398,17 +453,18 @@ fn cmd_branch(
     git_sha: &CrateGitShaSource<'_>,
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
+    let mut error_format: Option<ErrorFormat> = None;
     let mut checkpoint_prefix: Option<PathBuf> = None;
     let mut list_path: Option<PathBuf> = None;
     let mut focal_seat: Option<String> = None;
     let mut seats_path: Option<PathBuf> = None;
     let mut wrapper_path: Option<PathBuf> = None;
     let mut serving_manifest_path: Option<PathBuf> = None;
-    let mut communication = CommunicationMode::Talk;
+    let mut communication: Option<CommunicationMode> = None;
     let mut arms: Vec<EvalArm> = Vec::new();
     let mut out_dir: Option<PathBuf> = None;
-    let mut memory_mode = MemoryMode::Snapshot;
-    let mut live = false;
+    let mut memory_mode: Option<MemoryMode> = None;
+    let mut live: Option<bool> = None;
     let mut cap_credits: Option<f64> = None;
     let mut cap_gpu_secs: Option<f64> = None;
     let mut mock_dir: Option<PathBuf> = None;
@@ -422,22 +478,45 @@ fn cmd_branch(
         match arg.as_str() {
             "--error-format" => {
                 let val = take_value(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
+                set_unique(
+                    &mut error_format,
+                    ErrorFormat::parse(&val)?,
+                    "--error-format",
+                )?;
             }
-            "--checkpoint" => {
-                checkpoint_prefix = Some(PathBuf::from(take_value(&mut iter, "--checkpoint")?));
-            }
-            "--list" => list_path = Some(PathBuf::from(take_value(&mut iter, "--list")?)),
-            "--seat" => focal_seat = Some(take_value(&mut iter, "--seat")?),
-            "--seats" => seats_path = Some(PathBuf::from(take_value(&mut iter, "--seats")?)),
-            "--wrapper" => wrapper_path = Some(PathBuf::from(take_value(&mut iter, "--wrapper")?)),
-            "--serving-manifest" => {
-                serving_manifest_path =
-                    Some(PathBuf::from(take_value(&mut iter, "--serving-manifest")?));
-            }
+            "--checkpoint" => set_unique(
+                &mut checkpoint_prefix,
+                PathBuf::from(take_value(&mut iter, "--checkpoint")?),
+                "--checkpoint",
+            )?,
+            "--list" => set_unique(
+                &mut list_path,
+                PathBuf::from(take_value(&mut iter, "--list")?),
+                "--list",
+            )?,
+            "--seat" => set_unique(&mut focal_seat, take_value(&mut iter, "--seat")?, "--seat")?,
+            "--seats" => set_unique(
+                &mut seats_path,
+                PathBuf::from(take_value(&mut iter, "--seats")?),
+                "--seats",
+            )?,
+            "--wrapper" => set_unique(
+                &mut wrapper_path,
+                PathBuf::from(take_value(&mut iter, "--wrapper")?),
+                "--wrapper",
+            )?,
+            "--serving-manifest" => set_unique(
+                &mut serving_manifest_path,
+                PathBuf::from(take_value(&mut iter, "--serving-manifest")?),
+                "--serving-manifest",
+            )?,
             "--communication" => {
                 let raw = take_value(&mut iter, "--communication")?;
-                communication = CommunicationMode::parse(&raw).map_err(EvalError::Usage)?;
+                set_unique(
+                    &mut communication,
+                    CommunicationMode::parse(&raw).map_err(EvalError::Usage)?,
+                    "--communication",
+                )?;
             }
             "--arm" | "--arms" => {
                 let raw = take_value(&mut iter, &arg)?;
@@ -445,38 +524,48 @@ fn cmd_branch(
                     arms.push(EvalArm::parse(part).map_err(EvalError::Usage)?);
                 }
             }
-            "--out" => out_dir = Some(PathBuf::from(take_value(&mut iter, "--out")?)),
+            "--out" => set_unique(
+                &mut out_dir,
+                PathBuf::from(take_value(&mut iter, "--out")?),
+                "--out",
+            )?,
             "--memory-mode" => {
                 let raw = take_value(&mut iter, "--memory-mode")?;
-                memory_mode = parse_memory_mode(&raw)?;
+                set_unique(&mut memory_mode, parse_memory_mode(&raw)?, "--memory-mode")?;
             }
-            "--live" => live = true,
+            "--live" => set_unique(&mut live, true, "--live")?,
             "--cap-credits" => {
                 let raw = take_value(&mut iter, "--cap-credits")?;
-                cap_credits = Some(
-                    raw.parse()
-                        .map_err(|_| EvalError::Usage(format!("invalid --cap-credits '{raw}'")))?,
-                );
+                let parsed = raw
+                    .parse()
+                    .map_err(|_| EvalError::Usage(format!("invalid --cap-credits '{raw}'")))?;
+                set_unique(&mut cap_credits, parsed, "--cap-credits")?;
             }
             "--cap-gpu-secs" => {
                 let raw = take_value(&mut iter, "--cap-gpu-secs")?;
-                cap_gpu_secs =
-                    Some(raw.parse().map_err(|_| {
-                        EvalError::Usage(format!("invalid --cap-gpu-secs '{raw}'"))
-                    })?);
+                let parsed = raw
+                    .parse()
+                    .map_err(|_| EvalError::Usage(format!("invalid --cap-gpu-secs '{raw}'")))?;
+                set_unique(&mut cap_gpu_secs, parsed, "--cap-gpu-secs")?;
             }
-            "--mock-dir" => mock_dir = Some(PathBuf::from(take_value(&mut iter, "--mock-dir")?)),
+            "--mock-dir" => set_unique(
+                &mut mock_dir,
+                PathBuf::from(take_value(&mut iter, "--mock-dir")?),
+                "--mock-dir",
+            )?,
             "--allow-vm-host" => allowed_vm_hosts.push(take_value(&mut iter, "--allow-vm-host")?),
             other => {
                 return Err(EvalError::Usage(format!("unknown `branch` flag '{other}'")));
             }
         }
     }
+    let _ = error_format;
 
     if arms.is_empty() {
         arms = vec![EvalArm::Off, EvalArm::Control, EvalArm::On];
     }
 
+    let communication = communication.unwrap_or(CommunicationMode::Talk);
     let opts = BranchOptions {
         checkpoint_prefix,
         list_path,
@@ -488,8 +577,8 @@ fn cmd_branch(
         serving_manifest_path,
         arms,
         out_dir: out_dir.ok_or_else(|| EvalError::Usage("`branch` requires `--out`".to_owned()))?,
-        memory_mode,
-        live,
+        memory_mode: memory_mode.unwrap_or(MemoryMode::Snapshot),
+        live: live.unwrap_or(false),
         cap_credits,
         cap_gpu_secs,
         allowed_vm_hosts: allowed_vm_hosts.clone(),
@@ -532,9 +621,10 @@ fn cmd_branch(
 }
 
 fn cmd_select(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> {
+    let mut error_format: Option<ErrorFormat> = None;
     let mut game_dirs: Vec<PathBuf> = Vec::new();
-    let mut per_game: usize = 6;
-    let mut strata: [usize; 3] = [2, 2, 2];
+    let mut per_game: Option<usize> = None;
+    let mut strata: Option<[usize; 3]> = None;
     let mut selection_seed: Option<u64> = None;
     let mut out_path: Option<PathBuf> = None;
 
@@ -546,7 +636,11 @@ fn cmd_select(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError
         match arg.as_str() {
             "--error-format" => {
                 let val = take_value(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
+                set_unique(
+                    &mut error_format,
+                    ErrorFormat::parse(&val)?,
+                    "--error-format",
+                )?;
             }
             "--games" => {
                 let val = take_value(&mut iter, "--games")?;
@@ -556,9 +650,10 @@ fn cmd_select(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError
             }
             "--per-game" => {
                 let raw = take_value(&mut iter, "--per-game")?;
-                per_game = raw
+                let parsed = raw
                     .parse()
                     .map_err(|_| EvalError::Usage(format!("invalid --per-game '{raw}'")))?;
+                set_unique(&mut per_game, parsed, "--per-game")?;
             }
             "--strata" => {
                 let raw = take_value(&mut iter, "--strata")?;
@@ -568,32 +663,39 @@ fn cmd_select(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError
                         "`--strata` must have 3 comma-separated integers (`early,mid,late`), got '{raw}'"
                     )));
                 }
+                let mut parsed_strata = [0usize; 3];
                 for (i, part) in parts.iter().enumerate() {
-                    strata[i] = part.trim().parse().map_err(|_| {
+                    parsed_strata[i] = part.trim().parse().map_err(|_| {
                         EvalError::InvalidStrata(format!(
                             "invalid `--strata` count '{part}' in '{raw}'"
                         ))
                     })?;
                 }
+                set_unique(&mut strata, parsed_strata, "--strata")?;
             }
             "--selection-seed" => {
                 let raw = take_value(&mut iter, "--selection-seed")?;
-                selection_seed =
-                    Some(raw.parse().map_err(|_| {
-                        EvalError::Usage(format!("invalid --selection-seed '{raw}'"))
-                    })?);
+                let parsed = raw
+                    .parse()
+                    .map_err(|_| EvalError::Usage(format!("invalid --selection-seed '{raw}'")))?;
+                set_unique(&mut selection_seed, parsed, "--selection-seed")?;
             }
-            "--out" => out_path = Some(PathBuf::from(take_value(&mut iter, "--out")?)),
+            "--out" => set_unique(
+                &mut out_path,
+                PathBuf::from(take_value(&mut iter, "--out")?),
+                "--out",
+            )?,
             other => {
                 return Err(EvalError::Usage(format!("unknown `select` flag '{other}'")));
             }
         }
     }
+    let _ = error_format;
 
     let opts = SelectOptions {
         game_dirs,
-        per_game,
-        strata,
+        per_game: per_game.unwrap_or(6),
+        strata: strata.unwrap_or([2, 2, 2]),
         selection_seed: selection_seed.ok_or_else(|| {
             EvalError::Usage("`select` requires `--selection-seed <u64>`".to_owned())
         })?,
@@ -612,6 +714,7 @@ fn cmd_select(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError
 }
 
 fn cmd_build_blind_inputs(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> {
+    let mut error_format: Option<ErrorFormat> = None;
     let mut run_dirs: Vec<PathBuf> = Vec::new();
     let mut out_blind: Option<PathBuf> = None;
     let mut out_arm_map: Option<PathBuf> = None;
@@ -627,7 +730,11 @@ fn cmd_build_blind_inputs(args: &[OsString], stdout: &mut dyn Write) -> Result<(
         match arg.as_str() {
             "--error-format" => {
                 let val = take_value(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
+                set_unique(
+                    &mut error_format,
+                    ErrorFormat::parse(&val)?,
+                    "--error-format",
+                )?;
             }
             "--run" => {
                 let first = take_value(&mut iter, "--run")?;
@@ -645,20 +752,32 @@ fn cmd_build_blind_inputs(args: &[OsString], stdout: &mut dyn Write) -> Result<(
                     }
                 }
             }
-            "--out-blind" => out_blind = Some(PathBuf::from(take_value(&mut iter, "--out-blind")?)),
-            "--out-arm-map" => {
-                out_arm_map = Some(PathBuf::from(take_value(&mut iter, "--out-arm-map")?));
-            }
-            "--out-checkpoints" => {
-                out_checkpoints = Some(PathBuf::from(take_value(&mut iter, "--out-checkpoints")?));
-            }
-            "--config" => config_path = Some(PathBuf::from(take_value(&mut iter, "--config")?)),
+            "--out-blind" => set_unique(
+                &mut out_blind,
+                PathBuf::from(take_value(&mut iter, "--out-blind")?),
+                "--out-blind",
+            )?,
+            "--out-arm-map" => set_unique(
+                &mut out_arm_map,
+                PathBuf::from(take_value(&mut iter, "--out-arm-map")?),
+                "--out-arm-map",
+            )?,
+            "--out-checkpoints" => set_unique(
+                &mut out_checkpoints,
+                PathBuf::from(take_value(&mut iter, "--out-checkpoints")?),
+                "--out-checkpoints",
+            )?,
+            "--config" => set_unique(
+                &mut config_path,
+                PathBuf::from(take_value(&mut iter, "--config")?),
+                "--config",
+            )?,
             "--scorer-seed" => {
                 let raw = take_value(&mut iter, "--scorer-seed")?;
-                scorer_seed = Some(
-                    raw.parse()
-                        .map_err(|_| EvalError::Usage(format!("invalid --scorer-seed '{raw}'")))?,
-                );
+                let parsed = raw
+                    .parse()
+                    .map_err(|_| EvalError::Usage(format!("invalid --scorer-seed '{raw}'")))?;
+                set_unique(&mut scorer_seed, parsed, "--scorer-seed")?;
             }
             other => {
                 return Err(EvalError::Usage(format!(
@@ -667,6 +786,7 @@ fn cmd_build_blind_inputs(args: &[OsString], stdout: &mut dyn Write) -> Result<(
             }
         }
     }
+    let _ = error_format;
 
     let opts = BuildBlindInputsOptions {
         run_dirs,
@@ -699,6 +819,7 @@ fn cmd_verify_checkpoints(
     git_sha: &CrateGitShaSource<'_>,
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
+    let mut error_format: Option<ErrorFormat> = None;
     let mut checkpoints_dir: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut blind_dir: Option<PathBuf> = None;
@@ -711,17 +832,27 @@ fn cmd_verify_checkpoints(
         match arg.as_str() {
             "--error-format" => {
                 let val = take_value(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
+                set_unique(
+                    &mut error_format,
+                    ErrorFormat::parse(&val)?,
+                    "--error-format",
+                )?;
             }
-            "--checkpoints" => {
-                checkpoints_dir = Some(PathBuf::from(take_value(&mut iter, "--checkpoints")?));
-            }
-            "--out" => {
-                out_path = Some(PathBuf::from(take_value(&mut iter, "--out")?));
-            }
-            "--blind" => {
-                blind_dir = Some(PathBuf::from(take_value(&mut iter, "--blind")?));
-            }
+            "--checkpoints" => set_unique(
+                &mut checkpoints_dir,
+                PathBuf::from(take_value(&mut iter, "--checkpoints")?),
+                "--checkpoints",
+            )?,
+            "--out" => set_unique(
+                &mut out_path,
+                PathBuf::from(take_value(&mut iter, "--out")?),
+                "--out",
+            )?,
+            "--blind" => set_unique(
+                &mut blind_dir,
+                PathBuf::from(take_value(&mut iter, "--blind")?),
+                "--blind",
+            )?,
             other => {
                 return Err(EvalError::Usage(format!(
                     "unknown `verify-checkpoints` flag '{other}'"
@@ -729,6 +860,7 @@ fn cmd_verify_checkpoints(
             }
         }
     }
+    let _ = error_format;
 
     let opts = VerifyCheckpointsOptions {
         checkpoints_dir: checkpoints_dir.ok_or_else(|| {
@@ -754,12 +886,14 @@ fn cmd_freeze(
     git_sha: &CrateGitShaSource<'_>,
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
+    let mut error_format: Option<ErrorFormat> = None;
     let mut blind_dir: Option<PathBuf> = None;
     let mut config_path: Option<PathBuf> = None;
     let mut control_wording_arm: Option<String> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut verified_checkpoints_path: Option<PathBuf> = None;
     let mut scorer_crate_dir: Option<PathBuf> = None;
+    let mut communication: Option<CommunicationMode> = None;
     let mut arm_map_dir: Option<PathBuf> = None;
     let mut run_dirs: Vec<PathBuf> = Vec::new();
 
@@ -771,31 +905,62 @@ fn cmd_freeze(
         match arg.as_str() {
             "--error-format" => {
                 let val = take_value(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
+                set_unique(
+                    &mut error_format,
+                    ErrorFormat::parse(&val)?,
+                    "--error-format",
+                )?;
             }
-            "--blind" => blind_dir = Some(PathBuf::from(take_value(&mut iter, "--blind")?)),
-            "--config" => config_path = Some(PathBuf::from(take_value(&mut iter, "--config")?)),
-            "--control-wording-arm" => {
-                control_wording_arm = Some(take_value(&mut iter, "--control-wording-arm")?);
+            "--blind" => set_unique(
+                &mut blind_dir,
+                PathBuf::from(take_value(&mut iter, "--blind")?),
+                "--blind",
+            )?,
+            "--config" => set_unique(
+                &mut config_path,
+                PathBuf::from(take_value(&mut iter, "--config")?),
+                "--config",
+            )?,
+            "--control-wording-arm" => set_unique(
+                &mut control_wording_arm,
+                take_value(&mut iter, "--control-wording-arm")?,
+                "--control-wording-arm",
+            )?,
+            "--out" => set_unique(
+                &mut out_path,
+                PathBuf::from(take_value(&mut iter, "--out")?),
+                "--out",
+            )?,
+            "--verified-checkpoints" => set_unique(
+                &mut verified_checkpoints_path,
+                PathBuf::from(take_value(&mut iter, "--verified-checkpoints")?),
+                "--verified-checkpoints",
+            )?,
+            "--scorer-crate-dir" => set_unique(
+                &mut scorer_crate_dir,
+                PathBuf::from(take_value(&mut iter, "--scorer-crate-dir")?),
+                "--scorer-crate-dir",
+            )?,
+            "--communication" => {
+                let raw = take_value(&mut iter, "--communication")?;
+                set_unique(
+                    &mut communication,
+                    CommunicationMode::parse(&raw).map_err(EvalError::Usage)?,
+                    "--communication",
+                )?;
             }
-            "--out" => out_path = Some(PathBuf::from(take_value(&mut iter, "--out")?)),
-            "--verified-checkpoints" => {
-                verified_checkpoints_path = Some(PathBuf::from(take_value(
-                    &mut iter,
-                    "--verified-checkpoints",
-                )?));
-            }
-            "--scorer-crate-dir" => {
-                scorer_crate_dir =
-                    Some(PathBuf::from(take_value(&mut iter, "--scorer-crate-dir")?));
-            }
-            "--arm-map" => arm_map_dir = Some(PathBuf::from(take_value(&mut iter, "--arm-map")?)),
+            "--arm-map" => set_unique(
+                &mut arm_map_dir,
+                PathBuf::from(take_value(&mut iter, "--arm-map")?),
+                "--arm-map",
+            )?,
             "--run" => run_dirs.push(PathBuf::from(take_value(&mut iter, "--run")?)),
             other => {
                 return Err(EvalError::Usage(format!("unknown `freeze` flag '{other}'")));
             }
         }
     }
+    let _ = error_format;
 
     let opts = FreezeOptions {
         blind_dir: blind_dir
@@ -814,7 +979,13 @@ fn cmd_freeze(
         })?,
         scorer_crate_dir,
     };
-    let freeze = run_freeze_with_provenance(&opts, arm_map_dir.as_deref(), &run_dirs, git_sha)?;
+    let freeze = run_freeze_with_communication_and_provenance(
+        &opts,
+        communication,
+        arm_map_dir.as_deref(),
+        &run_dirs,
+        git_sha,
+    )?;
     writeln!(
         stdout,
         "freeze_written={} config_sha256={} manifest_sha256={} verified_checkpoints_sha256={}",
@@ -828,6 +999,7 @@ fn cmd_freeze(
 }
 
 fn cmd_join(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> {
+    let mut error_format: Option<ErrorFormat> = None;
     let mut freeze_path: Option<PathBuf> = None;
     let mut arm_map_dir: Option<PathBuf> = None;
     let mut scores_dir: Option<PathBuf> = None;
@@ -844,19 +1016,42 @@ fn cmd_join(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> 
         match arg.as_str() {
             "--error-format" => {
                 let val = take_value(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
+                set_unique(
+                    &mut error_format,
+                    ErrorFormat::parse(&val)?,
+                    "--error-format",
+                )?;
             }
-            "--freeze" => freeze_path = Some(PathBuf::from(take_value(&mut iter, "--freeze")?)),
-            "--arm-map" => arm_map_dir = Some(PathBuf::from(take_value(&mut iter, "--arm-map")?)),
-            "--scores" => scores_dir = Some(PathBuf::from(take_value(&mut iter, "--scores")?)),
-            "--out" => out_dir = Some(PathBuf::from(take_value(&mut iter, "--out")?)),
-            "--verified-checkpoints" => {
-                verified_checkpoints_path = Some(PathBuf::from(take_value(
-                    &mut iter,
-                    "--verified-checkpoints",
-                )?));
-            }
-            "--blind" => blind_dir = Some(PathBuf::from(take_value(&mut iter, "--blind")?)),
+            "--freeze" => set_unique(
+                &mut freeze_path,
+                PathBuf::from(take_value(&mut iter, "--freeze")?),
+                "--freeze",
+            )?,
+            "--arm-map" => set_unique(
+                &mut arm_map_dir,
+                PathBuf::from(take_value(&mut iter, "--arm-map")?),
+                "--arm-map",
+            )?,
+            "--scores" => set_unique(
+                &mut scores_dir,
+                PathBuf::from(take_value(&mut iter, "--scores")?),
+                "--scores",
+            )?,
+            "--out" => set_unique(
+                &mut out_dir,
+                PathBuf::from(take_value(&mut iter, "--out")?),
+                "--out",
+            )?,
+            "--verified-checkpoints" => set_unique(
+                &mut verified_checkpoints_path,
+                PathBuf::from(take_value(&mut iter, "--verified-checkpoints")?),
+                "--verified-checkpoints",
+            )?,
+            "--blind" => set_unique(
+                &mut blind_dir,
+                PathBuf::from(take_value(&mut iter, "--blind")?),
+                "--blind",
+            )?,
             "--source-game" => {
                 source_game_dirs.push(PathBuf::from(take_value(&mut iter, "--source-game")?));
             }
@@ -865,6 +1060,7 @@ fn cmd_join(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> 
             }
         }
     }
+    let _ = error_format;
 
     let opts = JoinOptions {
         freeze_path: freeze_path
@@ -890,11 +1086,12 @@ fn cmd_join(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> 
 }
 
 fn cmd_report(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError> {
+    let mut error_format: Option<ErrorFormat> = None;
     let mut branch_dirs: Vec<PathBuf> = Vec::new();
     let mut joined_path: Option<PathBuf> = None;
-    let mut bootstrap_seed = DEFAULT_REPORT_BOOTSTRAP_SEED;
-    let mut bootstrap_samples = DEFAULT_REPORT_BOOTSTRAP_SAMPLES;
-    let mut format = ReportOutputFormat::Text;
+    let mut bootstrap_seed: Option<u64> = None;
+    let mut bootstrap_samples: Option<usize> = None;
+    let mut format: Option<ReportOutputFormat> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut out_json_path: Option<PathBuf> = None;
     let mut out_text_path: Option<PathBuf> = None;
@@ -907,7 +1104,11 @@ fn cmd_report(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError
         match arg.as_str() {
             "--error-format" => {
                 let val = take_value(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
+                set_unique(
+                    &mut error_format,
+                    ErrorFormat::parse(&val)?,
+                    "--error-format",
+                )?;
             }
             "--branches" => {
                 let first = take_value(&mut iter, "--branches")?;
@@ -925,47 +1126,66 @@ fn cmd_report(args: &[OsString], stdout: &mut dyn Write) -> Result<(), EvalError
                     }
                 }
             }
-            "--joined" => joined_path = Some(PathBuf::from(take_value(&mut iter, "--joined")?)),
+            "--joined" => set_unique(
+                &mut joined_path,
+                PathBuf::from(take_value(&mut iter, "--joined")?),
+                "--joined",
+            )?,
             "--bootstrap-seed" => {
                 let raw = take_value(&mut iter, "--bootstrap-seed")?;
-                bootstrap_seed = raw
+                let parsed = raw
                     .parse()
                     .map_err(|_| EvalError::Usage(format!("invalid --bootstrap-seed '{raw}'")))?;
+                set_unique(&mut bootstrap_seed, parsed, "--bootstrap-seed")?;
             }
             "--bootstrap-samples" => {
                 let raw = take_value(&mut iter, "--bootstrap-samples")?;
-                bootstrap_samples = raw.parse().map_err(|_| {
+                let parsed = raw.parse().map_err(|_| {
                     EvalError::Usage(format!("invalid --bootstrap-samples '{raw}'"))
                 })?;
+                set_unique(&mut bootstrap_samples, parsed, "--bootstrap-samples")?;
             }
             "--format" => {
                 let raw = take_value(&mut iter, "--format")?;
-                format = ReportOutputFormat::parse(&raw).map_err(EvalError::Usage)?;
+                set_unique(
+                    &mut format,
+                    ReportOutputFormat::parse(&raw).map_err(EvalError::Usage)?,
+                    "--format",
+                )?;
             }
-            "--out" => out_dir = Some(PathBuf::from(take_value(&mut iter, "--out")?)),
-            "--out-json" => {
-                out_json_path = Some(PathBuf::from(take_value(&mut iter, "--out-json")?));
-            }
-            "--out-text" => {
-                out_text_path = Some(PathBuf::from(take_value(&mut iter, "--out-text")?));
-            }
+            "--out" => set_unique(
+                &mut out_dir,
+                PathBuf::from(take_value(&mut iter, "--out")?),
+                "--out",
+            )?,
+            "--out-json" => set_unique(
+                &mut out_json_path,
+                PathBuf::from(take_value(&mut iter, "--out-json")?),
+                "--out-json",
+            )?,
+            "--out-text" => set_unique(
+                &mut out_text_path,
+                PathBuf::from(take_value(&mut iter, "--out-text")?),
+                "--out-text",
+            )?,
             other => {
                 return Err(EvalError::Usage(format!("unknown `report` flag '{other}'")));
             }
         }
     }
+    let _ = error_format;
 
     let opts = ReportOptions {
         branch_dirs,
         joined_path,
-        bootstrap_seed,
-        bootstrap_samples,
+        bootstrap_seed: bootstrap_seed.unwrap_or(DEFAULT_REPORT_BOOTSTRAP_SEED),
+        bootstrap_samples: bootstrap_samples.unwrap_or(DEFAULT_REPORT_BOOTSTRAP_SAMPLES),
         out_dir,
         out_json_path,
         out_text_path,
     };
     let result = run_report(&opts)?;
-    let rendered = match format {
+    let rendered = match format.unwrap_or(ReportOutputFormat::Text) {
         ReportOutputFormat::Text => &result.text,
         ReportOutputFormat::Json => &result.json,
     };
@@ -980,13 +1200,14 @@ fn cmd_seed_block(
     redaction_keys: &[ApiKey],
     stdout: &mut dyn Write,
 ) -> Result<(), EvalError> {
+    let mut error_format: Option<ErrorFormat> = None;
     let mut seeds: Vec<u64> = Vec::new();
     let mut seats_path: Option<PathBuf> = None;
-    let mut arm = EvalArm::Off;
-    let mut communication = CommunicationMode::Talk;
-    let mut turns: u8 = HARD_TURN_CAP;
-    let mut table_id_base: u64 = 1;
-    let mut block_seed: u64 = DEFAULT_SEED_BLOCK_RNG_SEED;
+    let mut arm: Option<EvalArm> = None;
+    let mut communication: Option<CommunicationMode> = None;
+    let mut turns: Option<u8> = None;
+    let mut table_id_base: Option<u64> = None;
+    let mut block_seed: Option<u64> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut allowed_vm_hosts: Vec<String> = Vec::new();
 
@@ -998,7 +1219,11 @@ fn cmd_seed_block(
         match arg.as_str() {
             "--error-format" => {
                 let val = take_value(&mut iter, "--error-format")?;
-                let _ = ErrorFormat::parse(&val)?;
+                set_unique(
+                    &mut error_format,
+                    ErrorFormat::parse(&val)?,
+                    "--error-format",
+                )?;
             }
             "--seeds" => {
                 let raw = take_value(&mut iter, "--seeds")?;
@@ -1009,34 +1234,53 @@ fn cmd_seed_block(
                     seeds.push(parsed);
                 }
             }
-            "--seats" => seats_path = Some(PathBuf::from(take_value(&mut iter, "--seats")?)),
+            "--seats" => set_unique(
+                &mut seats_path,
+                PathBuf::from(take_value(&mut iter, "--seats")?),
+                "--seats",
+            )?,
             "--arm" => {
                 let raw = take_value(&mut iter, "--arm")?;
-                arm = EvalArm::parse(&raw).map_err(EvalError::Usage)?;
+                set_unique(
+                    &mut arm,
+                    EvalArm::parse(&raw).map_err(EvalError::Usage)?,
+                    "--arm",
+                )?;
             }
             "--communication" => {
                 let raw = take_value(&mut iter, "--communication")?;
-                communication = CommunicationMode::parse(&raw).map_err(EvalError::Usage)?;
+                set_unique(
+                    &mut communication,
+                    CommunicationMode::parse(&raw).map_err(EvalError::Usage)?,
+                    "--communication",
+                )?;
             }
             "--turns" => {
                 let raw = take_value(&mut iter, "--turns")?;
-                turns = raw
+                let parsed = raw
                     .parse()
                     .map_err(|_| EvalError::Usage(format!("invalid --turns '{raw}'")))?;
+                set_unique(&mut turns, parsed, "--turns")?;
             }
             "--table-id-base" => {
                 let raw = take_value(&mut iter, "--table-id-base")?;
-                table_id_base = raw
+                let parsed = raw
                     .parse()
                     .map_err(|_| EvalError::Usage(format!("invalid --table-id-base '{raw}'")))?;
+                set_unique(&mut table_id_base, parsed, "--table-id-base")?;
             }
             "--block-seed" => {
                 let raw = take_value(&mut iter, "--block-seed")?;
-                block_seed = raw
+                let parsed = raw
                     .parse()
                     .map_err(|_| EvalError::Usage(format!("invalid --block-seed '{raw}'")))?;
+                set_unique(&mut block_seed, parsed, "--block-seed")?;
             }
-            "--out" => out_dir = Some(PathBuf::from(take_value(&mut iter, "--out")?)),
+            "--out" => set_unique(
+                &mut out_dir,
+                PathBuf::from(take_value(&mut iter, "--out")?),
+                "--out",
+            )?,
             "--allow-vm-host" => allowed_vm_hosts.push(take_value(&mut iter, "--allow-vm-host")?),
             other => {
                 return Err(EvalError::Usage(format!(
@@ -1045,6 +1289,7 @@ fn cmd_seed_block(
             }
         }
     }
+    let _ = error_format;
 
     let env_key = ApiKey::from_env().ok();
     let redact_ref = env_key.as_ref().or_else(|| redaction_keys.first());
@@ -1056,11 +1301,11 @@ fn cmd_seed_block(
         seeds,
         seats_path: seats_path
             .ok_or_else(|| EvalError::Usage("`seed-block` requires `--seats <file>`".to_owned()))?,
-        arm,
-        communication,
-        turns,
-        table_id_base,
-        block_seed,
+        arm: arm.unwrap_or(EvalArm::Off),
+        communication: communication.unwrap_or(CommunicationMode::Talk),
+        turns: turns.unwrap_or(HARD_TURN_CAP),
+        table_id_base: table_id_base.unwrap_or(1),
+        block_seed: block_seed.unwrap_or(DEFAULT_SEED_BLOCK_RNG_SEED),
         out_dir: out_dir
             .ok_or_else(|| EvalError::Usage("`seed-block` requires `--out <dir>`".to_owned()))?,
         allowed_vm_hosts,

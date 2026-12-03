@@ -497,17 +497,40 @@ fn detect_homogeneous_communication_in_provenance(
 }
 
 /// Validates clean workspace & blind inputs and writes write-once `scorer_freeze.json` (`§8.2` step 3).
+///
+/// Assumes [`CommunicationMode::Talk`] for legacy callers without explicit communication or
+/// provenance inputs; prefer [`run_freeze_with_communication_and_provenance`] for `Silent` or
+/// provenance-verified freezes.
 pub fn run_freeze(
     opts: &FreezeOptions,
     git_sha: &CrateGitShaSource<'_>,
 ) -> Result<ScorerFreezeFile, EvalError> {
-    run_freeze_with_provenance(opts, None, &[], git_sha)
+    run_freeze_with_communication_and_provenance(
+        opts,
+        Some(CommunicationMode::Talk),
+        None,
+        &[],
+        git_sha,
+    )
 }
 
-/// Variant of [`run_freeze`] that additionally verifies homogeneous `--arm-map` / `--run`
-/// communication conditions and records the resulting condition on `scorer_freeze.json`.
+/// Variant of [`run_freeze`] that infers and verifies homogeneous `--arm-map` / `--run`
+/// communication conditions, refusing when no provenance condition is discovered.
 pub fn run_freeze_with_provenance(
     opts: &FreezeOptions,
+    arm_map_dir: Option<&Path>,
+    run_dirs: &[PathBuf],
+    git_sha: &CrateGitShaSource<'_>,
+) -> Result<ScorerFreezeFile, EvalError> {
+    run_freeze_with_communication_and_provenance(opts, None, arm_map_dir, run_dirs, git_sha)
+}
+
+/// Variant of [`run_freeze`] that resolves an optional explicit `communication` condition against
+/// optional `--arm-map` / `--run` provenance, failing closed on disagreement or when neither is
+/// provided.
+pub fn run_freeze_with_communication_and_provenance(
+    opts: &FreezeOptions,
+    communication: Option<CommunicationMode>,
     arm_map_dir: Option<&Path>,
     run_dirs: &[PathBuf],
     git_sha: &CrateGitShaSource<'_>,
@@ -517,8 +540,24 @@ pub fn run_freeze_with_provenance(
             "`--control-wording-arm <label>` cannot be empty".to_owned(),
         ));
     }
-    let provenance_comm = detect_homogeneous_communication_in_provenance(arm_map_dir, run_dirs)?
-        .unwrap_or(CommunicationMode::Talk);
+    let detected_comm = detect_homogeneous_communication_in_provenance(arm_map_dir, run_dirs)?;
+    let provenance_comm = match (communication, detected_comm) {
+        (Some(explicit), Some(provenance)) if explicit != provenance => {
+            return Err(EvalError::MixedCommunicationConditions(format!(
+                "explicit --communication `{}` disagrees with provenance condition `{}`",
+                explicit.as_str(),
+                provenance.as_str()
+            )));
+        }
+        (Some(explicit), _) => explicit,
+        (None, Some(provenance)) => provenance,
+        (None, None) => {
+            return Err(EvalError::Usage(
+                "`freeze` requires `--communication <talk|silent>` or `--arm-map` / `--run` provenance"
+                    .to_owned(),
+            ));
+        }
+    };
 
     let scorer_git_sha = resolve_crate_git_sha_from(git_sha)?;
 
