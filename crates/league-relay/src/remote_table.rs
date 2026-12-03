@@ -1035,7 +1035,12 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), RelayError> {
     fs::rename(&tmp_path, path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
         RelayError::Io(format!("failed finalizing {}: {e}", path.display()))
-    })
+    })?;
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Reads raw file bytes from `path` (used by `league-tui` without pulling `serde_json`).

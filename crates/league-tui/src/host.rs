@@ -505,16 +505,40 @@ pub(crate) struct TuiDiagnosticSink {
     level: LogLevel,
     alternate_screen_active: bool,
     buffered_lines: Vec<String>,
-    log_file: Option<PathBuf>,
+    log_file_label: Option<String>,
+    log_file_handle: Option<std::sync::Mutex<std::fs::File>>,
+    log_file_warned: bool,
 }
 
 impl TuiDiagnosticSink {
     pub(crate) fn new(level: LogLevel, log_file: Option<PathBuf>) -> Self {
+        let mut buffered_lines = Vec::new();
+        let mut log_file_label = None;
+        let mut log_file_handle = None;
+        let mut log_file_warned = false;
+        if let Some(path) = log_file {
+            let label = scrub_tui_diagnostic_text(&path.display().to_string());
+            match OpenOptions::new().create(true).append(true).open(&path) {
+                Ok(file) => {
+                    log_file_handle = Some(std::sync::Mutex::new(file));
+                }
+                Err(err) => {
+                    log_file_warned = true;
+                    buffered_lines.push(format!(
+                        "[warn] diagnostic log file {label} could not be opened: {}",
+                        scrub_tui_diagnostic_text(&err.to_string())
+                    ));
+                }
+            }
+            log_file_label = Some(label);
+        }
         Self {
             level,
             alternate_screen_active: false,
-            buffered_lines: Vec::new(),
-            log_file,
+            buffered_lines,
+            log_file_label,
+            log_file_handle,
+            log_file_warned,
         }
     }
 
@@ -528,10 +552,22 @@ impl TuiDiagnosticSink {
         }
         let scrubbed = scrub_tui_diagnostic_text(raw_msg);
         let line = format!("[{}] {scrubbed}", msg_level.as_str());
-        if let Some(path) = &self.log_file
-            && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path)
-        {
-            let _ = writeln!(file, "{line}");
+        if let Some(lock) = &self.log_file_handle {
+            let write_err = match lock.lock() {
+                Ok(mut file) => writeln!(file, "{line}").and_then(|()| file.flush()).err(),
+                Err(_) => Some(std::io::Error::other("diagnostic log file lock poisoned")),
+            };
+            if let Some(err) = write_err {
+                self.log_file_handle = None;
+                if !self.log_file_warned {
+                    self.log_file_warned = true;
+                    let label = self.log_file_label.as_deref().unwrap_or("<log-file>");
+                    self.buffered_lines.push(format!(
+                        "[warn] diagnostic log file {label} write failed: {}",
+                        scrub_tui_diagnostic_text(&err.to_string())
+                    ));
+                }
+            }
         }
         self.buffered_lines.push(line);
     }
@@ -1164,46 +1200,6 @@ fn extract_revealed_mandates(
         out.push(rev.mandate);
     }
     Ok(out)
-}
-
-fn write_atomic_file_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("replay.json");
-    let tmp_path = parent.join(format!("{file_name}.tmp.{}", std::process::id()));
-    let write_res = (|| -> Result<(), String> {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create directory {}: {err}", parent.display()))?;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp_path)
-            .map_err(|err| format!("failed to open {}: {err}", tmp_path.display()))?;
-        f.write_all(bytes)
-            .map_err(|err| format!("failed to write {}: {err}", tmp_path.display()))?;
-        f.flush()
-            .map_err(|err| format!("failed to flush {}: {err}", tmp_path.display()))?;
-        f.sync_all()
-            .map_err(|err| format!("failed to sync {}: {err}", tmp_path.display()))?;
-        drop(f);
-        if let Err(rename_err) = std::fs::rename(&tmp_path, target) {
-            return Err(format!(
-                "failed to replace {}: {rename_err}",
-                target.display()
-            ));
-        }
-        Ok(())
-    })();
-    if write_res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-    }
-    write_res
 }
 
 fn build_end_of_season_data_with_provenance(
@@ -2104,19 +2100,43 @@ impl TuiHostSession {
                 continue;
             }
             if let Some(client) = &self.whisper_client {
-                if let Ok(resp) = client.fetch_inbox(s) {
-                    let messages = resp
-                        .messages
-                        .iter()
-                        .map(delivered_to_received_view)
-                        .collect();
-                    self.seat_states[idx].set_whisper_inbox(WhisperInboxSnapshot {
-                        current_sub_round: resp.sub_round,
-                        pending_in_window: u16::try_from(resp.pending_in_window)
-                            .unwrap_or(u16::MAX),
-                        messages,
-                        last_status: self.whisper_statuses[idx].clone(),
-                    });
+                match client.fetch_inbox(s) {
+                    Ok(resp) => {
+                        let messages = resp
+                            .messages
+                            .iter()
+                            .map(delivered_to_received_view)
+                            .collect();
+                        if let Some(prev) = &self.whisper_statuses[idx]
+                            && prev.is_error
+                            && prev.message.starts_with("Whisper relay unavailable")
+                        {
+                            self.whisper_statuses[idx] = None;
+                        }
+                        self.seat_states[idx].set_whisper_inbox(WhisperInboxSnapshot {
+                            current_sub_round: resp.sub_round,
+                            pending_in_window: u16::try_from(resp.pending_in_window)
+                                .unwrap_or(u16::MAX),
+                            messages,
+                            last_status: self.whisper_statuses[idx].clone(),
+                        });
+                    }
+                    Err(err) => {
+                        let msg = scrub_player_alert_jargon(&format!(
+                            "Whisper relay unavailable (poll failed): {err}"
+                        ));
+                        let status = WhisperDeskStatus {
+                            is_error: true,
+                            message: msg.clone(),
+                        };
+                        if idx < self.whisper_statuses.len() {
+                            self.whisper_statuses[idx] = Some(status.clone());
+                        }
+                        if self.whisper_events.last().map(String::as_str) != Some(msg.as_str()) {
+                            self.whisper_events.push(msg);
+                        }
+                        self.seat_states[idx].set_whisper_status(Some(status));
+                    }
                 }
             } else if let Some(coord) = &self.local_whisper_relay {
                 let (_, sub_round) = coord.active_window();
@@ -2144,20 +2164,22 @@ impl TuiHostSession {
         if idx < self.whisper_statuses.len() {
             self.whisper_statuses[idx] = Some(status.clone());
         }
-        if let Some(client) = &self.whisper_client
-            && let Ok(resp) = client.fetch_inbox(seat.0)
-        {
-            let messages = resp
-                .messages
-                .iter()
-                .map(delivered_to_received_view)
-                .collect();
-            self.seat_states[idx].set_whisper_inbox(WhisperInboxSnapshot {
-                current_sub_round: resp.sub_round,
-                pending_in_window: u16::try_from(resp.pending_in_window).unwrap_or(u16::MAX),
-                messages,
-                last_status: Some(status),
-            });
+        if let Some(client) = &self.whisper_client {
+            if let Ok(resp) = client.fetch_inbox(seat.0) {
+                let messages = resp
+                    .messages
+                    .iter()
+                    .map(delivered_to_received_view)
+                    .collect();
+                self.seat_states[idx].set_whisper_inbox(WhisperInboxSnapshot {
+                    current_sub_round: resp.sub_round,
+                    pending_in_window: u16::try_from(resp.pending_in_window).unwrap_or(u16::MAX),
+                    messages,
+                    last_status: Some(status),
+                });
+            } else {
+                self.seat_states[idx].set_whisper_status(Some(status));
+            }
             return;
         }
         let messages = self
@@ -3250,9 +3272,7 @@ impl TuiHostSession {
                     },
                     Ok(_) | Err(_) => false,
                 };
-                if !already_written
-                    && let Err(io_err) = write_atomic_file_bytes(&replay_path, &bytes)
-                {
+                if !already_written && let Err(io_err) = write_atomic_bytes(&replay_path, &bytes) {
                     let err = StructuredError::new(
                         "TUI_REPLAY_EXPORT_FAILED",
                         scrub_secret_text(&format!(
@@ -4327,6 +4347,33 @@ pub(crate) fn run_scripted_session(
     Ok(())
 }
 
+const REMOTE_POLL_BASE_INTERVAL: Duration = Duration::from_millis(100);
+const REMOTE_POLL_INITIAL_FAIL_BACKOFF: Duration = Duration::from_millis(500);
+const REMOTE_POLL_MAX_BACKOFF: Duration = Duration::from_secs(15);
+
+/// Outcome of [`RemoteTuiSession::refresh_state_if_due`] for bounded poll backoff and diagnostics.
+pub(crate) enum RemotePollOutcome {
+    NotDue,
+    UpToDate {
+        recovered_from_failures: u32,
+    },
+    Failed {
+        err: StructuredError,
+        consecutive_failures: u32,
+    },
+}
+
+fn remote_poll_interval(consecutive_failures: u32) -> Duration {
+    if consecutive_failures == 0 {
+        return REMOTE_POLL_BASE_INTERVAL;
+    }
+    let shift = consecutive_failures.saturating_sub(1).min(5);
+    let mult = 1_u32 << shift;
+    REMOTE_POLL_INITIAL_FAIL_BACKOFF
+        .saturating_mul(mult)
+        .min(REMOTE_POLL_MAX_BACKOFF)
+}
+
 /// Remote Game Mode `--join` terminal host wrapping [`GameTableLoopbackClient`], `.league/`
 /// signing keys via [`LocalKeyStore`], and host-verified [`ClubHost::observe_remote_seat`].
 pub(crate) struct RemoteTuiSession {
@@ -4344,7 +4391,10 @@ pub(crate) struct RemoteTuiSession {
     whisper_statuses: Option<WhisperDeskStatus>,
     whisper_events: Vec<String>,
     last_error: Option<StructuredError>,
+    poll_alert_active: bool,
     last_poll_at: std::time::Instant,
+    last_poll_attempt_at: std::time::Instant,
+    consecutive_poll_failures: u32,
     replay_exported: bool,
     transcript_exported: bool,
     export_transcript_on_complete: bool,
@@ -4455,6 +4505,7 @@ impl RemoteTuiSession {
             })
             .unwrap_or_default();
 
+        let connected_at = std::time::Instant::now();
         let mut session = Self {
             client,
             keystore,
@@ -4470,7 +4521,10 @@ impl RemoteTuiSession {
             whisper_statuses: None,
             whisper_events: initial_events,
             last_error: None,
-            last_poll_at: std::time::Instant::now(),
+            poll_alert_active: false,
+            last_poll_at: connected_at,
+            last_poll_attempt_at: connected_at,
+            consecutive_poll_failures: 0,
             replay_exported: false,
             transcript_exported: false,
             export_transcript_on_complete: export_transcript_flag,
@@ -4550,7 +4604,14 @@ impl RemoteTuiSession {
         self.seat_state
             .set_ledger_proof(Some(next.ledger_proof.clone()));
         self.snapshot = next;
-        self.last_poll_at = std::time::Instant::now();
+        let synced_at = std::time::Instant::now();
+        self.last_poll_at = synced_at;
+        self.last_poll_attempt_at = synced_at;
+        self.consecutive_poll_failures = 0;
+        if self.poll_alert_active {
+            self.last_error = None;
+            self.poll_alert_active = false;
+        }
         if !had_eos && self.snapshot.end_of_season.is_some() {
             self.maybe_auto_export_transcript();
         }
@@ -4589,17 +4650,55 @@ impl RemoteTuiSession {
     }
 
     pub(crate) fn refresh_state(&mut self) -> Result<(), TuiError> {
-        let snap = self
+        self.last_poll_attempt_at = std::time::Instant::now();
+        match self
             .client
             .fetch_state(&mut self.keystore, self.snapshot.table_id, self.seat)
-            .map_err(|e| TuiError::SessionHalted(e.to_structured_error()))?;
-        self.sync_from_snapshot(snap);
-        Ok(())
+        {
+            Ok(snap) => {
+                self.sync_from_snapshot(snap);
+                Ok(())
+            }
+            Err(err) => {
+                let failed_at = std::time::Instant::now();
+                self.last_poll_attempt_at = failed_at;
+                self.last_poll_at = failed_at;
+                self.consecutive_poll_failures = self.consecutive_poll_failures.saturating_add(1);
+                let structured = err.to_structured_error();
+                self.last_error = Some(structured.clone());
+                self.poll_alert_active = true;
+                Err(TuiError::SessionHalted(structured))
+            }
+        }
     }
 
-    pub(crate) fn refresh_state_if_due(&mut self) {
-        if self.last_poll_at.elapsed() >= Duration::from_millis(100) {
-            let _ = self.refresh_state();
+    pub(crate) fn refresh_state_if_due(&mut self) -> RemotePollOutcome {
+        let interval = remote_poll_interval(self.consecutive_poll_failures);
+        if self.last_poll_attempt_at.elapsed() < interval {
+            return RemotePollOutcome::NotDue;
+        }
+        let prev_failures = self.consecutive_poll_failures;
+        match self.refresh_state() {
+            Ok(()) => RemotePollOutcome::UpToDate {
+                recovered_from_failures: prev_failures,
+            },
+            Err(tui_err) => RemotePollOutcome::Failed {
+                err: tui_err.to_structured_error(),
+                consecutive_failures: self.consecutive_poll_failures,
+            },
+        }
+    }
+
+    fn attach_alert_if_err(view: &mut SeatScreenView, err: Option<&StructuredError>) {
+        if let Some(err) = err
+            && let Some(status) = &mut view.status_line
+        {
+            let banner =
+                scrub_player_alert_jargon(&format!("▼ REFUSED [{}]: {}", err.code, err.message));
+            status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                banner,
+                ViewStyle::plain().with_fg(ViewColor::Red).bold(),
+            )]));
         }
     }
 
@@ -4646,18 +4745,7 @@ impl RemoteTuiSession {
                     );
                 }
             }
-            if let Some(ref err) = self.last_error
-                && let Some(status) = &mut view.status_line
-            {
-                let banner = scrub_player_alert_jargon(&format!(
-                    "▼ REFUSED [{}]: {}",
-                    err.code, err.message
-                ));
-                status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
-                    banner,
-                    ViewStyle::plain().with_fg(ViewColor::Red).bold(),
-                )]));
-            }
+            Self::attach_alert_if_err(&mut view, self.last_error.as_ref());
             return Ok(league_seat_ui::apply_accessibility(
                 view,
                 self.no_color || self.screen_reader,
@@ -4674,18 +4762,7 @@ impl RemoteTuiSession {
                 self.snapshot.commodities.as_ref(),
                 viewport,
             );
-            if let Some(ref err) = self.last_error
-                && let Some(status) = &mut view.status_line
-            {
-                let banner = scrub_player_alert_jargon(&format!(
-                    "▼ REFUSED [{}]: {}",
-                    err.code, err.message
-                ));
-                status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
-                    banner,
-                    ViewStyle::plain().with_fg(ViewColor::Red).bold(),
-                )]));
-            }
+            Self::attach_alert_if_err(&mut view, self.last_error.as_ref());
             return Ok(league_seat_ui::apply_accessibility(
                 view,
                 self.no_color || self.screen_reader,
@@ -4693,7 +4770,7 @@ impl RemoteTuiSession {
             ));
         }
 
-        let view = league_seat_ui::neutral_session_view(
+        let mut view = league_seat_ui::neutral_session_view(
             self.snapshot.table_id,
             Turn(self.current_turn()),
             TurnPhase::AwaitingMandateReveal,
@@ -4702,6 +4779,7 @@ impl RemoteTuiSession {
             false,
             viewport,
         );
+        Self::attach_alert_if_err(&mut view, self.last_error.as_ref());
         Ok(league_seat_ui::apply_accessibility(
             view,
             self.no_color,
@@ -4823,6 +4901,7 @@ impl RemoteTuiSession {
         viewport: ViewportSize,
     ) -> Result<(), StructuredError> {
         self.last_error = None;
+        self.poll_alert_active = false;
         if let Some(eos) = self.snapshot.end_of_season.clone() {
             let eos_eff = self.effective_end_of_season(&eos);
             let step = league_seat_ui::handle_end_of_season_key(
@@ -4993,8 +5072,30 @@ impl RemoteTuiSession {
                         return Ok(());
                     }
                 };
-                let _ = self.refresh_state();
-                let active_turn = self.active_talk_turn().unwrap_or_else(|| obs.turn.max(1));
+                if let Err(tui_err) = self.refresh_state() {
+                    let structured = tui_err.to_structured_error();
+                    let msg = scrub_player_alert_jargon(&format!(
+                        "Cannot send whisper while remote table is unavailable [{}]: {}",
+                        structured.code, structured.message
+                    ));
+                    self.whisper_events.push(format!("send_aborted: {msg}"));
+                    self.whisper_statuses = Some(WhisperDeskStatus {
+                        is_error: true,
+                        message: msg,
+                    });
+                    return Err(structured);
+                }
+                let Some(active_turn) = self.active_talk_turn() else {
+                    let msg =
+                        "Cannot send whisper: remote table is no longer in TalkAndMarket phase."
+                            .to_owned();
+                    self.whisper_events.push(format!("send_aborted: {msg}"));
+                    self.whisper_statuses = Some(WhisperDeskStatus {
+                        is_error: true,
+                        message: msg.clone(),
+                    });
+                    return Err(host_error("INVALID_PHASE", &msg, None));
+                };
                 let pair = (self.seat, payload.recipient_seat);
                 let seq = self
                     .whisper_next_seq
@@ -5043,13 +5144,25 @@ impl RemoteTuiSession {
                 Ok(())
             }
             SeatIntentKind::ReleaseWhisperTick => {
+                if let Err(tui_err) = self.refresh_state() {
+                    let structured = tui_err.to_structured_error();
+                    let msg = scrub_player_alert_jargon(&format!(
+                        "Whisper inbox refresh failed [{}]: {}",
+                        structured.code, structured.message
+                    ));
+                    self.whisper_events.push(format!("refresh_failed: {msg}"));
+                    self.whisper_statuses = Some(WhisperDeskStatus {
+                        is_error: true,
+                        message: msg,
+                    });
+                    return Err(structured);
+                }
                 let notice = "Whisper ticks advance automatically on Steward validated ledger milestones; refreshing inbox.".to_owned();
                 self.whisper_events.push(notice.clone());
                 self.whisper_statuses = Some(WhisperDeskStatus {
                     is_error: false,
                     message: notice,
                 });
-                let _ = self.refresh_state();
                 Ok(())
             }
             SeatIntentKind::LockAndHandOff => self.submit_turn(),
@@ -11355,6 +11468,16 @@ mod tests {
         );
         net_sess.poll_whisper_inbox();
         srv.shutdown();
+        net_sess.poll_whisper_inbox();
+        let relay_down_status = net_sess.whisper_statuses[0]
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected whisper disconnect status after relay shutdown"));
+        assert!(relay_down_status.is_error);
+        assert!(
+            relay_down_status
+                .message
+                .contains("Whisper relay unavailable")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -12155,6 +12278,288 @@ mod tests {
         assert!(status.is_error);
         assert!(status.message.contains("255"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_poll_backoff_records_errors_recovers_cleanly_and_gates_send_whisper() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering as AtomicOrdering},
+        };
+
+        assert_eq!(remote_poll_interval(0), Duration::from_millis(100));
+        assert_eq!(remote_poll_interval(1), Duration::from_millis(500));
+        assert_eq!(remote_poll_interval(2), Duration::from_secs(1));
+        assert_eq!(remote_poll_interval(3), Duration::from_secs(2));
+        assert_eq!(remote_poll_interval(6), Duration::from_secs(15));
+        assert_eq!(remote_poll_interval(20), Duration::from_secs(15));
+
+        let dir =
+            std::env::temp_dir().join(format!("ml_remote_poll_backoff_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save0 = dir.join("s0");
+        must_ok(std::fs::create_dir_all(&save0), "mkdir s0");
+
+        let mut base_sess = must_ok(
+            TuiHostSession::from_standard_setup(TableId(98_303), 4, 1, 7),
+            "base sess",
+        );
+        must_ok(base_sess.advance_bots_without_curtain(), "advance bots");
+        let obs0 = must_ok(base_sess.host.observe_seat(Seat(0)), "observe s0");
+        let env0 = league_seat_types::RemoteSeatObservationEnvelope {
+            preview: obs0.to_public_preview_state(),
+            public_forecasts: obs0.public_forecasts.clone(),
+            auditor_hints: obs0.auditor_hints().to_vec(),
+            public_receipts: obs0.public_receipts.clone(),
+            mandate_commitment: league_seat_types::DEALT_MANDATE_COMMIT_SENTINEL,
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+        };
+        let snap = RemoteTableSnapshot {
+            table_id: TableId(98_303),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: TurnClockDisplay::timed(43_200, 43_200),
+            seat_submitted_this_turn: false,
+            submitted_seat_count: 0,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: LedgerProofView::default(),
+            whisper_inbox: WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: Some(env0),
+            end_of_season: None,
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(98_303),
+            mode: TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 1,
+            phase: TurnPhase::TalkAndMarket,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = must_ok(
+            league_relay::encode_remote_table_info_json(&info),
+            "encode info",
+        );
+        let snap_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&snap),
+            "encode snap",
+        );
+
+        let listener = must_ok(TcpListener::bind("127.0.0.1:0"), "bind");
+        let addr = must_ok(listener.local_addr(), "addr");
+        must_ok(listener.set_nonblocking(true), "nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let fail_mode = Arc::new(AtomicU8::new(0));
+        let fail_mode_bg = Arc::clone(&fail_mode);
+        let state_hits = Arc::new(AtomicUsize::new(0));
+        let state_hits_bg = Arc::clone(&state_hits);
+        let whisper_hits = Arc::new(AtomicUsize::new(0));
+        let whisper_hits_bg = Arc::clone(&whisper_hits);
+
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(AtomicOrdering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req = String::new();
+                        if reader.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("").to_owned();
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = reader.read_exact(&mut buf);
+                        }
+                        let (status, reason, body): (u16, &str, &[u8]) = match path.as_str() {
+                            "/v1/table-info" => (200, "OK", &info_bytes),
+                            "/v1/join" => (200, "OK", &snap_bytes),
+                            "/v1/state/0" => {
+                                state_hits_bg.fetch_add(1, AtomicOrdering::SeqCst);
+                                match fail_mode_bg.load(AtomicOrdering::SeqCst) {
+                                    1 => (
+                                        503,
+                                        "Service Unavailable",
+                                        br#"{"error":"relay restart"}"#,
+                                    ),
+                                    2 => (
+                                        401,
+                                        "Unauthorized",
+                                        br#"{"error":"clock skew","server_unix_ts":1796000000}"#,
+                                    ),
+                                    _ => (200, "OK", &snap_bytes),
+                                }
+                            }
+                            "/v1/whisper/submit" => {
+                                whisper_hits_bg.fetch_add(1, AtomicOrdering::SeqCst);
+                                (200, "OK", br#"{"accepted":true}"#)
+                            }
+                            _ => (404, "Not Found", b"{}"),
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let mut remote = must_ok(
+            RemoteTuiSession::connect(&url, false, 0, &save0, None, false, None, false, false),
+            "connect",
+        );
+        state_hits.store(0, AtomicOrdering::SeqCst);
+
+        // Simulate disconnect (`503`): poll attempt fires once when due, then backs off cleanly.
+        fail_mode.store(1, AtomicOrdering::SeqCst);
+        remote.last_poll_attempt_at = std::time::Instant::now() - Duration::from_secs(1);
+        assert!(matches!(
+            remote.refresh_state_if_due(),
+            RemotePollOutcome::Failed {
+                consecutive_failures: 1,
+                ..
+            }
+        ));
+        assert_eq!(state_hits.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(remote.consecutive_poll_failures, 1);
+        assert!(remote.last_error.is_some());
+        assert!(remote.poll_alert_active);
+
+        // Subsequent rapid ticks do NOT hammer fetch_state during backoff.
+        for _ in 0..5 {
+            assert!(matches!(
+                remote.refresh_state_if_due(),
+                RemotePollOutcome::NotDue
+            ));
+        }
+        assert_eq!(state_hits.load(AtomicOrdering::SeqCst), 1);
+
+        // 401 CLOCK_SKEW surfaces in last_error and renders in standby view too.
+        fail_mode.store(2, AtomicOrdering::SeqCst);
+        remote.last_poll_attempt_at = std::time::Instant::now() - Duration::from_secs(2);
+        assert!(matches!(
+            remote.refresh_state_if_due(),
+            RemotePollOutcome::Failed {
+                consecutive_failures: 2,
+                ..
+            }
+        ));
+        let skew_err = remote
+            .last_error
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected clock skew error"));
+        assert_eq!(skew_err.code, "INVALID_SEAT_CONFIG");
+        assert!(skew_err.message.contains("CLOCK_SKEW"));
+        let saved_obs = remote.snapshot.observation.take();
+        let standby_view = must_ok(
+            remote.build_current_view(ViewportSize::new(100, 30)),
+            "standby view",
+        );
+        assert!(
+            standby_view
+                .status_line
+                .as_ref()
+                .and_then(|s| s.alert.as_ref())
+                .is_some()
+        );
+        remote.snapshot.observation = saved_obs;
+
+        // SendWhisper and ReleaseWhisperTick refuse cleanly while disconnected without submitting.
+        fail_mode.store(1, AtomicOrdering::SeqCst);
+        let obs_ref = remote
+            .snapshot
+            .observation
+            .as_ref()
+            .unwrap_or_else(|| panic!("observation"));
+        let obs = must_ok(ClubHost::observe_remote_seat(obs_ref), "observe");
+        let send_intent = SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+            recipient_seat: 1,
+            header: league_seat_types::IntentHeader::SpotOffer {
+                side: OfferSide::Buy,
+                good: league_seat_types::AssetId::Raw(1),
+                whole_units: 1,
+                unit_price_cred: 1_000,
+                domain_id: None,
+            },
+            body: "Should abort offline.".to_owned(),
+        });
+        assert!(remote.apply_remote_intent(&obs, send_intent).is_err());
+        assert_eq!(whisper_hits.load(AtomicOrdering::SeqCst), 0);
+        assert!(
+            remote
+                .whisper_statuses
+                .as_ref()
+                .is_some_and(|s| s.is_error && s.message.contains("Cannot send whisper"))
+        );
+        assert!(
+            remote
+                .apply_remote_intent(&obs, SeatIntent::release_whisper_tick())
+                .is_err()
+        );
+        assert!(
+            remote
+                .whisper_statuses
+                .as_ref()
+                .is_some_and(|s| s.is_error && s.message.contains("refresh failed"))
+        );
+
+        // Server recovers (`fail_mode = 0`): next due poll clears alert & resets backoff.
+        fail_mode.store(0, AtomicOrdering::SeqCst);
+        remote.last_poll_attempt_at = std::time::Instant::now() - Duration::from_secs(20);
+        assert!(matches!(
+            remote.refresh_state_if_due(),
+            RemotePollOutcome::UpToDate {
+                recovered_from_failures: 4
+            }
+        ));
+        assert_eq!(remote.consecutive_poll_failures, 0);
+        assert!(remote.last_error.is_none());
+        assert!(!remote.poll_alert_active);
+
+        stop.store(true, AtomicOrdering::SeqCst);
+        let _ = th.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

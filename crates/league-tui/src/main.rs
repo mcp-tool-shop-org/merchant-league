@@ -805,6 +805,41 @@ where
     }
 }
 
+fn poll_remote_session_with_diag(
+    session: &mut host::RemoteTuiSession,
+    diag_sink: &mut host::TuiDiagnosticSink,
+) {
+    match session.refresh_state_if_due() {
+        host::RemotePollOutcome::NotDue => {}
+        host::RemotePollOutcome::UpToDate {
+            recovered_from_failures,
+        } => {
+            if recovered_from_failures > 0 {
+                diag_sink.emit(
+                    host::LogLevel::Normal,
+                    &format!(
+                        "remote table poll recovered after {recovered_from_failures} transient failure(s)"
+                    ),
+                );
+            }
+        }
+        host::RemotePollOutcome::Failed {
+            err,
+            consecutive_failures,
+        } => {
+            if consecutive_failures == 1 || consecutive_failures.is_multiple_of(5) {
+                diag_sink.emit(
+                    host::LogLevel::Normal,
+                    &format!(
+                        "remote table poll error [{}] (attempt {consecutive_failures}): {}",
+                        err.code, err.message
+                    ),
+                );
+            }
+        }
+    }
+}
+
 fn run_remote_loop_with_sink<B, E>(
     terminal: &mut Terminal<B>,
     session: &mut host::RemoteTuiSession,
@@ -821,7 +856,7 @@ where
         &format!("remote session start ({})", session.metadata_summary()),
     );
     loop {
-        session.refresh_state_if_due();
+        poll_remote_session_with_diag(session, diag_sink);
         if session.quit_requested() {
             session.maybe_auto_export_transcript();
             diag_sink.emit(
@@ -854,7 +889,7 @@ where
                 return Ok(());
             }
             Some(PollEvent::Tick) => {
-                session.refresh_state_if_due();
+                poll_remote_session_with_diag(session, diag_sink);
             }
             Some(PollEvent::Input(Event::Key(key))) => {
                 if let Some(mapped) = host::map_crossterm_key(key)
@@ -6858,6 +6893,57 @@ mod tests {
 
         stop.store(true, Ordering::SeqCst);
         let _ = th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diag_sink_validates_unwritable_log_file_upfront_and_warns_once_after_restore() {
+        let dir = std::env::temp_dir().join(format!("ml_diag_sink_warn_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            panic!("mkdir: {e}");
+        }
+
+        // Missing parent directory triggers one-time scrubbed warning flushed after restore.
+        let missing_log = dir.join("missing_parent").join("diag.log");
+        let mut sink_missing =
+            host::TuiDiagnosticSink::new(host::LogLevel::Normal, Some(missing_log));
+        sink_missing.set_alternate_screen_active(true);
+        sink_missing.emit(host::LogLevel::Normal, "secret=sk-or-v1-secret999 hello");
+        let mut pre_restore = Vec::new();
+        sink_missing.flush_after_restore(&mut pre_restore);
+        assert!(pre_restore.is_empty());
+        sink_missing.set_alternate_screen_active(false);
+        let mut post_restore = Vec::new();
+        sink_missing.flush_after_restore(&mut post_restore);
+        let err_text = String::from_utf8_lossy(&post_restore);
+        assert!(err_text.contains("[warn] diagnostic log file"));
+        assert!(err_text.contains("could not be opened"));
+        assert!(!err_text.contains("sk-or-v1-secret999"));
+        assert!(err_text.contains("[normal]"));
+        assert!(err_text.contains("hello"));
+
+        // Passing an existing directory as --log-file also warns once cleanly.
+        let mut sink_dir = host::TuiDiagnosticSink::new(host::LogLevel::Normal, Some(dir.clone()));
+        let mut dir_err_buf = Vec::new();
+        sink_dir.flush_after_restore(&mut dir_err_buf);
+        let dir_err_str = String::from_utf8_lossy(&dir_err_buf);
+        assert!(dir_err_str.contains("[warn] diagnostic log file"));
+
+        // Valid log file opens once upfront and retains handle across multiple emits.
+        let ok_log = dir.join("valid.log");
+        let mut sink_ok =
+            host::TuiDiagnosticSink::new(host::LogLevel::Normal, Some(ok_log.clone()));
+        sink_ok.emit(host::LogLevel::Normal, "first line");
+        sink_ok.emit(host::LogLevel::Normal, "second line");
+        let mut ok_err = Vec::new();
+        sink_ok.flush_after_restore(&mut ok_err);
+        let ok_err_str = String::from_utf8_lossy(&ok_err);
+        assert!(!ok_err_str.contains("[warn]"));
+        let disk_log = std::fs::read_to_string(&ok_log).unwrap_or_default();
+        assert!(disk_log.contains("first line"));
+        assert!(disk_log.contains("second line"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
