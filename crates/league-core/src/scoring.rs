@@ -170,7 +170,7 @@ fn half_base_value_for_units(units: Units, parity: Units) -> Units {
 ///    `bid_cred`; any slice that does not beat that unrounded floor adds nothing during the walk and
 ///    instead joins the pooled floored unit count.
 /// 3. **One pooled `50%` floor over the rest:** all non-winning bid slices and remaining uncovered
-///    units are pooled together and valued once via [`half_base_value_for_units`] at
+///    units are pooled together and valued once via `half_base_value_for_units` at
 ///    [`UNSOLD_EXCESS_PARITY_BPS`] (`50%`) of fixed base value (`parity`), so a holding with no
 ///    winning bid marks identically to a holding with no bids at all.
 ///

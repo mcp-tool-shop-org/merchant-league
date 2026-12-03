@@ -1,7 +1,10 @@
-//! Phase 1 Steward Settlement (`BatchV1_1`, `Clawback`, `CheckCash`, `OracleSet`,
-//! `PermissionedDomains`, `Credentials`, `DelegateSet`), `MemoData` Ingress Firewall,
-//! Event-Sourced Archivist Mirror, Reserve Pool Accounting, and 3-Wave Phoenix Rehydrator
-//! for Merchant League `TableMode::Game` (`docs/game-mode-protocol.md` §§1–5).
+//! Game Mode Steward settlement (`BatchV1_1`, `Clawback`, `CheckCash`, `OracleSet`,
+//! `PermissionedDomains`, `Credentials`, `DelegateSet`) over public XRPL Testnet and stand-alone
+//! `xrpld`, `MemoData` ingress firewall, loopback HTTP/1.1 daemon and table hosting (`daemon`,
+//! `table_server`), durable SQLite WAL reconciliation (`store`, `reconcile`), `drand quicknet`
+//! anchor resolution (`drand`), event-sourced Archivist mirror, reserve pool accounting,
+//! 3-wave Phoenix rehydration, and between-season cleanup (`cleanup`)
+//! (`docs/game-mode-protocol.md` §§1–5).
 
 pub mod amount;
 pub mod archivist;

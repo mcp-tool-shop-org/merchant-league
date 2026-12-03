@@ -1,5 +1,5 @@
-//! `GameTableSteward`: bridges `TurnEngine` (`TableMode::Game`) onto stand-alone `xrpld 3.4.1`
-//! per `docs/game-mode-protocol.md` §§1–3.
+//! `GameTableSteward`: bridges `TurnEngine` (`TableMode::Game`) onto public XRPL Testnet and
+//! stand-alone `xrpld` over [`crate::StewardLedgerClient`] (`docs/game-mode-protocol.md` §§1–3).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

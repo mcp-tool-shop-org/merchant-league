@@ -106,49 +106,75 @@ Usage:
   league-steward serve [options]
   league-steward preflight [--treasury-file <path>] [--prewarm-xrp <u64>]
   league-steward status [--data-dir <path>]
-  league-steward cleanup [--data-dir <path>] [--keyring-file <path>] [--treasury-file <path>] [--backend <testnet|standalone>] [--rpc-url <url>]
-  league-steward healthcheck [--url <http://127.0.0.1:8470>] [--retries <u32>] [--retry-delay-ms <u64>] [--timeout-secs <u64>]
+  league-steward cleanup [--data-dir <path>] [--keyring-file <path>]
+                         [--treasury-file <path>] [--backend <testnet|standalone>]
+                         [--rpc-url <url>]
+  league-steward healthcheck [--url <http://127.0.0.1:8470>] [--retries <u32>]
+                             [--retry-delay-ms <u64>] [--timeout-secs <u64>]
   league-steward --help | -h | <subcommand> --help | -h
   league-steward --version | -V | <subcommand> --version | -V
 
 Note: CLI flags override matching STEWARD_* environment variables (except as noted below).
 
 Serve options:
-  --bind-host <addr>           Loopback bind address only (127.0.0.1, localhost, or ::1; non-loopback refused because Caddy 2 owns TLS on :443; default 127.0.0.1, STEWARD_BIND_HOST)
-  --port <u16>                 Loopback HTTP port (0 allocates ephemeral port; default 8470, STEWARD_PORT)
+  --bind-host <addr>           Loopback bind address only (127.0.0.1, localhost, or ::1;
+                               non-loopback refused because Caddy 2 owns TLS on :443; default
+                               127.0.0.1, STEWARD_BIND_HOST)
+  --port <u16>                 Loopback HTTP port (0 allocates ephemeral port; default 8470,
+                               STEWARD_PORT)
   --backend <testnet|standalone>
-                               XRPL backend (default testnet, STEWARD_BACKEND; standalone requires --rpc-url)
-  --rpc-url <url>              Plain loopback http://127.0.0.1:<port> or http://localhost:<port> xrpld URL (valid only with --backend standalone; STEWARD_RPC_URL)
+                               XRPL backend (default testnet, STEWARD_BACKEND; standalone requires
+                               --rpc-url)
+  --rpc-url <url>              Plain loopback http://127.0.0.1:<port> or http://localhost:<port>
+                               xrpld URL (valid only with --backend standalone; STEWARD_RPC_URL)
   --table-id <u64>             Table identifier >= 1 (default 1, STEWARD_TABLE_ID)
   --seats <4..=6>              Total seats at the table in 4..=6 (default 4, STEWARD_SEATS)
-  --human-seats <csv>          Comma-separated human seat indices in 0..<seats>; pass \"\" to enable all-AI seats (default 0,1, STEWARD_HUMAN_SEATS)
-  --preset <season|live-club>  Turn-pace preset (season 12h or live-club 10m; default season, STEWARD_PRESET)
+  --human-seats <csv>          Comma-separated human seat indices in 0..<seats>; pass \"\" to enable
+                               all-AI seats (default 0,1, STEWARD_HUMAN_SEATS)
+  --preset <season|live-club>  Turn-pace preset (season 12h or live-club 10m; default season,
+                               STEWARD_PRESET)
   --clock-scale <u32>          Display clock scale >= 1 (default 1, STEWARD_CLOCK_SCALE)
   --layout-seed <u64>          Chiral ring layout seed (default 1, STEWARD_LAYOUT_SEED)
-  --data-dir <path>            Durable SQLite WAL + Archivist directory (default /var/lib/merchant-league, STEWARD_DATA_DIR)
-  --keyring-file <path>        Table XRPL keyring JSON strictly outside --data-dir & git repos (default /etc/merchant-league/keyring.json, STEWARD_KEYRING_FILE)
-  --treasury-file <path>       Testnet Master Treasury JSON strictly outside --data-dir & git repos (default /etc/merchant-league/treasury.json, STEWARD_TREASURY_FILE)
-  --auto-prewarm-xrp <u64>     Minimum Master Treasury XRP on Testnet bootstrap; 0 disables auto-faucet top-up and requires --treasury-file to already exist (default 400, STEWARD_AUTO_PREWARM_XRP)
-  --max-turns <u8>             Optional >= 1 clean exit after active turn exceeds N (STEWARD_MAX_TURNS)
-  --stop-file <path>           Optional sentinel file triggering graceful drain & WAL checkpoint (STEWARD_STOP_FILE)
+  --data-dir <path>            Durable SQLite WAL + Archivist directory (default
+                               /var/lib/merchant-league, STEWARD_DATA_DIR)
+  --keyring-file <path>        Table XRPL keyring JSON strictly outside --data-dir & git repos
+                               (default /etc/merchant-league/keyring.json, STEWARD_KEYRING_FILE)
+  --treasury-file <path>       Testnet Master Treasury JSON strictly outside --data-dir & git repos
+                               (default /etc/merchant-league/treasury.json, STEWARD_TREASURY_FILE)
+  --auto-prewarm-xrp <u64>     Minimum Master Treasury XRP on Testnet bootstrap; 0 disables
+                               auto-faucet top-up and requires --treasury-file to already exist
+                               (default 400, STEWARD_AUTO_PREWARM_XRP)
+  --max-turns <u8>             Optional >= 1 clean exit after active turn exceeds N
+                               (STEWARD_MAX_TURNS)
+  --stop-file <path>           Optional sentinel file triggering graceful drain & WAL checkpoint
+                               (STEWARD_STOP_FILE)
 
 Preflight options (Testnet RPC, 8 amendments, drand quicknet relays, optional treasury):
-  --treasury-file <path>       Optional Master Treasury seed file strictly outside STEWARD_DATA_DIR & git repos (STEWARD_TREASURY_FILE; omitting skips treasury checks instead of defaulting to /etc/merchant-league/treasury.json)
-  --prewarm-xrp <u64>          Optional Testnet faucet pre-warm target in XRP >= 50 (requires --treasury-file or STEWARD_TREASURY_FILE)
+  --treasury-file <path>       Optional Master Treasury seed file strictly outside STEWARD_DATA_DIR
+                               & git repos (STEWARD_TREASURY_FILE; omitting skips treasury checks
+                               instead of defaulting to /etc/merchant-league/treasury.json)
+  --prewarm-xrp <u64>          Optional Testnet faucet pre-warm target in XRP >= 50 (requires
+                               --treasury-file or STEWARD_TREASURY_FILE)
 
 Status options (zero-secret SQLite WAL inspector):
-  --data-dir <path>            Durable directory containing steward.sqlite3 (default /var/lib/merchant-league, STEWARD_DATA_DIR)
+  --data-dir <path>            Durable directory containing steward.sqlite3 (default
+                               /var/lib/merchant-league, STEWARD_DATA_DIR)
 
 Cleanup options (ordered 3-wave reserve reclamation; zero AccountDelete):
-  --data-dir <path>            Durable data directory checked for secret containment (default /var/lib/merchant-league, STEWARD_DATA_DIR)
-  --keyring-file <path>        Table XRPL keyring JSON strictly outside --data-dir & git repos (default /etc/merchant-league/keyring.json, STEWARD_KEYRING_FILE)
-  --treasury-file <path>       Testnet Master Treasury JSON strictly outside --data-dir & git repos (default /etc/merchant-league/treasury.json, STEWARD_TREASURY_FILE)
+  --data-dir <path>            Durable data directory checked for secret containment (default
+                               /var/lib/merchant-league, STEWARD_DATA_DIR)
+  --keyring-file <path>        Table XRPL keyring JSON strictly outside --data-dir & git repos
+                               (default /etc/merchant-league/keyring.json, STEWARD_KEYRING_FILE)
+  --treasury-file <path>       Testnet Master Treasury JSON strictly outside --data-dir & git repos
+                               (default /etc/merchant-league/treasury.json, STEWARD_TREASURY_FILE)
   --backend <testnet|standalone>
                                XRPL backend (default testnet, STEWARD_BACKEND)
-  --rpc-url <url>              Plain loopback HTTP xrpld URL (required for standalone, forbidden for testnet, STEWARD_RPC_URL)
+  --rpc-url <url>              Plain loopback HTTP xrpld URL (required for standalone, forbidden for
+                               testnet, STEWARD_RPC_URL)
 
 Healthcheck options (loopback HTTP GET /v1/healthz probe):
-  --url <url>                  Plain loopback http://127.0.0.1:<port> or http://localhost:<port> (default http://127.0.0.1:${STEWARD_PORT:-8470})
+  --url <url>                  Plain loopback http://127.0.0.1:<port> or http://localhost:<port>
+                               (default http://127.0.0.1:${STEWARD_PORT:-8470})
   --retries <u32>              Total probe attempts >= 1 (default 1)
   --retry-delay-ms <u64>       Delay between failed probe attempts in ms (default 500)
   --timeout-secs <u64>         Per-attempt HTTP timeout in seconds >= 1 (default 5)
@@ -6428,6 +6454,14 @@ mod tests {
             assert!(
                 USAGE_TEXT.contains(needle),
                 "USAGE_TEXT missing expected section/detail `{needle}`"
+            );
+        }
+        for (line_idx, line) in USAGE_TEXT.lines().enumerate() {
+            assert!(
+                line.chars().count() <= 100,
+                "USAGE_TEXT line {} exceeds 100 columns ({} cols): {line}",
+                line_idx + 1,
+                line.chars().count()
             );
         }
 
