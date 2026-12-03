@@ -116,6 +116,20 @@ pub enum StewardError {
     Storage(String),
     /// Protocol or encoding invariant failure.
     Protocol(String),
+    /// Contextual CLI, healthcheck, storage, or startup-reconciliation error preserving stable
+    /// machine error codes while providing domain-accurate summaries, remediation hints, and retryability.
+    Contextual {
+        /// Stable `SCREAMING_SNAKE_CASE` error identifier (`"STEWARD_PROTOCOL"`, `"STEWARD_STORAGE"`, etc.).
+        code: &'static str,
+        /// Concise high-level summary phrase without repeating `detail`.
+        summary: String,
+        /// Specific scrubbed detail displayed after `summary` and stored in `StructuredError.cause`.
+        detail: String,
+        /// Actionable operator remediation hint tailored to this failure domain.
+        hint: &'static str,
+        /// Whether retrying the identical operation may succeed automatically.
+        retryable: bool,
+    },
 }
 
 impl From<StandAloneError> for StewardError {
@@ -235,6 +249,15 @@ impl fmt::Display for StewardError {
             }
             Self::Storage(msg) => write!(f, "durable steward storage error: {msg}"),
             Self::Protocol(msg) => write!(f, "steward protocol error: {msg}"),
+            Self::Contextual {
+                summary, detail, ..
+            } => {
+                if detail.is_empty() {
+                    write!(f, "{summary}")
+                } else {
+                    write!(f, "{summary}: {detail}")
+                }
+            }
         }
     }
 }
@@ -242,6 +265,91 @@ impl fmt::Display for StewardError {
 impl std::error::Error for StewardError {}
 
 impl StewardError {
+    /// Constructs a CLI/config/guard error preserving `"STEWARD_PROTOCOL"` with CLI usage hint.
+    #[must_use]
+    pub(crate) fn cli_usage(detail: impl Into<String>) -> Self {
+        Self::Contextual {
+            code: "STEWARD_PROTOCOL",
+            summary: "invalid CLI argument or configuration".to_owned(),
+            detail: detail.into(),
+            hint: "verify subcommand flags, STEWARD_* environment variables, and fail-closed guards; run 'league-steward --help' for usage",
+            retryable: false,
+        }
+    }
+
+    /// Constructs a retryable loopback healthcheck failure preserving `"STEWARD_PROTOCOL"`.
+    #[must_use]
+    pub(crate) fn healthcheck_failed(attempts: u32, detail: impl Into<String>) -> Self {
+        Self::Contextual {
+            code: "STEWARD_PROTOCOL",
+            summary: format!("healthcheck failed after {attempts} attempt(s)"),
+            detail: detail.into(),
+            hint: "verify 'league-steward serve' is running on the configured loopback host/port and inspect GET /v1/healthz for degraded status",
+            retryable: true,
+        }
+    }
+
+    /// Constructs a startup reconciliation halt error preserving `"STEWARD_PROTOCOL"`.
+    #[must_use]
+    pub(crate) fn reconciliation_halt(summary: &'static str, detail: impl Into<String>) -> Self {
+        Self::Contextual {
+            code: "STEWARD_PROTOCOL",
+            summary: summary.to_owned(),
+            detail: detail.into(),
+            hint: "run 'league-steward status --data-dir <path>' to inspect interrupted tx_intents and verify or reconcile the pending step on XRPL before restarting",
+            retryable: false,
+        }
+    }
+
+    /// Constructs a durable storage error with a domain-specific recovery hint (`"STEWARD_STORAGE"`).
+    #[must_use]
+    pub(crate) fn storage_with_hint(
+        summary: &'static str,
+        detail: impl Into<String>,
+        hint: &'static str,
+    ) -> Self {
+        Self::Contextual {
+            code: "STEWARD_STORAGE",
+            summary: summary.to_owned(),
+            detail: detail.into(),
+            hint,
+            retryable: false,
+        }
+    }
+
+    /// Returns `true` when this error reflects a transient RPC, relay, clock, or HTTP condition
+    /// that may resolve on automatic retry (`daemon` poll loop & HTTP `503 Retry-After: 1`).
+    #[must_use]
+    pub(crate) fn is_transient(&self) -> bool {
+        match self {
+            Self::Ledger(LedgerError::Transport(_) | LedgerError::Reply(_))
+            | Self::StandAlone(StandAloneError::Transport(_) | StandAloneError::Reply(_))
+            | Self::DrandRelayFailed(_)
+            | Self::DrandAnchorFailed(_)
+            | Self::HistoryGap { .. } => true,
+            Self::Ledger(LedgerError::Rpc { error, .. })
+            | Self::StandAlone(StandAloneError::Rpc { error, .. }) => !matches!(
+                error.as_str(),
+                "actNotFound" | "invalidParams" | "unknownCmd"
+            ),
+            Self::StandAlone(StandAloneError::TxFailed { result, .. }) => {
+                result.starts_with("tel")
+                    || result.starts_with("ter")
+                    || matches!(result.as_str(), "tefMAX_LEDGER" | "max_attempts_exhausted")
+            }
+            Self::Protocol(msg) => {
+                msg.contains("did not reach")
+                    || msg.contains("future round")
+                    || msg.contains("HTTP timeout")
+                    || msg.contains("rate limit")
+                    || msg.contains("temporarily unavailable")
+                    || msg.contains("timed out")
+            }
+            Self::Contextual { retryable, .. } => *retryable,
+            _ => false,
+        }
+    }
+
     /// Stable `SCREAMING_SNAKE_CASE` error identifier (`SHIP_GATE.md` `:26`).
     #[must_use]
     pub const fn code(&self) -> &'static str {
@@ -267,6 +375,7 @@ impl StewardError {
             Self::DrandAnchorFailed(_) => "STEWARD_DRAND_ANCHOR",
             Self::Storage(_) => "STEWARD_STORAGE",
             Self::Protocol(_) => "STEWARD_PROTOCOL",
+            Self::Contextual { code, .. } => code,
         }
     }
 }
@@ -285,14 +394,14 @@ impl ToStructuredError for StewardError {
             ),
             Self::GenesisFlagsMismatch(detail) => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                "authority genesis flags mismatch",
                 "enable RequireAuth, Clawback, Locking, DefaultRipple, and DisallowXRP on Authority with TransferRate unset before issuing trust lines",
                 false,
             )
             .with_cause(detail),
             Self::TicketPoolExhausted(detail) => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                "ticket pool error",
                 "allocate fresh tickets with TicketCreate before submitting concurrent turn transactions",
                 true,
             )
@@ -317,14 +426,23 @@ impl ToStructuredError for StewardError {
             ),
             Self::FirewallDropped(rec) => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                scrub_secret_text(&format!(
+                    "memo firewall dropped tx {} from {}",
+                    rec.tx_hash, rec.sender
+                )),
                 "send Phase-2 commits solely from seated accounts using MemoType ml.commit.v2 and 64-hex SHA-256 MemoData",
                 false,
             )
             .with_cause(rec.reason.code()),
-            Self::BatchInnerFailed { detail, .. } => StructuredError::new(
+            Self::BatchInnerFailed {
+                outer_hash,
+                inner_hash,
+                detail,
+            } => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                scrub_secret_text(&format!(
+                    "batch {outer_hash} inner tx {inner_hash} verification failed"
+                )),
                 "inspect every inner Batch transaction result and ParentBatchID; aborted tfAllOrNothing batches leave balances untouched",
                 false,
             )
@@ -343,62 +461,85 @@ impl ToStructuredError for StewardError {
             ),
             Self::ArchivistIntegrity(msg) => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                "archivist mirror error",
                 "verify the event-sourced Archivist mirror hash chain and post-sweep state digests",
                 false,
             )
             .with_cause(msg),
             Self::PhoenixRehydrationFailed(msg) => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                "phoenix state rehydration failed",
                 "inspect the 3-wave Phoenix rehydration batches, tickets, and 3-ledger close budget",
                 false,
             )
             .with_cause(msg),
             Self::HistoryGap {
-                complete_ledgers, ..
+                start_ledger,
+                end_ledger,
+                complete_ledgers,
             } => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                format!(
+                    "ledger history does not cover [{start_ledger}..={end_ledger}]; refusing to declare expiry"
+                ),
                 "fail over to an archival Testnet Clio RPC node covering the full [A..=LLS] window before retrying",
                 true,
             )
             .with_cause(complete_ledgers),
             Self::RegentPolicyViolation(msg) => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                "regent delegated transaction refused",
                 "submit Standing Regent delegated actions standalone using only permitted non-burn game transaction types",
                 false,
             )
             .with_cause(msg),
             Self::DrandRelayFailed(msg) => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                "drand quicknet multi-relay fetch failed",
                 "verify League of Entropy quicknet relays (api*.drand.sh v2 / drand.cloudflare.com v1) are reachable and retry once the target round has published",
                 true,
             )
             .with_cause(msg),
             Self::DrandAnchorFailed(msg) => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                "drand L_anchor consensus header resolution failed",
                 "ensure validated XRPL headers cover L_last through the first consensus-time L_anchor (close_flags & 0x01 == 0) with valid parent_hash continuity",
                 true,
             )
             .with_cause(msg),
             Self::Storage(msg) => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                "durable steward storage error",
                 "verify durable SQLite WAL path permissions, schema version, and ensure no secret seeds are written to SQLite",
                 false,
             )
             .with_cause(msg),
             Self::Protocol(msg) => StructuredError::new(
                 self.code(),
-                scrub_secret_text(&self.to_string()),
+                "steward protocol error",
                 "check Steward protocol invariants and transaction encoding parameters",
                 false,
             )
             .with_cause(msg),
+            Self::Contextual {
+                summary,
+                detail,
+                hint,
+                retryable,
+                ..
+            } => {
+                let err = StructuredError::new(
+                    self.code(),
+                    scrub_secret_text(summary),
+                    hint,
+                    *retryable,
+                );
+                if detail.is_empty() {
+                    err
+                } else {
+                    err.with_cause(detail)
+                }
+            }
         }
     }
 }
@@ -581,5 +722,124 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn steward_error_no_duplicate_cause_and_contextual_operator_hints() {
+        let drop_rec = IngressDropRecord {
+            tx_hash: "DEAD".into(),
+            sender: "rSeat0".into(),
+            reason: IngressDropReason::InvalidDigestGrammar,
+        };
+        let no_dup_cases = [
+            (
+                StewardError::GenesisFlagsMismatch("lsfAllowTrustLineClawback missing".into()),
+                "lsfAllowTrustLineClawback missing",
+            ),
+            (
+                StewardError::TicketPoolExhausted("zero remaining tickets".into()),
+                "zero remaining tickets",
+            ),
+            (
+                StewardError::FirewallDropped(drop_rec),
+                "INGRESS_INVALID_DIGEST",
+            ),
+            (
+                StewardError::BatchInnerFailed {
+                    outer_hash: "OUT9".into(),
+                    inner_hash: "IN9".into(),
+                    detail: "tecUNFUNDED_PAYMENT".into(),
+                },
+                "tecUNFUNDED_PAYMENT",
+            ),
+            (
+                StewardError::ArchivistIntegrity("hash chain break at seq 4".into()),
+                "hash chain break at seq 4",
+            ),
+            (
+                StewardError::PhoenixRehydrationFailed("wave2 exceeded 3 ledgers".into()),
+                "wave2 exceeded 3 ledgers",
+            ),
+            (
+                StewardError::HistoryGap {
+                    start_ledger: 100,
+                    end_ledger: 120,
+                    complete_ledgers: "105-120".into(),
+                },
+                "105-120",
+            ),
+            (
+                StewardError::RegentPolicyViolation("forbidden OfferCancel".into()),
+                "forbidden OfferCancel",
+            ),
+            (
+                StewardError::DrandRelayFailed("all 3 relays returned HTTP 503".into()),
+                "all 3 relays returned HTTP 503",
+            ),
+            (
+                StewardError::DrandAnchorFailed("non-consensus anchor ledger".into()),
+                "non-consensus anchor ledger",
+            ),
+            (
+                StewardError::Storage("busy lock timeout".into()),
+                "busy lock timeout",
+            ),
+            (
+                StewardError::Protocol("malformed hex blob".into()),
+                "malformed hex blob",
+            ),
+        ];
+        for (err, sentinel) in no_dup_cases {
+            let se = err.to_structured_error();
+            assert_eq!(se.cause.as_deref(), Some(sentinel));
+            assert!(
+                !se.message.contains(sentinel),
+                "message duplicated cause `{sentinel}`: {}",
+                se.message
+            );
+            assert_eq!(
+                se.format_text().matches(sentinel).count(),
+                1,
+                "formatted text repeated cause `{sentinel}`: {}",
+                se.format_text()
+            );
+        }
+
+        let cli_err = StewardError::cli_usage("unrecognized status flag `--json`");
+        assert_eq!(cli_err.code(), "STEWARD_PROTOCOL");
+        let cli_se = cli_err.to_structured_error();
+        assert_eq!(cli_se.code, "STEWARD_PROTOCOL");
+        assert!(!cli_se.retryable);
+        assert!(cli_se.hint.contains("--help"));
+        assert!(!cli_se.hint.contains("transaction encoding"));
+        assert!(!cli_err.is_transient());
+
+        let hc_err = StewardError::healthcheck_failed(
+            2,
+            "healthz returned HTTP 503: degraded sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r",
+        );
+        assert_eq!(hc_err.code(), "STEWARD_PROTOCOL");
+        let hc_se = hc_err.to_structured_error();
+        assert_eq!(hc_se.code, "STEWARD_PROTOCOL");
+        assert!(hc_se.retryable);
+        assert!(hc_se.hint.contains("/v1/healthz"));
+        assert!(
+            !hc_se
+                .format_text()
+                .contains("sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r")
+        );
+
+        let rec_err = StewardError::reconciliation_halt(
+            "interrupted mid-settlement step requires operator reconciliation",
+            "turn=2 step_idx=0",
+        );
+        assert_eq!(rec_err.code(), "STEWARD_PROTOCOL");
+        let rec_se = rec_err.to_structured_error();
+        assert!(rec_se.hint.contains("league-steward status --data-dir"));
+        assert!(!rec_se.retryable);
+
+        assert!(StewardError::DrandRelayFailed("timeout".into()).is_transient());
+        assert!(StewardError::Protocol("request HTTP timeout after 5s".into()).is_transient());
+        assert!(!StewardError::Protocol("bad memo encoding".into()).is_transient());
     }
 }

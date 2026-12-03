@@ -53,8 +53,8 @@ use crate::ledger_client::{
     prewarm_testnet_treasury, save_ephemeral_treasury, validate_treasury_file_outside_dirs,
 };
 use crate::reconcile::{
-    ReconcileOutcome, ReconcileRequest, expected_account_lines_snapshot_from_archivist,
-    reconcile_on_startup,
+    ReconcileAction, ReconcileOutcome, ReconcileRequest,
+    expected_account_lines_snapshot_from_archivist, reconcile_on_startup,
 };
 use crate::reserve::{
     DEFAULT_BASE_RESERVE_DROPS, DEFAULT_OWNER_RESERVE_DROPS, DEFAULT_TESTNET_FAUCET_GRANT_DROPS,
@@ -108,26 +108,55 @@ Usage:
   league-steward status [--data-dir <path>]
   league-steward cleanup [--data-dir <path>] [--keyring-file <path>] [--treasury-file <path>] [--backend <testnet|standalone>] [--rpc-url <url>]
   league-steward healthcheck [--url <http://127.0.0.1:8470>] [--retries <u32>] [--retry-delay-ms <u64>] [--timeout-secs <u64>]
-  league-steward --help | -h
-  league-steward --version | -V
+  league-steward --help | -h | <subcommand> --help | -h
+  league-steward --version | -V | <subcommand> --version | -V
 
-Serve options (CLI flags override STEWARD_* environment variables):
-  --bind-host <addr>           Loopback bind address only (default 127.0.0.1, STEWARD_BIND_HOST)
-  --port <u16>                 Loopback HTTP port (default 8470, STEWARD_PORT)
-  --backend <testnet|standalone> XRPL backend (default testnet, STEWARD_BACKEND)
-  --rpc-url <url>              Loopback stand-alone xrpld HTTP URL (standalone only, STEWARD_RPC_URL)
+Note: CLI flags override matching STEWARD_* environment variables (except as noted below).
+
+Serve options:
+  --bind-host <addr>           Loopback bind address only (127.0.0.1, localhost, or ::1; non-loopback refused because Caddy 2 owns TLS on :443; default 127.0.0.1, STEWARD_BIND_HOST)
+  --port <u16>                 Loopback HTTP port (0 allocates ephemeral port; default 8470, STEWARD_PORT)
+  --backend <testnet|standalone>
+                               XRPL backend (default testnet, STEWARD_BACKEND; standalone requires --rpc-url)
+  --rpc-url <url>              Plain loopback http://127.0.0.1:<port> or http://localhost:<port> xrpld URL (valid only with --backend standalone; STEWARD_RPC_URL)
   --table-id <u64>             Table identifier >= 1 (default 1, STEWARD_TABLE_ID)
-  --seats <4..=6>              Total seats at the table (default 4, STEWARD_SEATS)
-  --human-seats <csv>          Comma-separated human seat indices (default 0,1, STEWARD_HUMAN_SEATS)
-  --preset <season|live-club>  Turn-pace preset (default season, STEWARD_PRESET)
+  --seats <4..=6>              Total seats at the table in 4..=6 (default 4, STEWARD_SEATS)
+  --human-seats <csv>          Comma-separated human seat indices in 0..<seats>; pass \"\" to enable all-AI seats (default 0,1, STEWARD_HUMAN_SEATS)
+  --preset <season|live-club>  Turn-pace preset (season 12h or live-club 10m; default season, STEWARD_PRESET)
   --clock-scale <u32>          Display clock scale >= 1 (default 1, STEWARD_CLOCK_SCALE)
   --layout-seed <u64>          Chiral ring layout seed (default 1, STEWARD_LAYOUT_SEED)
-  --data-dir <path>            Durable SQLite WAL + Archivist dir (default /var/lib/merchant-league, STEWARD_DATA_DIR)
-  --keyring-file <path>        Table XRPL keyring path outside data-dir & git (default /etc/merchant-league/keyring.json, STEWARD_KEYRING_FILE)
-  --treasury-file <path>       Testnet Master Treasury path outside data-dir & git (default /etc/merchant-league/treasury.json, STEWARD_TREASURY_FILE)
-  --auto-prewarm-xrp <u64>     Minimum Master Treasury XRP on Testnet bootstrap (default 400, STEWARD_AUTO_PREWARM_XRP)
-  --max-turns <u8>             Optional clean exit after turn exceeds N (STEWARD_MAX_TURNS)
+  --data-dir <path>            Durable SQLite WAL + Archivist directory (default /var/lib/merchant-league, STEWARD_DATA_DIR)
+  --keyring-file <path>        Table XRPL keyring JSON strictly outside --data-dir & git repos (default /etc/merchant-league/keyring.json, STEWARD_KEYRING_FILE)
+  --treasury-file <path>       Testnet Master Treasury JSON strictly outside --data-dir & git repos (default /etc/merchant-league/treasury.json, STEWARD_TREASURY_FILE)
+  --auto-prewarm-xrp <u64>     Minimum Master Treasury XRP on Testnet bootstrap; 0 disables auto-faucet top-up and requires --treasury-file to already exist (default 400, STEWARD_AUTO_PREWARM_XRP)
+  --max-turns <u8>             Optional >= 1 clean exit after active turn exceeds N (STEWARD_MAX_TURNS)
   --stop-file <path>           Optional sentinel file triggering graceful drain & WAL checkpoint (STEWARD_STOP_FILE)
+
+Preflight options (Testnet RPC, 8 amendments, drand quicknet relays, optional treasury):
+  --treasury-file <path>       Optional Master Treasury seed file strictly outside STEWARD_DATA_DIR & git repos (STEWARD_TREASURY_FILE; omitting skips treasury checks instead of defaulting to /etc/merchant-league/treasury.json)
+  --prewarm-xrp <u64>          Optional Testnet faucet pre-warm target in XRP >= 50 (requires --treasury-file or STEWARD_TREASURY_FILE)
+
+Status options (zero-secret SQLite WAL inspector):
+  --data-dir <path>            Durable directory containing steward.sqlite3 (default /var/lib/merchant-league, STEWARD_DATA_DIR)
+
+Cleanup options (ordered 3-wave reserve reclamation; zero AccountDelete):
+  --data-dir <path>            Durable data directory checked for secret containment (default /var/lib/merchant-league, STEWARD_DATA_DIR)
+  --keyring-file <path>        Table XRPL keyring JSON strictly outside --data-dir & git repos (default /etc/merchant-league/keyring.json, STEWARD_KEYRING_FILE)
+  --treasury-file <path>       Testnet Master Treasury JSON strictly outside --data-dir & git repos (default /etc/merchant-league/treasury.json, STEWARD_TREASURY_FILE)
+  --backend <testnet|standalone>
+                               XRPL backend (default testnet, STEWARD_BACKEND)
+  --rpc-url <url>              Plain loopback HTTP xrpld URL (required for standalone, forbidden for testnet, STEWARD_RPC_URL)
+
+Healthcheck options (loopback HTTP GET /v1/healthz probe):
+  --url <url>                  Plain loopback http://127.0.0.1:<port> or http://localhost:<port> (default http://127.0.0.1:${STEWARD_PORT:-8470})
+  --retries <u32>              Total probe attempts >= 1 (default 1)
+  --retry-delay-ms <u64>       Delay between failed probe attempts in ms (default 500)
+  --timeout-secs <u64>         Per-attempt HTTP timeout in seconds >= 1 (default 5)
+
+Exit codes:
+  0  Clean completion (or --help / --version)
+  1  Invalid CLI arguments, STEWARD_* configuration, or fail-closed guard refusal
+  2  Runtime, XRPL ledger, SQLite storage, or healthcheck failure
 ";
 
 /// Target XRPL ledger backend for `serve` and `cleanup`.
@@ -146,7 +175,7 @@ impl DaemonBackend {
         match raw.trim().to_ascii_lowercase().as_str() {
             "testnet" => Ok(Self::Testnet),
             "standalone" | "stand-alone" => Ok(Self::Standalone),
-            other => Err(StewardError::Protocol(format!(
+            other => Err(StewardError::cli_usage(format!(
                 "invalid --backend `{other}` (expected `testnet` or `standalone`)"
             ))),
         }
@@ -432,9 +461,8 @@ struct DaemonMetaJson {
 pub fn validate_loopback_bind_host(raw: &str) -> Result<IpAddr, StewardError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(StewardError::Protocol(
-            "empty --bind-host; league-steward binds loopback only because Caddy 2 owns public TLS termination on :443"
-                .to_owned(),
+        return Err(StewardError::cli_usage(
+            "empty --bind-host; league-steward binds loopback only because Caddy 2 owns public TLS termination on :443",
         ));
     }
     if trimmed.eq_ignore_ascii_case("localhost") {
@@ -445,12 +473,12 @@ pub fn validate_loopback_bind_host(raw: &str) -> Result<IpAddr, StewardError> {
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(trimmed);
     let ip: IpAddr = unbracketed.parse().map_err(|_| {
-        StewardError::Protocol(format!(
+        StewardError::cli_usage(format!(
             "refusing non-loopback --bind-host `{trimmed}`; league-steward only binds loopback (127.0.0.1 / ::1) because Caddy 2 owns public TLS termination on :443"
         ))
     })?;
     if !ip.is_loopback() {
-        return Err(StewardError::Protocol(format!(
+        return Err(StewardError::cli_usage(format!(
             "refusing non-loopback --bind-host `{ip}`; league-steward only binds loopback (127.0.0.1 / ::1) because Caddy 2 owns public TLS termination on :443"
         )));
     }
@@ -476,7 +504,9 @@ pub fn validate_secret_file_path(
     extra_forbidden: &[&Path],
 ) -> Result<PathBuf, StewardError> {
     if secret_path.as_os_str().is_empty() {
-        return Err(StewardError::Protocol(format!("{label} must not be empty")));
+        return Err(StewardError::cli_usage(format!(
+            "{label} must not be empty"
+        )));
     }
     let cwd = std::env::current_dir()
         .map_err(|e| StewardError::Protocol(format!("resolve current directory failed: {e}")))?;
@@ -502,7 +532,7 @@ pub fn validate_secret_file_path(
     }
     let refs: Vec<&Path> = forbidden_owned.iter().map(PathBuf::as_path).collect();
     validate_treasury_file_outside_dirs(secret_path, &refs).map_err(|_| {
-        StewardError::Protocol(format!(
+        StewardError::cli_usage(format!(
             "refusing {label} inside --data-dir or git repository; place XRPL seeds in a dedicated 0700 secrets directory (e.g. /etc/merchant-league/) separate from SQLite WAL backups"
         ))
     })
@@ -512,7 +542,7 @@ fn parse_preset_value(raw: &str) -> Result<TurnPacePreset, StewardError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "season" | "season-mode" | "season_mode" => Ok(TurnPacePreset::SeasonMode),
         "live-club" | "live_club" | "live" => Ok(TurnPacePreset::LiveClub),
-        other => Err(StewardError::Protocol(format!(
+        other => Err(StewardError::cli_usage(format!(
             "invalid --preset `{other}` (expected `season` or `live-club`)"
         ))),
     }
@@ -527,17 +557,17 @@ fn parse_human_seats_csv(raw: &str, seat_count: u8) -> Result<Vec<u8>, StewardEr
     for part in trimmed.split(',') {
         let tok = part.trim();
         if tok.is_empty() {
-            return Err(StewardError::Protocol(format!(
+            return Err(StewardError::cli_usage(format!(
                 "invalid --human-seats `{raw}`: empty entry"
             )));
         }
         let seat: u8 = tok.parse().map_err(|_| {
-            StewardError::Protocol(format!(
+            StewardError::cli_usage(format!(
                 "invalid --human-seats entry `{tok}` (expected integer in 0..{seat_count})"
             ))
         })?;
         if seat >= seat_count {
-            return Err(StewardError::Protocol(format!(
+            return Err(StewardError::cli_usage(format!(
                 "--human-seats entry {seat} out of range for --seats {seat_count}"
             )));
         }
@@ -563,9 +593,31 @@ fn take_flag_value<'a>(
         Some(v) => Ok((v, 1)),
         None => match tokens.get(idx + 1) {
             Some(v) => Ok((v.as_str(), 2)),
-            None => Err(StewardError::Protocol(format!("{flag} requires a value"))),
+            None => Err(StewardError::cli_usage(format!("{flag} requires a value"))),
         },
     }
+}
+
+fn parse_subcommand_flag_token<'a>(
+    subcommand: &str,
+    known_flags: &[&str],
+    tokens: &'a [String],
+    idx: usize,
+) -> Result<(&'a str, &'a str, usize), StewardError> {
+    let raw = tokens[idx].as_str();
+    let (flag, inline) = split_flag_token(raw);
+    if !flag.starts_with('-') {
+        return Err(StewardError::cli_usage(format!(
+            "unexpected positional argument `{raw}` for `{subcommand}` (options must use `--flag <value>`)"
+        )));
+    }
+    if !known_flags.contains(&flag) {
+        return Err(StewardError::cli_usage(format!(
+            "unrecognized {subcommand} flag `{flag}`"
+        )));
+    }
+    let (val, step) = take_flag_value(flag, inline, tokens, idx)?;
+    Ok((flag, val, step))
 }
 
 fn env_non_empty<E>(env_reader: &mut E, key: &str) -> Option<String>
@@ -588,9 +640,8 @@ where
     E: FnMut(&str) -> Option<String>,
 {
     if args.is_empty() {
-        return Err(StewardError::Protocol(
-            "missing subcommand (expected `serve`, `preflight`, `status`, `cleanup`, `healthcheck`, `--help`, or `--version`)"
-                .to_owned(),
+        return Err(StewardError::cli_usage(
+            "missing subcommand (expected `serve`, `preflight`, `status`, `cleanup`, `healthcheck`, `--help`, or `--version`)",
         ));
     }
     let first = args[0].as_str();
@@ -605,6 +656,12 @@ where
     {
         return Ok(DaemonCommand::Help);
     }
+    if args[1..]
+        .iter()
+        .any(|a| matches!(a.as_str(), "-V" | "--version"))
+    {
+        return Ok(DaemonCommand::Version);
+    }
 
     match first {
         "serve" => parse_serve_args(&args[1..], &mut env_reader).map(DaemonCommand::Serve),
@@ -616,11 +673,30 @@ where
         "healthcheck" => {
             parse_healthcheck_args(&args[1..], &mut env_reader).map(DaemonCommand::Healthcheck)
         }
-        other => Err(StewardError::Protocol(format!(
+        other => Err(StewardError::cli_usage(format!(
             "unknown subcommand `{other}` (expected `serve`, `preflight`, `status`, `cleanup`, or `healthcheck`)"
         ))),
     }
 }
+
+const SERVE_FLAGS: &[&str] = &[
+    "--bind-host",
+    "--port",
+    "--backend",
+    "--rpc-url",
+    "--table-id",
+    "--seats",
+    "--human-seats",
+    "--preset",
+    "--clock-scale",
+    "--layout-seed",
+    "--data-dir",
+    "--keyring-file",
+    "--treasury-file",
+    "--auto-prewarm-xrp",
+    "--max-turns",
+    "--stop-file",
+];
 
 fn parse_serve_args<E>(tokens: &[String], env_reader: &mut E) -> Result<ServeConfig, StewardError>
 where
@@ -645,37 +721,36 @@ where
 
     let mut idx = 0;
     while idx < tokens.len() {
-        let (flag, inline) = split_flag_token(&tokens[idx]);
-        let (val, step) = take_flag_value(flag, inline, tokens, idx)?;
+        let (flag, val, step) = parse_subcommand_flag_token("serve", SERVE_FLAGS, tokens, idx)?;
         match flag {
             "--bind-host" => bind_host = Some(val.to_owned()),
             "--port" => {
                 port = Some(val.parse::<u16>().map_err(|_| {
-                    StewardError::Protocol(format!("invalid --port `{val}` (expected u16)"))
+                    StewardError::cli_usage(format!("invalid --port `{val}` (expected u16)"))
                 })?);
             }
             "--backend" => backend = Some(DaemonBackend::parse(val)?),
             "--rpc-url" => rpc_url = Some(val.to_owned()),
             "--table-id" => {
                 table_id = Some(val.parse::<u64>().map_err(|_| {
-                    StewardError::Protocol(format!("invalid --table-id `{val}` (expected u64)"))
+                    StewardError::cli_usage(format!("invalid --table-id `{val}` (expected u64)"))
                 })?);
             }
             "--seats" => {
                 seats = Some(val.parse::<u8>().map_err(|_| {
-                    StewardError::Protocol(format!("invalid --seats `{val}` (expected 4..=6)"))
+                    StewardError::cli_usage(format!("invalid --seats `{val}` (expected 4..=6)"))
                 })?);
             }
             "--human-seats" => human_seats_raw = Some(val.to_owned()),
             "--preset" => preset = Some(parse_preset_value(val)?),
             "--clock-scale" => {
                 clock_scale = Some(val.parse::<u32>().map_err(|_| {
-                    StewardError::Protocol(format!("invalid --clock-scale `{val}` (expected u32)"))
+                    StewardError::cli_usage(format!("invalid --clock-scale `{val}` (expected u32)"))
                 })?);
             }
             "--layout-seed" => {
                 layout_seed = Some(val.parse::<u64>().map_err(|_| {
-                    StewardError::Protocol(format!("invalid --layout-seed `{val}` (expected u64)"))
+                    StewardError::cli_usage(format!("invalid --layout-seed `{val}` (expected u64)"))
                 })?);
             }
             "--data-dir" => data_dir = Some(PathBuf::from(val)),
@@ -683,19 +758,19 @@ where
             "--treasury-file" => treasury_file = Some(PathBuf::from(val)),
             "--auto-prewarm-xrp" => {
                 auto_prewarm_xrp = Some(val.parse::<u64>().map_err(|_| {
-                    StewardError::Protocol(format!(
+                    StewardError::cli_usage(format!(
                         "invalid --auto-prewarm-xrp `{val}` (expected u64)"
                     ))
                 })?);
             }
             "--max-turns" => {
                 max_turns = Some(val.parse::<u8>().map_err(|_| {
-                    StewardError::Protocol(format!("invalid --max-turns `{val}` (expected u8)"))
+                    StewardError::cli_usage(format!("invalid --max-turns `{val}` (expected u8)"))
                 })?);
             }
             "--stop-file" => stop_file = Some(PathBuf::from(val)),
             other => {
-                return Err(StewardError::Protocol(format!(
+                return Err(StewardError::cli_usage(format!(
                     "unrecognized serve flag `{other}`"
                 )));
             }
@@ -712,7 +787,7 @@ where
         Some(p) => p,
         None => match env_non_empty(env_reader, "STEWARD_PORT") {
             Some(v) => v.parse::<u16>().map_err(|_| {
-                StewardError::Protocol(format!("invalid STEWARD_PORT `{v}` (expected u16)"))
+                StewardError::cli_usage(format!("invalid STEWARD_PORT `{v}` (expected u16)"))
             })?,
             None => DEFAULT_PORT,
         },
@@ -729,20 +804,19 @@ where
     let rpc_url_raw = rpc_url.or_else(|| env_non_empty(env_reader, "STEWARD_RPC_URL"));
     let rpc_url = match (backend, rpc_url_raw) {
         (DaemonBackend::Testnet, Some(_)) => {
-            return Err(StewardError::Protocol(
-                "--rpc-url is only valid with --backend standalone; Testnet uses league-ledger's pinned Testnet failover pool"
-                    .to_owned(),
+            return Err(StewardError::cli_usage(
+                "--rpc-url is only valid with --backend standalone; Testnet uses league-ledger's pinned Testnet failover pool",
             ));
         }
         (DaemonBackend::Testnet, None) => None,
         (DaemonBackend::Standalone, None) => {
-            return Err(StewardError::Protocol(
-                "--backend standalone requires --rpc-url (e.g. http://127.0.0.1:5005)".to_owned(),
+            return Err(StewardError::cli_usage(
+                "--backend standalone requires --rpc-url (e.g. http://127.0.0.1:5005)",
             ));
         }
         (DaemonBackend::Standalone, Some(url)) => {
             let norm = require_loopback_http_url(&url)
-                .map_err(|e| StewardError::Protocol(format!("invalid --rpc-url: {e}")))?;
+                .map_err(|e| StewardError::cli_usage(format!("invalid --rpc-url: {e}")))?;
             Some(norm)
         }
     };
@@ -751,26 +825,26 @@ where
         Some(v) => v,
         None => match env_non_empty(env_reader, "STEWARD_TABLE_ID") {
             Some(v) => v.parse::<u64>().map_err(|_| {
-                StewardError::Protocol(format!("invalid STEWARD_TABLE_ID `{v}` (expected u64)"))
+                StewardError::cli_usage(format!("invalid STEWARD_TABLE_ID `{v}` (expected u64)"))
             })?,
             None => 1,
         },
     };
     if table_id == 0 {
-        return Err(StewardError::Protocol("--table-id must be >= 1".to_owned()));
+        return Err(StewardError::cli_usage("--table-id must be >= 1"));
     }
 
     let seats = match seats {
         Some(v) => v,
         None => match env_non_empty(env_reader, "STEWARD_SEATS") {
             Some(v) => v.parse::<u8>().map_err(|_| {
-                StewardError::Protocol(format!("invalid STEWARD_SEATS `{v}` (expected 4..=6)"))
+                StewardError::cli_usage(format!("invalid STEWARD_SEATS `{v}` (expected 4..=6)"))
             })?,
             None => 4,
         },
     };
     if !(4..=6).contains(&seats) {
-        return Err(StewardError::Protocol(format!(
+        return Err(StewardError::cli_usage(format!(
             "--seats must be 4..=6, got {seats}"
         )));
     }
@@ -792,22 +866,20 @@ where
         Some(v) => v,
         None => match env_non_empty(env_reader, "STEWARD_CLOCK_SCALE") {
             Some(v) => v.parse::<u32>().map_err(|_| {
-                StewardError::Protocol(format!("invalid STEWARD_CLOCK_SCALE `{v}` (expected u32)"))
+                StewardError::cli_usage(format!("invalid STEWARD_CLOCK_SCALE `{v}` (expected u32)"))
             })?,
             None => 1,
         },
     };
     if clock_scale == 0 {
-        return Err(StewardError::Protocol(
-            "--clock-scale must be >= 1".to_owned(),
-        ));
+        return Err(StewardError::cli_usage("--clock-scale must be >= 1"));
     }
 
     let layout_seed = match layout_seed {
         Some(v) => v,
         None => match env_non_empty(env_reader, "STEWARD_LAYOUT_SEED") {
             Some(v) => v.parse::<u64>().map_err(|_| {
-                StewardError::Protocol(format!("invalid STEWARD_LAYOUT_SEED `{v}` (expected u64)"))
+                StewardError::cli_usage(format!("invalid STEWARD_LAYOUT_SEED `{v}` (expected u64)"))
             })?,
             None => 1,
         },
@@ -827,7 +899,7 @@ where
         Some(v) => v,
         None => match env_non_empty(env_reader, "STEWARD_AUTO_PREWARM_XRP") {
             Some(v) => v.parse::<u64>().map_err(|_| {
-                StewardError::Protocol(format!(
+                StewardError::cli_usage(format!(
                     "invalid STEWARD_AUTO_PREWARM_XRP `{v}` (expected u64)"
                 ))
             })?,
@@ -839,15 +911,13 @@ where
         Some(v) => Some(v),
         None => match env_non_empty(env_reader, "STEWARD_MAX_TURNS") {
             Some(v) => Some(v.parse::<u8>().map_err(|_| {
-                StewardError::Protocol(format!("invalid STEWARD_MAX_TURNS `{v}` (expected u8)"))
+                StewardError::cli_usage(format!("invalid STEWARD_MAX_TURNS `{v}` (expected u8)"))
             })?),
             None => None,
         },
     };
     if let Some(0) = max_turns {
-        return Err(StewardError::Protocol(
-            "--max-turns must be >= 1".to_owned(),
-        ));
+        return Err(StewardError::cli_usage("--max-turns must be >= 1"));
     }
 
     let stop_file =
@@ -877,6 +947,8 @@ where
     })
 }
 
+const PREFLIGHT_FLAGS: &[&str] = &["--treasury-file", "--prewarm-xrp"];
+
 fn parse_preflight_args<E>(
     tokens: &[String],
     env_reader: &mut E,
@@ -888,17 +960,17 @@ where
     let mut prewarm_xrp: Option<u64> = None;
     let mut idx = 0;
     while idx < tokens.len() {
-        let (flag, inline) = split_flag_token(&tokens[idx]);
-        let (val, step) = take_flag_value(flag, inline, tokens, idx)?;
+        let (flag, val, step) =
+            parse_subcommand_flag_token("preflight", PREFLIGHT_FLAGS, tokens, idx)?;
         match flag {
             "--treasury-file" => treasury_file = Some(PathBuf::from(val)),
             "--prewarm-xrp" => {
                 prewarm_xrp = Some(val.parse::<u64>().map_err(|_| {
-                    StewardError::Protocol(format!("invalid --prewarm-xrp `{val}` (expected u64)"))
+                    StewardError::cli_usage(format!("invalid --prewarm-xrp `{val}` (expected u64)"))
                 })?);
             }
             other => {
-                return Err(StewardError::Protocol(format!(
+                return Err(StewardError::cli_usage(format!(
                     "unrecognized preflight flag `{other}`"
                 )));
             }
@@ -910,13 +982,11 @@ where
         .or_else(|| env_non_empty(env_reader, "STEWARD_TREASURY_FILE").map(PathBuf::from));
     if let Some(target) = prewarm_xrp {
         if target < 50 {
-            return Err(StewardError::Protocol(
-                "--prewarm-xrp must be >= 50".to_owned(),
-            ));
+            return Err(StewardError::cli_usage("--prewarm-xrp must be >= 50"));
         }
         if treasury_file.is_none() {
-            return Err(StewardError::Protocol(
-                "--prewarm-xrp requires --treasury-file (or STEWARD_TREASURY_FILE)".to_owned(),
+            return Err(StewardError::cli_usage(
+                "--prewarm-xrp requires --treasury-file (or STEWARD_TREASURY_FILE)",
             ));
         }
     }
@@ -930,6 +1000,8 @@ where
     })
 }
 
+const STATUS_FLAGS: &[&str] = &["--data-dir"];
+
 fn parse_status_args<E>(tokens: &[String], env_reader: &mut E) -> Result<StatusConfig, StewardError>
 where
     E: FnMut(&str) -> Option<String>,
@@ -937,12 +1009,11 @@ where
     let mut data_dir: Option<PathBuf> = None;
     let mut idx = 0;
     while idx < tokens.len() {
-        let (flag, inline) = split_flag_token(&tokens[idx]);
-        let (val, step) = take_flag_value(flag, inline, tokens, idx)?;
+        let (flag, val, step) = parse_subcommand_flag_token("status", STATUS_FLAGS, tokens, idx)?;
         match flag {
             "--data-dir" => data_dir = Some(PathBuf::from(val)),
             other => {
-                return Err(StewardError::Protocol(format!(
+                return Err(StewardError::cli_usage(format!(
                     "unrecognized status flag `{other}`"
                 )));
             }
@@ -954,6 +1025,14 @@ where
         .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR));
     Ok(StatusConfig { data_dir })
 }
+
+const CLEANUP_FLAGS: &[&str] = &[
+    "--data-dir",
+    "--keyring-file",
+    "--treasury-file",
+    "--backend",
+    "--rpc-url",
+];
 
 fn parse_cleanup_args<E>(
     tokens: &[String],
@@ -970,8 +1049,7 @@ where
 
     let mut idx = 0;
     while idx < tokens.len() {
-        let (flag, inline) = split_flag_token(&tokens[idx]);
-        let (val, step) = take_flag_value(flag, inline, tokens, idx)?;
+        let (flag, val, step) = parse_subcommand_flag_token("cleanup", CLEANUP_FLAGS, tokens, idx)?;
         match flag {
             "--data-dir" => data_dir = Some(PathBuf::from(val)),
             "--keyring-file" => keyring_file = Some(PathBuf::from(val)),
@@ -979,7 +1057,7 @@ where
             "--backend" => backend = Some(DaemonBackend::parse(val)?),
             "--rpc-url" => rpc_url = Some(val.to_owned()),
             other => {
-                return Err(StewardError::Protocol(format!(
+                return Err(StewardError::cli_usage(format!(
                     "unrecognized cleanup flag `{other}`"
                 )));
             }
@@ -1006,19 +1084,19 @@ where
     let rpc_url_raw = rpc_url.or_else(|| env_non_empty(env_reader, "STEWARD_RPC_URL"));
     let rpc_url = match (backend, rpc_url_raw) {
         (DaemonBackend::Testnet, Some(_)) => {
-            return Err(StewardError::Protocol(
-                "--rpc-url is only valid with --backend standalone".to_owned(),
+            return Err(StewardError::cli_usage(
+                "--rpc-url is only valid with --backend standalone",
             ));
         }
         (DaemonBackend::Testnet, None) => None,
         (DaemonBackend::Standalone, None) => {
-            return Err(StewardError::Protocol(
-                "--backend standalone requires --rpc-url".to_owned(),
+            return Err(StewardError::cli_usage(
+                "--backend standalone requires --rpc-url",
             ));
         }
         (DaemonBackend::Standalone, Some(url)) => {
             let norm = require_loopback_http_url(&url)
-                .map_err(|e| StewardError::Protocol(format!("invalid --rpc-url: {e}")))?;
+                .map_err(|e| StewardError::cli_usage(format!("invalid --rpc-url: {e}")))?;
             Some(norm)
         }
     };
@@ -1035,6 +1113,8 @@ where
     })
 }
 
+const HEALTHCHECK_FLAGS: &[&str] = &["--url", "--retries", "--retry-delay-ms", "--timeout-secs"];
+
 fn parse_healthcheck_args<E>(
     tokens: &[String],
     env_reader: &mut E,
@@ -1049,27 +1129,29 @@ where
 
     let mut idx = 0;
     while idx < tokens.len() {
-        let (flag, inline) = split_flag_token(&tokens[idx]);
-        let (val, step) = take_flag_value(flag, inline, tokens, idx)?;
+        let (flag, val, step) =
+            parse_subcommand_flag_token("healthcheck", HEALTHCHECK_FLAGS, tokens, idx)?;
         match flag {
             "--url" => url = Some(val.to_owned()),
             "--retries" => {
                 retries = val.parse::<u32>().map_err(|_| {
-                    StewardError::Protocol(format!("invalid --retries `{val}` (expected u32 >= 1)"))
+                    StewardError::cli_usage(format!(
+                        "invalid --retries `{val}` (expected u32 >= 1)"
+                    ))
                 })?;
             }
             "--retry-delay-ms" => {
                 retry_delay_ms = val.parse::<u64>().map_err(|_| {
-                    StewardError::Protocol(format!("invalid --retry-delay-ms `{val}`"))
+                    StewardError::cli_usage(format!("invalid --retry-delay-ms `{val}`"))
                 })?;
             }
             "--timeout-secs" => {
                 timeout_secs = val.parse::<u64>().map_err(|_| {
-                    StewardError::Protocol(format!("invalid --timeout-secs `{val}`"))
+                    StewardError::cli_usage(format!("invalid --timeout-secs `{val}`"))
                 })?;
             }
             other => {
-                return Err(StewardError::Protocol(format!(
+                return Err(StewardError::cli_usage(format!(
                     "unrecognized healthcheck flag `{other}`"
                 )));
             }
@@ -1078,12 +1160,10 @@ where
     }
 
     if retries == 0 {
-        return Err(StewardError::Protocol("--retries must be >= 1".to_owned()));
+        return Err(StewardError::cli_usage("--retries must be >= 1"));
     }
     if timeout_secs == 0 {
-        return Err(StewardError::Protocol(
-            "--timeout-secs must be >= 1".to_owned(),
-        ));
+        return Err(StewardError::cli_usage("--timeout-secs must be >= 1"));
     }
 
     let raw_url = match url {
@@ -1096,7 +1176,7 @@ where
         }
     };
     let normalized = require_loopback_http_url(&raw_url).map_err(|e| {
-        StewardError::Protocol(format!(
+        StewardError::cli_usage(format!(
             "healthcheck --url must be a plain loopback http://127.0.0.1:<port> URL: {e}"
         ))
     })?;
@@ -1237,33 +1317,78 @@ fn generate_and_save_steward_keyring(
 
 const MAX_CONSECUTIVE_TRANSIENT_POLL_ERRORS: u32 = 120;
 
-fn is_transient_poll_error(err: &StewardError) -> bool {
-    match err {
-        StewardError::Ledger(LedgerError::Transport(_) | LedgerError::Reply(_))
-        | StewardError::StandAlone(StandAloneError::Transport(_) | StandAloneError::Reply(_))
-        | StewardError::DrandRelayFailed(_)
-        | StewardError::DrandAnchorFailed(_)
-        | StewardError::HistoryGap { .. } => true,
-        StewardError::Ledger(LedgerError::Rpc { error, .. })
-        | StewardError::StandAlone(StandAloneError::Rpc { error, .. }) => !matches!(
-            error.as_str(),
-            "actNotFound" | "invalidParams" | "unknownCmd"
+fn format_reconcile_action_summary(action: &ReconcileAction) -> String {
+    match action {
+        ReconcileAction::ResubmitExistingBlob {
+            last_ledger_seq,
+            observed_validated_ledger,
+            resubmitted,
+            preliminary_result,
+            ..
+        } => format!(
+            "ResubmitExistingBlob(last_ledger_seq={last_ledger_seq}, observed_validated_ledger={observed_validated_ledger}, resubmitted={resubmitted}, preliminary_result={})",
+            preliminary_result.as_deref().unwrap_or("none")
         ),
-        StewardError::StandAlone(StandAloneError::TxFailed { result, .. }) => {
-            result.starts_with("tel")
-                || result.starts_with("ter")
-                || matches!(result.as_str(), "tefMAX_LEDGER" | "max_attempts_exhausted")
-        }
-        StewardError::Protocol(msg) => {
-            msg.contains("did not reach")
-                || msg.contains("future round")
-                || msg.contains("HTTP timeout")
-                || msg.contains("rate limit")
-                || msg.contains("temporarily unavailable")
-                || msg.contains("timed out")
-        }
-        _ => false,
+        ReconcileAction::ReplaceOuterTicket {
+            reverted_outer_hash,
+            burned_outer_ticket,
+            preserved_inner_tickets,
+            preserved_inner_hashes,
+        } => format!(
+            "ReplaceOuterTicket(reverted_outer_hash={reverted_outer_hash}, burned_outer_ticket={}, preserved_inner_tickets={preserved_inner_tickets:?}, preserved_inner_hashes_count={})",
+            burned_outer_ticket.map_or_else(|| "none".to_owned(), |t| t.to_string()),
+            preserved_inner_hashes.len()
+        ),
+        ReconcileAction::ResignSameTickets {
+            next_lls,
+            outer_ticket,
+            inner_tickets,
+            inner_hashes,
+            observed_validated_ledger,
+        } => format!(
+            "ResignSameTickets(next_lls={next_lls}, observed_validated_ledger={observed_validated_ledger}, outer_ticket={}, inner_tickets={inner_tickets:?}, inner_hashes_count={})",
+            outer_ticket.map_or_else(|| "none".to_owned(), |t| t.to_string()),
+            inner_hashes.len()
+        ),
     }
+}
+
+fn format_drand_probe_failures(probes: &[DrandRelayProbe]) -> String {
+    probes
+        .iter()
+        .map(|p| {
+            let status_txt = p
+                .status
+                .map_or_else(|| "none".to_owned(), |s| s.to_string());
+            let err_txt = p.error.as_deref().unwrap_or("unknown");
+            format!(
+                "{} ({}): status={status_txt} error={err_txt}",
+                p.base_url, p.api_version
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn extract_scrubbed_healthz_error(body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        let err = val.get("error").and_then(Value::as_str).map(str::trim);
+        let detail = val.get("detail").and_then(Value::as_str).map(str::trim);
+        match (err, detail) {
+            (Some(e), Some(d)) if !e.is_empty() && !d.is_empty() => {
+                return scrub_secret_text(&format!("{e} ({d})"));
+            }
+            (Some(e), _) if !e.is_empty() => return scrub_secret_text(e),
+            (_, Some(d)) if !d.is_empty() => return scrub_secret_text(d),
+            _ => {}
+        }
+    }
+    let truncated: String = trimmed.chars().take(256).collect();
+    scrub_secret_text(&truncated)
 }
 
 fn sleep_with_stop_check(
@@ -1717,22 +1842,31 @@ where
                 turn,
                 step_idx,
                 tx_kind,
-                ..
+                action,
             } => {
-                return Err(StewardError::Protocol(format!(
-                    "interrupted mid-settlement step requires operator reconciliation: turn={turn} step_idx={step_idx} tx_kind={tx_kind}"
-                )));
+                let action_desc = format_reconcile_action_summary(&action);
+                return Err(StewardError::reconciliation_halt(
+                    "interrupted mid-settlement step requires operator reconciliation",
+                    format!(
+                        "turn={turn} step_idx={step_idx} tx_kind={tx_kind} action={action_desc}; inspect with `league-steward status --data-dir {}`",
+                        cfg.data_dir.display()
+                    ),
+                ));
             }
             ReconcileOutcome::StepRejectedPermanent {
                 turn,
                 step_idx,
                 tx_kind,
+                outer_hash,
                 engine_result,
-                ..
             } => {
-                return Err(StewardError::Protocol(format!(
-                    "permanently rejected settlement step blocks resume: turn={turn} step_idx={step_idx} tx_kind={tx_kind} result={engine_result}"
-                )));
+                return Err(StewardError::reconciliation_halt(
+                    "permanently rejected settlement step blocks resume",
+                    format!(
+                        "turn={turn} step_idx={step_idx} tx_kind={tx_kind} outer_hash={outer_hash} result={engine_result}; inspect with `league-steward status --data-dir {}`",
+                        cfg.data_dir.display()
+                    ),
+                ));
             }
         }
 
@@ -1757,13 +1891,18 @@ where
             effective_genesis,
         )
     } else if has_db || has_archivist {
-        return Err(StewardError::Storage(format!(
-            "incomplete persisted state in {}: steward.sqlite3={}, archivist.json={}, keyring={}; refusing to overwrite existing data",
-            cfg.data_dir.display(),
-            has_db,
-            has_archivist,
-            has_keyring
-        )));
+        return Err(StewardError::storage_with_hint(
+            "incomplete persisted steward state; refusing to overwrite existing data",
+            format!(
+                "data_dir={} steward.sqlite3={} archivist.json={} keyring_file={} keyring_exists={}",
+                cfg.data_dir.display(),
+                has_db,
+                has_archivist,
+                cfg.keyring_file.display(),
+                has_keyring
+            ),
+            "verify --data-dir and --keyring-file paths match the existing table, or restore missing files before restarting serve",
+        ));
     } else {
         fs::create_dir_all(&cfg.data_dir).map_err(|e| {
             StewardError::Storage(format!(
@@ -1863,11 +2002,22 @@ where
                 for wal_warn in srv.coordinator_mut().take_wal_warnings() {
                     emit_json_line(stdout, &wal_warn);
                 }
+                if consecutive_poll_errors > 0 {
+                    emit_json_line(
+                        stdout,
+                        &json!({
+                            "event": "poll_error_recovered",
+                            "table_id": srv.coordinator().steward().table_id().0,
+                            "turn": srv.coordinator().steward().turn(),
+                            "after_attempts": consecutive_poll_errors,
+                        }),
+                    );
+                }
                 consecutive_poll_errors = 0;
                 srv.coordinator_mut().set_poll_error_status(0, None);
                 worked
             }
-            Err(err) if is_transient_poll_error(&err) => {
+            Err(err) if err.is_transient() => {
                 for wal_warn in srv.coordinator_mut().take_wal_warnings() {
                     emit_json_line(stdout, &wal_warn);
                 }
@@ -2101,9 +2251,10 @@ where
         }
     }
     if relays_ok == 0 {
-        return Err(StewardError::DrandRelayFailed(
-            "zero drand quicknet relays answered /info with matching chain hash".to_owned(),
-        ));
+        let details = format_drand_probe_failures(&relay_probes);
+        return Err(StewardError::DrandRelayFailed(format!(
+            "zero drand quicknet relays answered /info with matching chain hash: [{details}]"
+        )));
     }
 
     let treasury = if let Some(ref tf_path) = cfg.treasury_file {
@@ -2182,14 +2333,19 @@ fn query_account_xrp_drops_best_effort<T: Transport>(
 pub fn run_status(cfg: &StatusConfig) -> Result<DaemonStatusReport, StewardError> {
     let db_path = cfg.data_dir.join(SQLITE_FILENAME);
     if !db_path.is_file() {
-        return Err(StewardError::Storage(format!(
-            "steward SQLite database not found at {}",
-            db_path.display()
-        )));
+        return Err(StewardError::storage_with_hint(
+            "steward SQLite database not found",
+            db_path.display().to_string(),
+            "check --data-dir / STEWARD_DATA_DIR or initialize a new table state directory with 'league-steward serve'",
+        ));
     }
     let store = StewardStore::open(&db_path)?;
     let clock = store.load_table_clock_state()?.ok_or_else(|| {
-        StewardError::Storage("steward database has no table_clock_state row".to_owned())
+        StewardError::storage_with_hint(
+            "steward database has no table_clock_state row",
+            db_path.display().to_string(),
+            "verify --data-dir points to a table initialized by 'league-steward serve' with a valid table_clock_state row",
+        )
     })?;
     let seats = store.list_seats()?;
     let seats_registered = seats
@@ -2538,7 +2694,7 @@ pub fn run_cleanup_with_client(
 /// Probes `GET <cfg.url>/v1/healthz` over loopback HTTP, verifying HTTP `200` and `"status": "ok"`.
 pub fn run_healthcheck(cfg: &HealthcheckConfig) -> Result<TableHealthStatus, StewardError> {
     let normalized = require_loopback_http_url(&cfg.url)
-        .map_err(|e| StewardError::Protocol(format!("invalid loopback healthcheck URL: {e}")))?;
+        .map_err(|e| StewardError::cli_usage(format!("invalid loopback healthcheck URL: {e}")))?;
     let endpoint = format!("{normalized}v1/healthz");
     let agent = ureq::Agent::config_builder()
         .max_redirects(0)
@@ -2570,7 +2726,12 @@ pub fn run_healthcheck(cfg: &HealthcheckConfig) -> Result<TableHealthStatus, Ste
                         }
                     }
                 } else {
-                    last_err = format!("healthz returned HTTP {status}");
+                    let scrubbed_detail = extract_scrubbed_healthz_error(&body);
+                    if scrubbed_detail.is_empty() {
+                        last_err = format!("healthz returned HTTP {status}");
+                    } else {
+                        last_err = format!("healthz returned HTTP {status}: {scrubbed_detail}");
+                    }
                 }
             }
             Err(err) => {
@@ -2581,9 +2742,7 @@ pub fn run_healthcheck(cfg: &HealthcheckConfig) -> Result<TableHealthStatus, Ste
             std::thread::sleep(Duration::from_millis(cfg.retry_delay_ms));
         }
     }
-    Err(StewardError::Protocol(format!(
-        "healthcheck failed after {attempts} attempt(s): {last_err}"
-    )))
+    Err(StewardError::healthcheck_failed(attempts, last_err))
 }
 
 fn run_live_command(cmd: DaemonCommand, stdout: &mut dyn Write) -> Result<(), StewardError> {
@@ -2873,6 +3032,7 @@ where
         Err(err) => {
             let se = err.to_structured_error();
             let _ = writeln!(stderr, "{}", scrub_secret_text(&se.format_text()));
+            let _ = writeln!(stderr, "Run 'league-steward --help' for usage.");
             return EXIT_USER_ERROR;
         }
     };
@@ -4170,8 +4330,19 @@ mod tests {
             vendored_exact_quicknet_sig,
             Some(&stop_flag),
             &mut out_blocked,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected NeedsAction block"));
+        assert_eq!(blocked_err.code(), "STEWARD_PROTOCOL");
+        let blocked_se = blocked_err.to_structured_error();
+        assert!(blocked_se.hint.contains("league-steward status --data-dir"));
+        assert!(
+            blocked_err.to_string().contains("999999")
+                && blocked_err
+                    .to_string()
+                    .contains("league-steward status --data-dir"),
+            "unexpected NeedsAction error: {blocked_err}"
         );
-        assert!(blocked_err.is_err());
 
         // Fail-closed: RejectedPermanent step blocks resume.
         let store2 = must(
@@ -4197,15 +4368,21 @@ mod tests {
             "insert rejected intent",
         );
         drop(store2);
+        let rejected_err = run_serve_with_client(
+            &ledger_client,
+            &cfg_resume,
+            vendored_exact_quicknet_sig,
+            Some(&stop_flag),
+            &mut out_blocked,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected StepRejectedPermanent block"));
+        assert_eq!(rejected_err.code(), "STEWARD_PROTOCOL");
+        assert!(rejected_err.to_string().contains(&"BB".repeat(32)));
         assert!(
-            run_serve_with_client(
-                &ledger_client,
-                &cfg_resume,
-                vendored_exact_quicknet_sig,
-                Some(&stop_flag),
-                &mut out_blocked,
-            )
-            .is_err()
+            rejected_err
+                .to_string()
+                .contains("league-steward status --data-dir")
         );
 
         // Fail-closed: partial persisted state (sqlite exists, archivist missing) refuses to overwrite.
@@ -4236,15 +4413,20 @@ mod tests {
             data_dir: partial_dir,
             ..cfg_resume.clone()
         };
+        let partial_err = run_serve_with_client(
+            &ledger_client,
+            &partial_cfg,
+            vendored_exact_quicknet_sig,
+            Some(&stop_flag),
+            &mut out_blocked,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected incomplete persisted state refusal"));
+        assert_eq!(partial_err.code(), "STEWARD_STORAGE");
         assert!(
-            run_serve_with_client(
-                &ledger_client,
-                &partial_cfg,
-                vendored_exact_quicknet_sig,
-                Some(&stop_flag),
-                &mut out_blocked,
-            )
-            .is_err()
+            partial_err
+                .to_string()
+                .contains(&partial_cfg.keyring_file.display().to_string())
         );
 
         // Fail-closed: backend network_id mismatch
@@ -4657,22 +4839,25 @@ mod tests {
             Some(0)
         );
 
-        // 3. Zero reachable drand relays -> DrandRelayFailed
+        // 3. Zero reachable drand relays -> DrandRelayFailed with per-relay probe summaries
         let drand_dead = MockDrand(RefCell::new(VecDeque::new()));
-        assert!(matches!(
-            run_preflight_with_clients(
-                &testnet,
-                &relays,
-                &drand_dead,
-                &faucet,
-                &PreflightConfig {
-                    treasury_file: None,
-                    prewarm_xrp: None,
-                },
-                &[],
-            ),
-            Err(StewardError::DrandRelayFailed(_))
-        ));
+        let drand_err = run_preflight_with_clients(
+            &testnet,
+            &relays,
+            &drand_dead,
+            &faucet,
+            &PreflightConfig {
+                treasury_file: None,
+                prewarm_xrp: None,
+            },
+            &[],
+        )
+        .err()
+        .unwrap_or_else(|| panic!("expected DrandRelayFailed"));
+        assert!(
+            matches!(drand_err, StewardError::DrandRelayFailed(ref msg) if msg.contains(&relays[0].base_url)),
+            "expected per-relay probe summary in DrandRelayFailed, got {drand_err}"
+        );
 
         // 4. Full 3-wave cleanup with expired escrow, seat-signed check, creds, oracle, domain, delegation, IOU clawback & Steward sweep!
         let keyring = StewardKeyRing {
@@ -6209,10 +6394,156 @@ mod tests {
 
         let out_txt = String::from_utf8_lossy(&out);
         assert!(out_txt.contains("\"event\":\"poll_error_retry\""));
+        assert!(out_txt.contains("\"event\":\"poll_error_recovered\""));
+        assert!(out_txt.contains("\"after_attempts\":"));
         assert!(out_txt.contains("\"event\":\"turn_settled\""));
         assert!(out_txt.contains("\"event\":\"wal_checkpoint_deferred\""));
         assert!(out_txt.contains("\"stage\":\"shutdown\""));
         assert!(out_txt.contains("\"event\":\"shutdown\""));
         assert!(!out_txt.contains("sEd"));
+    }
+
+    #[test]
+    fn cli_help_trailing_flags_version_status_and_healthcheck_ux() {
+        // 1. Expanded USAGE_TEXT documents all subcommands, env vars, sentinels, and exit codes.
+        for needle in [
+            "Preflight options",
+            "Status options",
+            "Cleanup options",
+            "Healthcheck options",
+            "STEWARD_TREASURY_FILE",
+            "STEWARD_DATA_DIR",
+            "STEWARD_KEYRING_FILE",
+            "STEWARD_BACKEND",
+            "STEWARD_RPC_URL",
+            "STEWARD_PORT",
+            "--prewarm-xrp",
+            "auto-faucet",
+            "all-AI seats",
+            "--retries",
+            "--retry-delay-ms",
+            "--timeout-secs",
+            "Exit codes:",
+        ] {
+            assert!(
+                USAGE_TEXT.contains(needle),
+                "USAGE_TEXT missing expected section/detail `{needle}`"
+            );
+        }
+
+        // 2. Subcommand -V / --version behaves consistently with -h / --help.
+        let empty_env = BTreeMap::new();
+        for sub in ["serve", "preflight", "status", "cleanup", "healthcheck"] {
+            for flag in ["-V", "--version"] {
+                let (code, out, err) = run_cli_capture(&[sub, flag], &empty_env);
+                assert_eq!(code, EXIT_OK, "{sub} {flag} err={err}");
+                assert!(out.contains("league-steward "));
+            }
+        }
+
+        // 3. Trailing unknown flags & positional typos fail cleanly with unrecognized/positional errors
+        // (never `<arg> requires a value`) and emit the `--help` footer.
+        for (args, expected_substr) in [
+            (
+                vec!["status", "--json"],
+                "unrecognized status flag `--json`",
+            ),
+            (
+                vec!["serve", "--verbose"],
+                "unrecognized serve flag `--verbose`",
+            ),
+            (
+                vec!["healthcheck", "--json"],
+                "unrecognized healthcheck flag `--json`",
+            ),
+            (
+                vec!["preflight", "--json"],
+                "unrecognized preflight flag `--json`",
+            ),
+            (
+                vec!["cleanup", "--json"],
+                "unrecognized cleanup flag `--json`",
+            ),
+            (
+                vec!["status", "/var/lib/ml"],
+                "unexpected positional argument `/var/lib/ml` for `status`",
+            ),
+            (
+                vec!["healthcheck", "http://127.0.0.1:8470"],
+                "unexpected positional argument `http://127.0.0.1:8470` for `healthcheck`",
+            ),
+            (vec!["serve", "--port"], "--port requires a value"),
+        ] {
+            let (code, _, stderr_txt) = run_cli_capture(&args, &empty_env);
+            assert_eq!(code, EXIT_USER_ERROR);
+            assert!(
+                stderr_txt.contains(expected_substr),
+                "expected `{expected_substr}` in stderr `{stderr_txt}`"
+            );
+            assert!(
+                !stderr_txt.contains("--json requires a value")
+                    && !stderr_txt.contains("--verbose requires a value")
+                    && !stderr_txt.contains("/var/lib/ml requires a value")
+                    && !stderr_txt.contains("http://127.0.0.1:8470 requires a value"),
+                "misleading missing-value diagnostic in `{stderr_txt}`"
+            );
+            assert!(
+                stderr_txt.contains("Run 'league-steward --help' for usage."),
+                "missing --help footer in `{stderr_txt}`"
+            );
+        }
+
+        // 4. Uninitialized status gives domain-accurate --data-dir / serve hint instead of WAL secret hint.
+        let tmp = TempDirGuard::new("ux_diag");
+        let missing_dir = tmp.path().join("does_not_exist");
+        let st_err = run_status(&StatusConfig {
+            data_dir: missing_dir.clone(),
+        })
+        .err()
+        .unwrap_or_else(|| panic!("expected missing status DB error"));
+        assert_eq!(st_err.code(), "STEWARD_STORAGE");
+        let st_se = st_err.to_structured_error();
+        assert_eq!(st_se.code, "STEWARD_STORAGE");
+        assert!(st_se.hint.contains("--data-dir"));
+        assert!(st_se.hint.contains("serve"));
+        assert!(!st_se.hint.contains("secret seeds are written"));
+
+        // 5. run_healthcheck surfaces scrubbed JSON error/detail from non-200 replies and sets retryable=true.
+        let listener = must(TcpListener::bind(("127.0.0.1", 0)), "bind mock 503 healthz");
+        let port = must(listener.local_addr(), "mock 503 addr").port();
+        let body = serde_json::json!({
+            "error": "table settlement temporarily degraded; retry",
+            "detail": "relay timeout sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r"
+        })
+        .to_string();
+        let raw_http = format!(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let srv_th = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 256];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(raw_http.as_bytes());
+            }
+        });
+        let hc_err = run_healthcheck(&HealthcheckConfig {
+            url: format!("http://127.0.0.1:{port}"),
+            retries: 1,
+            retry_delay_ms: 0,
+            timeout_secs: 2,
+        })
+        .err()
+        .unwrap_or_else(|| panic!("expected healthcheck 503 failure"));
+        let _ = srv_th.join();
+        assert_eq!(hc_err.code(), "STEWARD_PROTOCOL");
+        let hc_se = hc_err.to_structured_error();
+        assert!(hc_se.retryable);
+        assert!(hc_se.hint.contains("/v1/healthz"));
+        let hc_text = hc_se.format_text();
+        assert!(hc_text.contains("HTTP 503"));
+        assert!(hc_text.contains("table settlement temporarily degraded"));
+        assert!(!hc_text.contains("sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r"));
     }
 }

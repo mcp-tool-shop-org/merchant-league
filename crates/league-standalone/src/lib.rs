@@ -106,7 +106,7 @@ impl ToStructuredError for NotStandAlone {
     fn to_structured_error(&self) -> StructuredError {
         StructuredError::new(
             self.code(),
-            self.to_string(),
+            "not a local stand-alone xrpld node",
             "connect only to a loopback http://127.0.0.1:<port> or http://localhost:<port> xrpld node in stand-alone mode (network_id 21337, validation_quorum 0, peers 0)",
             false,
         )
@@ -433,6 +433,19 @@ mod tests {
             assert!(!s.contains(secp_seed));
             assert!(!s.contains("sk-or-secret999"));
         }
+
+        let clean = NotStandAlone::new("wrong network_id 99");
+        let clean_se = clean.to_structured_error();
+        assert_eq!(clean_se.message, "not a local stand-alone xrpld node");
+        assert_eq!(clean_se.cause.as_deref(), Some("wrong network_id 99"));
+        assert!(!clean_se.message.contains("wrong network_id 99"));
+        assert_eq!(
+            clean_se
+                .format_text()
+                .matches("wrong network_id 99")
+                .count(),
+            1
+        );
 
         // Cross-crate identity & JSON contract proof: all crates share `league_error::StructuredError`.
         assert_eq!(
