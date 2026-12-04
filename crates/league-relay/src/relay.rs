@@ -7674,7 +7674,24 @@ fn run_single_automated_seat(
                             result_sha256,
                             result_wire_json: scrubbed_res_wire,
                         });
-                        echoed_calls.push(call);
+                        let mut echoed_call = call;
+                        if seat.backend_kind == BackendKind::Local
+                            && !matches!(
+                                serde_json::from_str::<serde_json::Value>(
+                                    &echoed_call.function.arguments
+                                ),
+                                Ok(serde_json::Value::Object(_))
+                            )
+                        {
+                            // `llama.cpp` `common/chat.cpp` parses every echoed
+                            // `tool_calls[].function.arguments` string as JSON during Jinja
+                            // template rendering and fails with HTTP 500 on truncated or
+                            // non-object JSON. Substitute `"{}"` on the echoed wire message while
+                            // preserving verbatim raw arguments in `tool-round-N.json` and
+                            // returning `MALFORMED_TOOL_CALL` in the tool response.
+                            echoed_call.function.arguments = "{}".to_owned();
+                        }
+                        echoed_calls.push(echoed_call);
                     }
                     let (planned_outcome, planned_err, hit_repeat_limit) = if over_estimate {
                         let msg = observed_cost.map(|c| {

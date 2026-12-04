@@ -5641,6 +5641,25 @@ impl StrictLlamaServerQueueTransport {
                 "{endpoint} returned HTTP 400: Cannot use response_format or json_schema with tools."
             ));
         }
+        // Mirror `llama.cpp` `common/chat.cpp` JSON parsing of echoed assistant tool-call arguments.
+        if let Some(msgs) = v.get("messages").and_then(Value::as_array) {
+            for m in msgs {
+                if let Some(tcs) = m.get("tool_calls").and_then(Value::as_array) {
+                    for tc in tcs {
+                        if let Some(args) = tc
+                            .get("function")
+                            .and_then(|f| f.get("arguments"))
+                            .and_then(Value::as_str)
+                            && !matches!(serde_json::from_str::<Value>(args), Ok(Value::Object(_)))
+                        {
+                            return Err(format!(
+                                "{endpoint} returned HTTP 500: Failed to parse tool call arguments as JSON"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -5841,8 +5860,13 @@ fn llama_server_tools_and_schema_commit_end_to_end_across_off_control_on() {
         mock_tool_call_response_body("m-c0", "call_c0", "draft_turn_orders", &tool_args),
         fenced_chat,
         clean_chat.clone(),
-        // On (4 calls: 3 preview tool calls -> round 3 omits tools & restores response_format -> OK)
-        mock_tool_call_response_body("m-o0", "call_o0", "preview_turn_orders", &tool_args),
+        // On (4 calls: 1 truncated invalid-JSON tool call + 2 valid preview tool calls -> round 3 omits tools & restores response_format -> OK)
+        mock_tool_call_response_body(
+            "m-o0",
+            "call_o0",
+            "preview_turn_orders",
+            r#"{"market_actions":[{"action_kind":"post_offer"#,
+        ),
         mock_tool_call_response_body("m-o1", "call_o1", "preview_turn_orders", &tool_args),
         mock_tool_call_response_body("m-o2", "call_o2", "preview_turn_orders", &tool_args),
         clean_chat,
