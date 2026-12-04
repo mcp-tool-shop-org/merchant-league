@@ -2515,7 +2515,7 @@ pub struct CallLogEntry {
     pub charged_credits: f64,
     /// Wall-clock call duration in milliseconds (`0` when refused or reserved pre-call).
     pub latency_ms: u64,
-    /// Call outcome: `"OK"`, `"TOOL_CALL"`, `"TOOL_ROUND_STORE_WRITE_FAILED"`,
+    /// Call outcome: `"OK"`, `"TOOL_CALL"`, `"SCHEMA_COMMIT"`, `"TOOL_ROUND_STORE_WRITE_FAILED"`,
     /// `"SEAT_OUTPUT_WRITE_FAILED"`, `"TOKENIZE_UNAVAILABLE"`, `"harness"`, `"NO_REPLY"`,
     /// `"LATE_DISCARDED"`, `"RESERVED"`, `"CAP_REACHED"`, `"COST_UNKNOWN"`,
     /// `"COST_OVER_ESTIMATE"`, or `"LEDGER_ERROR"`.
@@ -5332,6 +5332,7 @@ fn entry_marks_cost_unknown(entry: &CallLogEntry) -> bool {
     }
     if entry.outcome == "OK"
         || entry.outcome == "TOOL_CALL"
+        || entry.outcome == "SCHEMA_COMMIT"
         || entry.outcome == "TOOL_ROUND_STORE_WRITE_FAILED"
     {
         return true;
@@ -6534,6 +6535,7 @@ fn run_single_automated_seat(
     let mut preview_calls_used = 0usize;
     let mut tool_round_index = 0usize;
     let mut limit_refusal_sent = false;
+    let mut schema_commit_mode = false;
 
     'http_rounds: loop {
         let mut messages = base_messages.clone();
@@ -6545,7 +6547,25 @@ fn run_single_automated_seat(
                 tool_call_id: tm.tool_call_id.as_deref(),
             });
         }
-        let response_format_wire =
+        let request_tools = if schema_commit_mode
+            || (config.eval_mode && preview_calls_used >= MAX_PREVIEW_TOOL_CALLS_PER_TURN)
+        {
+            None
+        } else {
+            tools_storage.as_deref()
+        };
+        // Real `llama.cpp` `llama-server` (`server-common.cpp`) rejects combining
+        // `response_format` / `json_schema` with `tools` in the same request (`HTTP 400`,
+        // competing GBNF grammars). On `BackendKind::Local` rounds that carry `tools`, omit
+        // `response_format` on the wire while keeping client-side validation and triggering at
+        // most one `SCHEMA_COMMIT` finalization round (`tools: None`, `response_format: Some(...)`)
+        // if a non-tool text reply fails JSON/schema validation before the tool-call limit.
+        let local_tools_suppressed_response_format = seat.backend_kind == BackendKind::Local
+            && request_tools.is_some()
+            && effective_response_format.is_some();
+        let response_format_wire = if local_tools_suppressed_response_format {
+            None
+        } else {
             effective_response_format
                 .as_ref()
                 .map(|rf| ResponseFormatWire {
@@ -6555,13 +6575,8 @@ fn run_single_automated_seat(
                         strict: rf.strict,
                         schema: &rf.schema,
                     },
-                });
-        let request_tools =
-            if config.eval_mode && preview_calls_used >= MAX_PREVIEW_TOOL_CALLS_PER_TURN {
-                None
-            } else {
-                tools_storage.as_deref()
-            };
+                })
+        };
         let (local_thinking_budget, local_reasoning_budget) =
             match config.local_reasoning_budget_key {
                 LocalReasoningBudgetKey::ThinkingTokenBudget => (local_budget, None),
@@ -6627,7 +6642,9 @@ fn run_single_automated_seat(
         };
         for &attempt in max_attempts {
             let trigger = if attempt == 1 {
-                if tool_history.is_empty() {
+                if schema_commit_mode {
+                    "schema_commit"
+                } else if tool_history.is_empty() {
                     "turn"
                 } else {
                     "tool_followup"
@@ -6937,7 +6954,7 @@ fn run_single_automated_seat(
                 persisted_outcome,
                 exclude_thinking,
                 effective_response_format.as_ref(),
-                seat_tool_mode.is_some(),
+                seat_tool_mode.is_some() && !schema_commit_mode,
                 config.preview_tool,
                 &all_keys,
             );
@@ -7390,17 +7407,28 @@ fn run_single_automated_seat(
                         wall_secs,
                         seat.max_per_call_spend,
                     );
+                    let is_schema_commit_transition = local_tools_suppressed_response_format
+                        && !schema_commit_mode
+                        && !is_late_reply
+                        && !over_estimate
+                        && is_local_schema_commit_eligible(&reason)
+                        && !discarded_reply_has_wrong_round_act_messages(
+                            config.round,
+                            discarded_reply.as_ref(),
+                        );
                     let is_final_attempt = config.eval_mode || attempt == 2;
                     let planned_outcome = if is_late_reply {
                         "LATE_DISCARDED"
                     } else if over_estimate {
                         "COST_OVER_ESTIMATE"
+                    } else if is_schema_commit_transition {
+                        "SCHEMA_COMMIT"
                     } else if !is_final_attempt {
                         "harness"
                     } else {
                         "NO_REPLY"
                     };
-                    let (reply_sha256_opt, outcome_label, err_msg, store_failure) = if config
+                    let (reply_sha256_opt, outcome_label, err_opt, store_failure) = if config
                         .keeps_raw_sidecars()
                         && let Some(discarded) = discarded_reply
                     {
@@ -7420,21 +7448,29 @@ fn run_single_automated_seat(
                             &all_keys,
                             redaction_key,
                         ) {
-                            Ok(file_sha) => {
-                                (Some(file_sha), planned_outcome.to_owned(), reason, None)
-                            }
+                            Ok(file_sha) => (
+                                Some(file_sha),
+                                planned_outcome.to_owned(),
+                                (!is_schema_commit_transition).then_some(reason),
+                                None,
+                            ),
                             Err(store_err) => {
                                 let msg = store_err.to_string();
                                 (
                                     None,
                                     "TOOL_ROUND_STORE_WRITE_FAILED".to_owned(),
-                                    msg,
+                                    Some(msg),
                                     Some(store_err),
                                 )
                             }
                         }
                     } else {
-                        (None, planned_outcome.to_owned(), reason, None)
+                        (
+                            None,
+                            planned_outcome.to_owned(),
+                            (!is_schema_commit_transition).then_some(reason),
+                            None,
+                        )
                     };
                     let outcome_for_diag = outcome_label.clone();
                     let entry = CallLogEntry {
@@ -7459,7 +7495,7 @@ fn run_single_automated_seat(
                         charged_credits,
                         latency_ms,
                         outcome: outcome_label,
-                        error: Some(err_msg),
+                        error: err_opt,
                         reservation_id: Some(reservation_id.clone()),
                     };
                     diag_log(diag_sink, LogLevel::Verbose, || {
@@ -7484,11 +7520,23 @@ fn run_single_automated_seat(
                                 detail: e.to_string(),
                             };
                         }
+                        if is_schema_commit_transition
+                            && let Some(lock_err) = &guard.lock_compromised
+                        {
+                            return SeatOutcome::SeatError {
+                                detail: lock_err.to_string(),
+                            };
+                        }
                     }
                     if let Some(err) = store_failure {
                         return SeatOutcome::SeatError {
                             detail: err.to_string(),
                         };
+                    }
+                    if is_schema_commit_transition {
+                        schema_commit_mode = true;
+                        tool_round_index += 1;
+                        continue 'http_rounds;
                     }
                     if is_final_attempt {
                         return SeatOutcome::NoReply {
@@ -7626,7 +7674,24 @@ fn run_single_automated_seat(
                             result_sha256,
                             result_wire_json: scrubbed_res_wire,
                         });
-                        echoed_calls.push(call);
+                        let mut echoed_call = call;
+                        if seat.backend_kind == BackendKind::Local
+                            && !matches!(
+                                serde_json::from_str::<serde_json::Value>(
+                                    &echoed_call.function.arguments
+                                ),
+                                Ok(serde_json::Value::Object(_))
+                            )
+                        {
+                            // `llama.cpp` `common/chat.cpp` parses every echoed
+                            // `tool_calls[].function.arguments` string as JSON during Jinja
+                            // template rendering and fails with HTTP 500 on truncated or
+                            // non-object JSON. Substitute `"{}"` on the echoed wire message while
+                            // preserving verbatim raw arguments in `tool-round-N.json` and
+                            // returning `MALFORMED_TOOL_CALL` in the tool response.
+                            echoed_call.function.arguments = "{}".to_owned();
+                        }
+                        echoed_calls.push(echoed_call);
                     }
                     let (planned_outcome, planned_err, hit_repeat_limit) = if over_estimate {
                         let msg = observed_cost.map(|c| {
@@ -9404,6 +9469,31 @@ fn validate_json_value_against_schema(
         }
     }
     Ok(())
+}
+
+fn is_local_schema_commit_eligible(reason: &str) -> bool {
+    reason.starts_with("structured output invalid JSON")
+        || reason.starts_with("structured output failed schema")
+        || reason.starts_with("structured output missing required")
+}
+
+fn discarded_reply_has_wrong_round_act_messages(
+    round: Round,
+    discarded: Option<&DiscardedModelReply>,
+) -> bool {
+    if round != Round::Act {
+        return false;
+    }
+    let Some(raw) = discarded.and_then(|d| d.assistant_content.as_deref()) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(raw.trim())
+    else {
+        return false;
+    };
+    obj.get("messages")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|a| !a.is_empty())
 }
 
 fn validate_structured_reply(content: &str, rf: &ResponseFormatConfig) -> Result<(), String> {
