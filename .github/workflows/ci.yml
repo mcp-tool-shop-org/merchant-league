@@ -186,7 +186,7 @@ jobs:
           node-version: "22"
 
       - name: Atlas check
-        run: npx --yes @dogfood-lab/atlas@1.26.0 check
+        run: npx --yes @dogfood-lab/atlas@1.28.0 check
 
       # The landing page and handbook build here, so a broken page fails the PR
       # rather than the Pages deploy after merge (pages.yml runs only on main).

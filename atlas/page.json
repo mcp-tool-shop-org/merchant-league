@@ -113,22 +113,22 @@
     "fileCounts": {
       "added": 0,
       "assigned": 0,
-      "changed": 3,
+      "changed": 13,
       "moved": 0,
-      "parts": 2,
+      "parts": 5,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
         "kind": "counts",
-        "sentence": "Nothing structural changed since 2026-12-03; 3 files changed content.",
+        "sentence": "Nothing structural changed since 2026-12-03; 13 files changed content.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "f2cb3d472f2aefbb0cc178df9b1f95895c5a407d",
-      "generatedAt": "2026-12-03T14:04:35.781Z"
+      "commit": "1ad334e27e90030048bed16e4187f7b35badae2e",
+      "generatedAt": "2026-12-03T15:19:15.197Z"
     },
     "unchanged": true
   },
@@ -136,7 +136,7 @@
     {
       "a": "crates/league-eval/src/driver.rs",
       "b": "crates/league-eval/tests/play_and_branch.rs",
-      "either": 12,
+      "either": 8,
       "partLabels": [
         "league-eval",
         "league-eval"
@@ -146,74 +146,75 @@
         "league-eval"
       ],
       "relation": "inside",
-      "shared": 10
+      "shared": 8
     },
     {
-      "a": "crates/league-core/src/replay.rs",
-      "b": "crates/league-core/tests/replay_invariants.rs",
-      "either": 17,
+      "a": "crates/league-eval/src/cli.rs",
+      "b": "crates/league-eval/src/lib.rs",
+      "either": 7,
       "partLabels": [
-        "league-core",
-        "league-core"
+        "league-eval",
+        "league-eval"
       ],
       "parts": [
-        "league-core",
-        "league-core"
+        "league-eval",
+        "league-eval"
       ],
       "relation": "inside",
-      "shared": 12
+      "shared": 7
     },
     {
-      "a": "crates/league-seat-ui/src/lib.rs",
-      "b": "crates/league-seat-ui/src/render.rs",
-      "either": 16,
+      "a": "crates/league-seat-types/src/view.rs",
+      "b": "crates/league-seat-ui/src/composer.rs",
+      "either": 6,
       "partLabels": [
-        "league-seat-ui",
+        "league-seat-types",
         "league-seat-ui"
       ],
       "parts": [
-        "league-seat-ui",
+        "league-seat-types",
         "league-seat-ui"
       ],
-      "relation": "inside",
-      "shared": 11
+      "relation": "b-imports-a",
+      "shared": 6
     },
     {
-      "a": "crates/league-gen/src/generator.rs",
-      "b": "crates/league-gen/src/schema.rs",
-      "either": 15,
-      "partLabels": [
-        "league-gen",
-        "league-gen"
-      ],
-      "parts": [
-        "league-gen",
-        "league-gen"
-      ],
-      "relation": "inside",
-      "shared": 10
-    },
-    {
-      "a": "crates/league-seat-ui/src/composer.rs",
+      "a": "crates/league-seat-types/src/view.rs",
       "b": "crates/league-seat-ui/src/lib.rs",
-      "either": 15,
+      "either": 6,
       "partLabels": [
-        "league-seat-ui",
+        "league-seat-types",
         "league-seat-ui"
       ],
       "parts": [
-        "league-seat-ui",
+        "league-seat-types",
         "league-seat-ui"
       ],
-      "relation": "inside",
-      "shared": 10
+      "relation": "b-imports-a",
+      "shared": 6
+    },
+    {
+      "a": "crates/league-seat-types/src/view.rs",
+      "b": "crates/league-seat-ui/src/render.rs",
+      "either": 6,
+      "partLabels": [
+        "league-seat-types",
+        "league-seat-ui"
+      ],
+      "parts": [
+        "league-seat-types",
+        "league-seat-ui"
+      ],
+      "relation": "b-imports-a",
+      "shared": 6
     }
   ],
   "changesTogetherNote": [
-    "Window: 180 days; a pair counts from 10 shared commits, since 29 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do."
+    "Confidence is low: fewer than 20 source files reach 10 revisions in the window.",
+    "Window: 180 days; a pair counts from 3 shared commits, since 14 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "1ad334e27e90030048bed16e4187f7b35badae2e",
+  "commit": "1bcf321c1f2f0481aa3114a2eb752aac424382f6",
   "defaultBranch": "main",
   "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
@@ -946,9 +947,9 @@
       "to": "league-ledger"
     }
   ],
-  "engine": "1.27.0",
+  "engine": "1.28.0",
   "generated": [],
-  "generatedAt": "2026-12-03T15:19:15.197Z",
+  "generatedAt": "2026-12-05T18:18:45.340Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
@@ -957,7 +958,8 @@
     "33 writes and 104 reads go to a path their caller passes, not to this repository.",
     "3 writes and 1 read go to a temporary directory, not to this repository.",
     "4 commands are built at run time and not followed.",
-    "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page."
+    "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
+    "Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window."
   ],
   "mainDoor": ".github/workflows/ci.yml",
   "partLabels": {
