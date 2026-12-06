@@ -15,9 +15,9 @@ use league_core::{
     AiPreviewRequest, AssetId, ClubBot, ClubHost, CounterpartyAssumptions,
     DEFAULT_CLUB_HUMAN_REGENT_DOCTRINE, HARD_TURN_CAP, HumanWhatIfRequest, OrderReveal,
     PreviewTieMode, RESERVED_TEST_LAYOUT_SEEDS, RevealSalt, SealedEvalSeed, SealedOrderBundle,
-    SeasonReplayLog, Seat, SeatIdentity, TableId, TableMode, ToStructuredError as _, TurnPhase,
-    compute_season_metrics, preview_seat_bundle, preview_what_if, replay_club_season,
-    replay_season_with_state_predicates, scrub_secret_text,
+    SeasonReplayLog, Seat, SeatIdentity, TableId, TableMode, ToStructuredError as _, UNIT_SCALE,
+    TurnPhase, Units, compute_season_metrics, preview_seat_bundle, preview_what_if,
+    replay_club_season, replay_season_with_state_predicates, scrub_secret_text,
 };
 use league_gen::{
     ALLOWED_COMMODITY_GLOSSARY, CommodityCatalog, CurrencyCode, FeasibilityError,
@@ -383,6 +383,121 @@ fn ring_table_to_table_spec_bridge_enforces_dev_pool_reserved_seeds_and_regent_d
             ev,
         ),
         "coupled deal_seed must fail",
+    );
+}
+
+/// `#38`: the `RingTable -> TableSpec` bridge converts each converter's *fractional*
+/// `max_runs_per_turn` binding cap into an integer `max_runs_per_turn` plus milli-unit amounts
+/// **unit-preservingly**, so a binding workshop still binds at the same per-turn capacity after
+/// conversion. For every converter we check that the converted capacity
+/// (`max_runs_per_turn * per_run_amount`, in milli-units) reproduces the designed capacity
+/// (`amount * max_runs_per_turn * 1_000`) to within integer-milli-unit rounding, and that the
+/// old `ceil`-the-runs approach would have *inflated* at least one genuinely binding workshop
+/// (proving the fix matters). The round trip through `spec.validate()` confirms the converted
+/// recipes still satisfy every converter invariant (`max_runs_per_turn >= 1`, amounts `> 0`).
+#[test]
+fn ring_table_binding_converters_preserve_capacity_and_bind_cleanly_after_bridge() {
+    // Absolute milli-unit slack: each converted amount is rounded to the nearest milli-unit and
+    // then re-multiplied by `runs`, so the capacity can drift by at most `runs / 2` milli-units
+    // per input/output. We bound `runs` and use a small multiple as the tolerance.
+    let capacity_slack_milli = |runs: u32| -> i64 { i64::from(runs) / 2 + 1 };
+
+    let mut saw_fractional_binding_cap = false;
+    let mut saw_ceil_would_inflate = false;
+
+    for sc in SeatCount::ALL {
+        let (seed, table) = dev_table_for_seat_count(sc, 1);
+        let tid = TableId(72_000 + u64::from(sc.as_u8()));
+        let (spec, _cmap, _deal, _eval) = must_ok(
+            ring_table_to_table_spec(&table, tid, &[]),
+            "ring_table_to_table_spec",
+        );
+        // The bridged spec validates: every converted recipe keeps a binding (>= 1) run cap and
+        // strictly positive amounts, so no workshop was dropped or zeroed by the conversion.
+        must_ok(spec.validate(), "bridged Club spec must validate");
+        assert_eq!(spec.seat_count, sc.as_u8());
+        assert_eq!(spec.seats.len(), table.seats.len());
+
+        for (seat_spec, src_seat) in spec.seats.iter().zip(&table.seats) {
+            assert_eq!(
+                seat_spec.converters.len(),
+                src_seat.converters.len(),
+                "seat {} converter count must survive the bridge",
+                src_seat.seat
+            );
+            for (recipe, src) in seat_spec.converters.iter().zip(&src_seat.converters) {
+                assert_eq!(recipe.owner, src.owner);
+                assert_eq!(recipe.output_good, src.output_good);
+                assert_eq!(recipe.is_secondary, src.is_secondary);
+                assert!(recipe.max_runs_per_turn >= 1, "run cap must stay binding (>= 1)");
+                assert_eq!(recipe.inputs.len(), src.inputs.len());
+
+                // Integer run cap is the nearest integer to the fractional design cap (NOT the
+                // old `ceil`), so a binding cap of e.g. `2.3` converts to `2` runs, not `3`.
+                let expected_runs = (src.max_runs_per_turn.round() as i64).max(1);
+                assert_eq!(
+                    i64::from(recipe.max_runs_per_turn),
+                    expected_runs,
+                    "converter run cap must round-to-nearest the fractional design cap"
+                );
+                let runs = recipe.max_runs_per_turn;
+                let slack = capacity_slack_milli(runs);
+
+                if src.max_runs_per_turn.fract().abs() > 1e-9 {
+                    saw_fractional_binding_cap = true;
+                    // The retired `ceil`-the-runs conversion would have paired `ceil(runs)` with
+                    // an independently scaled per-run output, inflating capacity above design.
+                    let ceil_runs = src.max_runs_per_turn.ceil() as i64;
+                    let naive_out_milli = ((src.output_amount * 1_000.0).round() as i64).max(1);
+                    let design_out_milli =
+                        (src.output_amount * src.max_runs_per_turn * 1_000.0).round() as i64;
+                    if ceil_runs * naive_out_milli > design_out_milli + slack {
+                        saw_ceil_would_inflate = true;
+                    }
+                }
+
+                // Output capacity preserved: runs * per_run_output ~= amount * max_runs * 1000.
+                let design_out_milli =
+                    (src.output_amount * src.max_runs_per_turn * 1_000.0).round() as i64;
+                let got_out_milli = i64::from(runs) * recipe.output_amount;
+                assert!(
+                    (got_out_milli - design_out_milli).abs() <= slack,
+                    "seat {} output capacity not preserved: design={design_out_milli} got={got_out_milli} (slack={slack})",
+                    src.owner
+                );
+
+                // Each input's consumption capacity is preserved on the same good, in order.
+                for (&(got_g, got_amt), &(src_g, src_amt)) in
+                    recipe.inputs.iter().zip(&src.inputs)
+                {
+                    assert_eq!(got_g, src_g, "converter input good order must be stable");
+                    let design_in_milli = (src_amt * src.max_runs_per_turn * 1_000.0).round() as i64;
+                    let got_in_milli = i64::from(runs) * got_amt;
+                    assert!(
+                        (got_in_milli - design_in_milli).abs() <= slack,
+                        "seat {} input[{got_g}] capacity not preserved: design={design_in_milli} got={got_in_milli} (slack={slack})",
+                        src.owner
+                    );
+                    assert!(got_amt >= 1, "per-run input amount must be a positive milli-unit");
+                }
+                assert!(
+                    recipe.output_amount >= 1,
+                    "per-run output amount must be a positive milli-unit"
+                );
+            }
+        }
+        let _ = (seed, UNIT_SCALE, Units::default());
+    }
+
+    // Dev tables intentionally generate fractional binding caps (`round3(...)`), so the fixtures
+    // must exercise the fractional path and demonstrate the old `ceil` approach was lossy.
+    assert!(
+        saw_fractional_binding_cap,
+        "expected at least one fractional binding-workshop cap across dev fixtures"
+    );
+    assert!(
+        saw_ceil_would_inflate,
+        "expected the retired ceil-the-runs conversion to inflate at least one binding workshop's capacity"
     );
 }
 
