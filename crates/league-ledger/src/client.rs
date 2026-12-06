@@ -41,10 +41,15 @@ pub trait Transport {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Ureq;
 
+const MAX_UREQ_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_UREQ_ERROR_BODY_BYTES: u64 = 4096;
+
 fn pooled_ureq_agent() -> &'static ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(30)))
             .build()
@@ -54,11 +59,30 @@ fn pooled_ureq_agent() -> &'static ureq::Agent {
 
 impl Transport for Ureq {
     fn post(&self, url: &str, body: &Json) -> Result<Json, String> {
-        pooled_ureq_agent()
+        let mut resp = pooled_ureq_agent()
             .post(url)
             .send_json(body)
-            .map_err(|e| e.to_string())?
-            .body_mut()
+            .map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        if status >= 400 {
+            let snippet = resp
+                .body_mut()
+                .with_config()
+                .limit(MAX_UREQ_ERROR_BODY_BYTES)
+                .lossy_utf8(true)
+                .read_to_string()
+                .unwrap_or_default();
+            let preview: String = snippet.chars().take(200).collect();
+            let detail = preview.trim();
+            return Err(if detail.is_empty() {
+                format!("HTTP status {status}")
+            } else {
+                format!("HTTP status {status}: {detail}")
+            });
+        }
+        resp.body_mut()
+            .with_config()
+            .limit(MAX_UREQ_RESPONSE_BYTES)
             .read_json()
             .map_err(|e| e.to_string())
     }
@@ -855,29 +879,18 @@ impl<T: Transport> Testnet<T> {
             .unwrap_or_default()
             .to_string();
 
+        let mut saw_txn_not_found = false;
         for _ in 0..self.max_polls {
             match self.call("tx", json!({ "transaction": hash })) {
                 Ok(found) if found["validated"] == true => {
-                    let result = found["meta"]["TransactionResult"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| {
-                            LedgerError::Reply(format!(
-                                "validated tx {hash} missing meta.TransactionResult"
-                            ))
-                        })?
-                        .to_string();
-                    return Ok(Receipt {
-                        hash,
-                        result,
-                        validated: true,
-                        ledger_index: found["ledger_index"].as_u64(),
-                        preliminary,
-                        sequence,
-                    });
+                    return validated_receipt_from_tx(&found, hash, preliminary, sequence);
                 }
-                Ok(_) => {}
-                Err(LedgerError::Rpc { error, .. }) if error == "txnNotFound" => {}
+                Ok(_) => {
+                    saw_txn_not_found = false;
+                }
+                Err(LedgerError::Rpc { error, .. }) if error == "txnNotFound" => {
+                    saw_txn_not_found = true;
+                }
                 Err(e) => return Err(e),
             }
             let now = self.call("ledger_current", json!({}))?["ledger_current_index"]
@@ -888,6 +901,17 @@ impl<T: Transport> Testnet<T> {
             }
             std::thread::sleep(self.poll);
         }
+        if saw_txn_not_found && self.rpc_urls.len() > 1 {
+            match self.lookup_tx_across_endpoints(&hash) {
+                Ok(found) if found["validated"] == true => {
+                    return validated_receipt_from_tx(&found, hash, preliminary, sequence);
+                }
+                Ok(_) => {}
+                Err(LedgerError::Rpc { error, .. })
+                    if error == "txnNotFound" || error == "lgrNotFound" => {}
+                Err(e) => return Err(e),
+            }
+        }
         Ok(Receipt {
             hash,
             result: preliminary.clone(),
@@ -897,6 +921,31 @@ impl<T: Transport> Testnet<T> {
             sequence,
         })
     }
+}
+
+fn validated_receipt_from_tx(
+    found: &Json,
+    hash: String,
+    preliminary: String,
+    sequence: u32,
+) -> Result<Receipt, LedgerError> {
+    let result = found["meta"]["TransactionResult"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            LedgerError::Reply(format!(
+                "validated tx {hash} missing meta.TransactionResult"
+            ))
+        })?
+        .to_string();
+    Ok(Receipt {
+        hash,
+        result,
+        validated: true,
+        ledger_index: found["ledger_index"].as_u64(),
+        preliminary,
+        sequence,
+    })
 }
 
 #[cfg(test)]
@@ -1788,6 +1837,100 @@ mod tests {
         let reply = Ureq.post(&format!("http://{addr}/"), &json!({"method":"ping"}))?;
         assert_eq!(reply["result"]["ok"], json!(true));
         let _ = handle.join();
+        Ok(())
+    }
+
+    #[test]
+    fn ureq_reports_http_error_status_instead_of_json_parse_error()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(&stream);
+                let mut content_len = 0_usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                if content_len > 0 {
+                    let mut body_in = vec![0u8; content_len];
+                    let _ = reader.read_exact(&mut body_in);
+                }
+                let body = b"<html>502 Bad Gateway</html>";
+                let resp = format!(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+                let _ = stream.flush();
+            }
+        });
+        let err = Ureq
+            .post(&format!("http://{addr}/"), &json!({"method":"ping"}))
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("HTTP status 502"), "got `{err}`");
+        assert!(err.contains("502 Bad Gateway"), "got `{err}`");
+        let _ = handle.join();
+        Ok(())
+    }
+
+    #[test]
+    fn submit_falls_back_to_archival_endpoint_on_txn_not_found_after_expiry()
+    -> Result<(), LedgerError> {
+        let account = Account::from_seed(&test_seed())?;
+        let submitted = Cell::new(false);
+        let archive_fake = UrlFake::new(move |url, method, _| match (url, method) {
+            ("https://primary", "server_info") => Ok(testnet_info()),
+            ("https://primary", "account_info") => {
+                Ok(ok(json!({ "account_data": { "Sequence": 7 } })))
+            }
+            ("https://primary", "ledger_current") => {
+                let idx = if submitted.get() { 200 } else { 100 };
+                Ok(ok(json!({ "ledger_current_index": idx })))
+            }
+            ("https://primary", "fee") => Ok(ok(json!({ "drops": { "open_ledger_fee": "10" } }))),
+            ("https://primary", "submit") => {
+                submitted.set(true);
+                Ok(ok(json!({ "engine_result": "tesSUCCESS" })))
+            }
+            ("https://primary", "tx") => Ok(ok(json!({ "error": "txnNotFound" }))),
+            ("https://clio", "server_info") => Ok(testnet_info()),
+            ("https://clio", "tx") => Ok(ok(json!({
+                "validated": true,
+                "ledger_index": 115,
+                "meta": { "TransactionResult": "tesSUCCESS" }
+            }))),
+            _ => Err(format!("unexpected {url} {method}")),
+        });
+        let net = Testnet::with_failover_transport(
+            archive_fake,
+            vec!["https://primary".into(), "https://clio".into()],
+            "faucet",
+        )?
+        .with_polling(Duration::ZERO, 5);
+        let receipt = net.submit(&account, &mut account_set(&account))?;
+        assert!(receipt.validated);
+        assert_eq!(receipt.result, "tesSUCCESS");
+        assert_eq!(receipt.ledger_index, Some(115));
+        assert!(
+            net.transport
+                .calls
+                .borrow()
+                .iter()
+                .any(|(u, m)| u == "https://clio" && m == "tx")
+        );
         Ok(())
     }
 }

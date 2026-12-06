@@ -633,22 +633,29 @@ impl StewardStore {
             )));
         }
 
-        let current_version: u32 = conn
+        let current_version_raw: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(storage_err("read user_version"))?;
+        let current_version = u32::try_from(current_version_raw).map_err(|_| {
+            StewardError::Storage(format!(
+                "invalid negative steward store schema version {current_version_raw}"
+            ))
+        })?;
         if current_version > STEWARD_STORE_SCHEMA_VERSION {
             return Err(StewardError::Storage(format!(
                 "steward store schema version {current_version} exceeds supported version {STEWARD_STORE_SCHEMA_VERSION}"
             )));
         }
-        if current_version == 0 {
+        if current_version < STEWARD_STORE_SCHEMA_VERSION {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_err("begin schema migration"))?;
-            tx.execute_batch(SCHEMA_V1_DDL)
-                .map_err(storage_err("apply schema v1 DDL"))?;
-            tx.pragma_update(None, "user_version", STEWARD_STORE_SCHEMA_VERSION)
-                .map_err(storage_err("set user_version"))?;
+            for version in current_version..STEWARD_STORE_SCHEMA_VERSION {
+                let next_version = version + 1;
+                apply_schema_migration(&tx, next_version)?;
+                tx.pragma_update(None, "user_version", next_version)
+                    .map_err(storage_err("set user_version"))?;
+            }
             tx.commit()
                 .map_err(storage_err("commit schema migration"))?;
         }
@@ -1420,6 +1427,20 @@ pub(crate) fn is_wal_checkpoint_busy_error(err: &StewardError) -> bool {
     }
 }
 
+fn apply_schema_migration(
+    tx: &rusqlite::Transaction<'_>,
+    target_version: u32,
+) -> Result<(), StewardError> {
+    match target_version {
+        1 => tx
+            .execute_batch(SCHEMA_V1_DDL)
+            .map_err(storage_err("apply schema v1 DDL")),
+        other => Err(StewardError::Storage(format!(
+            "unsupported steward store schema migration target v{other}"
+        ))),
+    }
+}
+
 fn read_pragma_status(conn: &Connection) -> Result<StorePragmaStatus, StewardError> {
     let journal_mode: String = conn
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
@@ -1913,6 +1934,16 @@ mod tests {
         drop(raw_conn);
         let future_err = StewardStore::open(&db_path);
         assert!(matches!(future_err, Err(StewardError::Storage(_))));
+
+        // Negative schema_version fails closed rather than silently migrating.
+        let raw_neg = must(Connection::open(&db_path), "raw open neg");
+        must(
+            raw_neg.pragma_update(None, "user_version", -1_i64),
+            "neg user_version",
+        );
+        drop(raw_neg);
+        let neg_err = StewardStore::open(&db_path);
+        assert!(matches!(neg_err, Err(StewardError::Storage(_))));
 
         if let Some(dir) = db_path.parent() {
             let _ = std::fs::remove_dir_all(dir);

@@ -53,6 +53,9 @@ const TESTNET_BOOTSTRAP_STEWARD_TICKETS: u32 = 80;
 const TICKET_REPLENISH_THRESHOLD: usize = 6;
 const DEFAULT_TURN_SPAN_RIPPLE_SECS: u64 = 400;
 
+/// Maximum total Phase-1 [`MarketAction`] submissions (accepted or rejected) admitted per seat per turn.
+pub const MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN: usize = 64;
+
 /// Validated `xrpld` ledger-time window for one active `TableMode::Game` turn (`docs/game-mode-protocol.md` §2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StewardTurnWindow {
@@ -190,6 +193,25 @@ impl DisconnectedSteward {
     #[must_use]
     pub fn archivist(&self) -> &ArchivistMirror {
         &self.archivist
+    }
+
+    /// Count of Phase-1 [`MarketAction`] submissions (accepted or rejected) recorded for `seat`
+    /// during the currently active turn.
+    #[must_use]
+    pub fn turn_market_action_count_for_seat(&self, seat: u8) -> usize {
+        self.turn_market_actions
+            .iter()
+            .filter(|act| action_actor_seat(act) == seat)
+            .count()
+    }
+
+    fn refresh_seat_ticket_pool_or_invalidate(&mut self, s_idx: usize) {
+        if let Some(acc) = self.seat_accounts.get(s_idx)
+            && let Some(pool) = self.seat_tickets.get_mut(s_idx)
+            && pool.refresh_from_ledger(self.client, acc.address()).is_err()
+        {
+            pool.invalidate();
+        }
     }
 
     /// Borrow the mutable [`ArchivistMirror`] (for serialization round-trip replacement tests).
@@ -819,6 +841,25 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
     #[must_use]
     pub fn archivist(&self) -> &ArchivistMirror {
         &self.archivist
+    }
+
+    /// Count of Phase-1 [`MarketAction`] submissions (accepted or rejected) recorded for `seat`
+    /// during the currently active turn.
+    #[must_use]
+    pub fn turn_market_action_count_for_seat(&self, seat: u8) -> usize {
+        self.turn_market_actions
+            .iter()
+            .filter(|act| action_actor_seat(act) == seat)
+            .count()
+    }
+
+    fn refresh_seat_ticket_pool_or_invalidate(&mut self, s_idx: usize) {
+        if let Some(acc) = self.seat_accounts.get(s_idx)
+            && let Some(pool) = self.seat_tickets.get_mut(s_idx)
+            && pool.refresh_from_ledger(self.client, acc.address()).is_err()
+        {
+            pool.invalidate();
+        }
     }
 
     /// Borrow the Steward XRP reserve pool ledger.
@@ -1649,13 +1690,18 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
     /// `xrpld`. Refuses post-lock `CancelOffer` with [`StewardError::CancelLocked`] and zero
     /// ledger refund (`100%` refusal).
     pub fn submit_market_action(&mut self, action: MarketAction) -> Result<(), StewardError> {
+        let seat_idx = action_actor_seat(&action);
+        if self.turn_market_action_count_for_seat(seat_idx) >= MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN {
+            return Err(StewardError::Protocol(format!(
+                "seat {seat_idx} exceeded per-turn market action limit ({MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN})"
+            )));
+        }
         let (_, ripple_close) = self.observe_validated_header()?;
         let turn = self.engine.state().turn;
         let was_locked = self.engine.state().cancel_locked;
 
         // Snapshot affected seat balances & existing objects before engine mutation so ledger legs
         // match exact TurnEngine deltas.
-        let seat_idx = action_actor_seat(&action);
         let pre_seat = self
             .engine
             .state()
@@ -1862,9 +1908,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     ) {
                         Ok(res) => res,
                         Err(err) => {
-                            let seat_addr = self.seat_accounts[s_idx].address();
-                            let _ = self.seat_tickets[s_idx]
-                                .refresh_from_ledger(self.client, seat_addr);
+                            self.refresh_seat_ticket_pool_or_invalidate(s_idx);
                             return Err(err);
                         }
                     };
@@ -2596,14 +2640,13 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     if let Err(err) =
                         self.recover_consumed_commit_reveal(seat, reveal, &commit_escrow, tx_err)
                     {
-                        let _ =
-                            self.seat_tickets[s_idx].refresh_from_ledger(self.client, &seat_addr);
+                        self.refresh_seat_ticket_pool_or_invalidate(s_idx);
                         return Err(err);
                     }
                     return Ok(None);
                 }
                 Ok((_, result)) => {
-                    let _ = self.seat_tickets[s_idx].refresh_from_ledger(self.client, &seat_addr);
+                    self.refresh_seat_ticket_pool_or_invalidate(s_idx);
                     return Err(StewardError::StandAlone(StandAloneError::TxFailed {
                         tx_type: "EscrowFinish(commit)".to_string(),
                         result,
@@ -2613,14 +2656,13 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     if let Err(rec_err) =
                         self.recover_consumed_commit_reveal(seat, reveal, &commit_escrow, err)
                     {
-                        let _ =
-                            self.seat_tickets[s_idx].refresh_from_ledger(self.client, &seat_addr);
+                        self.refresh_seat_ticket_pool_or_invalidate(s_idx);
                         return Err(rec_err);
                     }
                     return Ok(None);
                 }
                 Err(err) => {
-                    let _ = self.seat_tickets[s_idx].refresh_from_ledger(self.client, &seat_addr);
+                    self.refresh_seat_ticket_pool_or_invalidate(s_idx);
                     return Err(err);
                 }
             }
@@ -2668,6 +2710,10 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             let s_idx = usize::from(seat);
             if s_idx >= self.seat_accounts.len() {
                 return Err(StewardError::Engine(EngineError::InvalidSeat(seat)));
+            }
+            if self.seat_tickets[s_idx].is_dirty() {
+                self.seat_tickets[s_idx]
+                    .refresh_from_ledger(self.client, self.seat_accounts[s_idx].address())?;
             }
             if self.seat_tickets[s_idx].remaining() < TICKET_REPLENISH_THRESHOLD {
                 replenish_indices.push(s_idx);
@@ -2732,11 +2778,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             Ok(replies) => replies,
             Err(err) => {
                 for &(seat, _, _, _) in &prepared_meta {
-                    let s_idx = usize::from(seat);
-                    if let Some(acc) = self.seat_accounts.get(s_idx) {
-                        let _ = self.seat_tickets[s_idx]
-                            .refresh_from_ledger(self.client, acc.address());
-                    }
+                    self.refresh_seat_ticket_pool_or_invalidate(usize::from(seat));
                 }
                 return Err(err);
             }
@@ -2850,10 +2892,14 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         let mut replenish_indices = Vec::new();
         for &(seat, _) in &pending {
             let s_idx = usize::from(seat);
-            if self.active_commit_escrows.contains_key(&seat)
-                && self.seat_tickets[s_idx].remaining() < TICKET_REPLENISH_THRESHOLD
-            {
-                replenish_indices.push(s_idx);
+            if self.active_commit_escrows.contains_key(&seat) {
+                if self.seat_tickets[s_idx].is_dirty() {
+                    self.seat_tickets[s_idx]
+                        .refresh_from_ledger(self.client, self.seat_accounts[s_idx].address())?;
+                }
+                if self.seat_tickets[s_idx].remaining() < TICKET_REPLENISH_THRESHOLD {
+                    replenish_indices.push(s_idx);
+                }
             }
         }
         if !replenish_indices.is_empty() {
@@ -2964,11 +3010,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                 }
             }
             for seat in failed_seats {
-                let s_idx = usize::from(seat);
-                if let Some(acc) = self.seat_accounts.get(s_idx) {
-                    let _ =
-                        self.seat_tickets[s_idx].refresh_from_ledger(self.client, acc.address());
-                }
+                self.refresh_seat_ticket_pool_or_invalidate(usize::from(seat));
             }
             if let Some(err) = first_err {
                 return Err(err);
@@ -4963,6 +5005,7 @@ pub(crate) mod tests {
         ledger_history: BTreeMap<u64, u64>,
         fail_submit_skip: usize,
         fail_next_submits: usize,
+        fail_account_objects: bool,
     }
 
     #[derive(Clone)]
@@ -5021,6 +5064,10 @@ pub(crate) mod tests {
             let mut st = self.state.borrow_mut();
             st.fail_submit_skip = skip;
             st.fail_next_submits = count;
+        }
+
+        pub(crate) fn set_fail_account_objects(&self, fail: bool) {
+            self.state.borrow_mut().fail_account_objects = fail;
         }
 
         pub(crate) fn set_strict_escrow_finish_target(&self, strict: bool) {
@@ -5922,6 +5969,9 @@ pub(crate) mod tests {
                     }))
                 }
                 "account_objects" => {
+                    if st.fail_account_objects {
+                        return Err("simulated account_objects rpc outage".to_owned());
+                    }
                     let acct = params
                         .get("account")
                         .and_then(Value::as_str)
@@ -9647,5 +9697,57 @@ mod steward_proof_tests {
         assert_eq!(bal0.get(&cred_code).copied().unwrap_or(0), 0);
         assert_eq!(bal2.get(&cred_code).copied().unwrap_or(0), 5_000);
         assert_eq!(steward.turn_span_ripple_secs(), 180);
+    }
+
+    #[test]
+    fn seat_ticket_pool_invalidates_after_submit_and_refresh_error()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let schedule = DrandSchedule {
+            turn_1_close_unix: league_core::DRAND_QUICKNET_GENESIS_UNIX + 60,
+            turn_period_secs: 60,
+        };
+        let (mut spec, deal) = league_core::TableSpec::standard_game_chiral_ring_with_mandates(
+            league_core::TableId(4103),
+            4,
+            29,
+            schedule,
+        )?;
+        for s in &mut spec.seats {
+            s.initial_cred = 100 * UNIT_SCALE;
+        }
+        let node = super::tests::ScriptedXrplNode::new();
+        let client = StandAlone::with_transport("http://127.0.0.1:5005", node.clone())?;
+        let mut steward = GameTableSteward::bootstrap(&client, spec, 29, deal)?;
+        assert!(steward.seat_tickets[0].remaining() > 0);
+        assert!(!steward.seat_tickets[0].is_dirty());
+
+        let escrow_cond = compute_preimage_condition(&PreimageSecret([0x33_u8; 32]))?;
+        let action = MarketAction::CreateEscrow {
+            seat: 0,
+            escrow: EscrowProposal {
+                destination: 1,
+                asset: AssetId::Cred,
+                amount: 5 * UNIT_SCALE,
+                finish_after_turn: None,
+                cancel_after_turn: 4,
+                condition_hash: Some(escrow_cond),
+                bond: None,
+            },
+        };
+
+        // Fail the EscrowCreate submit AND the subsequent ticket refresh_from_ledger:
+        // pool must be invalidated (empty + dirty) instead of keeping stale popped state.
+        node.set_fail_after_submits(0, 1);
+        node.set_fail_account_objects(true);
+        assert!(steward.submit_market_action(action.clone()).is_err());
+        assert!(steward.seat_tickets[0].is_dirty());
+        assert_eq!(steward.seat_tickets[0].remaining(), 0);
+
+        // Once account_objects recovers, the next submit re-syncs cleanly from ledger and succeeds.
+        node.set_fail_account_objects(false);
+        steward.submit_market_action(action)?;
+        assert!(!steward.seat_tickets[0].is_dirty());
+        assert!(steward.seat_tickets[0].remaining() > 0);
+        Ok(())
     }
 }

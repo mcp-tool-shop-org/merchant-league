@@ -54,7 +54,9 @@ use crate::archivist::ArchivistMirror;
 use crate::drand::{fetch_validated_ledger_header_rpc, resolve_drand_ledger_anchor};
 use crate::error::StewardError;
 use crate::reserve::StewardReservePool;
-use crate::steward::{GameTableSteward, SeasonSettlementReport};
+use crate::steward::{
+    GameTableSteward, MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN, SeasonSettlementReport,
+};
 use crate::store::{
     PinnedLedgerRecordKind, PinnedLedgerRow, SeatRow, StewardStore, TableClockPhase,
     TableClockStateRow, TurnBundleRow, TxIntentStatus, TxIntentTickets, WhisperPayloadUpdate,
@@ -698,7 +700,9 @@ where
                 clock_state.phase = TableClockPhase::from(steward.phase());
                 last_validated_close_time_unix = next_open_unix;
                 whisper_schedule = WhisperTickSchedule::for_preset(config.preset, next_open_unix);
-                let _ = whisper_coord.advance_window(next_turn, 1);
+                whisper_coord.advance_window(next_turn, 1).map_err(|e| {
+                    StewardError::Storage(format!("restore whisper advance failed: {e}"))
+                })?;
                 pending_whisper_pairs.clear();
             }
             store.save_table_clock_state(&clock_state)?;
@@ -1035,6 +1039,23 @@ where
         }
     }
 
+    /// Authoritative coordinator poll step that checks/advances turn clocks and maintains
+    /// `poll_consecutive_errors` + `last_poll_error` telemetry in one place.
+    pub fn poll_clock_step(&mut self) -> Result<bool, StewardError> {
+        match self.check_clock_and_maybe_advance() {
+            Ok(worked) => {
+                self.set_poll_error_status(0, None);
+                Ok(worked)
+            }
+            Err(err) => {
+                let next_errors = self.poll_consecutive_errors.saturating_add(1);
+                let msg = err.to_string();
+                self.set_poll_error_status(next_errors, Some(msg));
+                Err(err)
+            }
+        }
+    }
+
     /// Drains any non-fatal busy-reader WAL checkpoint telemetry queued during post-commit
     /// turn transitions so daemon telemetry logs can emit them cleanly.
     pub(crate) fn take_wal_warnings(&mut self) -> Vec<serde_json::Value> {
@@ -1302,6 +1323,31 @@ where
             .map_err(|e| (500, format!("failed building join snapshot: {e}")))
     }
 
+    fn persist_market_seq_and_snapshot(&mut self, seat: u8, seq: u64) -> Result<(), (u16, String)> {
+        let snapshot_row = if self.store.is_some() {
+            Some(
+                self.archivist_snapshot_row()
+                    .map_err(|e| (500, format!("failed building archivist snapshot: {e}")))?,
+            )
+        } else {
+            None
+        };
+        if let Some(ref store) = self.store {
+            store
+                .advance_market_seq_with_snapshot(seat, seq, snapshot_row.as_ref())
+                .map_err(|e| {
+                    (
+                        500,
+                        format!("failed persisting market_seq and archivist snapshot: {e}"),
+                    )
+                })?;
+        }
+        self.market_seqs.insert(seat, seq);
+        self.flush_state_persister()
+            .map_err(|e| (500, format!("failed flushing archivist state: {e}")))?;
+        Ok(())
+    }
+
     /// Applies an Ed25519-signed Phase-1 [`league_seat_types::MarketAction`] from a joined seat.
     pub fn handle_market_action(
         &mut self,
@@ -1357,36 +1403,29 @@ where
                 ),
             ));
         }
+        if self.steward.turn_market_action_count_for_seat(req.seat)
+            >= MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN
+        {
+            return Err((
+                422,
+                format!(
+                    "market action refused: seat {} exceeded per-turn market action limit ({MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN})",
+                    req.seat
+                ),
+            ));
+        }
         if let Err(e) = self.steward.submit_market_action(req.action.clone()) {
-            self.pin_archivist_and_flush().map_err(|pe| {
-                (
-                    500,
-                    format!("failed flushing archivist after market refusal: {pe}"),
-                )
-            })?;
+            if matches!(
+                e,
+                StewardError::Engine(_) | StewardError::CancelLocked { .. }
+            ) {
+                self.persist_market_seq_and_snapshot(req.seat, req.seq)?;
+            } else if e.is_transient() {
+                return Err(coord_clock_or_settlement_err("market action failed", &e));
+            }
             return Err((422, format!("market action refused: {e}")));
         }
-        let snapshot_row = if self.store.is_some() {
-            Some(
-                self.archivist_snapshot_row()
-                    .map_err(|e| (500, format!("failed building archivist snapshot: {e}")))?,
-            )
-        } else {
-            None
-        };
-        if let Some(ref store) = self.store {
-            store
-                .advance_market_seq_with_snapshot(req.seat, req.seq, snapshot_row.as_ref())
-                .map_err(|e| {
-                    (
-                        500,
-                        format!("failed persisting market_seq and archivist snapshot: {e}"),
-                    )
-                })?;
-        }
-        self.market_seqs.insert(req.seat, req.seq);
-        self.flush_state_persister()
-            .map_err(|e| (500, format!("failed flushing archivist state: {e}")))?;
+        self.persist_market_seq_and_snapshot(req.seat, req.seq)?;
         self.snapshot_for_seat(req.seat)
             .map_err(|e| (500, format!("snapshot error: {e}")))
     }
@@ -2301,7 +2340,15 @@ where
                         )?;
                     }
                     Err(err) => {
-                        let _ = self.pin_archivist_and_flush();
+                        if let Err(flush_err) = self.pin_archivist_and_flush() {
+                            self.push_wal_warning(serde_json::json!({
+                                "event": "archivist_flush_failed",
+                                "table_id": table_id.0,
+                                "turn": turn,
+                                "stage": "commit_wave_err",
+                                "error": scrub_secret_text(&flush_err.to_string()),
+                            }));
+                        }
                         return Err(err);
                     }
                 }
@@ -2333,7 +2380,15 @@ where
                         )?;
                     }
                     Err(err) => {
-                        let _ = self.pin_archivist_and_flush();
+                        if let Err(flush_err) = self.pin_archivist_and_flush() {
+                            self.push_wal_warning(serde_json::json!({
+                                "event": "archivist_flush_failed",
+                                "table_id": table_id.0,
+                                "turn": turn,
+                                "stage": "reveal_wave_err",
+                                "error": scrub_secret_text(&flush_err.to_string()),
+                            }));
+                        }
                         return Err(err);
                     }
                 }
@@ -2452,7 +2507,9 @@ where
             self.last_pre_cutoff_ledger_index = next_open_ledger;
             self.whisper_schedule =
                 WhisperTickSchedule::for_preset(self.config.preset, next_open_unix);
-            let _ = self.whisper_coord.advance_window(next_turn, 1);
+            self.whisper_coord
+                .advance_window(next_turn, 1)
+                .map_err(|e| StewardError::Protocol(format!("whisper advance failed: {e}")))?;
             self.pending_whisper_pairs.clear();
             self.pin_archivist_and_flush()?;
             let wal_warning = if let Some(ref store) = self.store {
@@ -2837,9 +2894,7 @@ where
             if clock_degraded_err.is_none()
                 && let Err(err) = coord.check_clock_and_maybe_advance()
             {
-                let next_count = coord.poll_consecutive_errors.saturating_add(1);
                 let scrubbed = scrub_secret_text(&err.to_string());
-                coord.set_poll_error_status(next_count, Some(scrubbed.clone()));
                 coord.push_wal_warning(serde_json::json!({
                     "event": "clock_advance_failed",
                     "table_id": coord.steward().table_id().0,
@@ -3327,13 +3382,9 @@ where
     /// BEFORE propagating the error so monitoring and read clients never stall during outages.
     pub fn poll_once(&mut self) -> Result<bool, StewardError> {
         let mut deferred_clock_err: Option<StewardError> = None;
-        let mut did_work = match self.coordinator.check_clock_and_maybe_advance() {
+        let mut did_work = match self.coordinator.poll_clock_step() {
             Ok(worked) => worked,
             Err(err) => {
-                let next_errors = self.coordinator.poll_consecutive_errors.saturating_add(1);
-                let msg = err.to_string();
-                self.coordinator
-                    .set_poll_error_status(next_errors, Some(msg));
                 deferred_clock_err = Some(err);
                 false
             }
@@ -3367,22 +3418,7 @@ where
         if let Some(err) = deferred_clock_err {
             return Err(err);
         }
-        match self.coordinator.check_clock_and_maybe_advance() {
-            Ok(worked) => {
-                if worked {
-                    did_work = true;
-                }
-                self.coordinator.set_poll_error_status(0, None);
-                Ok(did_work)
-            }
-            Err(err) => {
-                let next_errors = self.coordinator.poll_consecutive_errors.saturating_add(1);
-                let msg = err.to_string();
-                self.coordinator
-                    .set_poll_error_status(next_errors, Some(msg));
-                Err(err)
-            }
-        }
+        Ok(did_work)
     }
 }
 
@@ -7769,21 +7805,31 @@ mod tests {
         let uri_state: Uri = "/v1/state/0".parse().unwrap_or_else(|e| panic!("uri: {e}"));
         let resp = dispatch_steward_request(&mut coord, &Method::GET, &uri_state, &auth, b"");
         assert_eq!(resp.status, StatusCode::OK);
-        let health = coord.health_status();
-        assert!(health.degraded);
-        assert!(health.consecutive_poll_errors >= 1);
-        assert!(
-            health
-                .last_poll_error
-                .as_deref()
-                .is_some_and(|e| !e.contains("sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ"))
-        );
         let warnings = coord.take_wal_warnings();
         assert!(
             warnings
                 .iter()
                 .any(|w| w["event"] == "clock_advance_failed")
         );
+        // GET /v1/state must NOT mutate poll_consecutive_errors; only poll_clock_step maintains it.
+        assert_eq!(coord.health_status().consecutive_poll_errors, 0);
+        assert!(!coord.health_status().degraded);
+
+        assert!(coord.poll_clock_step().is_err());
+        let health = coord.health_status();
+        assert!(health.degraded);
+        assert_eq!(health.consecutive_poll_errors, 1);
+        assert!(
+            health
+                .last_poll_error
+                .as_deref()
+                .is_some_and(|e| !e.contains("sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ"))
+        );
+
+        // A subsequent GET /v1/state must not bump consecutive_poll_errors beyond 1.
+        let resp2 = dispatch_steward_request(&mut coord, &Method::GET, &uri_state, &auth, b"");
+        assert_eq!(resp2.status, StatusCode::OK);
+        assert_eq!(coord.health_status().consecutive_poll_errors, 1);
 
         drop(coord);
         let _ = std::fs::remove_dir_all(&dir);
@@ -7971,6 +8017,145 @@ mod tests {
             "seq 1 still accepted after dup_pair refusal",
         );
         assert_eq!(coord.whisper_coord.pending_count(), 2);
+
+        drop(coord);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn market_action_rejection_advances_seq_and_enforces_per_turn_cap() {
+        let table_id = TableId(9814);
+        let dir = std::env::temp_dir().join(format!(
+            "ml_mkt_seq_cap_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 23, deal),
+            "bootstrap",
+        );
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+                store,
+            ),
+            "with_store",
+        );
+
+        let mut ks0 = must(LocalKeyStore::open(&dir.join("s0")), "open ks0");
+        let pk0 = must(ks0.ensure_seat_key(table_id, 0), "pk0");
+        let join_sig = must(
+            ks0.sign_domain_bytes(
+                table_id,
+                0,
+                REMOTE_JOIN_DOMAIN_TAG,
+                &remote_join_signing_bytes(table_id, 0, SeatIdentity::Human, &pk0),
+            ),
+            "join sig",
+        );
+        must(
+            coord
+                .handle_join(&SignedJoinRequest {
+                    table_id,
+                    seat: 0,
+                    claimed_identity: SeatIdentity::Human,
+                    ed25519_pubkey_hex: pk0,
+                    signature: join_sig,
+                })
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "join seat 0",
+        );
+
+        let bad_action = MarketAction::CancelOffer {
+            seat: 0,
+            offer_id: 999_999,
+        };
+        let sign_bad = |ks: &mut LocalKeyStore, seq: u64| {
+            let payload = must(
+                remote_market_action_signing_bytes(table_id, 1, 0, seq, &bad_action),
+                "market payload",
+            );
+            let sig = must(
+                ks.sign_domain_bytes(table_id, 0, REMOTE_MARKET_ACTION_DOMAIN_TAG, &payload),
+                "market sig",
+            );
+            SignedMarketActionRequest {
+                table_id,
+                turn: 1,
+                seat: 0,
+                seq,
+                action: bad_action.clone(),
+                signature: sig,
+            }
+        };
+
+        // Game-rule rejection (422) still consumes seq 1 so replay at seq 1 is refused with 409.
+        let err1 = coord
+            .handle_market_action(&sign_bad(&mut ks0, 1))
+            .err()
+            .unwrap_or_else(|| panic!("expected 422 game rejection"));
+        assert_eq!(err1.0, 422);
+        assert_eq!(coord.steward().turn_market_action_count_for_seat(0), 1);
+        assert_eq!(
+            coord
+                .store()
+                .and_then(|st| st.get_seq_watermark(0).ok().flatten())
+                .map(|wm| wm.market_seq),
+            Some(1)
+        );
+        let replay1 = coord
+            .handle_market_action(&sign_bad(&mut ks0, 1))
+            .err()
+            .unwrap_or_else(|| panic!("expected 409 replay"));
+        assert_eq!(replay1.0, 409);
+        assert!(replay1.1.contains("non-monotonic"));
+        assert_eq!(coord.steward().turn_market_action_count_for_seat(0), 1);
+
+        // Fill up to MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN, then verify the next request fails
+        // BEFORE appending to ArchivistMirror.
+        for seq in 2..=(MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN as u64) {
+            let err = coord
+                .handle_market_action(&sign_bad(&mut ks0, seq))
+                .err()
+                .unwrap_or_else(|| panic!("expected 422 for seq {seq}"));
+            assert_eq!(err.0, 422);
+        }
+        assert_eq!(
+            coord.steward().turn_market_action_count_for_seat(0),
+            MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN
+        );
+        let arch_len_at_cap = coord.steward().archivist().len();
+        let over_cap = coord
+            .handle_market_action(&sign_bad(
+                &mut ks0,
+                (MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN as u64) + 1,
+            ))
+            .err()
+            .unwrap_or_else(|| panic!("expected 422 per-turn cap"));
+        assert_eq!(over_cap.0, 422);
+        assert!(over_cap.1.contains("per-turn market action limit"));
+        assert_eq!(coord.steward().archivist().len(), arch_len_at_cap);
+        assert_eq!(
+            coord.steward().turn_market_action_count_for_seat(0),
+            MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN
+        );
 
         drop(coord);
         let _ = std::fs::remove_dir_all(&dir);

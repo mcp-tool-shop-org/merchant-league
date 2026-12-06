@@ -25,6 +25,9 @@ pub const COMMIT_MEMO_FORMAT_TEXT: &str = "text/plain";
 /// Permitted `MemoFormat` for raw 32-byte digest payloads.
 pub const COMMIT_MEMO_FORMAT_RAW32: &str = "application/x-ml-sha256";
 
+/// Maximum sanitized drop records retained in [`MemoFirewall::dropped_log`] in memory.
+pub const MAX_DROPPED_MEMO_LOG: usize = 1024;
+
 /// Machine-readable reason a transaction was dropped at the `MemoData` ingress firewall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IngressDropReason {
@@ -112,13 +115,17 @@ impl MemoFirewall {
     pub fn from_parts(
         steward_address: String,
         seat_addresses: &[String],
-        dropped_log: Vec<IngressDropRecord>,
+        mut dropped_log: Vec<IngressDropRecord>,
     ) -> Self {
         let mut seat_by_address = BTreeMap::new();
         for (idx, addr) in seat_addresses.iter().enumerate() {
             if let Ok(seat) = u8::try_from(idx) {
                 seat_by_address.insert(addr.clone(), seat);
             }
+        }
+        if dropped_log.len() > MAX_DROPPED_MEMO_LOG {
+            let excess = dropped_log.len() - MAX_DROPPED_MEMO_LOG;
+            dropped_log.drain(..excess);
         }
         Self {
             steward_address,
@@ -301,6 +308,10 @@ impl MemoFirewall {
             sender,
             reason,
         };
+        if self.dropped_log.len() >= MAX_DROPPED_MEMO_LOG {
+            let excess = self.dropped_log.len() + 1 - MAX_DROPPED_MEMO_LOG;
+            self.dropped_log.drain(..excess);
+        }
         self.dropped_log.push(rec.clone());
         rec
     }
@@ -629,5 +640,51 @@ mod tests {
             );
         }
         assert_eq!(fw.dropped_log().len(), 18);
+    }
+
+    #[test]
+    fn dropped_log_caps_at_max_and_evicts_oldest() {
+        let seats = vec!["rSeat0AAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string()];
+        let mut fw = MemoFirewall::new("rStewardAAAAAAAAAAAAAAAAAAAAAAAAAA".into(), &seats);
+
+        for idx in 0..(MAX_DROPPED_MEMO_LOG + 25) {
+            let tx = json!({
+                "hash": format!("H_{idx}"),
+                "Account": "rOutsiderAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "Memos": []
+            });
+            assert!(fw.inspect_tx(&tx).is_err());
+        }
+        assert_eq!(fw.dropped_log().len(), MAX_DROPPED_MEMO_LOG);
+        assert_eq!(
+            fw.dropped_log().first().map(|r| r.tx_hash.as_str()),
+            Some("H_25")
+        );
+        let expected_last = format!("H_{}", MAX_DROPPED_MEMO_LOG + 24);
+        assert_eq!(
+            fw.dropped_log().last().map(|r| r.tx_hash.as_str()),
+            Some(expected_last.as_str())
+        );
+
+        let oversized: Vec<IngressDropRecord> = (0..(MAX_DROPPED_MEMO_LOG + 10))
+            .map(|idx| IngressDropRecord {
+                tx_hash: format!("P_{idx}"),
+                sender: "rOutsider".to_owned(),
+                reason: IngressDropReason::UnseatedSender,
+            })
+            .collect();
+        let fw_from_parts = MemoFirewall::from_parts(
+            "rStewardAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+            &seats,
+            oversized,
+        );
+        assert_eq!(fw_from_parts.dropped_log().len(), MAX_DROPPED_MEMO_LOG);
+        assert_eq!(
+            fw_from_parts
+                .dropped_log()
+                .first()
+                .map(|r| r.tx_hash.as_str()),
+            Some("P_10")
+        );
     }
 }
