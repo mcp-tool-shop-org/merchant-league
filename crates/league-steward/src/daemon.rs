@@ -685,8 +685,17 @@ pub struct DaemonReconcileReport {
     pub result: DaemonReconcileOutcomeSummary,
 }
 
+const STEWARD_KEYRING_FORMAT_VERSION: u32 = 1;
+const DAEMON_META_FORMAT_VERSION: u32 = 1;
+
+const fn default_format_version_v1() -> u32 {
+    1
+}
+
 #[derive(Serialize, Deserialize)]
 struct StewardKeyringDiskJson {
+    #[serde(default = "default_format_version_v1")]
+    format_version: u32,
     network_id: u32,
     table_id: u64,
     steward_address: String,
@@ -699,6 +708,8 @@ struct StewardKeyringDiskJson {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DaemonMetaJson {
+    #[serde(default = "default_format_version_v1")]
+    format_version: u32,
     table_id: u64,
     network_id: u32,
     preset: TurnPacePreset,
@@ -1689,6 +1700,7 @@ fn generate_and_save_steward_keyring(
     }
 
     let disk = StewardKeyringDiskJson {
+        format_version: STEWARD_KEYRING_FORMAT_VERSION,
         network_id,
         table_id,
         steward_address: steward_account.address().to_owned(),
@@ -1708,7 +1720,50 @@ fn generate_and_save_steward_keyring(
     })
 }
 
-const MAX_CONSECUTIVE_TRANSIENT_POLL_ERRORS: u32 = 120;
+const SHORT_SCHEDULE_MAX_TRANSIENT_POLL_ERRORS: u32 = 120;
+const SHORT_SCHEDULE_MAX_POLL_BACKOFF_MS: u64 = 1_000;
+const LIVE_CLUB_MAX_TRANSIENT_POLL_ERRORS: u32 = 80;
+const LIVE_CLUB_MAX_POLL_BACKOFF_MS: u64 = 15_000;
+const SEASON_MODE_MAX_TRANSIENT_POLL_ERRORS: u32 = 720;
+const SEASON_MODE_MAX_POLL_BACKOFF_MS: u64 = 30_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TransientPollRetryPolicy {
+    max_attempts: u32,
+    max_delay_ms: u64,
+}
+
+impl TransientPollRetryPolicy {
+    fn for_schedule(preset: TurnPacePreset, turn_period_secs: Option<u64>) -> Self {
+        let effective_turn_secs = turn_period_secs.unwrap_or_else(|| u64::from(preset.turn_secs()));
+        if effective_turn_secs < 120 {
+            return Self {
+                max_attempts: SHORT_SCHEDULE_MAX_TRANSIENT_POLL_ERRORS,
+                max_delay_ms: SHORT_SCHEDULE_MAX_POLL_BACKOFF_MS,
+            };
+        }
+        match preset {
+            TurnPacePreset::SeasonMode if effective_turn_secs >= 3_600 => Self {
+                max_attempts: SEASON_MODE_MAX_TRANSIENT_POLL_ERRORS,
+                max_delay_ms: SEASON_MODE_MAX_POLL_BACKOFF_MS,
+            },
+            TurnPacePreset::SeasonMode | TurnPacePreset::LiveClub => Self {
+                max_attempts: LIVE_CLUB_MAX_TRANSIENT_POLL_ERRORS,
+                max_delay_ms: LIVE_CLUB_MAX_POLL_BACKOFF_MS,
+            },
+        }
+    }
+
+    const fn delay_ms_for_attempt(self, attempt: u32) -> u64 {
+        let shift = attempt.saturating_sub(1).min(16);
+        let raw = 25_u64.saturating_mul(1_u64 << shift);
+        if raw > self.max_delay_ms {
+            self.max_delay_ms
+        } else {
+            raw
+        }
+    }
+}
 
 fn format_reconcile_action_summary(action: &ReconcileAction) -> String {
     match action {
@@ -1816,6 +1871,12 @@ fn load_steward_keyring(
         .map_err(|e| StewardError::Storage(format!("read keyring file failed: {e}")))?;
     let parsed: StewardKeyringDiskJson = serde_json::from_slice(&bytes)
         .map_err(|e| StewardError::Storage(format!("parse keyring JSON failed: {e}")))?;
+    if parsed.format_version == 0 || parsed.format_version > STEWARD_KEYRING_FORMAT_VERSION {
+        return Err(StewardError::Storage(format!(
+            "unsupported keyring format_version {} (supported: 1..={STEWARD_KEYRING_FORMAT_VERSION})",
+            parsed.format_version
+        )));
+    }
     if parsed.network_id != expected_network_id {
         return Err(StewardError::Protocol(format!(
             "keyring network_id {} does not match active backend network_id {expected_network_id}",
@@ -1944,6 +2005,7 @@ fn persist_daemon_state_parts(
     atomic_write_public_json_bytes(&data_dir.join(RESERVE_POOL_FILENAME), &reserve_bytes)?;
 
     let meta = DaemonMetaJson {
+        format_version: DAEMON_META_FORMAT_VERSION,
         table_id: static_meta.table_id,
         network_id: static_meta.network_id,
         preset: static_meta.preset,
@@ -2007,6 +2069,18 @@ fn persist_daemon_state<C: StewardLedgerClient>(
         last_observed_ledger,
         last_genesis_hash,
     )
+}
+
+fn parse_daemon_meta_slice(bytes: &[u8], label: &str) -> Result<DaemonMetaJson, StewardError> {
+    let meta: DaemonMetaJson = serde_json::from_slice(bytes)
+        .map_err(|e| StewardError::Storage(format!("parse {label} failed: {e}")))?;
+    if meta.format_version == 0 || meta.format_version > DAEMON_META_FORMAT_VERSION {
+        return Err(StewardError::Storage(format!(
+            "unsupported {label} format_version {} (supported: 1..={DAEMON_META_FORMAT_VERSION})",
+            meta.format_version
+        )));
+    }
+    Ok(meta)
 }
 
 struct ResumedDaemonState {
@@ -2103,9 +2177,8 @@ fn load_resumable_daemon_state(
         let raw = fs::read(&meta_path).map_err(|e| {
             StewardError::Storage(format!("read {} failed: {e}", meta_path.display()))
         })?;
-        Some(serde_json::from_slice(&raw).map_err(|e| {
-            StewardError::Storage(format!("parse {} failed: {e}", meta_path.display()))
-        })?)
+        let label = meta_path.display().to_string();
+        Some(parse_daemon_meta_slice(&raw, &label)?)
     } else {
         None
     };
@@ -2665,7 +2738,13 @@ where
     let mut last_turn = srv.coordinator().steward().turn();
     let mut last_event_len = srv.coordinator().steward().archivist().len();
     let mut was_completed = srv.coordinator().completed().is_some();
-    let mut consecutive_poll_errors = 0_u32;
+    let turn_period_secs = srv
+        .coordinator()
+        .steward()
+        .public_spec()
+        .drand_schedule
+        .map(|s| s.turn_period_secs);
+    let poll_retry_policy = TransientPollRetryPolicy::for_schedule(cfg.preset, turn_period_secs);
 
     loop {
         if stop_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -2676,31 +2755,31 @@ where
         {
             break;
         }
+        let prev_poll_errors = srv.coordinator().health_status().consecutive_poll_errors;
         let did_work = match srv.poll_once() {
             Ok(worked) => {
                 for wal_warn in srv.coordinator_mut().take_wal_warnings() {
                     emit_json_line(stdout, &wal_warn);
                 }
-                if consecutive_poll_errors > 0 {
+                if prev_poll_errors > 0 {
                     emit_json_line(
                         stdout,
                         &json!({
                             "event": "poll_error_recovered",
                             "table_id": srv.coordinator().steward().table_id().0,
                             "turn": srv.coordinator().steward().turn(),
-                            "after_attempts": consecutive_poll_errors,
+                            "after_attempts": prev_poll_errors,
                         }),
                     );
                 }
-                consecutive_poll_errors = 0;
-                srv.coordinator_mut().set_poll_error_status(0, None);
                 worked
             }
             Err(err) if err.is_transient() => {
                 for wal_warn in srv.coordinator_mut().take_wal_warnings() {
                     emit_json_line(stdout, &wal_warn);
                 }
-                consecutive_poll_errors = consecutive_poll_errors.saturating_add(1);
+                let health_now = srv.coordinator().health_status();
+                let consecutive_poll_errors = health_now.consecutive_poll_errors;
                 let cur_event_len = srv.coordinator().steward().archivist().len();
                 if cur_event_len != last_event_len {
                     persist_daemon_state(
@@ -2712,9 +2791,10 @@ where
                     )?;
                     last_event_len = cur_event_len;
                 }
-                let err_msg = scrub_secret_text(&err.to_string());
-                srv.coordinator_mut()
-                    .set_poll_error_status(consecutive_poll_errors, Some(err_msg.clone()));
+                let err_msg = health_now
+                    .last_poll_error
+                    .unwrap_or_else(|| scrub_secret_text(&err.to_string()));
+                let delay_ms = poll_retry_policy.delay_ms_for_attempt(consecutive_poll_errors);
                 emit_json_line(
                     stdout,
                     &json!({
@@ -2722,15 +2802,14 @@ where
                         "table_id": srv.coordinator().steward().table_id().0,
                         "turn": srv.coordinator().steward().turn(),
                         "attempt": consecutive_poll_errors,
-                        "max_attempts": MAX_CONSECUTIVE_TRANSIENT_POLL_ERRORS,
+                        "max_attempts": poll_retry_policy.max_attempts,
+                        "retry_delay_ms": delay_ms,
                         "error": err_msg,
                     }),
                 );
-                if consecutive_poll_errors >= MAX_CONSECUTIVE_TRANSIENT_POLL_ERRORS {
+                if consecutive_poll_errors >= poll_retry_policy.max_attempts {
                     return Err(err);
                 }
-                let shift = consecutive_poll_errors.saturating_sub(1).min(5);
-                let delay_ms = 25_u64.saturating_mul(1_u64 << shift).min(1_000);
                 sleep_with_stop_check(
                     Duration::from_millis(delay_ms),
                     stop_flag,
@@ -8645,5 +8724,107 @@ mod tests {
             DaemonReconcileOutcomeSummary::IdleReady { turn: 1, .. }
         ));
         assert!(!out.contains("sEd"));
+    }
+
+    #[test]
+    fn transient_poll_policy_scales_by_pace_and_format_versions_reject_unsupported() {
+        let season_policy =
+            TransientPollRetryPolicy::for_schedule(TurnPacePreset::SeasonMode, None);
+        assert_eq!(season_policy.max_attempts, SEASON_MODE_MAX_TRANSIENT_POLL_ERRORS);
+        assert_eq!(season_policy.max_delay_ms, SEASON_MODE_MAX_POLL_BACKOFF_MS);
+        assert_eq!(season_policy.delay_ms_for_attempt(1), 25);
+        assert_eq!(season_policy.delay_ms_for_attempt(11), 25_600);
+        assert_eq!(season_policy.delay_ms_for_attempt(12), 30_000);
+        assert_eq!(season_policy.delay_ms_for_attempt(500), 30_000);
+
+        let live_policy = TransientPollRetryPolicy::for_schedule(TurnPacePreset::LiveClub, None);
+        assert_eq!(live_policy.max_attempts, LIVE_CLUB_MAX_TRANSIENT_POLL_ERRORS);
+        assert_eq!(live_policy.max_delay_ms, LIVE_CLUB_MAX_POLL_BACKOFF_MS);
+        assert_eq!(live_policy.delay_ms_for_attempt(10), 12_800);
+        assert_eq!(live_policy.delay_ms_for_attempt(11), 15_000);
+
+        let short_policy =
+            TransientPollRetryPolicy::for_schedule(TurnPacePreset::SeasonMode, Some(12));
+        assert_eq!(short_policy.max_attempts, SHORT_SCHEDULE_MAX_TRANSIENT_POLL_ERRORS);
+        assert_eq!(short_policy.max_delay_ms, SHORT_SCHEDULE_MAX_POLL_BACKOFF_MS);
+        assert_eq!(short_policy.delay_ms_for_attempt(10), 1_000);
+
+        // Keyring and meta format_version backward compatibility + fail-closed checks.
+        let tmp = TempDirGuard::new("format_versions");
+        let data_dir = tmp.path().join("data");
+        let kr_path = tmp.path().join("secrets").join("keyring.json");
+        let _ = must(
+            generate_and_save_steward_keyring(
+                &kr_path,
+                &data_dir,
+                TESTNET_NETWORK_ID,
+                99,
+                &[true, false, true, false],
+            ),
+            "generate keyring",
+        );
+        let mut kr_json: Value = must(
+            serde_json::from_slice(&must(fs::read(&kr_path), "read kr")),
+            "parse kr",
+        );
+        assert_eq!(
+            kr_json.get("format_version").and_then(Value::as_u64),
+            Some(u64::from(STEWARD_KEYRING_FORMAT_VERSION))
+        );
+        let legacy_kr_path = tmp.path().join("secrets").join("legacy_kr.json");
+        let mut legacy_kr = kr_json.clone();
+        if let Some(obj) = legacy_kr.as_object_mut() {
+            obj.remove("format_version");
+        }
+        must(
+            fs::write(&legacy_kr_path, legacy_kr.to_string()),
+            "write legacy kr",
+        );
+        assert!(load_steward_keyring(&legacy_kr_path, &data_dir, TESTNET_NETWORK_ID).is_ok());
+
+        for bad_ver in [0_u32, STEWARD_KEYRING_FORMAT_VERSION + 1] {
+            kr_json["format_version"] = json!(bad_ver);
+            let bad_kr_path = tmp.path().join("secrets").join(format!("bad_{bad_ver}.json"));
+            must(fs::write(&bad_kr_path, kr_json.to_string()), "write bad kr");
+            let err = load_steward_keyring(&bad_kr_path, &data_dir, TESTNET_NETWORK_ID).err();
+            assert!(
+                err.as_ref().is_some_and(|e| e.to_string().contains("format_version")),
+                "expected format_version error for keyring v{bad_ver}, got {err:?}"
+            );
+        }
+
+        let meta = DaemonMetaJson {
+            format_version: DAEMON_META_FORMAT_VERSION,
+            table_id: 99,
+            network_id: TESTNET_NETWORK_ID,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            layout_seed: 1,
+            seat_count: 4,
+            human_seats: vec![0, 2],
+            steward_address: "rSteward".to_owned(),
+            seat_addresses: vec!["r0".into(), "r1".into(), "r2".into(), "r3".into()],
+            boot_ledger_index: 10,
+            last_observed_ledger: 10,
+            last_genesis_hash: None,
+        };
+        let mut meta_val = must(serde_json::to_value(&meta), "meta val");
+        if let Some(obj) = meta_val.as_object_mut() {
+            obj.remove("format_version");
+        }
+        let legacy_meta = must(
+            parse_daemon_meta_slice(meta_val.to_string().as_bytes(), "meta.json"),
+            "parse legacy meta",
+        );
+        assert_eq!(legacy_meta.format_version, DAEMON_META_FORMAT_VERSION);
+
+        for bad_ver in [0_u32, DAEMON_META_FORMAT_VERSION + 1] {
+            meta_val["format_version"] = json!(bad_ver);
+            let err = parse_daemon_meta_slice(meta_val.to_string().as_bytes(), "meta.json").err();
+            assert!(
+                err.as_ref().is_some_and(|e| e.to_string().contains("format_version")),
+                "expected format_version error for meta v{bad_ver}, got {err:?}"
+            );
+        }
     }
 }

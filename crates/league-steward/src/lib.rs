@@ -25,8 +25,8 @@ pub mod testnet_submit;
 
 pub use amount::{asset_currency_code, format_milli_units, parse_iou_milli_exact};
 pub use archivist::{
-    ArchivistEvent, ArchivistMirror, MaterializedArchivistState, MirroredCharter,
-    MirroredCommitEscrow, MirroredNativeCheck, MirroredNativeEscrow,
+    ARCHIVIST_MIRROR_FORMAT_VERSION, ArchivistEvent, ArchivistMirror, MaterializedArchivistState,
+    MirroredCharter, MirroredCommitEscrow, MirroredNativeCheck, MirroredNativeEscrow,
 };
 pub use cleanup::{
     CleanupCredentialTarget, CleanupDelegationTarget, CleanupEscrowTarget,
@@ -67,7 +67,8 @@ pub use drand::{
 pub use error::StewardError;
 pub use firewall::{
     COMMIT_MEMO_FORMAT_RAW32, COMMIT_MEMO_FORMAT_TEXT, COMMIT_MEMO_TYPE, IngressDropReason,
-    IngressDropRecord, MemoFirewall, VerifiedCommitIngress, encode_commit_memos_json,
+    IngressDropRecord, MAX_DROPPED_MEMO_LOG, MemoFirewall, VerifiedCommitIngress,
+    encode_commit_memos_json,
 };
 pub use league_error::{StructuredError, ToStructuredError, scrub_secret_text};
 pub use league_season::{WipeProbeInput, WipeSignal, detect_ledger_wipe, known_reset_spanning};
@@ -94,8 +95,9 @@ pub use reserve::{
     estimate_table_reserves,
 };
 pub use steward::{
-    DisconnectedSteward, GameTableSteward, PhoenixRehydrationReport, SeasonSettlementReport,
-    StewardKeyRing, StewardTurnWindow, TurnSettlementSummary,
+    DisconnectedSteward, GameTableSteward, MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN,
+    PhoenixRehydrationReport, SeasonSettlementReport, StewardKeyRing, StewardTurnWindow,
+    TurnSettlementSummary,
 };
 pub use store::{
     PinnedLedgerRecordKind, PinnedLedgerRow, STEWARD_STORE_SCHEMA_VERSION, SeatRow,

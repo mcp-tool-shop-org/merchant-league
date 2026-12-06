@@ -367,11 +367,30 @@ pub struct MaterializedArchivistState {
     pub total_post_lock_cancel_refusals: usize,
 }
 
+/// Supported JSON format version for [`ArchivistMirror`] envelopes.
+pub const ARCHIVIST_MIRROR_FORMAT_VERSION: u32 = 1;
+
+const fn default_archivist_format_version_v1() -> u32 {
+    ARCHIVIST_MIRROR_FORMAT_VERSION
+}
+
 /// Append-only, SHA-256 hash-chained Archivist state mirror (`docs/design-v2.md` §7.2).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchivistMirror {
+    #[serde(default = "default_archivist_format_version_v1")]
+    format_version: u32,
     events: Vec<ArchivistEvent>,
     chain_tip_digest: [u8; 32],
+}
+
+impl Default for ArchivistMirror {
+    fn default() -> Self {
+        Self {
+            format_version: ARCHIVIST_MIRROR_FORMAT_VERSION,
+            events: Vec::new(),
+            chain_tip_digest: [0u8; 32],
+        }
+    }
 }
 
 impl ArchivistMirror {
@@ -379,6 +398,12 @@ impl ArchivistMirror {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Declared JSON envelope `format_version` (`1`).
+    #[must_use]
+    pub const fn format_version(&self) -> u32 {
+        self.format_version
     }
 
     /// Borrow the ordered slice of recorded [`ArchivistEvent`]s.
@@ -416,6 +441,12 @@ impl ArchivistMirror {
 
     /// Recompute the rolling SHA-256 hash chain from event `0` and reject any tampering.
     pub fn verify_hash_chain(&self) -> Result<(), StewardError> {
+        if self.format_version != ARCHIVIST_MIRROR_FORMAT_VERSION {
+            return Err(StewardError::ArchivistIntegrity(format!(
+                "unsupported archivist format_version {} (supported: {ARCHIVIST_MIRROR_FORMAT_VERSION})",
+                self.format_version
+            )));
+        }
         let mut tip = [0u8; 32];
         for (idx, event) in self.events.iter().enumerate() {
             tip = compute_next_chain_tip(tip, idx as u64, event)?;
@@ -441,6 +472,12 @@ impl ArchivistMirror {
         let mirror: Self = serde_json::from_slice(bytes).map_err(|err| {
             StewardError::ArchivistIntegrity(format!("archivist deserialize failed: {err}"))
         })?;
+        if mirror.format_version != ARCHIVIST_MIRROR_FORMAT_VERSION {
+            return Err(StewardError::ArchivistIntegrity(format!(
+                "unsupported archivist format_version {} (supported: {ARCHIVIST_MIRROR_FORMAT_VERSION})",
+                mirror.format_version
+            )));
+        }
         mirror.verify_hash_chain()?;
         Ok(mirror)
     }
@@ -1205,5 +1242,43 @@ mod tests {
         );
         assert_eq!(mat.window, anchored_window);
         assert_eq!(mat.last_observed_ledger, 42);
+    }
+
+    #[test]
+    fn archivist_mirror_format_version_compat_and_rejection() {
+        let mut mirror = ArchivistMirror::new();
+        assert_eq!(mirror.format_version(), ARCHIVIST_MIRROR_FORMAT_VERSION);
+        let _ = mirror.append(sample_bootstrap_event());
+        let bytes = mirror
+            .to_json_bytes()
+            .unwrap_or_else(|e| panic!("serialize: {e}"));
+        let mut val: serde_json::Value =
+            serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("json: {e}"));
+        assert_eq!(
+            val.get("format_version").and_then(serde_json::Value::as_u64),
+            Some(u64::from(ARCHIVIST_MIRROR_FORMAT_VERSION))
+        );
+
+        // Legacy payload without `format_version` defaults cleanly to v1 and verifies hash chain.
+        if let Some(obj) = val.as_object_mut() {
+            obj.remove("format_version");
+        }
+        let legacy_bytes = serde_json::to_vec(&val).unwrap_or_else(|e| panic!("ser legacy: {e}"));
+        let legacy = ArchivistMirror::from_json_slice(&legacy_bytes)
+            .unwrap_or_else(|e| panic!("load legacy: {e}"));
+        assert_eq!(legacy.format_version(), ARCHIVIST_MIRROR_FORMAT_VERSION);
+
+        // Version 0 and newer unsupported versions fail cleanly.
+        for bad_ver in [0_u32, ARCHIVIST_MIRROR_FORMAT_VERSION + 1] {
+            let mut bad_val = val.clone();
+            bad_val["format_version"] = serde_json::json!(bad_ver);
+            let bad_bytes =
+                serde_json::to_vec(&bad_val).unwrap_or_else(|e| panic!("ser bad: {e}"));
+            let err = ArchivistMirror::from_json_slice(&bad_bytes).err();
+            assert!(
+                matches!(err, Some(StewardError::ArchivistIntegrity(ref msg)) if msg.contains("format_version")),
+                "expected format_version rejection for v{bad_ver}, got {err:?}"
+            );
+        }
     }
 }
