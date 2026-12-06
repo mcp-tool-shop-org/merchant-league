@@ -226,7 +226,11 @@ impl RelayError {
         matches!(self, Self::TurnLocked { .. })
     }
 
-    /// CLI exit code for this error under the unified `0/1/2/3` convention (`SHIP_GATE.md` `:27`).
+    /// CLI exit code for this error under the `0/1/2/3/4` convention (`SHIP_GATE.md` `:27`).
+    ///
+    /// `TurnLocked` carries its own distinct exit code `4` (`#21`) so automation can tell a
+    /// concurrent-turn / mid-turn lock-identity refusal apart from an ordinary runtime error (`2`),
+    /// retry it, and never confuse it with a zero-clean turn or an I/O failure.
     #[must_use]
     pub const fn exit_code(&self) -> i32 {
         match self {
@@ -244,9 +248,9 @@ impl RelayError {
             | Self::WhisperRelayEvalForbidden(_) => 1,
             Self::Io(_)
             | Self::CorruptLog(_)
-            | Self::TurnLocked { .. }
             | Self::UnrecordedCharge { .. }
             | Self::ToolRoundStoreWriteFailed { .. } => 2,
+            Self::TurnLocked { .. } => 4,
         }
     }
 

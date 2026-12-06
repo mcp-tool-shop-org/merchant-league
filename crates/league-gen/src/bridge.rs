@@ -177,6 +177,52 @@ fn validate_club_bridge_inputs(table: &RingTable, human_seats: &[u8]) -> Result<
     Ok(())
 }
 
+/// Scales a non-negative `league-gen` f64 quantity (e.g. an input/output amount) into
+/// `league-core` milli-unit [`Units`] (`UNIT_SCALE == 1_000`), rounding to nearest and clamping to
+/// at least `1` so no amount collapses to a forbidden zero under `TableSpec::validate`.
+fn to_milli_units(amount: f64) -> Units {
+    ((amount * 1_000.0).round() as Units).max(1)
+}
+
+/// Unit-preserving conversion of one `league-gen` [`crate::schema::ConverterSpec`] (with a
+/// *fractional* `max_runs_per_turn` binding cap) into a `league-core` [`ConverterRecipe`] with an
+/// integer `max_runs_per_turn` and milli-unit amounts (`#38`).
+///
+/// A binding workshop's economic bottleneck is its per-turn *capacity* — `max_runs_per_turn` times
+/// each per-run amount — which the LP feasibility filter saturates at the optimum, so the
+/// conversion must preserve that total capacity rather than each field in isolation. The previous
+/// bridge took `max_runs_per_turn.ceil()` while scaling the per-run amounts independently, which
+/// inflated the capacity of every workshop whose cap was fractional (e.g. `2.3` runs became `3`,
+/// a `+30%` capacity gift) so a binding workshop no longer bound at its designed capacity.
+///
+/// Instead we pick an integer run cap `R = round(max_runs_per_turn)` (at least `1`) and fold the
+/// fractional run count into the per-run amounts: each converted per-run amount is the designed
+/// *total* capacity in milli-units (`round(amount * max_runs_per_turn * 1_000)`) divided evenly
+/// across the `R` runs. Then `R * converted_amount` reproduces the original
+/// `amount * max_runs_per_turn` capacity (to within unavoidable integer-milli-unit rounding), so
+/// the workshop still binds cleanly at the same input consumption and output production. Every
+/// amount is clamped to at least `1` milli-unit to satisfy `TableSpec::validate`.
+fn converter_spec_to_recipe_unit_preserving(c: &crate::schema::ConverterSpec) -> ConverterRecipe {
+    // Integer batch cap nearest the fractional design cap (never zero, so the recipe validates and
+    // the capacity stays a binding constraint rather than being dropped entirely).
+    let runs = (c.max_runs_per_turn.round() as i64).max(1);
+    // Per-run amount preserving total capacity `amount * max_runs_per_turn` across `runs` batches.
+    // Round the even split to nearest (not floor) so `runs * per_run` stays within `runs / 2`
+    // milli-units of the designed capacity; clamp to `>= 1` so each batch carries a positive amount.
+    let per_run = |amount: f64| -> Units {
+        let total_capacity_milli = (amount * c.max_runs_per_turn * 1_000.0).round() as Units;
+        ((total_capacity_milli.max(runs) + runs / 2) / runs).max(1)
+    };
+    ConverterRecipe {
+        owner: c.owner,
+        inputs: c.inputs.iter().map(|&(g, amt)| (g, per_run(amt))).collect(),
+        output_good: c.output_good,
+        output_amount: per_run(c.output_amount),
+        max_runs_per_turn: u32::try_from(runs).unwrap_or(u32::MAX),
+        is_secondary: c.is_secondary,
+    }
+}
+
 fn build_club_table_spec(
     table: &RingTable,
     table_id: TableId,
@@ -202,11 +248,10 @@ fn build_club_table_spec(
                 seat: s.seat,
                 identity,
                 initial_cred: DEFAULT_CLUB_INITIAL_CRED,
-                raw_yield_per_turn: ((s.raw_yield_per_turn * 1_000.0).round() as Units).max(1),
-                refined_project_value: ((s.refined_project_value * 1_000.0).round() as Units)
-                    .max(1),
+                raw_yield_per_turn: to_milli_units(s.raw_yield_per_turn),
+                refined_project_value: to_milli_units(s.refined_project_value),
                 upkeep_good: s.upkeep_good,
-                upkeep_amount: ((s.upkeep_amount * 1_000.0).round() as Units).max(1),
+                upkeep_amount: to_milli_units(s.upkeep_amount),
                 initial_raw_tariff_bps: (s.raw_export_tariff * 10_000.0).round() as u16,
                 initial_refined_tariff_bps: (s.refined_export_tariff * 10_000.0).round() as u16,
                 perishable_decay_bps: ((s.perishable_decay_rate * 10_000.0).round() as u16)
@@ -215,18 +260,7 @@ fn build_club_table_spec(
                 converters: s
                     .converters
                     .iter()
-                    .map(|c| ConverterRecipe {
-                        owner: c.owner,
-                        inputs: c
-                            .inputs
-                            .iter()
-                            .map(|&(g, amt)| (g, ((amt * 1_000.0).round() as Units).max(1)))
-                            .collect(),
-                        output_good: c.output_good,
-                        output_amount: ((c.output_amount * 1_000.0).round() as Units).max(1),
-                        max_runs_per_turn: (c.max_runs_per_turn.ceil() as u32).max(1),
-                        is_secondary: c.is_secondary,
-                    })
+                    .map(converter_spec_to_recipe_unit_preserving)
                     .collect(),
             }
         })
@@ -240,9 +274,9 @@ fn build_club_table_spec(
             inputs: p
                 .required_inputs
                 .iter()
-                .map(|&(g, _, amt)| (g, ((amt * 1_000.0).round() as Units).max(1)))
+                .map(|&(g, _, amt)| (g, to_milli_units(amt)))
                 .collect(),
-            equity_points: ((p.output_project_equity * 1_000.0).round() as Units).max(1),
+            equity_points: to_milli_units(p.output_project_equity),
         })
         .collect();
 

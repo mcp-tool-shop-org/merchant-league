@@ -24,7 +24,7 @@
 ## B. Error Handling
 
 - [x] `[all]` Errors follow the Structured Error Shape: `code`, `message`, `hint`, `cause?`, `retryable?` (2026-11-30: `league-error::StructuredError` + `ToStructuredError` shared across `league-core`, `league-gen`, `league-ledger`, `league-standalone`, `league-steward` daemon, `league-relay`, and `league-tui::host::TuiError` with secret-scrubbed output)
-- [x] `[cli]` Exit codes: 0 ok · 1 user error · 2 runtime error · 3 partial success (2026-11-30: `league-relay` and `league-tui` exit `0`/`1`/`2`/`3` (`4` retired); `league-steward` exits `0` ok, `1` user/guard refusal, `2` runtime/healthcheck failure; all covered by unit tests)
+- [x] `[cli]` Exit codes: 0 ok · 1 user error · 2 runtime error · 3 partial success (2026-11-30: `league-relay` exits `0`/`1`/`2`/`3` with `TurnLocked` carrying its own distinct `4` (`#21`); `league-tui` exits `0`/`1`/`2`/`3`; `league-steward` exits `0` ok, `1` user/guard refusal, `2` runtime/healthcheck failure; all covered by unit tests)
 - [x] `[cli]` No raw stack traces without `--debug` (2026-12-01: `league-relay` and `league-tui` print one secret-redacted panic line by default and gate redacted panic backtraces strictly on `--debug`)
 - [ ] SKIP: not an MCP server — `[mcp]` Tool errors return structured results — server never crashes on bad input
 - [ ] SKIP: not an MCP server — `[mcp]` State/config corruption degrades gracefully (stale data over crash)

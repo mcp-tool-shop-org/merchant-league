@@ -4378,7 +4378,7 @@ fn f1_turn_lock_prevents_concurrent_runs_overshoot_and_recovers_stale_or_error_l
             &mut cli_out,
             &mut cli_err,
         );
-        assert_eq!(cli_code, 2);
+        assert_eq!(cli_code, 4, "concurrent TurnLocked exits 4 (#21)");
         let cli_stderr = String::from_utf8(cli_err)?;
         assert!(
             cli_stderr.contains("another league-relay turn is already running"),
@@ -4464,7 +4464,8 @@ fn f1_turn_lock_prevents_concurrent_runs_overshoot_and_recovers_stale_or_error_l
         ])
         .stdin(Stdio::null())
         .output()?;
-    assert_eq!(child2_out.status.code(), Some(2));
+    // TurnLocked carries its own distinct exit code 4 (#21).
+    assert_eq!(child2_out.status.code(), Some(4));
     let child2_stderr = String::from_utf8_lossy(&child2_out.stderr);
     assert!(
         child2_stderr.contains("another league-relay turn is already running"),
@@ -5868,7 +5869,8 @@ fn b1_turn_lock_identity_normal_and_p3a_delete_while_live() -> TestResult {
         .env("OPENROUTER_API_KEY", B1_KEY)
         .stdin(Stdio::null())
         .output()?;
-    assert_eq!(proc_b.status.code(), Some(2));
+    // Concurrent run refused while proc_a holds turn.lock -> TurnLocked exit 4 (#21).
+    assert_eq!(proc_b.status.code(), Some(4));
 
     fs::remove_file(&proc_lock)?;
     let proc_c = Command::new(env!("CARGO_BIN_EXE_league-relay"))
@@ -5902,8 +5904,8 @@ fn b1_turn_lock_identity_normal_and_p3a_delete_while_live() -> TestResult {
     let proc_a_out = proc_a.wait_with_output()?;
     assert_eq!(
         proc_a_out.status.code(),
-        Some(2),
-        "Holder proc_a must exit 2 on compromised turn.lock; stderr={}",
+        Some(4),
+        "Holder proc_a must exit 4 (TurnLocked, #21) on compromised turn.lock; stderr={}",
         String::from_utf8_lossy(&proc_a_out.stderr)
     );
     let proc_a_stderr = String::from_utf8_lossy(&proc_a_out.stderr);
@@ -6024,7 +6026,10 @@ fn c2_turn_locked_exits_4_distinct_from_1_2_and_3() -> TestResult {
         &mut out4,
         &mut err4,
     );
-    assert_eq!(code4, 2, "TurnLocked must return runtime exit code 2");
+    assert_eq!(
+        code4, 4,
+        "TurnLocked must return its distinct exit code 4 (#21)"
+    );
     let stderr4 = String::from_utf8(err4)?;
     assert!(stderr4.contains("another league-relay turn is already running"));
     assert_no_8char_key_piece(&stderr4, C2_KEY, "C2 exit 4 stderr");
@@ -6675,7 +6680,8 @@ fn b1_fix6_persisted_reservation_p3a_tight_cap_and_crash_reconcile() -> TestResu
                     .env("OPENROUTER_API_KEY", FIX6_KEY)
                     .stdin(Stdio::null())
                     .output()?;
-                assert_eq!(proc_b.status.code(), Some(2));
+                // Concurrent run refused while proc_a holds turn.lock -> TurnLocked exit 4 (#21).
+                assert_eq!(proc_b.status.code(), Some(4));
 
                 assert!(
                     proc_a.try_wait()?.is_none(),
@@ -6736,8 +6742,8 @@ fn b1_fix6_persisted_reservation_p3a_tight_cap_and_crash_reconcile() -> TestResu
                 let proc_a_out = proc_a.wait_with_output()?;
                 assert_eq!(
                     proc_a_out.status.code(),
-                    Some(2),
-                    "proc_a must exit 2 on compromised turn.lock; stderr={}",
+                    Some(4),
+                    "proc_a must exit 4 (TurnLocked, #21) on compromised turn.lock; stderr={}",
                     String::from_utf8_lossy(&proc_a_out.stderr)
                 );
                 assert!(
@@ -9841,7 +9847,7 @@ fn part1_local_refuses_keys_outside_hosts_and_preserves_fix7_fix8_ledger_safety(
         Err(TransportError::Network(_))
     ));
 
-    // --- 3. Fix 7 & Fix 8 ledger durability, orphan reservation, exit 3 & exit 4 on local ---
+    // --- 3. Fix 7 & Fix 8 ledger durability, orphan reservation, exit 2 (UnrecordedCharge) & exit 4 (TurnLocked) on local ---
     let dur_game = tmp.path().join("local_durability_game");
     write_to_seat(&dur_game, "01", "talk", "Saltworks", "DURABILITY PROMPT")?;
     fs::create_dir_all(dur_game.join("relay"))?;
@@ -10011,7 +10017,10 @@ fn part1_local_refuses_keys_outside_hosts_and_preserves_fix7_fix8_ledger_safety(
         &mut err_out,
     );
     let _ = lock_file.unlock();
-    assert_eq!(code_exit4, 2, "live turn.lock on local turn must exit 2");
+    assert_eq!(
+        code_exit4, 4,
+        "live turn.lock on local turn must exit 4 (TurnLocked, #21)"
+    );
 
     Ok(())
 }

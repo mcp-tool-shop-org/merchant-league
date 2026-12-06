@@ -32,7 +32,7 @@ use league_core::{
     derive_turn_beacon, drand_quicknet_round_for_close, drand_quicknet_signature_status,
     draw_shocks_for_turn, evaluate_mandate_bonus, floor_bps_part, half_up_bps, layout_seed_digest,
     mul_units_parity, replay_season, replay_season_with_state_predicates, scale_bps_signed,
-    town_import_cost_cred, verify_drand_quicknet_beacon, verify_order_reveal,
+    standings_tie_key, town_import_cost_cred, verify_drand_quicknet_beacon, verify_order_reveal,
     verify_preimage_condition, verify_sealed_mandate_deal, width_independent_index,
 };
 
@@ -439,13 +439,34 @@ fn deterministic_full_seasons_4_5_6_seats_and_json_replay_match_bit_for_bit() {
         assert_eq!(out_a.scoreboard, live_board);
         assert_eq!(out_a.scoreboard.standings.len(), usize::from(seats));
 
-        // Verify standings sort order: strictly descending total_equity. These fixed fixtures
-        // produce no exact tie, so a tie here would mean the fixtures changed; the tie path itself
-        // (closing-beacon `standings_tie_key`, then seat) is pinned by
+        // Verify standings follow the pinned deterministic total order: total_equity descending,
+        // then the closing-beacon `standings_tie_key`, then seat index (the exact key
+        // `compute_final_scoreboard` sorts by). Equal-`total_equity` ties are allowed but must
+        // still be ordered by that tie-break key so a fixture or engine change producing an exact
+        // tie orders deterministically instead of flaking on seat-order/HashMap nondeterminism
+        // (#61). The tie path itself is additionally pinned by
         // `b7_final_standings_ties_break_by_beacon_not_seat_index` in
         // `core_card2_randomness_scoring.rs`.
+        let closing_beacon = log
+            .turns
+            .last()
+            .map(|t| t.turn_beacon)
+            .unwrap_or_else(|| panic!("season {seats}/{seed} must log at least one turn"));
+        let closed_turn = Turn(out_a.scoreboard.closed_turn);
+        let table_id = log.spec.table_id;
+        let order_key = |seat: u8, total_equity: Units| {
+            (
+                std::cmp::Reverse(total_equity),
+                standings_tie_key(closing_beacon, table_id, closed_turn, seat),
+                seat,
+            )
+        };
         for pair in out_a.scoreboard.standings.windows(2) {
-            assert!(pair[0].total_equity > pair[1].total_equity);
+            assert!(
+                order_key(pair[0].seat, pair[0].total_equity)
+                    < order_key(pair[1].seat, pair[1].total_equity),
+                "season {seats}/{seed}: standings not in canonical (total_equity desc, tie_key, seat) order"
+            );
         }
     }
 }

@@ -45,10 +45,14 @@ use std::time::{Duration, Instant};
 pub const EXIT_OK: i32 = 0;
 /// Exit code `1`: user, CLI, or configuration error (`SHIP_GATE.md` `:27`).
 pub const EXIT_USER_ERROR: i32 = 1;
-/// Exit code `2`: runtime error (`TURN_LOCKED`, `UNRECORDED_CHARGE`, I/O, corrupt log, or zero-clean turn).
+/// Exit code `2`: runtime error (`UNRECORDED_CHARGE`, I/O, corrupt log, or zero-clean turn).
 pub const EXIT_RUNTIME_ERROR: i32 = 2;
 /// Exit code `3`: partial success (turn recorded cleanly with `>= 1` clean and `>= 1` failed seat).
 pub const EXIT_PARTIAL_SUCCESS: i32 = 3;
+/// Exit code `4`: `TURN_LOCKED` (`#21`) — a concurrent `league-relay turn` holds
+/// `<game-dir>/relay/turn.lock`, or the lock was deleted/replaced mid-turn. Kept distinct from the
+/// generic runtime error `2` so automation can single out and retry a lock refusal (`retryable`).
+pub const EXIT_TURN_LOCKED: i32 = 4;
 
 /// Output encoding selected by `--error-format` (`SHIP_GATE.md` `:26`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -910,11 +914,12 @@ where
 
 /// Run CLI command with an injected environment lookup and output streams.
 ///
-/// Unified exit codes (`SHIP_GATE.md` `:27`):
+/// Exit codes (`SHIP_GATE.md` `:27`):
 /// - `0` ([`EXIT_OK`]): clean completion, `--help`, or passing `prebook-check`.
 /// - `1` ([`EXIT_USER_ERROR`]): invalid CLI arguments, forbidden secret placement, config/setup, or live-gate refusal.
-/// - `2` ([`EXIT_RUNTIME_ERROR`]): runtime failure (`TURN_LOCKED`, `UNRECORDED_CHARGE`, I/O, corrupt log, failed `prebook-check`, or zero-clean `turn`).
+/// - `2` ([`EXIT_RUNTIME_ERROR`]): runtime failure (`UNRECORDED_CHARGE`, I/O, corrupt log, failed `prebook-check`, or zero-clean `turn`).
 /// - `3` ([`EXIT_PARTIAL_SUCCESS`]): `turn` recorded cleanly with `>= 1` clean seat and `>= 1` failed seat.
+/// - `4` ([`EXIT_TURN_LOCKED`]): `TURN_LOCKED` (`#21`) — concurrent-turn or mid-turn lock-identity refusal (`retryable`).
 pub fn execute_cli<I, S, E>(
     args: I,
     mut env_reader: E,

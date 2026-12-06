@@ -18,7 +18,10 @@ pub mod transport;
 pub mod whisper_relay;
 pub mod wording;
 
-pub use cli::{EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR, EXIT_USER_ERROR, ErrorFormat};
+pub use cli::{
+    EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR, EXIT_TURN_LOCKED, EXIT_USER_ERROR,
+    ErrorFormat,
+};
 pub use error::{PreviewStateErrorKind, RelayError, StructuredError, ToStructuredError};
 pub use keystore::{
     KEYSTORE_SCHEMA_VERSION, LEAGUE_KEYSTORE_DIR_NAME, LocalKeyStore,
