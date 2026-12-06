@@ -28709,42 +28709,37 @@
             {
               "in": "poll_clock_step",
               "kind": "match-err",
-              "line": 1050
+              "line": 1053
             },
             {
               "in": "poll_clock_step",
               "kind": "err",
-              "line": 1054
+              "line": 1057
             },
             {
               "in": "handle_join",
               "kind": "err",
-              "line": 1192
+              "line": 1195
             },
             {
               "in": "handle_join",
               "kind": "err",
-              "line": 1203
+              "line": 1206
             },
             {
               "in": "handle_join",
               "kind": "err",
-              "line": 1229
+              "line": 1232
             },
             {
               "in": "handle_join",
               "kind": "err",
-              "line": 1242
+              "line": 1245
             },
             {
               "in": "handle_market_action",
               "kind": "match-err",
-              "line": 1356
-            },
-            {
-              "in": "handle_market_action",
-              "kind": "err",
-              "line": 1357
+              "line": 1359
             },
             {
               "in": "handle_market_action",
@@ -28759,7 +28754,7 @@
             {
               "in": "handle_market_action",
               "kind": "err",
-              "line": 1374
+              "line": 1366
             },
             {
               "in": "handle_market_action",
@@ -28769,32 +28764,32 @@
             {
               "in": "handle_market_action",
               "kind": "err",
-              "line": 1398
+              "line": 1380
             },
             {
               "in": "handle_market_action",
               "kind": "err",
-              "line": 1409
+              "line": 1401
+            },
+            {
+              "in": "handle_market_action",
+              "kind": "err",
+              "line": 1412
             },
             {
               "in": "handle_market_action",
               "kind": "match-err",
-              "line": 1417
+              "line": 1420
             },
             {
               "in": "handle_market_action",
               "kind": "err",
-              "line": 1424
+              "line": 1427
             },
             {
               "in": "handle_market_action",
               "kind": "err",
-              "line": 1426
-            },
-            {
-              "in": "accept_turn_bundle_without_settling",
-              "kind": "err",
-              "line": 1443
+              "line": 1429
             },
             {
               "in": "accept_turn_bundle_without_settling",
@@ -28804,47 +28799,47 @@
             {
               "in": "accept_turn_bundle_without_settling",
               "kind": "err",
-              "line": 1457
+              "line": 1449
             },
             {
               "in": "accept_turn_bundle_without_settling",
               "kind": "err",
-              "line": 1472
+              "line": 1460
+            },
+            {
+              "in": "accept_turn_bundle_without_settling",
+              "kind": "err",
+              "line": 1475
             },
             {
               "in": "handle_submit_turn",
               "kind": "match-err",
-              "line": 1549
+              "line": 1552
             },
             {
               "in": "handle_submit_turn",
               "kind": "err",
-              "line": 1550
+              "line": 1553
             },
             {
               "in": "handle_whisper_submit",
               "kind": "err",
-              "line": 1579
+              "line": 1582
             },
             {
               "in": "handle_whisper_submit",
               "kind": "match-err",
-              "line": 1590
+              "line": 1593
             },
             {
               "in": "handle_whisper_submit",
               "kind": "match-err",
-              "line": 1591
-            },
-            {
-              "in": "handle_whisper_submit",
-              "kind": "err",
-              "line": 1592
-            },
-            {
-              "in": "handle_whisper_submit",
-              "kind": "err",
               "line": 1594
+            },
+            {
+              "in": "handle_whisper_submit",
+              "kind": "err",
+              "line": 1595
             },
             {
               "in": "handle_whisper_submit",
@@ -28852,104 +28847,109 @@
               "line": 1597
             },
             {
+              "in": "handle_whisper_submit",
+              "kind": "err",
+              "line": 1600
+            },
+            {
               "in": "on_validated_ledger_header",
               "kind": "err",
-              "line": 1666
+              "line": 1669
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1874
+              "line": 1877
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1880
+              "line": 1883
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1910
+              "line": 1913
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1922
+              "line": 1925
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1930
+              "line": 1933
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1936
+              "line": 1939
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1950
+              "line": 1953
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1961
+              "line": 1964
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1975
+              "line": 1978
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 2005
+              "line": 2008
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 2013
+              "line": 2016
             },
             {
               "in": "snapshot_for_seat",
               "kind": "err",
-              "line": 2047
+              "line": 2050
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2194
+              "line": 2197
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2200
+              "line": 2203
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "err",
-              "line": 2200
+              "line": 2203
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "err",
-              "line": 2223
+              "line": 2226
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2251
+              "line": 2254
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2257
+              "line": 2260
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "err",
-              "line": 2257
+              "line": 2260
             },
             {
               "in": "settle_active_turn",
@@ -28984,42 +28984,27 @@
             {
               "in": "checkpoint_truncate_non_fatal",
               "kind": "match-err",
-              "line": 2547
+              "line": 2557
             },
             {
               "in": "checkpoint_truncate_non_fatal",
               "kind": "match-err",
-              "line": 2556
+              "line": 2566
             },
             {
               "in": "checkpoint_truncate_non_fatal",
               "kind": "err",
-              "line": 2556
+              "line": 2566
             },
             {
               "in": "extract_single_header",
               "kind": "err",
-              "line": 2585
+              "line": 2595
             },
             {
               "in": "extract_read_auth_headers",
               "kind": "match-err",
-              "line": 2605
-            },
-            {
-              "in": "parse_canonical_i64",
-              "kind": "err",
-              "line": 2621
-            },
-            {
-              "in": "parse_canonical_i64",
-              "kind": "err",
-              "line": 2625
-            },
-            {
-              "in": "parse_canonical_i64",
-              "kind": "err",
-              "line": 2628
+              "line": 2615
             },
             {
               "in": "parse_canonical_i64",
@@ -29027,29 +29012,39 @@
               "line": 2631
             },
             {
-              "in": "parse_canonical_route",
+              "in": "parse_canonical_i64",
               "kind": "err",
-              "line": 2654
+              "line": 2635
+            },
+            {
+              "in": "parse_canonical_i64",
+              "kind": "err",
+              "line": 2638
+            },
+            {
+              "in": "parse_canonical_i64",
+              "kind": "err",
+              "line": 2641
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2660
+              "line": 2664
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2667
+              "line": 2670
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2673
+              "line": 2677
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2682
+              "line": 2683
             },
             {
               "in": "parse_canonical_route",
@@ -29059,37 +29054,32 @@
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2703
+              "line": 2702
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2716
+              "line": 2713
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2724
+              "line": 2726
+            },
+            {
+              "in": "parse_canonical_route",
+              "kind": "err",
+              "line": 2734
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2868
+              "line": 2878
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2883
-            },
-            {
-              "in": "dispatch_steward_request_with_context",
-              "kind": "match-err",
-              "line": 2885
-            },
-            {
-              "in": "dispatch_steward_request_with_context",
-              "kind": "match-err",
-              "line": 2891
+              "line": 2893
             },
             {
               "in": "dispatch_steward_request_with_context",
@@ -29099,57 +29089,62 @@
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2911
+              "line": 2901
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2930
+              "line": 2905
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2932
+              "line": 2921
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2954
+              "line": 2940
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2956
+              "line": 2942
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2965
+              "line": 2964
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2967
+              "line": 2966
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2980
+              "line": 2975
+            },
+            {
+              "in": "dispatch_steward_request_with_context",
+              "kind": "match-err",
+              "line": 2977
+            },
+            {
+              "in": "dispatch_steward_request_with_context",
+              "kind": "match-err",
+              "line": 2990
             },
             {
               "in": "handle_hyper_request",
               "kind": "match-err",
-              "line": 3070
+              "line": 3080
             },
             {
               "in": "handle_hyper_request",
               "kind": "match-err",
-              "line": 3084
-            },
-            {
-              "in": "handle_hyper_request",
-              "kind": "match-err",
-              "line": 3128
+              "line": 3094
             },
             {
               "in": "handle_hyper_request",
@@ -29157,42 +29152,47 @@
               "line": 3138
             },
             {
+              "in": "handle_hyper_request",
+              "kind": "match-err",
+              "line": 3148
+            },
+            {
               "in": "bind_loopback_ip_with_config",
               "kind": "err",
-              "line": 3227
+              "line": 3237
             },
             {
               "in": "bind_loopback_ip_with_config",
               "kind": "match-err",
-              "line": 3281
+              "line": 3291
             },
             {
               "in": "poll_once",
               "kind": "match-err",
-              "line": 3387
+              "line": 3397
             },
             {
               "in": "poll_once",
               "kind": "match-err",
-              "line": 3410
+              "line": 3420
             },
             {
               "in": "poll_once",
               "kind": "match-err",
-              "line": 3411
+              "line": 3421
             },
             {
               "in": "poll_once",
               "kind": "err",
-              "line": 3412
+              "line": 3422
             },
             {
               "in": "poll_once",
               "kind": "err",
-              "line": 3419
+              "line": 3429
             }
           ],
-          "hash": "618e5b547940c0d37a7560967ad04ecb1faff9076a7d8a1a14d782306736037e",
+          "hash": "ba180cb3c069d795389428dbc7e4819ff2bc4acd1a6cb4e28c145758623d5929",
           "importOrder": [
             "crates/league-steward/src/ledger_client.rs",
             "crates/league-core/src/lib.rs",
@@ -29615,296 +29615,301 @@
             {
               "in": "write_save_and_seal",
               "kind": "err",
-              "line": 2149
+              "line": 2144
             },
             {
               "in": "poll_whisper_inbox_inner",
               "kind": "match-err",
-              "line": 2340
+              "line": 2335
             },
             {
               "in": "wipe_seal_after_season_export",
               "kind": "err",
-              "line": 2499
+              "line": 2494
             },
             {
               "in": "wipe_seal_after_season_export",
               "kind": "err",
-              "line": 2506
+              "line": 2501
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 2888
+              "line": 2883
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 2891
+              "line": 2886
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 2944
+              "line": 2939
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 2947
+              "line": 2942
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 2975
+              "line": 2970
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 2985
+              "line": 2980
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3035
+              "line": 3030
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3056
+              "line": 3051
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3067
+              "line": 3062
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3090
+              "line": 3085
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3099
+              "line": 3094
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3132
+              "line": 3127
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3177
+              "line": 3172
             },
             {
               "in": "apply_seat_intent",
               "kind": "match-err",
-              "line": 3183
+              "line": 3178
             },
             {
               "in": "apply_seat_intent",
               "kind": "match-err",
-              "line": 3191
+              "line": 3186
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3238
+              "line": 3233
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3259
+              "line": 3254
             },
             {
               "in": "apply_seat_intent",
               "kind": "match-err",
-              "line": 3274
+              "line": 3269
             },
             {
               "in": "apply_seat_intent",
               "kind": "match-err",
-              "line": 3298
+              "line": 3293
             },
             {
               "in": "apply_seat_intent",
               "kind": "match-err",
-              "line": 3321
+              "line": 3316
             },
             {
               "in": "apply_seat_intent",
               "kind": "match-err",
-              "line": 3339
+              "line": 3334
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3352
+              "line": 3347
             },
             {
               "in": "apply_seat_intent",
               "kind": "match-err",
-              "line": 3370
+              "line": 3365
             },
             {
               "in": "apply_seat_intent",
               "kind": "err",
-              "line": 3372
+              "line": 3367
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 3387
+              "line": 3382
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 3403
+              "line": 3398
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 3445
+              "line": 3440
             },
             {
               "in": "apply_post_season_intent",
               "kind": "match-err",
+              "line": 3463
+            },
+            {
+              "in": "apply_post_season_intent",
+              "kind": "err",
               "line": 3468
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 3473
-            },
-            {
-              "in": "apply_post_season_intent",
-              "kind": "err",
-              "line": 3493
+              "line": 3488
             },
             {
               "in": "apply_post_season_intent",
               "kind": "match-err",
-              "line": 3495
+              "line": 3490
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
+              "line": 3504
+            },
+            {
+              "in": "apply_post_season_intent",
+              "kind": "match-err",
+              "line": 3507
+            },
+            {
+              "in": "apply_post_season_intent",
+              "kind": "match-err",
               "line": 3509
             },
             {
               "in": "apply_post_season_intent",
-              "kind": "match-err",
-              "line": 3512
-            },
-            {
-              "in": "apply_post_season_intent",
-              "kind": "match-err",
-              "line": 3514
-            },
-            {
-              "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 3528
+              "line": 3523
             },
             {
               "in": "apply_post_season_intent",
               "kind": "match-err",
-              "line": 3538
+              "line": 3533
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 3555
+              "line": 3550
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 3566
+              "line": 3561
             },
             {
               "in": "apply_post_season_intent",
               "kind": "match-err",
-              "line": 3614
+              "line": 3609
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 3624
+              "line": 3619
             },
             {
               "in": "apply_post_season_intent",
               "kind": "err",
-              "line": 3632
+              "line": 3627
             },
             {
               "in": "validate_resume_autosave_target",
               "kind": "err",
-              "line": 3901
+              "line": 3896
             },
             {
               "in": "validate_resume_autosave_target",
               "kind": "err",
-              "line": 3926
+              "line": 3921
             },
             {
               "in": "inspect_save_dir_for_new_season",
               "kind": "err",
-              "line": 3981
+              "line": 3976
             },
             {
               "in": "check_explicit_table_slot_in_dir",
               "kind": "err",
-              "line": 4003
+              "line": 3998
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 4233
+              "line": 4228
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 4241
+              "line": 4236
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 4267
+              "line": 4262
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 4274
+              "line": 4269
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 4288
+              "line": 4283
             },
             {
               "in": "validate_params_and_start_inner",
               "kind": "err",
-              "line": 4299
+              "line": 4294
             },
             {
               "in": "parse_script_key_event",
               "kind": "err",
-              "line": 4389
+              "line": 4384
             },
             {
               "in": "run_scripted_session",
               "kind": "err",
-              "line": 4437
+              "line": 4432
             },
             {
               "in": "run_scripted_session",
               "kind": "err",
-              "line": 4467
+              "line": 4462
             },
             {
               "in": "run_scripted_session",
               "kind": "match-err",
+              "line": 4529
+            },
+            {
+              "in": "run_scripted_session",
+              "kind": "err",
               "line": 4534
             },
             {
@@ -29915,166 +29920,166 @@
             {
               "in": "run_scripted_session",
               "kind": "err",
-              "line": 4544
-            },
-            {
-              "in": "run_scripted_session",
-              "kind": "err",
-              "line": 4556
+              "line": 4551
             },
             {
               "in": "connect",
               "kind": "err",
-              "line": 4679
+              "line": 4674
             },
             {
               "in": "connect",
               "kind": "err",
-              "line": 4686
+              "line": 4681
             },
             {
               "in": "connect",
               "kind": "err",
-              "line": 4707
+              "line": 4702
             },
             {
               "in": "maybe_auto_export_transcript",
               "kind": "match-err",
-              "line": 4890
+              "line": 4885
             },
             {
               "in": "refresh_state",
               "kind": "match-err",
-              "line": 4924
+              "line": 4919
             },
             {
               "in": "refresh_state",
               "kind": "err",
-              "line": 4931
+              "line": 4926
             },
             {
               "in": "refresh_state_if_due",
               "kind": "match-err",
-              "line": 4946
+              "line": 4941
             },
             {
               "in": "submit_turn",
               "kind": "err",
-              "line": 5136
+              "line": 5131
             },
             {
               "in": "export_replay",
               "kind": "err",
-              "line": 5192
+              "line": 5187
             },
             {
               "in": "export_replay",
               "kind": "err",
-              "line": 5207
+              "line": 5202
             },
             {
               "in": "export_transcript",
               "kind": "err",
-              "line": 5239
+              "line": 5234
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 5285
+              "line": 5280
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 5288
+              "line": 5283
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 5295
+              "line": 5290
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 5298
+              "line": 5293
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 5341
+              "line": 5336
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 5344
+              "line": 5339
             },
             {
               "in": "handle_key_event",
               "kind": "match-err",
-              "line": 5347
+              "line": 5342
             },
             {
               "in": "handle_key_event",
               "kind": "err",
-              "line": 5350
+              "line": 5345
             },
             {
               "in": "apply_remote_intent",
               "kind": "err",
-              "line": 5366
+              "line": 5361
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5446
+              "line": 5441
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5457
+              "line": 5452
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5468
+              "line": 5463
             },
             {
               "in": "apply_remote_intent",
               "kind": "err",
-              "line": 5479
+              "line": 5474
             },
             {
               "in": "apply_remote_intent",
               "kind": "err",
-              "line": 5490
+              "line": 5485
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5527
+              "line": 5522
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5540
+              "line": 5535
             },
             {
               "in": "apply_remote_intent",
               "kind": "err",
-              "line": 5551
+              "line": 5546
             },
             {
               "in": "apply_remote_intent",
               "kind": "match-err",
-              "line": 5563
+              "line": 5558
             },
             {
               "in": "apply_remote_intent",
               "kind": "err",
-              "line": 5571
+              "line": 5566
             },
             {
               "in": "run_remote_scripted_session",
               "kind": "match-err",
+              "line": 5705
+            },
+            {
+              "in": "run_remote_scripted_session",
+              "kind": "err",
               "line": 5710
             },
             {
@@ -30085,20 +30090,15 @@
             {
               "in": "run_remote_scripted_session",
               "kind": "err",
-              "line": 5720
+              "line": 5747
             },
             {
               "in": "run_remote_scripted_session",
               "kind": "err",
-              "line": 5752
-            },
-            {
-              "in": "run_remote_scripted_session",
-              "kind": "err",
-              "line": 5819
+              "line": 5814
             }
           ],
-          "hash": "d040999d9f715604f72946a3de3bf0e559e90bbc5046936d6b67eeb8e75591cf",
+          "hash": "9e3d12c26ec2b92cb1388e6ecfd17a9c1832f285717cf8ca698583d8d6088afc",
           "importsFiles": [
             "crates/league-core/src/club/host.rs",
             "crates/league-core/src/lib.rs",
@@ -30326,14 +30326,14 @@
             {
               "calls": [
                 {
-                  "line": 3868,
+                  "line": 3863,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 3866,
+                  "line": 3861,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30341,14 +30341,14 @@
                   }
                 },
                 {
-                  "line": 3881,
+                  "line": 3876,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 3879,
+                  "line": 3874,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30357,7 +30357,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3903,
+                  "line": 3898,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30365,7 +30365,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3901,
+                  "line": 3896,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30374,7 +30374,7 @@
                 },
                 {
                   "branch": "(k_path.exists() && !is_same_existing_file(&k_path, resumed…",
-                  "line": 3928,
+                  "line": 3923,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30382,7 +30382,7 @@
                 },
                 {
                   "branch": "(k_path.exists() && !is_same_existing_file(&k_path, resumed…",
-                  "line": 3926,
+                  "line": 3921,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30399,21 +30399,21 @@
               "calls": [
                 {
                   "branch": "!dir.exists()",
-                  "line": 3943,
+                  "line": 3938,
                   "name": "TableId",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 3948,
+                  "line": 3943,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 3946,
+                  "line": 3941,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30421,14 +30421,14 @@
                   }
                 },
                 {
-                  "line": 3962,
+                  "line": 3957,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 3960,
+                  "line": 3955,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30437,7 +30437,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3983,
+                  "line": 3978,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30445,7 +30445,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3981,
+                  "line": 3976,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30453,7 +30453,7 @@
                   }
                 },
                 {
-                  "line": 3992,
+                  "line": 3987,
                   "name": "TableId",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30469,7 +30469,7 @@
               "calls": [
                 {
                   "branch": "!dir.exists()",
-                  "line": 3943,
+                  "line": 3938,
                   "name": "TableId",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30477,7 +30477,7 @@
                   "via": "inspect_save_dir_for_new_season"
                 },
                 {
-                  "line": 3948,
+                  "line": 3943,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30485,7 +30485,7 @@
                   "via": "inspect_save_dir_for_new_season"
                 },
                 {
-                  "line": 3946,
+                  "line": 3941,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30494,7 +30494,7 @@
                   "via": "inspect_save_dir_for_new_season"
                 },
                 {
-                  "line": 3962,
+                  "line": 3957,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30502,7 +30502,7 @@
                   "via": "inspect_save_dir_for_new_season"
                 },
                 {
-                  "line": 3960,
+                  "line": 3955,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30512,7 +30512,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3983,
+                  "line": 3978,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30521,7 +30521,7 @@
                 },
                 {
                   "branch": "!unfinished_seals.is_empty()",
-                  "line": 3981,
+                  "line": 3976,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30530,7 +30530,7 @@
                   "via": "inspect_save_dir_for_new_season"
                 },
                 {
-                  "line": 3992,
+                  "line": 3987,
                   "name": "TableId",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30539,7 +30539,7 @@
                 },
                 {
                   "branch": "dir.join(format!(\"{base}.save.json\")).exists() || dir.join(…",
-                  "line": 4005,
+                  "line": 4000,
                   "name": "scrub_secret_text",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30547,7 +30547,7 @@
                 },
                 {
                   "branch": "dir.join(format!(\"{base}.save.json\")).exists() || dir.join(…",
-                  "line": 4003,
+                  "line": 3998,
                   "name": "new",
                   "receiver": "StructuredError",
                   "target": {
@@ -30564,7 +30564,7 @@
               "calls": [
                 {
                   "branch": "let (Some(ch), None) = (chars.next(), chars.next())",
-                  "line": 4361,
+                  "line": 4356,
                   "name": "Char",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -30572,7 +30572,7 @@
                   }
                 },
                 {
-                  "line": 4380,
+                  "line": 4375,
                   "name": "F",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -30580,7 +30580,7 @@
                   }
                 },
                 {
-                  "line": 4383,
+                  "line": 4378,
                   "name": "Char",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -30612,7 +30612,7 @@
             {
               "calls": [
                 {
-                  "line": 4448,
+                  "line": 4443,
                   "name": "default",
                   "receiver": "GeneratorConfig",
                   "target": {
@@ -30620,35 +30620,35 @@
                   }
                 },
                 {
-                  "line": 4456,
+                  "line": 4451,
                   "name": "is_reserved_test_seed",
                   "target": {
                     "file": "crates/league-gen/src/lib.rs"
                   }
                 },
                 {
-                  "line": 4456,
+                  "line": 4451,
                   "name": "seed_pool",
                   "target": {
                     "file": "crates/league-gen/src/lib.rs"
                   }
                 },
                 {
-                  "line": 4459,
+                  "line": 4454,
                   "name": "generate_ring_table_for_setup",
                   "target": {
                     "file": "crates/league-gen/src/lib.rs"
                   }
                 },
                 {
-                  "line": 4472,
+                  "line": 4467,
                   "name": "TableId",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 4481,
+                  "line": 4476,
                   "name": "load_ledger_proof_file",
                   "target": {
                     "file": "crates/league-relay/src/lib.rs"
@@ -30663,14 +30663,14 @@
                   "via": "scrub_tui_diagnostic_text"
                 },
                 {
-                  "line": 4493,
+                  "line": 4488,
                   "name": "load_tui_script_file",
                   "target": {
                     "file": "crates/league-relay/src/lib.rs"
                   }
                 },
                 {
-                  "line": 4497,
+                  "line": 4492,
                   "name": "new",
                   "receiver": "ViewportSize",
                   "target": {
@@ -30679,7 +30679,7 @@
                 },
                 {
                   "branch": "let (Some(ch), None) = (chars.next(), chars.next())",
-                  "line": 4361,
+                  "line": 4356,
                   "name": "Char",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -30688,7 +30688,7 @@
                   "via": "parse_script_key_event"
                 },
                 {
-                  "line": 4380,
+                  "line": 4375,
                   "name": "F",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -30697,7 +30697,7 @@
                   "via": "parse_script_key_event"
                 },
                 {
-                  "line": 4383,
+                  "line": 4378,
                   "name": "Char",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -30706,7 +30706,7 @@
                   "via": "parse_script_key_event"
                 },
                 {
-                  "line": 4582,
+                  "line": 4577,
                   "name": "write_tui_script_report",
                   "target": {
                     "file": "crates/league-relay/src/lib.rs"
@@ -30721,7 +30721,7 @@
             {
               "calls": [
                 {
-                  "line": 5582,
+                  "line": 5577,
                   "name": "default",
                   "receiver": "SealedOrderBundle",
                   "target": {
@@ -30729,14 +30729,14 @@
                   }
                 },
                 {
-                  "line": 5622,
+                  "line": 5617,
                   "name": "preview_seat_bundle",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
                   }
                 },
                 {
-                  "line": 5634,
+                  "line": 5629,
                   "name": "default",
                   "receiver": "SealedOrderBundle",
                   "target": {
@@ -30752,7 +30752,7 @@
             {
               "calls": [
                 {
-                  "line": 5664,
+                  "line": 5659,
                   "name": "load_tui_script_file",
                   "target": {
                     "file": "crates/league-relay/src/lib.rs"
@@ -30767,7 +30767,7 @@
                   "via": "scrub_tui_diagnostic_text"
                 },
                 {
-                  "line": 5668,
+                  "line": 5663,
                   "name": "new",
                   "receiver": "ViewportSize",
                   "target": {
@@ -30776,7 +30776,7 @@
                 },
                 {
                   "branch": "let (Some(ch), None) = (chars.next(), chars.next())",
-                  "line": 4361,
+                  "line": 4356,
                   "name": "Char",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -30785,7 +30785,7 @@
                   "via": "parse_script_key_event"
                 },
                 {
-                  "line": 4380,
+                  "line": 4375,
                   "name": "F",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -30794,7 +30794,7 @@
                   "via": "parse_script_key_event"
                 },
                 {
-                  "line": 4383,
+                  "line": 4378,
                   "name": "Char",
                   "receiver": "SeatKeyCode",
                   "target": {
@@ -30822,14 +30822,14 @@
                   "via": "host_error"
                 },
                 {
-                  "line": 5784,
+                  "line": 5779,
                   "name": "save_remote_resume_state",
                   "target": {
                     "file": "crates/league-relay/src/lib.rs"
                   }
                 },
                 {
-                  "line": 5804,
+                  "line": 5799,
                   "name": "observe_remote_seat",
                   "receiver": "ClubHost",
                   "target": {
@@ -30845,7 +30845,7 @@
                   "via": "scrub_engine_error"
                 },
                 {
-                  "line": 5582,
+                  "line": 5577,
                   "name": "default",
                   "receiver": "SealedOrderBundle",
                   "target": {
@@ -30854,7 +30854,7 @@
                   "via": "select_legal_remote_human_bundle"
                 },
                 {
-                  "line": 5622,
+                  "line": 5617,
                   "name": "preview_seat_bundle",
                   "target": {
                     "file": "crates/league-core/src/lib.rs"
@@ -30862,7 +30862,7 @@
                   "via": "select_legal_remote_human_bundle"
                 },
                 {
-                  "line": 5634,
+                  "line": 5629,
                   "name": "default",
                   "receiver": "SealedOrderBundle",
                   "target": {
@@ -30871,7 +30871,7 @@
                   "via": "select_legal_remote_human_bundle"
                 },
                 {
-                  "line": 5845,
+                  "line": 5840,
                   "name": "write_tui_script_report",
                   "target": {
                     "file": "crates/league-relay/src/lib.rs"
@@ -43668,7 +43668,7 @@
   ],
   "engine": "1.28.0",
   "generatedFrom": {
-    "commit": "102340903e1e620118fa3acd5df384d4304ff624",
+    "commit": "02c87f6337be08c2e4cf78821e81986126f3b1aa",
     "tracked": 743
   },
   "landings": [

@@ -1832,12 +1832,7 @@ impl TuiHostSession {
         {
             return Ok(());
         }
-        if self.host.phase() == TurnPhase::Completed
-            && self
-                .end_of_season
-                .as_ref()
-                .is_some_and(|eos| eos.data.export_state == ReplayExportState::Exported)
-        {
+        if self.host.phase() == TurnPhase::Completed {
             return Ok(());
         }
         self.maybe_autosave()

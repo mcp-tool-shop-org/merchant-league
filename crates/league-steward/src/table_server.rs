@@ -700,6 +700,9 @@ where
                 clock_state.phase = TableClockPhase::from(steward.phase());
                 last_validated_close_time_unix = next_open_unix;
                 whisper_schedule = WhisperTickSchedule::for_preset(config.preset, next_open_unix);
+                if whisper_coord.pending_count() > 0 {
+                    let _ = whisper_coord.release_sub_round();
+                }
                 whisper_coord.advance_window(next_turn, 1).map_err(|e| {
                     StewardError::Storage(format!("restore whisper advance failed: {e}"))
                 })?;
@@ -2278,18 +2281,15 @@ where
         }
 
         if self.clock_state.phase != TableClockPhase::Settling {
-            if self.whisper_coord.pending_count() > 0 {
-                let _ = self.release_current_whisper_tick_with_ledger(
-                    self.clock_state.last_validated_ledger_index,
-                    None,
-                )?;
+            let enter_hash = if self.clock_state.last_validated_ledger_hash.is_empty() {
+                None
             } else {
-                let _ = self
-                    .whisper_coord
-                    .release_sub_round()
-                    .map_err(|e| StewardError::Protocol(format!("whisper tick failed: {e}")))?;
-                self.pending_whisper_pairs.clear();
-            }
+                Some(self.clock_state.last_validated_ledger_hash.clone())
+            };
+            let _ = self.release_current_whisper_tick_with_ledger(
+                self.clock_state.last_validated_ledger_index,
+                enter_hash.as_deref(),
+            )?;
 
             self.clock_state.phase = TableClockPhase::Settling;
             if let Some(ref store) = self.store {
@@ -2459,6 +2459,16 @@ where
 
         for seat_id in 0..seat_count {
             self.persist_seat_row(seat_id)?;
+        }
+
+        if self.whisper_coord.pending_count() > 0 {
+            let flush_ledger = settled_ledger_idx.max(self.clock_state.last_validated_ledger_index);
+            let flush_hash = if self.clock_state.last_validated_ledger_hash.is_empty() {
+                None
+            } else {
+                Some(self.clock_state.last_validated_ledger_hash.clone())
+            };
+            self.release_current_whisper_tick_with_ledger(flush_ledger, flush_hash.as_deref())?;
         }
 
         if season_closed_after_sweep || self.steward.phase() == TurnPhase::AwaitingMandateReveal {
@@ -7827,7 +7837,25 @@ mod tests {
         );
 
         // A subsequent GET /v1/state must not bump consecutive_poll_errors beyond 1.
-        let resp2 = dispatch_steward_request(&mut coord, &Method::GET, &uri_state, &auth, b"");
+        let hdrs2 = must(
+            league_relay::sign_http_read_auth(
+                &mut stores[0],
+                table_id,
+                0,
+                "/v1/state/0",
+                ts,
+                [0x43; 16],
+            ),
+            "read auth 2",
+        );
+        let auth2 = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders {
+            table: Some(hdrs2.table),
+            seat: Some(hdrs2.seat),
+            timestamp: Some(hdrs2.timestamp),
+            nonce: Some(hdrs2.nonce),
+            signature: Some(hdrs2.signature),
+        });
+        let resp2 = dispatch_steward_request(&mut coord, &Method::GET, &uri_state, &auth2, b"");
         assert_eq!(resp2.status, StatusCode::OK);
         assert_eq!(coord.health_status().consecutive_poll_errors, 1);
 

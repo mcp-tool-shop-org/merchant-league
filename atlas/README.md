@@ -1,6 +1,6 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-06 from commit 1023409 by Atlas 1.28.0.
+Mapped at 2026-12-06 from commit 02c87f6 by Atlas 1.28.0.
 
 ## What this is
 
@@ -8,11 +8,9 @@ Merchant League: a slow-turn trading game for 2 to 6 players, played only on the
 
 20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), Astro (2), CSS (2) and TypeScript (2). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-12-06 (e050142)
+## What changed since 2026-12-06 (1023409)
 
-- CI's push trigger now also names `LICENSE`.
-- CI now also runs crates/league-relay/src/seats.rs.
-- 3 files added and 42 changed content, across 12 parts.
+Nothing structural changed since 2026-12-06; 2 files changed content.
 
 ## What comes in
 
@@ -76,11 +74,11 @@ CI writes only to site/audit-report.json, which is not tracked.
 
 ## What tends to change together
 
-- **crates/league-eval/src/freeze_gate.rs** and **crates/league-eval/tests/scorer_s3a_pipeline.rs** changed together in 5 of 5 commits, inside the league-eval part.
 - **crates/league-scorer/src/cli.rs** and **crates/league-scorer/src/error.rs** changed together in 5 of 5 commits, inside the league-scorer part.
 - **crates/league-scorer/src/cli.rs** and **crates/league-scorer/src/lib.rs** changed together in 5 of 5 commits, inside the league-scorer part.
 - **crates/league-scorer/src/cli.rs** and **crates/league-scorer/src/rollout.rs** changed together in 5 of 5 commits, inside the league-scorer part.
 - **crates/league-scorer/src/error.rs** and **crates/league-scorer/src/lib.rs** changed together in 5 of 5 commits, inside the league-scorer part.
+- **crates/league-scorer/src/error.rs** and **crates/league-scorer/src/rollout.rs** changed together in 5 of 5 commits, inside the league-scorer part.
 
 Confidence is low: fewer than 25 source files reach 10 revisions in the window.
 

@@ -113,7 +113,7 @@
       "confidence": "low",
       "highWater": 1,
       "name": "league-eval",
-      "qualifyingSourceCommits": 18,
+      "qualifyingSourceCommits": 19,
       "rebaseline": null
     },
     {
@@ -288,7 +288,7 @@
       "confidence": "low",
       "highWater": null,
       "name": "league-steward",
-      "qualifyingSourceCommits": 18,
+      "qualifyingSourceCommits": 19,
       "rebaseline": null
     },
     {
@@ -339,7 +339,7 @@
       "confidence": "low",
       "highWater": null,
       "name": "scripts",
-      "qualifyingSourceCommits": 2,
+      "qualifyingSourceCommits": 3,
       "rebaseline": null
     },
     {
@@ -355,7 +355,7 @@
       "confidence": "low",
       "highWater": null,
       "name": "site",
-      "qualifyingSourceCommits": 8,
+      "qualifyingSourceCommits": 9,
       "rebaseline": null
     },
     {
@@ -494,8 +494,8 @@
         "path": "SHIP_GATE.md"
       },
       {
-        "commits": 110,
-        "lines": 2425,
+        "commits": 111,
+        "lines": 2443,
         "path": "atlas/README.md"
       },
       {
@@ -504,18 +504,18 @@
         "path": "atlas/boundaries.yaml"
       },
       {
-        "commits": 110,
-        "lines": 9061,
+        "commits": 111,
+        "lines": 9135,
         "path": "atlas/page.json"
       },
       {
-        "commits": 110,
-        "lines": 33107,
+        "commits": 111,
+        "lines": 33572,
         "path": "atlas/statistics.json"
       },
       {
-        "commits": 110,
-        "lines": 169307,
+        "commits": 111,
+        "lines": 173995,
         "path": "atlas/structure.json"
       },
       {
@@ -744,8 +744,8 @@
         "path": "crates/league-eval/src/cli.rs"
       },
       {
-        "commits": 17,
-        "lines": 8338,
+        "commits": 18,
+        "lines": 8339,
         "path": "crates/league-eval/src/driver.rs"
       },
       {
@@ -969,8 +969,8 @@
         "path": "crates/league-eval/tests/report_and_seed_block.rs"
       },
       {
-        "commits": 9,
-        "lines": 6549,
+        "commits": 10,
+        "lines": 6550,
         "path": "crates/league-eval/tests/scorer_s3a_pipeline.rs"
       },
       {
@@ -1604,13 +1604,13 @@
         "path": "crates/league-steward/src/cleanup.rs"
       },
       {
-        "commits": 10,
-        "lines": 3798,
+        "commits": 11,
+        "lines": 3803,
         "path": "crates/league-steward/src/codec.rs"
       },
       {
-        "commits": 6,
-        "lines": 9938,
+        "commits": 7,
+        "lines": 9949,
         "path": "crates/league-steward/src/daemon.rs"
       },
       {
@@ -1654,8 +1654,8 @@
         "path": "crates/league-steward/src/reserve.rs"
       },
       {
-        "commits": 20,
-        "lines": 13376,
+        "commits": 21,
+        "lines": 13402,
         "path": "crates/league-steward/src/steward.rs"
       },
       {
@@ -2159,8 +2159,8 @@
         "path": "scripts/check-audit-allowlist.mjs"
       },
       {
-        "commits": 2,
-        "lines": 326,
+        "commits": 3,
+        "lines": 332,
         "path": "scripts/check-audit-allowlist.test.mjs"
       },
       {
@@ -2199,8 +2199,8 @@
         "path": "scripts/verify.sh"
       },
       {
-        "commits": 4,
-        "lines": 89,
+        "commits": 5,
+        "lines": 90,
         "path": "site/astro.config.mjs"
       },
       {
@@ -2234,8 +2234,8 @@
         "path": "site/src/content.config.ts"
       },
       {
-        "commits": 2,
-        "lines": 34,
+        "commits": 3,
+        "lines": 51,
         "path": "site/src/content/docs/404.md"
       },
       {
@@ -2287,6 +2287,11 @@
         "commits": 2,
         "lines": 2,
         "path": "site/src/content/i18n/en.json"
+      },
+      {
+        "commits": 1,
+        "lines": 54,
+        "path": "site/src/pages/404.astro"
       },
       {
         "commits": 3,
@@ -4159,9 +4164,9 @@
     "level": "low",
     "reason": "fewer than 25 source files reach 10 revisions in the window"
   },
-  "generatedAt": "2026-12-06T22:38:26.313Z",
+  "generatedAt": "2026-12-06T23:05:58.817Z",
   "generatedFrom": {
-    "commit": "102340903e1e620118fa3acd5df384d4304ff624"
+    "commit": "02c87f6337be08c2e4cf78821e81986126f3b1aa"
   },
   "packageImports": {
     "filesWithLeftOutImports": 0,
@@ -4172,34 +4177,6 @@
     "namesLeftOutOmitted": 0
   },
   "pairs": [
-    {
-      "a": "CHANGELOG.md",
-      "b": "atlas/README.md",
-      "either": 116,
-      "shared": 58,
-      "strength": 0.5
-    },
-    {
-      "a": "CHANGELOG.md",
-      "b": "atlas/page.json",
-      "either": 116,
-      "shared": 58,
-      "strength": 0.5
-    },
-    {
-      "a": "CHANGELOG.md",
-      "b": "atlas/statistics.json",
-      "either": 116,
-      "shared": 58,
-      "strength": 0.5
-    },
-    {
-      "a": "CHANGELOG.md",
-      "b": "atlas/structure.json",
-      "either": 116,
-      "shared": 58,
-      "strength": 0.5
-    },
     {
       "a": "README.es.md",
       "b": "README.fr.md",
@@ -4406,43 +4383,43 @@
     {
       "a": "atlas/README.md",
       "b": "atlas/page.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/statistics.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/structure.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/statistics.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/structure.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
       "a": "atlas/statistics.json",
       "b": "atlas/structure.json",
-      "either": 90,
-      "shared": 90,
+      "either": 91,
+      "shared": 91,
       "strength": 1
     },
     {
@@ -4532,16 +4509,16 @@
     {
       "a": "crates/league-eval/src/driver.rs",
       "b": "crates/league-eval/tests/addendum_item9.rs",
-      "either": 13,
+      "either": 14,
       "shared": 7,
-      "strength": 0.538462
+      "strength": 0.5
     },
     {
       "a": "crates/league-eval/src/driver.rs",
       "b": "crates/league-eval/tests/play_and_branch.rs",
-      "either": 15,
+      "either": 16,
       "shared": 11,
-      "strength": 0.733333
+      "strength": 0.6875
     },
     {
       "a": "crates/league-eval/src/error.rs",
@@ -4560,9 +4537,9 @@
     {
       "a": "crates/league-eval/src/freeze_gate.rs",
       "b": "crates/league-eval/tests/scorer_s3a_pipeline.rs",
-      "either": 5,
+      "either": 6,
       "shared": 5,
-      "strength": 1
+      "strength": 0.833333
     },
     {
       "a": "crates/league-eval/src/freeze_gate.rs",
@@ -4588,9 +4565,9 @@
     {
       "a": "crates/league-eval/tests/scorer_s3a_pipeline.rs",
       "b": "crates/league-eval/tests/scorer_s3b_mechanisms.rs",
-      "either": 6,
+      "either": 7,
       "shared": 4,
-      "strength": 0.666667
+      "strength": 0.571429
     },
     {
       "a": "crates/league-gen/src/empirical.rs",
@@ -5022,9 +4999,9 @@
     {
       "a": "crates/league-steward/src/steward.rs",
       "b": "crates/league-steward/src/table_server.rs",
-      "either": 17,
+      "either": 18,
       "shared": 10,
-      "strength": 0.588235
+      "strength": 0.555556
     },
     {
       "a": "crates/league-tui/src/host.rs",
@@ -5065,16 +5042,16 @@
     "floor": "fallen",
     "floorHeld": true,
     "floorTrigger": "revision-depth",
-    "headDate": "2026-12-06T17:33:38-05:00",
+    "headDate": "2026-12-06T17:38:34-05:00",
     "inScopeFiles": 748,
     "pinnedStart": null,
     "priorFloor": "fallen",
-    "qualifyingCommits": 158,
+    "qualifyingCommits": 159,
     "qualifyingMinimum": 30,
     "revisions": 5,
     "shared": 10,
     "sharedFloorUsed": 3,
-    "since": "2026-06-09T22:33:38.000Z",
+    "since": "2026-06-09T22:38:34.000Z",
     "sourceExtensions": [
       ".js",
       ".mjs",
