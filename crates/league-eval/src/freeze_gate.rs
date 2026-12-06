@@ -1439,6 +1439,7 @@ mod tests {
             completion_tokens: 0,
             wall_secs: None,
             tool_calls_used: 0,
+            schema_commit_recoveries: 0,
             parse_failure: false,
             refused_market_actions: 0,
             refused_bundle_legs: 0,

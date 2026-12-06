@@ -233,6 +233,7 @@ fn base_decision_record(arm: EvalArm, day: u8, seat: u8, guild: &str) -> EvalDec
         completion_tokens: 0,
         wall_secs: Some(0.1),
         tool_calls_used: 0,
+        schema_commit_recoveries: 0,
         parse_failure: false,
         refused_market_actions: 0,
         refused_bundle_legs: 0,

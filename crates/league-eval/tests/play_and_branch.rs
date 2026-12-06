@@ -6107,11 +6107,18 @@ fn startup_apply_template_tool_and_tool_call_id_preflight_fails_fast() {
     assert_eq!(play_reject_tx.chat_calls.load(Ordering::SeqCst), 0);
     assert!(!play_fail_game.exists());
     let play_tpl_bodies = must_ok(play_reject_tx.tpl_bodies.lock(), "lock play tpl_bodies");
-    assert_eq!(play_tpl_bodies.len(), 2);
+    assert_eq!(play_tpl_bodies.len(), 3);
     let multi_req: Value = must_ok(serde_json::from_str(&play_tpl_bodies[1]), "parse multi_req");
     assert_eq!(
         multi_req["messages"][3]["tool_call_id"],
         json!("call_preflight_1")
+    );
+    let diag_req: Value = must_ok(serde_json::from_str(&play_tpl_bodies[2]), "parse diag_req");
+    assert_eq!(
+        diag_req["messages"][3]["tool_call_id"],
+        json!(league_relay::normalize_local_wire_tool_call_id(
+            "call_preflight_1"
+        ))
     );
     drop(play_tpl_bodies);
 
