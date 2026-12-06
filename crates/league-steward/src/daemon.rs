@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1579,6 +1579,8 @@ where
     })
 }
 
+static NEXT_ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn atomic_write_bytes(dest: &Path, bytes: &[u8], mode_0600: bool) -> Result<(), StewardError> {
     if let Some(parent) = dest.parent()
         && !parent.as_os_str().is_empty()
@@ -1591,7 +1593,11 @@ fn atomic_write_bytes(dest: &Path, bytes: &[u8], mode_0600: bool) -> Result<(), 
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let tmp_path = dest.with_file_name(format!(".{file_name}.tmp.{}.{nanos}", std::process::id()));
+    let seq = NEXT_ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dest.with_file_name(format!(
+        ".{file_name}.tmp.{}.{nanos}.{seq}",
+        std::process::id()
+    ));
 
     #[cfg(unix)]
     let mut file = {
@@ -1638,11 +1644,7 @@ fn atomic_write_bytes(dest: &Path, bytes: &[u8], mode_0600: bool) -> Result<(), 
 
 fn atomic_write_public_json_bytes(dest: &Path, bytes: &[u8]) -> Result<(), StewardError> {
     let text = String::from_utf8_lossy(bytes);
-    if text.contains("\"sEd") || text.contains(": \"sEd") {
-        return Err(StewardError::Storage(
-            "refusing to write XRPL seed material into public data-dir file".to_owned(),
-        ));
-    }
+    crate::store::reject_secret_material("public_json", &text)?;
     atomic_write_bytes(dest, bytes, false)
 }
 
@@ -4710,6 +4712,27 @@ mod tests {
             atomic_write_public_json_bytes(
                 &data_dir.join("leak.json"),
                 br#"{"seed":"sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            atomic_write_public_json_bytes(
+                &data_dir.join("leak_secp.json"),
+                br#"{"seed":"sp5fghtJtpUorTwvof1NpDXAzNwf5"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            atomic_write_public_json_bytes(
+                &data_dir.join("leak_sn.json"),
+                br#"{"seed":"sn3nAkU7v8w9xPy1z2A3B4C5D6E7F"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            atomic_write_public_json_bytes(
+                &data_dir.join("leak_bearer.json"),
+                br#"{"auth":"Bearer tok_secret_leak"}"#
             )
             .is_err()
         );

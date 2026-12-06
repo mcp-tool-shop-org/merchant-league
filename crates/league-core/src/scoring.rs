@@ -122,21 +122,23 @@ fn bid_executable_by_seller(state: &EngineState, seller: u8, bid: &CredOffer) ->
             if !maker_state.credit_tier.may_access_prime_cartel() {
                 return false;
             }
-            let seller_broker = seat_has_active_broker(state, seller);
-            let maker_hybrid_broker = bid.is_hybrid && seat_has_active_broker(state, bid.maker);
-            let both_in_domain = state
+            let Some(dom) = state.domains.iter().find(|d| d.domain_id == dom_id) else {
+                return false;
+            };
+            let maker_hybrid_broker = bid.is_hybrid
+                && maker_state.credit_tier.may_access_prime_cartel()
+                && seat_has_active_broker(state, bid.maker);
+            if !dom.members.contains(&bid.maker) && !maker_hybrid_broker {
+                return false;
+            }
+            let seller_prime = state
                 .seats
                 .get(usize::from(seller))
-                .is_some_and(|s| s.credit_tier.may_access_prime_cartel())
-                && state
-                    .domains
-                    .iter()
-                    .find(|d| d.domain_id == dom_id)
-                    .is_some_and(|d| {
-                        d.members.contains(&seller)
-                            && (d.members.contains(&bid.maker) || maker_hybrid_broker)
-                    });
-            both_in_domain || seller_broker || maker_hybrid_broker
+                .is_some_and(|s| s.credit_tier.may_access_prime_cartel());
+            let seller_broker = seller_prime && seat_has_active_broker(state, seller);
+            (seller_prime && dom.members.contains(&seller))
+                || seller_broker
+                || maker_hybrid_broker
         }
     }
 }
@@ -423,8 +425,19 @@ pub const fn convert_mandate_points_to_equity_with_median(
         return 0;
     }
     let den = (UNIT_SCALE as i128) * BPS_SCALE;
-    let num = (mandate_points_milli as i128) * (alpha_bps as i128) * (table_median_nw as i128);
-    let rounded = (num + (den / 2)) / den;
+    let scaled_pts = match (mandate_points_milli as i128).checked_mul(alpha_bps as i128) {
+        Some(v) => v,
+        None => return Units::MAX,
+    };
+    let num = match scaled_pts.checked_mul(table_median_nw as i128) {
+        Some(v) => v,
+        None => return Units::MAX,
+    };
+    let num_plus_half = match num.checked_add(den / 2) {
+        Some(v) => v,
+        None => return Units::MAX,
+    };
+    let rounded = num_plus_half / den;
     if rounded > Units::MAX as i128 {
         Units::MAX
     } else {
@@ -746,5 +759,57 @@ mod tests {
             whole.marked_value,
             3_000 + half_base_value_for_units(held - UNIT_SCALE, parity)
         );
+    }
+
+    #[test]
+    fn convert_mandate_points_clamps_without_overflow_and_tier_d_broker_cannot_mark_domain_bid() {
+        assert_eq!(
+            convert_mandate_points_to_equity_with_median(Units::MAX, Units::MAX, u16::MAX),
+            Units::MAX
+        );
+        assert_eq!(
+            convert_mandate_points_to_equity_with_median(Units::MAX, 2_000_000_000_000, 10_000),
+            Units::MAX
+        );
+
+        let Ok(spec) = TableSpec::standard_chiral_ring(TableId(88), 4, 1) else {
+            panic!("spec");
+        };
+        let Ok(engine) = TurnEngine::new(spec) else {
+            panic!("engine");
+        };
+        let mut st = engine.state().clone();
+        st.turn = 8;
+        st.domains.push(CartelDomain {
+            domain_id: 0,
+            members: [1, 2].into_iter().collect(),
+        });
+        st.seats[0].credit_tier = CreditTier::D;
+        st.charters.push(ActiveCharter {
+            role: CharterRole::ClearinghouseBroker,
+            holder: 0,
+            expires_at_turn: 12,
+        });
+        let bid = CredOffer {
+            offer_id: 42,
+            maker: 1,
+            side: OfferSide::Buy,
+            good: AssetId::Raw(0),
+            remaining_units: UNIT_SCALE,
+            price_per_unit_cred: 5_000,
+            locked_cred: 5_000,
+            domain_id: Some(0),
+            is_hybrid: false,
+            created_turn: 7,
+        };
+        assert!(!bid_executable_by_seller(&st, 0, &bid));
+
+        // Invalid/non-existent domain_id cannot be executed even by a prime broker seller.
+        st.seats[0].credit_tier = CreditTier::Aaa;
+        let missing_dom_bid = CredOffer {
+            domain_id: Some(9),
+            ..bid
+        };
+        assert!(!bid_executable_by_seller(&st, 0, &missing_dom_bid));
     }
 }

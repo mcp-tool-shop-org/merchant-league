@@ -12,6 +12,8 @@ use std::fmt;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1263,6 +1265,7 @@ impl ClubHost {
             untimed: seal.session_untimed,
         };
         validate_checkpoint_shapes(n, &ckpt)?;
+        validate_club_seal_replay_consistency(&seal)?;
 
         let host = Self {
             layout_seed: seal.layout_seed,
@@ -1353,6 +1356,264 @@ fn derive_all_vrf_proofs(
     Ok(vrf_proofs)
 }
 
+static NEXT_ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn validate_club_seal_replay_consistency(seal: &ClubSealPayload) -> Result<(), EngineError> {
+    let spec = &seal.engine.state().spec;
+    let table_id = seal.engine.state().table_id;
+    let eval_pk = spec.eval_vrf_pubkey.ok_or_else(|| {
+        EngineError::InvalidConfig(
+            "MISSING_SEAL_EVAL_VRF_PUBKEY: ClubHost seal requires TableSpec::eval_vrf_pubkey"
+                .to_owned(),
+        )
+    })?;
+    let engine_turn = seal.engine.state().turn;
+    let engine_phase = seal.engine.state().phase;
+    let logged_len = seal.logged_turns.len();
+    if logged_len > usize::from(HARD_TURN_CAP) {
+        return Err(EngineError::InvalidConfig(format!(
+            "INVALID_SEAL_TURN_COUNT: ClubHost seal logged_turns len {logged_len} exceeds HARD_TURN_CAP {HARD_TURN_CAP}"
+        )));
+    }
+    match engine_phase {
+        TurnPhase::AwaitingMandateReveal | TurnPhase::Completed => {
+            if logged_len == 0 || usize::from(engine_turn) != logged_len {
+                return Err(EngineError::InvalidConfig(format!(
+                    "INVALID_SEAL_TURN_COUNT: phase {engine_phase:?} at turn {engine_turn} expects {engine_turn} logged_turns, got {logged_len}"
+                )));
+            }
+        }
+        TurnPhase::TalkAndMarket | TurnPhase::Commit | TurnPhase::Reveal => {
+            if logged_len >= usize::from(HARD_TURN_CAP) || usize::from(engine_turn) != logged_len + 1
+            {
+                return Err(EngineError::InvalidConfig(format!(
+                    "INVALID_SEAL_TURN_COUNT: active phase {engine_phase:?} at turn {engine_turn} expects {} logged_turns, got {logged_len}",
+                    engine_turn.saturating_sub(1)
+                )));
+            }
+            if seal.mandate_reveals.iter().any(Option::is_some) {
+                return Err(EngineError::InvalidConfig(
+                    "INVALID_SEAL_MANDATE_REVEALS: active season cannot contain revealed mandates"
+                        .to_owned(),
+                ));
+            }
+        }
+    }
+
+    let mut replay = TurnEngine::new(spec.clone())?;
+    for (s_idx, commit_opt) in seal.mandate_commits.iter().enumerate() {
+        if let Some(commit) = commit_opt {
+            replay.submit_mandate_commitment(Seat(s_idx as u8), *commit)?;
+        }
+    }
+
+    for (idx, logged) in seal.logged_turns.iter().enumerate() {
+        let expected_turn = (idx + 1) as u8;
+        if logged.turn != expected_turn {
+            return Err(EngineError::InvalidConfig(format!(
+                "INVALID_SEAL_TURN_SEQUENCE: expected logged turn {expected_turn}, got {}",
+                logged.turn
+            )));
+        }
+        if logged.drand_round.is_some()
+            || logged.drand_signature.is_some()
+            || logged.commit_deadline_unix.is_some()
+            || logged.drand_anchor.is_some()
+        {
+            return Err(EngineError::InvalidConfig(format!(
+                "INVALID_SEAL_BEACON_FIELDS: ClubHost logged turn {} carries non-EvalVrf drand fields",
+                logged.turn
+            )));
+        }
+        let expected_proof = &seal.vrf_proofs[idx];
+        let logged_proof = logged.eval_vrf_proof.as_deref().ok_or_else(|| {
+            EngineError::InvalidConfig(format!(
+                "INVALID_SEAL_VRF_PROOF: logged turn {} missing eval_vrf_proof",
+                logged.turn
+            ))
+        })?;
+        if logged_proof != expected_proof.as_slice() {
+            return Err(EngineError::InvalidConfig(format!(
+                "INVALID_SEAL_VRF_PROOF: logged turn {} proof does not match vrf_proofs[{idx}]",
+                logged.turn
+            )));
+        }
+        let extracted_beacon =
+            verify_and_extract_eval_vrf_beacon(eval_pk, table_id, Turn(expected_turn), logged_proof)?;
+        if extracted_beacon != logged.turn_beacon {
+            return Err(EngineError::InvalidConfig(format!(
+                "INVALID_SEAL_TURN_BEACON: logged turn {} beacon does not match VRF proof",
+                logged.turn
+            )));
+        }
+        let lock_at = match logged.cancel_lock_at {
+            Some(pos) => {
+                let pos_usize = usize::try_from(pos).map_err(|_| {
+                    EngineError::InvalidConfig(format!(
+                        "INVALID_SEAL_CANCEL_LOCK: turn {} cancel_lock_at exceeds usize",
+                        logged.turn
+                    ))
+                })?;
+                if pos_usize > logged.market_actions.len() {
+                    return Err(EngineError::InvalidConfig(format!(
+                        "INVALID_SEAL_CANCEL_LOCK: turn {} cancel_lock_at {} exceeds market_actions.len() ({})",
+                        logged.turn,
+                        pos_usize,
+                        logged.market_actions.len()
+                    )));
+                }
+                Some(pos_usize)
+            }
+            None => None,
+        };
+        for (a_idx, action) in logged.market_actions.iter().enumerate() {
+            if lock_at == Some(a_idx) {
+                replay.begin_cancel_lock()?;
+            }
+            let _ = replay.apply_market_action(action.clone());
+        }
+        if lock_at == Some(logged.market_actions.len()) {
+            replay.begin_cancel_lock()?;
+        }
+        replay.advance_to_commit()?;
+        for (&seat_idx, &commit) in &logged.commitments {
+            replay.submit_order_commitment(Seat(seat_idx), commit)?;
+        }
+        replay.advance_to_reveal()?;
+        for (&seat_idx, rev) in &logged.reveals {
+            replay.submit_order_reveal(Seat(seat_idx), rev.clone())?;
+        }
+        let receipt = replay.sweep_turn_with_eval_vrf(logged_proof)?;
+        if receipt.post_state_digest != seal.live_state_digests[idx] {
+            return Err(EngineError::InvalidConfig(format!(
+                "INVALID_SEAL_STATE_DIGEST: live_state_digests[{idx}] does not match deterministic replay of turn {}",
+                logged.turn
+            )));
+        }
+        if receipt.newly_drawn_shocks != logged.drawn_shocks {
+            return Err(EngineError::InvalidConfig(format!(
+                "INVALID_SEAL_DRAWN_SHOCKS: logged turn {} drawn_shocks do not match deterministic replay",
+                logged.turn
+            )));
+        }
+        if idx + 1 < logged_len && receipt.season_closed {
+            return Err(EngineError::InvalidConfig(format!(
+                "INVALID_SEAL_TURN_SEQUENCE: turn {} closed season before end of logged_turns",
+                logged.turn
+            )));
+        }
+    }
+
+    match engine_phase {
+        TurnPhase::AwaitingMandateReveal | TurnPhase::Completed => {
+            if replay.state().phase != TurnPhase::AwaitingMandateReveal
+                || replay.state().turn != engine_turn
+            {
+                return Err(EngineError::InvalidConfig(
+                    "INVALID_SEAL_CLOSE_PHASE: replayed logged_turns did not close at engine turn"
+                        .to_owned(),
+                ));
+            }
+            if !seal.current_market_actions.is_empty()
+                || seal.current_cancel_lock_at.is_some()
+                || !seal.current_commitments.is_empty()
+                || !seal.current_reveals.is_empty()
+            {
+                return Err(EngineError::InvalidConfig(
+                    "INVALID_SEAL_CURRENT_BUFFERS: closed season seal carries non-empty active-turn buffers"
+                        .to_owned(),
+                ));
+            }
+            for (s_idx, rev_opt) in seal.mandate_reveals.iter().enumerate() {
+                if let Some(rev) = rev_opt {
+                    replay.submit_mandate_reveal(Seat(s_idx as u8), rev.clone())?;
+                }
+            }
+            if engine_phase == TurnPhase::Completed {
+                let _ = replay.finalize_season()?;
+            }
+        }
+        TurnPhase::TalkAndMarket | TurnPhase::Commit | TurnPhase::Reveal => {
+            if replay.state().phase != TurnPhase::TalkAndMarket
+                || replay.state().turn != engine_turn
+            {
+                return Err(EngineError::InvalidConfig(
+                    "INVALID_SEAL_ACTIVE_PHASE: replayed logged_turns did not land at active engine turn"
+                        .to_owned(),
+                ));
+            }
+            let cur_lock_at = match seal.current_cancel_lock_at {
+                Some(pos) => {
+                    let pos_usize = usize::try_from(pos).map_err(|_| {
+                        EngineError::InvalidConfig(
+                            "INVALID_SEAL_CANCEL_LOCK: current_cancel_lock_at exceeds usize"
+                                .to_owned(),
+                        )
+                    })?;
+                    if pos_usize > seal.current_market_actions.len() {
+                        return Err(EngineError::InvalidConfig(format!(
+                            "INVALID_SEAL_CANCEL_LOCK: current_cancel_lock_at {pos_usize} exceeds current_market_actions.len() ({})",
+                            seal.current_market_actions.len()
+                        )));
+                    }
+                    Some(pos_usize)
+                }
+                None => None,
+            };
+            for (a_idx, action) in seal.current_market_actions.iter().enumerate() {
+                if cur_lock_at == Some(a_idx) {
+                    replay.begin_cancel_lock()?;
+                }
+                let _ = replay.apply_market_action(action.clone());
+            }
+            if cur_lock_at == Some(seal.current_market_actions.len()) {
+                replay.begin_cancel_lock()?;
+            }
+            if matches!(engine_phase, TurnPhase::Commit | TurnPhase::Reveal)
+                || !seal.current_commitments.is_empty()
+                || !seal.current_reveals.is_empty()
+            {
+                if !matches!(engine_phase, TurnPhase::Commit | TurnPhase::Reveal) {
+                    return Err(EngineError::InvalidConfig(
+                        "INVALID_SEAL_ACTIVE_PHASE: commitments/reveals present during TalkAndMarket"
+                            .to_owned(),
+                    ));
+                }
+                replay.advance_to_commit()?;
+                for (&seat_idx, &commit) in &seal.current_commitments {
+                    replay.submit_order_commitment(Seat(seat_idx), commit)?;
+                }
+                if engine_phase == TurnPhase::Reveal || !seal.current_reveals.is_empty() {
+                    if engine_phase != TurnPhase::Reveal {
+                        return Err(EngineError::InvalidConfig(
+                            "INVALID_SEAL_ACTIVE_PHASE: current_reveals present outside Reveal phase"
+                                .to_owned(),
+                        ));
+                    }
+                    replay.advance_to_reveal()?;
+                    for (&seat_idx, rev) in &seal.current_reveals {
+                        replay.submit_order_reveal(Seat(seat_idx), rev.clone())?;
+                    }
+                }
+            }
+        }
+    }
+
+    if replay.state_digest()? != seal.engine.state_digest()? {
+        return Err(EngineError::InvalidConfig(
+            "INVALID_SEAL_ENGINE_STATE_DIGEST: seal.engine diverges from deterministic replay"
+                .to_owned(),
+        ));
+    }
+    if replay.public_receipts() != seal.engine.public_receipts() {
+        return Err(EngineError::InvalidConfig(
+            "INVALID_SEAL_PUBLIC_RECEIPTS: seal.engine public_receipts diverge from deterministic replay"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -1368,13 +1629,24 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("club");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-    let mut file = fs::File::create(&tmp_path).map_err(|err| {
-        EngineError::InvalidConfig(format!(
-            "failed to create temp file {}: {err}",
-            tmp_path.display()
-        ))
-    })?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_u128, |d| d.as_nanos());
+    let seq = NEXT_ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(
+        ".{file_name}.{}.{nanos}.{seq}.tmp",
+        std::process::id()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp_path)
+        .map_err(|err| {
+            EngineError::InvalidConfig(format!(
+                "failed to create temp file {}: {err}",
+                tmp_path.display()
+            ))
+        })?;
     if let Err(err) = file
         .write_all(bytes)
         .and_then(|()| file.flush())
@@ -1807,5 +2079,68 @@ mod tests {
             ClubHost::observe_remote_seat(&bad_count),
             Err(EngineError::InvalidConfig(_))
         ));
+    }
+
+    #[test]
+    fn from_save_and_seal_bytes_rejects_non_sequential_turns_and_forged_engine_or_digest() {
+        let salts: Vec<RevealSalt> = (0..4).map(|i| RevealSalt([0x81 + i; 32])).collect();
+        let mut host = must_ok_host(
+            ClubHost::from_explicit_setup(
+                TableId(905_112),
+                4,
+                7,
+                [0x6A; 32],
+                &salts,
+                must_ok_host(SealedEvalSeed::try_from_bytes([0x8B; 32]), "eval"),
+                99,
+            ),
+            "host setup",
+        );
+        must_ok_host(host.commit_and_reveal_all(&BTreeMap::new()), "commit turn 1");
+        let _ = must_ok_host(host.sweep_turn(), "sweep turn 1");
+        must_ok_host(host.commit_and_reveal_all(&BTreeMap::new()), "commit turn 2");
+        let _ = must_ok_host(host.sweep_turn(), "sweep turn 2");
+        let (_, seal_bytes) = must_ok_host(host.to_save_and_seal_bytes(), "save_seal");
+        let base_seal: ClubSealPayload = must_ok_host(serde_json::from_slice(&seal_bytes), "parse");
+
+        // 1. Non-sequential logged_turns turn number (e.g. turn 2 rewritten as turn 5)
+        let mut bad_seq_seal = base_seal.clone();
+        bad_seq_seal.logged_turns[1].turn = 5;
+        let forged_save_bytes = must_ok_host(
+            serde_json::to_vec(&must_ok_host(host.public_save_snapshot(), "snap")),
+            "save json",
+        );
+        let bad_seq_bytes = must_ok_host(serde_json::to_vec(&bad_seq_seal), "bad seq");
+        let err = match ClubHost::from_save_and_seal_bytes(&forged_save_bytes, &bad_seq_bytes) {
+            Err(e) => e,
+            Ok(_) => panic!("non-sequential logged_turns must fail"),
+        };
+        assert!(err.to_string().contains("INVALID_SEAL_TURN_SEQUENCE"));
+
+        // 2. Tampered live_state_digests[0] rejected even before finalize_club_season
+        let mut bad_digest_seal = base_seal;
+        bad_digest_seal.live_state_digests[0][0] ^= 0xFF;
+        let bad_digest_bytes = must_ok_host(serde_json::to_vec(&bad_digest_seal), "bad digest");
+        let err = match ClubHost::from_save_and_seal_bytes(&forged_save_bytes, &bad_digest_bytes) {
+            Err(e) => e,
+            Ok(_) => panic!("forged live_state_digest must fail"),
+        };
+        assert!(err.to_string().contains("INVALID_SEAL_STATE_DIGEST"));
+
+        // 3. Forged engine credit balance with matching save snapshot rejected by replay check
+        let mut forged_seal_val: serde_json::Value =
+            must_ok_host(serde_json::from_slice(&seal_bytes), "seal val");
+        forged_seal_val["engine"]["state"]["seats"][0]["cred"] = serde_json::json!(999_999_999_i64);
+        let mut forged_save_val: serde_json::Value =
+            must_ok_host(serde_json::from_slice(&forged_save_bytes), "save val");
+        forged_save_val["seats"][0]["cred"] = serde_json::json!(999_999_999_i64);
+        let err = match ClubHost::from_save_and_seal_bytes(
+            &must_ok_host(serde_json::to_vec(&forged_save_val), "s"),
+            &must_ok_host(serde_json::to_vec(&forged_seal_val), "seal"),
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("forged engine state must fail deterministic replay validation"),
+        };
+        assert!(err.to_string().contains("INVALID_SEAL_ENGINE_STATE_DIGEST"));
     }
 }

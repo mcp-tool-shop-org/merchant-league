@@ -746,10 +746,29 @@ impl TestnetSubmitter {
                 }
                 if attempt < max_attempts {
                     match &mut ticket_selection {
-                        TicketSelection::None => {}
+                        TicketSelection::None => {
+                            if preliminary == "tefNO_TICKET"
+                                && (active_ticket.is_some()
+                                    || tx_template.get("TicketSequence").is_some())
+                            {
+                                record.state = SubmissionState::RejectedPermanent {
+                                    engine_result: preliminary.clone(),
+                                };
+                                return Err(tx_failed_error(&tx_kind, &preliminary));
+                            }
+                        }
                         TicketSelection::Pool(pool) => {
                             let _ = refresh_ticket_pool_rpc(client, &account, pool)?;
-                            active_ticket = pool.pop();
+                            if preliminary == "tefNO_TICKET" {
+                                let Some(next_ticket) = pool.pop() else {
+                                    return Err(StewardError::TicketPoolExhausted(format!(
+                                        "ticket pool exhausted for {account} after tefNO_TICKET refresh"
+                                    )));
+                                };
+                                active_ticket = Some(next_ticket);
+                            } else {
+                                active_ticket = pool.pop();
+                            }
                         }
                         TicketSelection::FixedSingle(t) => {
                             if preliminary == "tefNO_TICKET" {
@@ -3279,6 +3298,86 @@ mod tests {
             .unwrap_or_else(|| panic!("FixedSingle tefNO_TICKET must fail closed"));
         assert!(err.to_string().contains("tefNO_TICKET"), "{err}");
         assert!(!saw_account_objects.get());
+        assert_eq!(submit_calls.get(), 1);
+    }
+
+    #[test]
+    fn tef_no_ticket_errors_on_empty_pool_refresh_and_rejects_seeded_none_selection() {
+        let acct = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("acct: {e}"));
+        let submitter = TestnetSubmitter::new(SubmitPolicy {
+            max_attempts: 3,
+            max_polls_per_attempt: 1,
+            poll_interval: Duration::ZERO,
+            retry_backoff: Duration::ZERO,
+            ..SubmitPolicy::default()
+        });
+
+        // 1. TicketSelection::Pool refreshes to empty pool on tefNO_TICKET -> TicketPoolExhausted.
+        let t_pool = ScriptedTransport(RefCell::new(
+            move |_url: &str, method: &str, _params: &Value| match method {
+                "server_info" => Ok(testnet_info_reply(92_000, "1-92000")),
+                "fee" => Ok(live_fee_reply()),
+                "account_objects" => Ok(json!({ "result": { "account_objects": [] } })),
+                "submit" => Ok(json!({ "result": { "engine_result": "tefNO_TICKET" } })),
+                "tx" => Ok(json!({ "result": { "error": "txnNotFound" } })),
+                _ => Err(format!("unexpected {method}")),
+            },
+        ));
+        let client_pool = Testnet::with_transport(t_pool, "https://s.altnet", "https://faucet")
+            .unwrap_or_else(|e| panic!("client_pool: {e}"));
+        let mut pool = TicketPool::from_tickets(vec![55]);
+        let err = submitter
+            .submit_raw_json_reliable(
+                &client_pool,
+                &acct,
+                json!({ "TransactionType": "AccountSet", "Account": acct.address() }),
+                Some(&mut pool),
+                None,
+                true,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("empty pool after tefNO_TICKET must fail"));
+        assert!(matches!(err, StewardError::TicketPoolExhausted(_)), "{err}");
+
+        // 2. TicketSelection::None carrying a seeded TicketSequence treats tefNO_TICKET as permanent.
+        let submit_calls = std::rc::Rc::new(Cell::new(0_u32));
+        let submit_calls_cb = std::rc::Rc::clone(&submit_calls);
+        let t_none = ScriptedTransport(RefCell::new(
+            move |_url: &str, method: &str, _params: &Value| match method {
+                "server_info" => Ok(testnet_info_reply(92_000, "1-92000")),
+                "fee" => Ok(live_fee_reply()),
+                "submit" => {
+                    submit_calls_cb.set(submit_calls_cb.get() + 1);
+                    Ok(json!({ "result": { "engine_result": "tefNO_TICKET" } }))
+                }
+                "tx" => Ok(json!({ "result": { "error": "txnNotFound" } })),
+                _ => Err(format!("unexpected {method}")),
+            },
+        ));
+        let client_none = Testnet::with_transport(t_none, "https://s.altnet", "https://faucet")
+            .unwrap_or_else(|e| panic!("client_none: {e}"));
+        let err = submitter
+            .submit_raw_json_reliable_with_selection(
+                &client_none,
+                RawTxSubmitSpec {
+                    signer: &acct,
+                    tx_template: json!({ "TransactionType": "AccountSet", "Account": acct.address() }),
+                    base_drops_override: None,
+                    require_tes_success: true,
+                    seed: Some(ResubmitSeed {
+                        candidate_hashes: Vec::new(),
+                        seq_or_ticket: Some(SeqOrTicket::Ticket(88)),
+                        submitted_at_ledger_a: 0,
+                        last_ledger_seq: 0,
+                        last_fee_drops: None,
+                        confirmed_expired: true,
+                    }),
+                },
+                TicketSelection::None,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("seeded tefNO_TICKET must not retry"));
+        assert!(err.to_string().contains("tefNO_TICKET"), "{err}");
         assert_eq!(submit_calls.get(), 1);
     }
 }

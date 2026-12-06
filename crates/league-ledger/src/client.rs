@@ -860,7 +860,12 @@ impl<T: Transport> Testnet<T> {
                 Ok(found) if found["validated"] == true => {
                     let result = found["meta"]["TransactionResult"]
                         .as_str()
-                        .unwrap_or_default()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            LedgerError::Reply(format!(
+                                "validated tx {hash} missing meta.TransactionResult"
+                            ))
+                        })?
                         .to_string();
                     return Ok(Receipt {
                         hash,
@@ -1240,6 +1245,22 @@ mod tests {
                 Err(LedgerError::Reply(_))
             ));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn validated_tx_without_transaction_result_is_rejected() -> Result<(), LedgerError> {
+        let account = Account::from_seed(&test_seed())?;
+        let net = connect(submit_script(ok(json!({
+            "validated": true,
+            "ledger_index": 102,
+            "meta": {}
+        }))))?;
+        let err = match net.submit(&account, &mut account_set(&account)) {
+            Err(err) => err,
+            Ok(receipt) => panic!("missing meta.TransactionResult must error, got {receipt:?}"),
+        };
+        assert!(matches!(err, LedgerError::Reply(msg) if msg.contains("TransactionResult")));
         Ok(())
     }
 

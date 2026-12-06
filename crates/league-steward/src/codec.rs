@@ -1884,8 +1884,8 @@ pub fn submit_escrow_cancel<C: StewardLedgerClient>(
     Ok(reply_transaction_result(&reply))
 }
 
-/// Submit a `CheckCreate` for an issued currency and return the created 64-hex `CheckID`.
-pub fn submit_check_create<C: StewardLedgerClient>(
+/// Submit a `CheckCreate` for an issued currency and return `(created_64_hex_check_id, tx_hash)`.
+pub(crate) fn submit_check_create_with_hash<C: StewardLedgerClient>(
     client: &C,
     drawer: &StandAloneAccount,
     destination: &str,
@@ -1893,7 +1893,7 @@ pub fn submit_check_create<C: StewardLedgerClient>(
     currency: &str,
     send_max_milli: Units,
     expiration_ripple: Option<u32>,
-) -> Result<String, StewardError> {
+) -> Result<(String, String), StewardError> {
     let val = format_milli_units(send_max_milli)?;
     let mut tx = json!({
         "TransactionType": "CheckCreate",
@@ -1908,9 +1908,32 @@ pub fn submit_check_create<C: StewardLedgerClient>(
     if let Some(exp) = expiration_ripple {
         tx["Expiration"] = Value::from(exp);
     }
-    let (_, reply) = client.submit_raw_signed_tx(drawer, tx, None, None, true)?;
+    let (tx_hash, reply) = client.submit_raw_signed_tx(drawer, tx, None, None, true)?;
     let meta = reply.get("meta").unwrap_or(&Value::Null);
-    extract_created_ledger_index(meta, "Check")
+    let check_id = extract_created_ledger_index(meta, "Check")?;
+    Ok((check_id, tx_hash))
+}
+
+/// Submit a `CheckCreate` for an issued currency and return the created 64-hex `CheckID`.
+pub fn submit_check_create<C: StewardLedgerClient>(
+    client: &C,
+    drawer: &StandAloneAccount,
+    destination: &str,
+    issuer: &str,
+    currency: &str,
+    send_max_milli: Units,
+    expiration_ripple: Option<u32>,
+) -> Result<String, StewardError> {
+    Ok(submit_check_create_with_hash(
+        client,
+        drawer,
+        destination,
+        issuer,
+        currency,
+        send_max_milli,
+        expiration_ripple,
+    )?
+    .0)
 }
 
 /// Submit a `CheckCash` (`Amount`) and return its validated `TransactionResult` (`tesSUCCESS` or
