@@ -2,9 +2,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use league_seat_types::{
-    AssetId, BundleDraftAction, ContractDeliveryOrder, CounterpartyAssumptions, HumanWhatIfRequest,
-    PreviewTieMode, SeatIntent, SeatKeyCode, SeatKeyEvent, SeatObservation, Units, ViewportSize,
-    WhisperDraftPayload,
+    AssetId, BundleDraftAction, ContractDeliveryOrder, CounterpartyAssumptions, HARD_TURN_CAP,
+    HumanWhatIfRequest, PreviewTieMode, SeatIntent, SeatKeyCode, SeatKeyEvent, SeatObservation,
+    Units, ViewportSize, WhisperDraftPayload,
 };
 
 use crate::render::{
@@ -774,7 +774,14 @@ fn handle_market_tab_key(
     let field_count = market_field_count(kind);
     let n = obs.spec.seat_count.max(1);
     let prefix = center_tab_prefix_len(obs, state);
-    let header_rows = 1 + usize::from(obs.cancel_locked && kind == MarketActionKind::CancelOffer);
+    let terminal_deadline_warn = obs.turn >= HARD_TURN_CAP
+        && matches!(
+            kind,
+            MarketActionKind::CreateCheck | MarketActionKind::CreateEscrow
+        );
+    let header_rows = 1
+        + usize::from(obs.cancel_locked && kind == MarketActionKind::CancelOffer)
+        + usize::from(terminal_deadline_warn);
     let total = center_tab_total_rows(obs, state);
     let bh = center_body_height(viewport);
 
@@ -843,6 +850,7 @@ fn handle_market_tab_key(
                 state.selection.market_field_idx,
                 -1,
                 n,
+                obs.turn,
             );
             None
         }
@@ -856,6 +864,7 @@ fn handle_market_tab_key(
                 state.selection.market_field_idx,
                 1,
                 n,
+                obs.turn,
             );
             None
         }
@@ -952,6 +961,7 @@ fn handle_bundle_tab_key(
                 state.selection.bundle_field_idx,
                 -1,
                 n,
+                obs.turn,
                 obs.spec
                     .seats
                     .get(usize::from(obs.seat))
@@ -970,6 +980,7 @@ fn handle_bundle_tab_key(
                 state.selection.bundle_field_idx,
                 1,
                 n,
+                obs.turn,
                 obs.spec
                     .seats
                     .get(usize::from(obs.seat))
@@ -1383,6 +1394,7 @@ fn adjust_market_field(
     field_idx: usize,
     delta: i8,
     seat_count: u8,
+    turn: u8,
 ) {
     let n = seat_count.max(1);
     let step_idx = |curr: u8, modulo: u8| -> u8 {
@@ -1425,7 +1437,11 @@ fn adjust_market_field(
             4 => fields.deliver_min = step_units(fields.deliver_min, delta, 250, 100),
             5 => {
                 if delta >= 0 {
-                    fields.expiration_turn = (fields.expiration_turn + 1).min(32);
+                    fields.expiration_turn = if fields.expiration_turn == 0 {
+                        turn.saturating_add(1).min(HARD_TURN_CAP)
+                    } else {
+                        fields.expiration_turn.saturating_add(1).min(HARD_TURN_CAP)
+                    };
                 } else {
                     fields.expiration_turn = fields.expiration_turn.saturating_sub(1);
                 }
@@ -1444,7 +1460,14 @@ fn adjust_market_field(
             }
             6 => {
                 if delta >= 0 {
-                    fields.cancel_after_turn = (fields.cancel_after_turn + 1).min(32);
+                    fields.cancel_after_turn = if fields.cancel_after_turn == 0 {
+                        turn.saturating_add(1).min(HARD_TURN_CAP)
+                    } else {
+                        fields
+                            .cancel_after_turn
+                            .saturating_add(1)
+                            .min(HARD_TURN_CAP)
+                    };
                 } else {
                     fields.cancel_after_turn = fields.cancel_after_turn.saturating_sub(1);
                 }
@@ -1463,7 +1486,7 @@ fn adjust_market_field(
             2 => fields.pledge_target_kind = step_idx(fields.pledge_target_kind, 3),
             3 => {
                 if delta >= 0 {
-                    fields.office_turn = (fields.office_turn + 4).clamp(4, 32);
+                    fields.office_turn = fields.office_turn.saturating_add(4).clamp(4, HARD_TURN_CAP);
                 } else {
                     fields.office_turn = fields.office_turn.saturating_sub(4).max(4);
                 }
@@ -1504,12 +1527,14 @@ fn adjust_bps(val: u16, delta: i8) -> u16 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn adjust_bundle_field(
     fields: &mut BundleComposerFields,
     section: BundleSection,
     field_idx: usize,
     delta: i8,
     seat_count: u8,
+    turn: u8,
     recipe_count: usize,
     project_count: usize,
 ) {
@@ -1620,7 +1645,14 @@ fn adjust_bundle_field(
             }
             8 => {
                 if delta >= 0 {
-                    fields.dual_deadline_turn = (fields.dual_deadline_turn + 1).min(32);
+                    fields.dual_deadline_turn = if fields.dual_deadline_turn == 0 {
+                        turn.saturating_add(1).min(HARD_TURN_CAP)
+                    } else {
+                        fields
+                            .dual_deadline_turn
+                            .saturating_add(1)
+                            .min(HARD_TURN_CAP)
+                    };
                 } else {
                     fields.dual_deadline_turn = fields.dual_deadline_turn.saturating_sub(1);
                 }

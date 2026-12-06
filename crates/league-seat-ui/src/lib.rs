@@ -4469,4 +4469,265 @@ mod tests {
             Some(SeatIntentKind::CloseHelpModal)
         );
     }
+
+    #[test]
+    fn screen_reader_accessibility_flattens_table_headers_order_and_modal_table() {
+        use league_seat_types::{
+            SeatScreenView, ViewLabel, ViewModal, ViewPanel, ViewRow, ViewTable, ViewTableCell,
+            ViewTableColumn, ViewTableRow, ViewZonePanel,
+        };
+
+        let zone_table = ViewTable {
+            columns: vec![
+                ViewTableColumn {
+                    header: ViewLabel::plain("Seat".to_owned()),
+                    width: league_seat_types::ViewSizeHint::Fixed(4),
+                    alignment: ViewAlign::Left,
+                },
+                ViewTableColumn {
+                    header: ViewLabel::plain("CRED".to_owned()),
+                    width: league_seat_types::ViewSizeHint::Fixed(6),
+                    alignment: ViewAlign::Right,
+                },
+            ],
+            rows: vec![ViewTableRow {
+                cells: vec![
+                    ViewTableCell::plain("S0".to_owned()),
+                    ViewTableCell::plain("15000".to_owned()),
+                ],
+                style: league_seat_types::ViewStyle::plain(),
+            }],
+            selected_row: None,
+        };
+        let modal_table = ViewTable {
+            columns: vec![ViewTableColumn {
+                header: ViewLabel::plain("Key".to_owned()),
+                width: league_seat_types::ViewSizeHint::Fixed(5),
+                alignment: ViewAlign::Left,
+            }],
+            rows: vec![ViewTableRow {
+                cells: vec![ViewTableCell::plain("Enter".to_owned())],
+                style: league_seat_types::ViewStyle::plain(),
+            }],
+            selected_row: None,
+        };
+        let view = SeatScreenView {
+            layout: ScreenLayout::single_panel(ViewportSize::new(80, 24)),
+            zones: vec![ViewZonePanel {
+                zone: ViewZoneId::SingleFull,
+                panel: ViewPanel {
+                    title: Some(ViewLabel::plain("Ledger".to_owned())),
+                    alignment: ViewAlign::Left,
+                    bordered: true,
+                    tabs: None,
+                    table: Some(zone_table),
+                    rows: vec![ViewRow::from_plain("Trailing footer hint".to_owned())],
+                    selected_row: None,
+                    scroll: None,
+                },
+            }],
+            status_line: None,
+            modal: Some(ViewModal {
+                panel: ViewPanel {
+                    title: Some(ViewLabel::plain("Details".to_owned())),
+                    alignment: ViewAlign::Left,
+                    bordered: true,
+                    tabs: None,
+                    table: Some(modal_table),
+                    rows: vec![ViewRow::from_plain("Modal prose".to_owned())],
+                    selected_row: None,
+                    scroll: None,
+                },
+                width_pct: 60,
+                height_pct: 60,
+            }),
+        };
+
+        let flattened = crate::apply_accessibility(view, true, true);
+        assert!(flattened.modal.is_none());
+        let lines: Vec<String> = flattened.zones[0]
+            .panel
+            .rows
+            .iter()
+            .map(ViewRow::plain_text)
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                "=== ACTIVE MODAL: Details ===".to_owned(),
+                "Key".to_owned(),
+                "Enter".to_owned(),
+                "Modal prose".to_owned(),
+                String::new(),
+                "=== LEDGER ===".to_owned(),
+                "Seat | CRED".to_owned(),
+                "S0 | 15000".to_owned(),
+                "Trailing footer hint".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn terminal_turn_32_auto_deadlines_and_increment_from_auto_sentinel() {
+        let vp = ViewportSize::new(100, 30);
+        let mut obs_t32 = sample_seat_observation();
+        obs_t32.turn = league_seat_types::HARD_TURN_CAP;
+
+        let mut st_t32 = SeatUiState::new();
+        // Advance to CreateCheck (index 2) and press Enter.
+        for _ in 0..2 {
+            st_t32 = handle_seat_key(
+                &obs_t32,
+                st_t32,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let check_view = render_turn_screen(&obs_t32, &st_t32, PassKind::SubPassA, None, vp);
+        assert!(check_view.plain_text().contains("cannot extend beyond Turn 32"));
+        let check_step = handle_seat_key(
+            &obs_t32,
+            st_t32.clone(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+        );
+        match check_step.intent.and_then(|i| i.market_action) {
+            Some(MarketAction::CreateCheck { check, .. }) => {
+                assert_eq!(check.due_turn, 32);
+                assert!(check.expiration_turn <= league_seat_types::HARD_TURN_CAP);
+                assert_eq!(check.expiration_turn, 32);
+            }
+            other => panic!("expected CreateCheck, got {other:?}"),
+        }
+
+        // Advance to CreateEscrow (index 4) and press Enter.
+        let mut st_esc = st_t32;
+        for _ in 0..2 {
+            st_esc = handle_seat_key(
+                &obs_t32,
+                st_esc,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let esc_step = handle_seat_key(
+            &obs_t32,
+            st_esc,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+        );
+        match esc_step.intent.and_then(|i| i.market_action) {
+            Some(MarketAction::CreateEscrow { escrow, .. }) => {
+                assert!(escrow.cancel_after_turn <= league_seat_types::HARD_TURN_CAP);
+                assert_eq!(escrow.cancel_after_turn, 32);
+            }
+            other => panic!("expected CreateEscrow, got {other:?}"),
+        }
+
+        // On Turn 10, `+` from sentinel 0 advances CreateCheck.expiration_turn and CreateEscrow.cancel_after_turn to 11.
+        let mut obs_t10 = sample_seat_observation();
+        obs_t10.turn = 10;
+        let mut st_inc = SeatUiState::new();
+        for _ in 0..2 {
+            st_inc = handle_seat_key(
+                &obs_t10,
+                st_inc,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        for _ in 0..5 {
+            st_inc = handle_seat_key(
+                &obs_t10,
+                st_inc,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        st_inc = handle_seat_key(
+            &obs_t10,
+            st_inc,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('+'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        let check_inc_step = handle_seat_key(
+            &obs_t10,
+            st_inc.clone(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+        );
+        match check_inc_step.intent.and_then(|i| i.market_action) {
+            Some(MarketAction::CreateCheck { check, .. }) => {
+                assert_eq!(check.expiration_turn, 11);
+            }
+            other => panic!("expected CreateCheck, got {other:?}"),
+        }
+
+        for _ in 0..2 {
+            st_inc = handle_seat_key(
+                &obs_t10,
+                st_inc,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        for _ in 0..6 {
+            st_inc = handle_seat_key(
+                &obs_t10,
+                st_inc,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        st_inc = handle_seat_key(
+            &obs_t10,
+            st_inc,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('+'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        let esc_inc_step = handle_seat_key(
+            &obs_t10,
+            st_inc,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+        );
+        match esc_inc_step.intent.and_then(|i| i.market_action) {
+            Some(MarketAction::CreateEscrow { escrow, .. }) => {
+                assert_eq!(escrow.cancel_after_turn, 11);
+            }
+            other => panic!("expected CreateEscrow, got {other:?}"),
+        }
+    }
 }

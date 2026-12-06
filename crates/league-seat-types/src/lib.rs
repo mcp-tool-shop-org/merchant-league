@@ -2072,4 +2072,50 @@ mod tests {
             .is_err()
         );
     }
+
+    #[test]
+    fn fundamental_parities_skips_out_of_range_converter_output_good_without_panicking() {
+        struct MalformedSpec {
+            seat_count: u8,
+            seats: Vec<SeatConfig>,
+        }
+        impl ParitySpecSource for MalformedSpec {
+            fn spec_seat_count(&self) -> u8 {
+                self.seat_count
+            }
+            fn spec_seats(&self) -> &[SeatConfig] {
+                &self.seats
+            }
+        }
+        let make_seat = |seat: u8, output_good: u8| SeatConfig {
+            seat,
+            identity: SeatIdentity::Human,
+            initial_cred: 15_000,
+            raw_yield_per_turn: 2_000,
+            refined_project_value: 4_000,
+            upkeep_good: 0,
+            upkeep_amount: 1_000,
+            initial_raw_tariff_bps: 500,
+            initial_refined_tariff_bps: 500,
+            perishable_decay_bps: 1_000,
+            regent: None,
+            converters: vec![ConverterRecipe {
+                owner: seat,
+                inputs: vec![(0, 1_000)],
+                output_good,
+                output_amount: 1_000,
+                max_runs_per_turn: 2,
+                is_secondary: false,
+            }],
+        };
+        let spec = MalformedSpec {
+            seat_count: 2,
+            seats: vec![make_seat(0, 9), make_seat(1, 1)],
+        };
+        let parities = FundamentalParities::from_spec(&spec);
+        assert_eq!(parities.cred_per_unit, crate::UNIT_SCALE);
+        assert_eq!(parities.raw_per_unit.len(), 2);
+        assert_eq!(parities.raw_per_unit[0], 4_000);
+        assert_eq!(parities.raw_per_unit[1], 4_000);
+    }
 }

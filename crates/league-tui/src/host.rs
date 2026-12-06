@@ -41,7 +41,8 @@ use league_seat_types::{
     RemoteTableSnapshot, ReplayExportState, SeatIntent, SeatIntentKind, SeatKeyCode, SeatKeyEvent,
     SeatKeyModifiers, SeatScreenView, TableMode, TranscriptExportState, TurnClockDisplay,
     TurnPacePreset, ViewAlign, ViewAxis, ViewColor, ViewLayoutMode, ViewPanel, ViewRow,
-    ViewSizeHint, ViewSpan, ViewStyle, ViewTabBar, ViewTable, ViewZoneId, ViewportSize,
+    ViewSizeHint, ViewSpan, ViewStyle, ViewTabBar, ViewTable, ViewTableRow, ViewZoneId,
+    ViewportSize,
     WhatIfPreview, WhisperDeskStatus, WhisperInboxSnapshot,
 };
 use league_seat_ui::{
@@ -862,6 +863,55 @@ fn build_tab_bar_lines(area: Rect, tab_bar: &ViewTabBar) -> Vec<Line<'static>> {
         .collect()
 }
 
+fn build_table_row<'a>(
+    row: &ViewTableRow,
+    col_widths: &[usize],
+    fallback_width: usize,
+    selected: bool,
+) -> Row<'a> {
+    let cells: Vec<Cell<'_>> = row
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(col_idx, cell)| {
+            let max_w = col_widths.get(col_idx).copied().unwrap_or(fallback_width);
+            let total_chars: usize = cell
+                .spans
+                .iter()
+                .map(|sp| strip_terminal_controls(&sp.text).chars().count())
+                .sum();
+            let spans: Vec<Span<'_>> = if total_chars <= max_w {
+                cell.spans
+                    .iter()
+                    .map(|sp| {
+                        let mut st = map_style(sp.style);
+                        if selected {
+                            st = st.add_modifier(Modifier::REVERSED);
+                        }
+                        Span::styled(strip_terminal_controls(&sp.text), st)
+                    })
+                    .collect()
+            } else {
+                let combined: String = cell.spans.iter().map(|sp| sp.text.as_str()).collect();
+                let mut st = cell
+                    .spans
+                    .first()
+                    .map_or_else(Style::default, |sp| map_style(sp.style));
+                if selected {
+                    st = st.add_modifier(Modifier::REVERSED);
+                }
+                vec![Span::styled(clip_text_right(&combined, max_w), st)]
+            };
+            Cell::from(Line::from(spans).alignment(map_align(cell.alignment)))
+        })
+        .collect();
+    let mut r = Row::new(cells);
+    if selected {
+        r = r.style(map_style(row.style).add_modifier(Modifier::BOLD));
+    }
+    r
+}
+
 fn render_view_table(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -869,14 +919,19 @@ fn render_view_table(
     skip_rows: usize,
 ) -> u16 {
     if area.width == 0
-        || area.height < 2
+        || area.height == 0
         || table.columns.is_empty()
         || skip_rows >= table.rows.len()
     {
         return 0;
     }
     let visible_rows = &table.rows[skip_rows..];
-    let desired_rows = 1_usize.saturating_add(visible_rows.len());
+    let has_header = area.height >= 2;
+    let desired_rows = if has_header {
+        1_usize.saturating_add(visible_rows.len())
+    } else {
+        1
+    };
     let allocated = u16::try_from(desired_rows)
         .unwrap_or(u16::MAX)
         .min(area.height);
@@ -897,6 +952,22 @@ fn render_view_table(
         .constraints(widths.clone())
         .split(table_rect);
     let col_widths: Vec<usize> = col_rects.iter().map(|r| usize::from(r.width)).collect();
+
+    if !has_header {
+        let target_idx = table
+            .selected_row
+            .filter(|&sel| sel >= skip_rows && sel < table.rows.len())
+            .unwrap_or(skip_rows);
+        let selected = table.selected_row == Some(target_idx);
+        let row = build_table_row(
+            &table.rows[target_idx],
+            &col_widths,
+            usize::from(area.width),
+            selected,
+        );
+        frame.render_widget(Table::new(vec![row], widths), table_rect);
+        return allocated;
+    }
 
     let header_cells: Vec<Cell<'_>> = table
         .columns
@@ -925,51 +996,7 @@ fn render_view_table(
         .take(data_limit)
         .map(|(rel_idx, row)| {
             let selected = table.selected_row == Some(skip_rows + rel_idx);
-            let cells: Vec<Cell<'_>> = row
-                .cells
-                .iter()
-                .enumerate()
-                .map(|(col_idx, cell)| {
-                    let max_w = col_widths
-                        .get(col_idx)
-                        .copied()
-                        .unwrap_or_else(|| usize::from(area.width));
-                    let total_chars: usize = cell
-                        .spans
-                        .iter()
-                        .map(|sp| strip_terminal_controls(&sp.text).chars().count())
-                        .sum();
-                    let spans: Vec<Span<'_>> = if total_chars <= max_w {
-                        cell.spans
-                            .iter()
-                            .map(|sp| {
-                                let mut st = map_style(sp.style);
-                                if selected {
-                                    st = st.add_modifier(Modifier::REVERSED);
-                                }
-                                Span::styled(strip_terminal_controls(&sp.text), st)
-                            })
-                            .collect()
-                    } else {
-                        let combined: String =
-                            cell.spans.iter().map(|sp| sp.text.as_str()).collect();
-                        let mut st = cell
-                            .spans
-                            .first()
-                            .map_or_else(Style::default, |sp| map_style(sp.style));
-                        if selected {
-                            st = st.add_modifier(Modifier::REVERSED);
-                        }
-                        vec![Span::styled(clip_text_right(&combined, max_w), st)]
-                    };
-                    Cell::from(Line::from(spans).alignment(map_align(cell.alignment)))
-                })
-                .collect();
-            let mut r = Row::new(cells);
-            if selected {
-                r = r.style(map_style(row.style).add_modifier(Modifier::BOLD));
-            }
-            r
+            build_table_row(row, &col_widths, usize::from(area.width), selected)
         })
         .collect();
     let widget = Table::new(data_rows, widths).header(header);
@@ -4792,6 +4819,11 @@ impl RemoteTuiSession {
         self.snapshot.seat_submitted_this_turn
     }
 
+    fn set_whisper_status(&mut self, status: WhisperDeskStatus) {
+        self.whisper_statuses = Some(status.clone());
+        self.seat_state.set_whisper_status(Some(status));
+    }
+
     fn sync_from_snapshot(&mut self, next: RemoteTableSnapshot) {
         let had_eos = self.snapshot.end_of_season.is_some();
         let prev_turn = self.snapshot.observation.as_ref().map(|e| e.preview.turn);
@@ -5395,7 +5427,7 @@ impl RemoteTuiSession {
                 })?;
                 if let Err(err) = payload.header.validate(obs.spec.seat_count) {
                     let msg = scrub_player_alert_jargon(&format!("Invalid whisper header: {err}"));
-                    self.whisper_statuses = Some(WhisperDeskStatus {
+                    self.set_whisper_status(WhisperDeskStatus {
                         is_error: true,
                         message: msg,
                     });
@@ -5407,7 +5439,7 @@ impl RemoteTuiSession {
                     Err(refusal) => {
                         self.whisper_events
                             .push(format!("refused_pre_send: {refusal}"));
-                        self.whisper_statuses = Some(WhisperDeskStatus {
+                        self.set_whisper_status(WhisperDeskStatus {
                             is_error: true,
                             message: scrub_player_alert_jargon(&refusal),
                         });
@@ -5422,7 +5454,7 @@ impl RemoteTuiSession {
                         structured.code, structured.message
                     ));
                     self.whisper_events.push(format!("send_aborted: {msg}"));
-                    self.whisper_statuses = Some(WhisperDeskStatus {
+                    self.set_whisper_status(WhisperDeskStatus {
                         is_error: true,
                         message: msg,
                     });
@@ -5433,7 +5465,7 @@ impl RemoteTuiSession {
                         "Cannot send whisper: remote table is no longer in TalkAndMarket phase."
                             .to_owned();
                     self.whisper_events.push(format!("send_aborted: {msg}"));
-                    self.whisper_statuses = Some(WhisperDeskStatus {
+                    self.set_whisper_status(WhisperDeskStatus {
                         is_error: true,
                         message: msg.clone(),
                     });
@@ -5469,7 +5501,7 @@ impl RemoteTuiSession {
                             payload.recipient_seat
                         );
                         self.whisper_events.push(notice.clone());
-                        self.whisper_statuses = Some(WhisperDeskStatus {
+                        self.set_whisper_status(WhisperDeskStatus {
                             is_error: false,
                             message: notice,
                         });
@@ -5477,7 +5509,7 @@ impl RemoteTuiSession {
                     Err(e) => {
                         let msg = scrub_player_alert_jargon(&e.to_string());
                         self.whisper_events.push(format!("relay_rejected: {msg}"));
-                        self.whisper_statuses = Some(WhisperDeskStatus {
+                        self.set_whisper_status(WhisperDeskStatus {
                             is_error: true,
                             message: msg,
                         });
@@ -5494,7 +5526,7 @@ impl RemoteTuiSession {
                         structured.code, structured.message
                     ));
                     self.whisper_events.push(format!("refresh_failed: {msg}"));
-                    self.whisper_statuses = Some(WhisperDeskStatus {
+                    self.set_whisper_status(WhisperDeskStatus {
                         is_error: true,
                         message: msg,
                     });
@@ -5502,7 +5534,7 @@ impl RemoteTuiSession {
                 }
                 let notice = "Whisper ticks advance automatically on Steward validated ledger milestones; refreshing inbox.".to_owned();
                 self.whisper_events.push(notice.clone());
-                self.whisper_statuses = Some(WhisperDeskStatus {
+                self.set_whisper_status(WhisperDeskStatus {
                     is_error: false,
                     message: notice,
                 });
@@ -5823,8 +5855,8 @@ mod tests {
         RefusedActionPreview, SeatConfig, SeatKeyCode, SeatKeyEvent, SeatKeyModifiers,
         SeatSpoilagePreview, SeatUpkeepPreview, Step0To7SweepSummary, ViewAxis, ViewLabel,
         ViewLayoutMode, ViewModal, ViewRow, ViewScroll, ViewSizeHint, ViewSpan, ViewStatusLine,
-        ViewTabBar, ViewTabItem, ViewZoneGroup, ViewZoneId, ViewZonePanel, ViewZoneSpec,
-        WhatIfPreview, format_numeraire_display,
+        ViewTabBar, ViewTabItem, ViewTableCell, ViewTableColumn, ViewZoneGroup, ViewZoneId,
+        ViewZonePanel, ViewZoneSpec, WhatIfPreview, format_numeraire_display,
     };
     use league_seat_ui::CenterTab;
     use ratatui::Terminal;
@@ -14323,5 +14355,265 @@ mod tests {
             session.seat_ui_state(Seat(0)).map(|s| s.notes_draft()),
             Some("?")
         );
+    }
+
+    #[test]
+    fn one_row_panel_renders_selected_table_row_without_header_drop() {
+        let mut terminal = must_ok(Terminal::new(TestBackend::new(40, 1)), "tb 40x1");
+        let vp = ViewportSize::new(40, 1);
+        let view = SeatScreenView {
+            layout: league_seat_types::ScreenLayout::layout_for_viewport(vp),
+            zones: vec![ViewZonePanel {
+                zone: ViewZoneId::SingleFull,
+                panel: ViewPanel {
+                    title: None,
+                    alignment: ViewAlign::Left,
+                    bordered: false,
+                    tabs: None,
+                    table: Some(ViewTable {
+                        columns: vec![
+                            ViewTableColumn {
+                                header: ViewLabel::plain("ColA".to_owned()),
+                                width: ViewSizeHint::Fixed(10),
+                                alignment: ViewAlign::Left,
+                            },
+                            ViewTableColumn {
+                                header: ViewLabel::plain("ColB".to_owned()),
+                                width: ViewSizeHint::Min(10),
+                                alignment: ViewAlign::Left,
+                            },
+                        ],
+                        rows: vec![
+                            ViewTableRow {
+                                cells: vec![
+                                    ViewTableCell::plain("ROW_ZERO".to_owned()),
+                                    ViewTableCell::plain("first".to_owned()),
+                                ],
+                                style: ViewStyle::plain(),
+                            },
+                            ViewTableRow {
+                                cells: vec![
+                                    ViewTableCell::plain("ROW_ONE".to_owned()),
+                                    ViewTableCell::plain("selected".to_owned()),
+                                ],
+                                style: ViewStyle::plain(),
+                            },
+                        ],
+                        selected_row: Some(1),
+                    }),
+                    rows: vec![ViewRow::from_plain("PROSE_FALLBACK".to_owned())],
+                    selected_row: None,
+                    scroll: None,
+                },
+            }],
+            status_line: None,
+            modal: None,
+        };
+        must_ok(terminal.draw(|f| draw_screen_view(f, &view)), "draw 1-row table");
+        let txt = screen_text(&terminal);
+        assert!(
+            txt.contains("ROW_ONE") && txt.contains("selected"),
+            "expected selected table row in 1-row area, got:\n{txt}"
+        );
+        assert!(
+            !txt.contains("PROSE_FALLBACK"),
+            "must not drop table for prose fallback at height 1:\n{txt}"
+        );
+    }
+
+    #[test]
+    fn remote_whisper_status_syncs_seat_state_when_offline_and_on_tick() {
+        use std::io::{BufRead, BufReader, Write as _};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU8, Ordering as AtomicOrdering},
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "ml_remote_whisper_seat_sync_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save0 = dir.join("s0");
+        must_ok(std::fs::create_dir_all(&save0), "mkdir s0");
+
+        let mut base_sess = must_ok(
+            TuiHostSession::from_standard_setup(TableId(98_314), 4, 1, 7),
+            "base sess",
+        );
+        must_ok(base_sess.advance_bots_without_curtain(), "advance bots");
+        let obs0 = must_ok(base_sess.host.observe_seat(Seat(0)), "observe s0");
+        let env0 = league_seat_types::RemoteSeatObservationEnvelope {
+            preview: obs0.to_public_preview_state(),
+            public_forecasts: obs0.public_forecasts.clone(),
+            auditor_hints: obs0.auditor_hints().to_vec(),
+            public_receipts: obs0.public_receipts.clone(),
+            mandate_commitment: league_seat_types::DEALT_MANDATE_COMMIT_SENTINEL,
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+        };
+        let snap = RemoteTableSnapshot {
+            table_id: TableId(98_314),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: TurnClockDisplay::timed(43_200, 43_200),
+            seat_submitted_this_turn: false,
+            submitted_seat_count: 0,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: LedgerProofView::default(),
+            whisper_inbox: WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: Some(env0),
+            end_of_season: None,
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(98_314),
+            mode: TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 1,
+            phase: TurnPhase::TalkAndMarket,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = must_ok(
+            league_relay::encode_remote_table_info_json(&info),
+            "encode info",
+        );
+        let snap_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&snap),
+            "encode snap",
+        );
+
+        let listener = must_ok(TcpListener::bind("127.0.0.1:0"), "bind");
+        let addr = must_ok(listener.local_addr(), "addr");
+        must_ok(listener.set_nonblocking(true), "nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let fail_state = Arc::new(AtomicU8::new(0));
+        let fail_state_bg = Arc::clone(&fail_state);
+
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(AtomicOrdering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req = String::new();
+                        if reader.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("").to_owned();
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = reader.read_exact(&mut buf);
+                        }
+                        let (status, reason, body): (u16, &str, &[u8]) = match path.as_str() {
+                            "/v1/table-info" => (200, "OK", &info_bytes),
+                            "/v1/join" => (200, "OK", &snap_bytes),
+                            "/v1/state/0" => {
+                                if fail_state_bg.load(AtomicOrdering::SeqCst) == 1 {
+                                    (503, "Service Unavailable", br#"{"error":"offline"}"#)
+                                } else {
+                                    (200, "OK", &snap_bytes)
+                                }
+                            }
+                            _ => (404, "Not Found", b"{}"),
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let mut remote = must_ok(
+            RemoteTuiSession::connect(&url, false, 0, &save0, None, false, None, false, false),
+            "connect",
+        );
+        let obs_ref = must_some(remote.snapshot.observation.as_ref(), "observation");
+        let obs = must_ok(ClubHost::observe_remote_seat(obs_ref), "observe");
+
+        // 1. Offline /v1/state on SendWhisper syncs seat_state immediately (not just self.whisper_statuses).
+        fail_state.store(1, AtomicOrdering::SeqCst);
+        let bad_words = "word ".repeat(130);
+        let pre_send = SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+            recipient_seat: 1,
+            header: league_seat_types::IntentHeader::SpotOffer {
+                side: OfferSide::Buy,
+                good: league_seat_types::AssetId::Raw(1),
+                whole_units: 1,
+                unit_price_cred: 1_000,
+                domain_id: None,
+            },
+            body: bad_words,
+        });
+        must_ok(remote.apply_remote_intent(&obs, pre_send), "pre-send refusal");
+        assert!(
+            remote
+                .seat_state
+                .whisper_inbox()
+                .last_status
+                .as_ref()
+                .is_some_and(|s| s.is_error),
+            "expected seat_state whisper error status after offline pre-send refusal"
+        );
+
+        // 2. Online ReleaseWhisperTick syncs the non-error notice into seat_state immediately after refresh_state().
+        fail_state.store(0, AtomicOrdering::SeqCst);
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::release_whisper_tick()),
+            "release whisper tick",
+        );
+        assert!(
+            remote
+                .seat_state
+                .whisper_inbox()
+                .last_status
+                .as_ref()
+                .is_some_and(|s| !s.is_error && s.message.contains("Whisper ticks advance automatically")),
+            "expected seat_state whisper tick notice immediately after ReleaseWhisperTick"
+        );
+
+        stop.store(true, AtomicOrdering::SeqCst);
+        let _ = th.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
