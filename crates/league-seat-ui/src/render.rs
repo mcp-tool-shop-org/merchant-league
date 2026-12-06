@@ -7,10 +7,10 @@ use alloc::vec::Vec;
 use league_seat_types::{
     ActiveCharter, AssetId, CLOSING_ROLL_START_TURN, COMMODITY_DISPLAY_CATALOG,
     CommodityDisplayMap, CredOffer, CreditCheck, CreditTier, CurtainPinMode, CurtainPinPrompt,
-    DualEscrowVault, FillKind, FillRecord, HYPOTHETICAL_CLOSE_MARK_CAVEAT, IntentHeader,
-    IntentPledge, IntentTarget, MandateKind, MarketAction, PublicSweepReceipt, ScreenLayout, Seat,
-    SeatIdentity, SeatObservation, SeatScreenView, SeatState, TokenEscrowVault, Turn,
-    TurnClockDisplay, TurnPhase, ViewAlign, ViewColor, ViewLabel, ViewLayoutMode, ViewModal,
+    DualEscrowVault, FillKind, FillRecord, HARD_TURN_CAP, HYPOTHETICAL_CLOSE_MARK_CAVEAT,
+    IntentHeader, IntentPledge, IntentTarget, MandateKind, MarketAction, PublicSweepReceipt,
+    ScreenLayout, Seat, SeatIdentity, SeatObservation, SeatScreenView, SeatState, TokenEscrowVault,
+    Turn, TurnClockDisplay, TurnPhase, ViewAlign, ViewColor, ViewLabel, ViewLayoutMode, ViewModal,
     ViewPanel, ViewRow, ViewScroll, ViewSizeHint, ViewSpan, ViewStatusLine, ViewStyle, ViewTabBar,
     ViewTabItem, ViewTable, ViewTableCell, ViewTableColumn, ViewTableRow, ViewZoneId,
     ViewZonePanel, ViewportSize, format_numeraire_display, scrub_secret_text,
@@ -163,12 +163,51 @@ pub(crate) fn format_asset_label(
     }
 }
 
+fn flatten_view_table_rows(tbl: ViewTable) -> Vec<ViewRow> {
+    let mut out = Vec::new();
+    if !tbl.columns.is_empty() {
+        let mut header = String::new();
+        for (idx, col) in tbl.columns.iter().enumerate() {
+            if idx > 0 {
+                header.push_str(" | ");
+            }
+            header.push_str(&col.header.text);
+        }
+        out.push(ViewRow::from_plain(header));
+    }
+    for row in tbl.rows {
+        out.push(ViewRow::from_plain(row.plain_text()));
+    }
+    out
+}
+
 pub(crate) fn apply_view_accessibility(
     mut view: SeatScreenView,
     no_color: bool,
     screen_reader: bool,
 ) -> SeatScreenView {
     if screen_reader {
+        for z in &mut view.zones {
+            z.panel.bordered = false;
+            z.panel.tabs = None;
+            z.panel.alignment = ViewAlign::Left;
+            let mut rows = Vec::new();
+            if let Some(title) = z.panel.title.take() {
+                rows.push(ViewRow::from_plain(format!(
+                    "=== {} ===",
+                    title.text.to_uppercase()
+                )));
+            }
+            if let Some(tbl) = z.panel.table.take() {
+                rows.extend(flatten_view_table_rows(tbl));
+            }
+            rows.append(&mut z.panel.rows);
+            if let Some(scroll) = &mut z.panel.scroll {
+                scroll.total = rows.len();
+                scroll.offset = scroll.offset.min(scroll.total.saturating_sub(1));
+            }
+            z.panel.rows = rows;
+        }
         if let Some(modal) = view.modal.take()
             && let Some(first) = view.zones.first_mut()
         {
@@ -179,26 +218,17 @@ pub(crate) fn apply_view_accessibility(
                     title.text
                 )));
             }
+            if let Some(tbl) = modal.panel.table {
+                prefix.extend(flatten_view_table_rows(tbl));
+            }
             prefix.extend(modal.panel.rows);
             prefix.push(ViewRow::from_plain(String::new()));
             prefix.append(&mut first.panel.rows);
+            if let Some(scroll) = &mut first.panel.scroll {
+                scroll.total = prefix.len();
+                scroll.offset = scroll.offset.min(scroll.total.saturating_sub(1));
+            }
             first.panel.rows = prefix;
-        }
-        for z in &mut view.zones {
-            z.panel.bordered = false;
-            z.panel.tabs = None;
-            z.panel.alignment = ViewAlign::Left;
-            if let Some(title) = z.panel.title.take() {
-                z.panel.rows.insert(
-                    0,
-                    ViewRow::from_plain(format!("=== {} ===", title.text.to_uppercase())),
-                );
-            }
-            if let Some(tbl) = z.panel.table.take() {
-                for row in tbl.rows {
-                    z.panel.rows.push(ViewRow::from_plain(row.plain_text()));
-                }
-            }
         }
     }
     if no_color || screen_reader {
@@ -1545,6 +1575,17 @@ fn build_market_tab_rows(
     if obs.cancel_locked && kind == MarketActionKind::CancelOffer {
         rows.push(ViewRow::from_plain(
             "CancelOffer is BLOCKED because cancel lock is engaged on this turn.".to_owned(),
+        ));
+    }
+    if obs.turn >= HARD_TURN_CAP
+        && matches!(
+            kind,
+            MarketActionKind::CreateCheck | MarketActionKind::CreateEscrow
+        )
+    {
+        rows.push(ViewRow::from_plain(
+            "Hard Turn 32 cap reached: checks/escrows cannot extend beyond Turn 32."
+                .to_owned(),
         ));
     }
 

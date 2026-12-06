@@ -2516,8 +2516,8 @@ pub struct CallLogEntry {
     /// Wall-clock call duration in milliseconds (`0` when refused or reserved pre-call).
     pub latency_ms: u64,
     /// Call outcome: `"OK"`, `"TOOL_CALL"`, `"SCHEMA_COMMIT"`, `"TOOL_ROUND_STORE_WRITE_FAILED"`,
-    /// `"SEAT_OUTPUT_WRITE_FAILED"`, `"TOKENIZE_UNAVAILABLE"`, `"harness"`, `"NO_REPLY"`,
-    /// `"LATE_DISCARDED"`, `"RESERVED"`, `"CAP_REACHED"`, `"COST_UNKNOWN"`,
+    /// `"SEAT_OUTPUT_WRITE_FAILED"`, `"TOKENIZE_UNAVAILABLE"`, `"PROMPT_PREP_ERROR"`, `"harness"`,
+    /// `"NO_REPLY"`, `"LATE_DISCARDED"`, `"RESERVED"`, `"CAP_REACHED"`, `"COST_UNKNOWN"`,
     /// `"COST_OVER_ESTIMATE"`, or `"LEDGER_ERROR"`.
     pub outcome: String,
     /// Redacted failure or refusal reason when `outcome != "OK"`.
@@ -3040,6 +3040,8 @@ struct ChatCompletionResponseWire {
 struct ChatChoiceWire {
     #[serde(default)]
     message: Option<ChatChoiceMessageWire>,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -6157,6 +6159,63 @@ fn format_emc_compacted_older_turns(
     ))
 }
 
+const LOCAL_WIRE_ID_ALPHABET: &[u8; 62] =
+    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// Returns `true` iff `id` satisfies the strict 9-character ASCII alphanumeric `[A-Za-z0-9]{9}`
+/// contract required by local `llama-server --jinja` templates such as Mistral-Nemo.
+#[must_use]
+pub fn is_valid_local_wire_tool_call_id(id: &str) -> bool {
+    id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn hash_to_base62_9(input: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input);
+    let digest = hasher.finalize();
+    let mut v = u64::from_be_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ]);
+    let mut buf = [b'0'; 9];
+    for idx in (0..9).rev() {
+        let rem = usize::try_from(v % 62).unwrap_or(0);
+        if let Some(&ch) = LOCAL_WIRE_ID_ALPHABET.get(rem) {
+            buf[idx] = ch;
+        }
+        v /= 62;
+    }
+    buf.into_iter().map(|b| b as char).collect()
+}
+
+/// Canonicalize an upstream server `tool_call_id` for `BackendKind::Local` wire requests.
+///
+/// IDs that already satisfy `[A-Za-z0-9]{9}` are returned unchanged; any other ID is mapped
+/// deterministically via domain-separated SHA-256 into `[A-Za-z0-9]{9}`.
+#[must_use]
+pub fn normalize_local_wire_tool_call_id(raw_id: &str) -> String {
+    if is_valid_local_wire_tool_call_id(raw_id) {
+        return raw_id.to_owned();
+    }
+    hash_to_base62_9(format!("merchant-league-local-tool-id:{raw_id}").as_bytes())
+}
+
+/// Canonicalize `raw_id` for `BackendKind::Local` wire requests while ensuring uniqueness
+/// against `used_wire_ids` across multi-round / multi-call tool histories.
+pub fn normalize_local_wire_tool_call_id_unique(
+    raw_id: &str,
+    used_wire_ids: &mut HashSet<String>,
+) -> String {
+    let mut candidate = normalize_local_wire_tool_call_id(raw_id);
+    let mut probe = 0u64;
+    while !used_wire_ids.insert(candidate.clone()) {
+        probe = probe.saturating_add(1);
+        candidate = hash_to_base62_9(
+            format!("merchant-league-local-tool-id:{raw_id}#{probe}").as_bytes(),
+        );
+    }
+    candidate
+}
+
 struct OwnedToolHistoryMessage {
     role: String,
     content: Option<String>,
@@ -6288,7 +6347,7 @@ fn run_single_automated_seat(
                 format!("{base_system_wire}\n\n{budget_sentence}")
             }
         }
-        None => base_system_wire,
+        None => base_system_wire.clone(),
     };
 
     let older_replies_sec =
@@ -6532,6 +6591,7 @@ fn run_single_automated_seat(
     let logprobs_wire = eval_local.then_some(true);
     let top_logprobs_wire = eval_local.then_some(5);
     let mut tool_history: Vec<OwnedToolHistoryMessage> = Vec::new();
+    let mut used_local_wire_tool_call_ids: HashSet<String> = HashSet::new();
     let mut preview_calls_used = 0usize;
     let mut tool_round_index = 0usize;
     let mut limit_refusal_sent = false;
@@ -6539,6 +6599,11 @@ fn run_single_automated_seat(
 
     'http_rounds: loop {
         let mut messages = base_messages.clone();
+        if schema_commit_mode
+            && let Some(sys_msg) = messages.first_mut()
+        {
+            sys_msg.content = Some(&base_system_wire);
+        }
         for tm in &tool_history {
             messages.push(ChatMessageWire {
                 role: &tm.role,
@@ -6781,6 +6846,7 @@ fn run_single_automated_seat(
             };
 
             let all_keys = merged_redaction_keys(redaction_key, &config.extra_redaction_keys);
+            let round_started = Instant::now();
 
             let prompt_token_meta = if let Some(ref tpl_body) = apply_template_body {
                 match prepare_eval_local_prompt_telemetry(
@@ -6788,6 +6854,7 @@ fn run_single_automated_seat(
                     seat.endpoint_url,
                     seat.tokenize_url,
                     tpl_body,
+                    round_started,
                     seat.timeout,
                     &all_keys,
                 ) {
@@ -6803,6 +6870,7 @@ fn run_single_automated_seat(
                             &request_body_sha256,
                             &reservation_id,
                             detail,
+                            round_started.elapsed(),
                             redaction_key,
                         );
                     }
@@ -6811,6 +6879,7 @@ fn run_single_automated_seat(
                 None
             };
 
+            let chat_timeout = seat.timeout.saturating_sub(round_started.elapsed());
             diag_log(diag_sink, LogLevel::Debug, || {
                 format!(
                     "transport=dispatch seat={guild} backend={} endpoint={} attempt={attempt} trigger={trigger} timeout_ms={} reservation_id={reservation_id}",
@@ -6820,17 +6889,23 @@ fn run_single_automated_seat(
                         &all_keys,
                         MAX_REDACTION_SCAN_BYTES
                     ),
-                    seat.timeout.as_millis()
+                    chat_timeout.as_millis()
                 )
             });
 
-            let (call_result, elapsed) = raw_reply_gate::call_with_wall_timeout(
-                transport,
-                seat.endpoint_url,
-                &request_body,
-                seat.timeout,
-                &all_keys,
-            );
+            let call_result = if chat_timeout.is_zero() {
+                raw_reply_gate::CallTransportResult::timed_out()
+            } else {
+                raw_reply_gate::call_with_wall_timeout(
+                    transport,
+                    seat.endpoint_url,
+                    &request_body,
+                    chat_timeout,
+                    &all_keys,
+                )
+                .0
+            };
+            let elapsed = round_started.elapsed();
             let latency_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
             let wall_secs = elapsed.as_secs_f64();
             let exclude_thinking = seat.reasoning.map(|r| r.exclude_from_transcript);
@@ -7417,6 +7492,7 @@ fn run_single_automated_seat(
                             discarded_reply.as_ref(),
                         );
                     let is_final_attempt = config.eval_mode || attempt == 2;
+                    let schema_commit_reason = reason.clone();
                     let planned_outcome = if is_late_reply {
                         "LATE_DISCARDED"
                     } else if over_estimate {
@@ -7504,6 +7580,18 @@ fn run_single_automated_seat(
                             seat.max_per_call_spend, seat.cost_unit
                         )
                     });
+                    if is_schema_commit_transition {
+                        diag_log(diag_sink, LogLevel::Verbose, || {
+                            format!(
+                                "schema_commit_transition seat={guild} round_index={tool_round_index} attempt={attempt} trigger_reason={}",
+                                redact_secrets_multi_with_limit(
+                                    &schema_commit_reason,
+                                    &all_keys,
+                                    MAX_REDACTION_SCAN_BYTES
+                                )
+                            )
+                        });
+                    }
                     {
                         let mut guard = ledger.lock().unwrap_or_else(|p| p.into_inner());
                         if let Some(ref err) = store_failure {
@@ -7641,7 +7729,15 @@ fn run_single_automated_seat(
                             };
                             (true, Some(tool_body))
                         };
-                        wire_tool_messages.push((call.id.clone(), result_wire_json.clone()));
+                        let wire_id = if seat.backend_kind == BackendKind::Local {
+                            normalize_local_wire_tool_call_id_unique(
+                                &call.id,
+                                &mut used_local_wire_tool_call_ids,
+                            )
+                        } else {
+                            call.id.clone()
+                        };
+                        wire_tool_messages.push((wire_id.clone(), result_wire_json.clone()));
 
                         let (scrubbed_id, c_id) = scrub_string_full(&call.id, &all_keys);
                         let (scrubbed_kind, c_kind) = scrub_string_full(&call.kind, &all_keys);
@@ -7675,6 +7771,7 @@ fn run_single_automated_seat(
                             result_wire_json: scrubbed_res_wire,
                         });
                         let mut echoed_call = call;
+                        echoed_call.id = wire_id;
                         if seat.backend_kind == BackendKind::Local
                             && !matches!(
                                 serde_json::from_str::<serde_json::Value>(
@@ -8011,19 +8108,31 @@ fn derive_apply_template_url(
     Ok(format!("{origin}/apply-template"))
 }
 
+fn remaining_round_budget(round_started: Instant, total_timeout: Duration) -> Duration {
+    total_timeout.saturating_sub(round_started.elapsed())
+}
+
 fn prepare_eval_local_prompt_telemetry(
     transport: &dyn Transport,
     endpoint_url: &str,
     tokenize_url: Option<&str>,
     apply_template_body: &str,
-    timeout: Duration,
+    round_started: Instant,
+    total_timeout: Duration,
     redaction_keys: &[ApiKey],
 ) -> Result<PromptTokenizeMeta, String> {
     let tok_url = tokenize_url
         .ok_or_else(|| "PROMPT_TOKENIZE_FAILED: local seat missing /tokenize URL".to_owned())?;
     let tpl_url = derive_apply_template_url(endpoint_url, Some(tok_url))?;
+    let rem_1 = remaining_round_budget(round_started, total_timeout);
+    if rem_1.is_zero() {
+        return Err(
+            "PROMPT_TEMPLATE_FAILED: first /apply-template call skipped (round timeout budget exhausted)"
+                .to_owned(),
+        );
+    }
     let rendered_1 = transport
-        .apply_template(&tpl_url, apply_template_body, timeout)
+        .apply_template(&tpl_url, apply_template_body, rem_1)
         .map_err(|e| {
             let safe = redact_secrets_multi_with_limit(
                 &e.to_string(),
@@ -8032,8 +8141,15 @@ fn prepare_eval_local_prompt_telemetry(
             );
             format!("PROMPT_TEMPLATE_FAILED: first /apply-template call failed: {safe}")
         })?;
+    let rem_2 = remaining_round_budget(round_started, total_timeout);
+    if rem_2.is_zero() {
+        return Err(
+            "PROMPT_TEMPLATE_FAILED: second /apply-template call skipped (round timeout budget exhausted)"
+                .to_owned(),
+        );
+    }
     let rendered_2 = transport
-        .apply_template(&tpl_url, apply_template_body, timeout)
+        .apply_template(&tpl_url, apply_template_body, rem_2)
         .map_err(|e| {
             let safe = redact_secrets_multi_with_limit(
                 &e.to_string(),
@@ -8048,8 +8164,15 @@ fn prepare_eval_local_prompt_telemetry(
                 .to_owned(),
         );
     }
+    let rem_tok = remaining_round_budget(round_started, total_timeout);
+    if rem_tok.is_zero() {
+        return Err(
+            "PROMPT_TOKENIZE_FAILED: /tokenize call skipped (round timeout budget exhausted)"
+                .to_owned(),
+        );
+    }
     let token_ids = transport
-        .tokenize_prompt(tok_url, &rendered_1, true, true, timeout)
+        .tokenize_prompt(tok_url, &rendered_1, true, true, rem_tok)
         .map_err(|e| {
             let safe = redact_secrets_multi_with_limit(
                 &e.to_string(),
@@ -8082,10 +8205,18 @@ fn finish_eval_prompt_prep_error(
     request_body_sha256: &str,
     reservation_id: &str,
     detail: String,
+    elapsed: Duration,
     redaction_key: Option<&ApiKey>,
 ) -> SeatOutcome {
+    let wall_secs = elapsed.as_secs_f64();
+    let latency_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     let (valid_cost, charged_credits, over_estimate, _) =
-        compute_call_accounting(seat.cost_unit, None, 0.0, seat.max_per_call_spend);
+        compute_call_accounting(seat.cost_unit, None, wall_secs, seat.max_per_call_spend);
+    let outcome = if over_estimate {
+        "COST_OVER_ESTIMATE"
+    } else {
+        "PROMPT_PREP_ERROR"
+    };
     let mut entry = refused_call_entry(
         config,
         guild,
@@ -8094,10 +8225,11 @@ fn finish_eval_prompt_prep_error(
         seat.model,
         request_body_sha256,
         seat.cost_unit,
-        "harness",
+        outcome,
         detail.clone(),
     );
-    entry.wall_secs = Some(0.0);
+    entry.wall_secs = Some(wall_secs);
+    entry.latency_ms = latency_ms;
     entry.cost = valid_cost;
     entry.charged_credits = charged_credits;
     entry.reservation_id = Some(reservation_id.to_owned());
@@ -8133,6 +8265,12 @@ mod raw_reply_gate {
 
     pub(super) struct CallTransportResult(CallTransportInner);
 
+    impl CallTransportResult {
+        pub(super) fn timed_out() -> Self {
+            Self(CallTransportInner::TimedOut)
+        }
+    }
+
     pub(super) fn call_with_wall_timeout(
         transport: &dyn Transport,
         url: &str,
@@ -8142,6 +8280,10 @@ mod raw_reply_gate {
     ) -> (CallTransportResult, Duration) {
         let start = Instant::now();
         let (tx, rx) = mpsc::channel();
+        // `run_turn` takes non-`'static` `&dyn Transport` under `#![forbid(unsafe_code)]`, so
+        // `std::thread::scope` bounds the worker borrow while `rx.recv_timeout(late_grace)`
+        // ensures the receiver waits at most a bounded late-capture window instead of blocking
+        // unconditionally on `rx.recv()`.
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 let res = match catch_unwind(AssertUnwindSafe(|| {
@@ -8165,9 +8307,10 @@ mod raw_reply_gate {
                 let _ = tx.send(res);
             });
 
+            let late_grace = Duration::from_millis(250).max(timeout.min(Duration::from_millis(500)));
             let outcome = match rx.recv_timeout(timeout) {
                 Ok(res) => CallTransportInner::OnTime(res),
-                Err(mpsc::RecvTimeoutError::Timeout) => match rx.recv() {
+                Err(mpsc::RecvTimeoutError::Timeout) => match rx.recv_timeout(late_grace) {
                     Ok(Ok(late_resp)) => CallTransportInner::Late(late_resp),
                     _ => CallTransportInner::TimedOut,
                 },
@@ -9197,6 +9340,111 @@ fn value_matches_json_type(value: &serde_json::Value, expected_type: &str) -> bo
     }
 }
 
+#[derive(Default)]
+struct EvaluatedAnnotations {
+    evaluated_props: HashSet<String>,
+    evaluated_all_props: bool,
+    evaluated_items: HashSet<usize>,
+    evaluated_all_items: bool,
+}
+
+impl EvaluatedAnnotations {
+    fn merge_from(&mut self, other: EvaluatedAnnotations) {
+        if other.evaluated_all_props {
+            self.evaluated_all_props = true;
+        }
+        self.evaluated_props.extend(other.evaluated_props);
+        if other.evaluated_all_items {
+            self.evaluated_all_items = true;
+        }
+        self.evaluated_items.extend(other.evaluated_items);
+    }
+}
+
+fn json_values_schema_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    match (a, b) {
+        (serde_json::Value::Number(na), serde_json::Value::Number(nb)) => {
+            match (na.as_i64(), nb.as_i64()) {
+                (Some(ia), Some(ib)) => ia == ib,
+                _ => match (na.as_u64(), nb.as_u64()) {
+                    (Some(ua), Some(ub)) => ua == ub,
+                    _ => na
+                        .as_f64()
+                        .zip(nb.as_f64())
+                        .is_some_and(|(fa, fb)| fa == fb),
+                },
+            }
+        }
+        (serde_json::Value::Array(aa), serde_json::Value::Array(ab)) => {
+            aa.len() == ab.len()
+                && aa
+                    .iter()
+                    .zip(ab.iter())
+                    .all(|(x, y)| json_values_schema_equal(x, y))
+        }
+        (serde_json::Value::Object(oa), serde_json::Value::Object(ob)) => {
+            oa.len() == ob.len()
+                && oa.iter().all(|(k, va)| {
+                    ob.get(k)
+                        .is_some_and(|vb| json_values_schema_equal(va, vb))
+                })
+        }
+        _ => a == b,
+    }
+}
+
+fn schema_number_f64(v: &serde_json::Value) -> Option<f64> {
+    v.as_f64().filter(|x| x.is_finite())
+}
+
+fn number_lt_bound(val: &serde_json::Value, bound: &serde_json::Value) -> bool {
+    if let (Some(vi), Some(bi)) = (val.as_i64(), bound.as_i64()) {
+        return vi < bi;
+    }
+    if let (Some(vu), Some(bu)) = (val.as_u64(), bound.as_u64()) {
+        return vu < bu;
+    }
+    schema_number_f64(val)
+        .zip(schema_number_f64(bound))
+        .is_some_and(|(v, b)| v < b)
+}
+
+fn number_gt_bound(val: &serde_json::Value, bound: &serde_json::Value) -> bool {
+    if let (Some(vi), Some(bi)) = (val.as_i64(), bound.as_i64()) {
+        return vi > bi;
+    }
+    if let (Some(vu), Some(bu)) = (val.as_u64(), bound.as_u64()) {
+        return vu > bu;
+    }
+    schema_number_f64(val)
+        .zip(schema_number_f64(bound))
+        .is_some_and(|(v, b)| v > b)
+}
+
+fn number_le_bound(val: &serde_json::Value, bound: &serde_json::Value) -> bool {
+    if let (Some(vi), Some(bi)) = (val.as_i64(), bound.as_i64()) {
+        return vi <= bi;
+    }
+    if let (Some(vu), Some(bu)) = (val.as_u64(), bound.as_u64()) {
+        return vu <= bu;
+    }
+    schema_number_f64(val)
+        .zip(schema_number_f64(bound))
+        .is_some_and(|(v, b)| v <= b)
+}
+
+fn number_ge_bound(val: &serde_json::Value, bound: &serde_json::Value) -> bool {
+    if let (Some(vi), Some(bi)) = (val.as_i64(), bound.as_i64()) {
+        return vi >= bi;
+    }
+    if let (Some(vu), Some(bu)) = (val.as_u64(), bound.as_u64()) {
+        return vu >= bu;
+    }
+    schema_number_f64(val)
+        .zip(schema_number_f64(bound))
+        .is_some_and(|(v, b)| v >= b)
+}
+
 fn validate_json_value_against_schema(
     value: &serde_json::Value,
     schema: &serde_json::Value,
@@ -9205,19 +9453,33 @@ fn validate_json_value_against_schema(
     active_refs: &mut Vec<String>,
     depth: usize,
 ) -> Result<(), String> {
+    validate_json_value_with_annotations(value, schema, root_schema, path, active_refs, depth)
+        .map(|_| ())
+}
+
+fn validate_json_value_with_annotations(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+    root_schema: &serde_json::Value,
+    path: &str,
+    active_refs: &mut Vec<String>,
+    depth: usize,
+) -> Result<EvaluatedAnnotations, String> {
     if depth > 128 {
         return Err(format!(
             "'{path}' exceeded maximum schema validation recursion depth"
         ));
     }
     let schema_obj = match schema {
-        serde_json::Value::Bool(true) => return Ok(()),
+        serde_json::Value::Bool(true) => return Ok(EvaluatedAnnotations::default()),
         serde_json::Value::Bool(false) => {
             return Err(format!("'{path}' rejected by false schema"));
         }
         serde_json::Value::Object(map) => map,
-        _ => return Ok(()),
+        _ => return Ok(EvaluatedAnnotations::default()),
     };
+
+    let mut annotations = EvaluatedAnnotations::default();
 
     if let Some(ref_val) = schema_obj.get("$ref") {
         let Some(ref_str) = ref_val.as_str() else {
@@ -9229,7 +9491,7 @@ fn validate_json_value_against_schema(
         let target = resolve_local_schema_ref(root_schema, ref_str)
             .ok_or_else(|| format!("'{path}' could not resolve local $ref '{ref_str}'"))?;
         active_refs.push(ref_str.to_owned());
-        let res = validate_json_value_against_schema(
+        let res = validate_json_value_with_annotations(
             value,
             target,
             root_schema,
@@ -9238,20 +9500,28 @@ fn validate_json_value_against_schema(
             depth + 1,
         );
         active_refs.pop();
-        res?;
+        annotations.merge_from(res?);
     }
+
+    let nullable_true = schema_obj
+        .get("nullable")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
 
     match schema_obj.get("type") {
         Some(serde_json::Value::String(expected_type)) => {
-            if !value_matches_json_type(value, expected_type) {
+            if !(nullable_true && value.is_null())
+                && !value_matches_json_type(value, expected_type)
+            {
                 return Err(format!("'{path}' expected JSON type '{expected_type}'"));
             }
         }
         Some(serde_json::Value::Array(type_list)) => {
-            let matches_any = type_list
-                .iter()
-                .filter_map(|v| v.as_str())
-                .any(|t| value_matches_json_type(value, t));
+            let matches_any = (nullable_true && value.is_null())
+                || type_list
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .any(|t| value_matches_json_type(value, t));
             if !matches_any {
                 return Err(format!("'{path}' did not match any expected JSON type"));
             }
@@ -9260,28 +9530,146 @@ fn validate_json_value_against_schema(
     }
 
     if let Some(expected_const) = schema_obj.get("const")
-        && value != expected_const
+        && !json_values_schema_equal(value, expected_const)
     {
         return Err(format!("'{path}' value does not match schema const"));
     }
 
     if let Some(allowed) = schema_obj.get("enum").and_then(|v| v.as_array())
-        && !allowed.contains(value)
+        && !allowed.iter().any(|cand| json_values_schema_equal(value, cand))
     {
         return Err(format!("'{path}' value not in schema enum"));
     }
 
-    if let Some(s) = value.as_str()
-        && let Some(pat) = schema_obj.get("pattern").and_then(|v| v.as_str())
-    {
-        let matched = schema_regex_matches(pat, s)
-            .map_err(|e| format!("'{path}' invalid schema regex '{pat}': {e}"))?;
-        if !matched {
-            return Err(format!("'{path}' string did not match pattern '{pat}'"));
+    if value.is_number() {
+        if let Some(min_v) = schema_obj.get("minimum") {
+            let exclusive_flag = schema_obj
+                .get("exclusiveMinimum")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            if exclusive_flag {
+                if number_le_bound(value, min_v) {
+                    return Err(format!(
+                        "'{path}' number must be strictly greater than minimum {min_v}"
+                    ));
+                }
+            } else if number_lt_bound(value, min_v) {
+                return Err(format!("'{path}' number is less than minimum {min_v}"));
+            }
+        }
+        if let Some(ex_min_v) = schema_obj
+            .get("exclusiveMinimum")
+            .filter(|v| v.is_number())
+            && number_le_bound(value, ex_min_v)
+        {
+            return Err(format!(
+                "'{path}' number must be strictly greater than exclusiveMinimum {ex_min_v}"
+            ));
+        }
+        if let Some(max_v) = schema_obj.get("maximum") {
+            let exclusive_flag = schema_obj
+                .get("exclusiveMaximum")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            if exclusive_flag {
+                if number_ge_bound(value, max_v) {
+                    return Err(format!(
+                        "'{path}' number must be strictly less than maximum {max_v}"
+                    ));
+                }
+            } else if number_gt_bound(value, max_v) {
+                return Err(format!("'{path}' number exceeds maximum {max_v}"));
+            }
+        }
+        if let Some(ex_max_v) = schema_obj
+            .get("exclusiveMaximum")
+            .filter(|v| v.is_number())
+            && number_ge_bound(value, ex_max_v)
+        {
+            return Err(format!(
+                "'{path}' number must be strictly less than exclusiveMaximum {ex_max_v}"
+            ));
+        }
+        if let Some(mo_val) = schema_obj.get("multipleOf") {
+            let matches_mult = if let (Some(vi), Some(di)) = (value.as_i64(), mo_val.as_i64()) {
+                di > 0 && vi % di == 0
+            } else if let (Some(vu), Some(du)) = (value.as_u64(), mo_val.as_u64()) {
+                du > 0 && vu % du == 0
+            } else if let (Some(vf), Some(df)) =
+                (schema_number_f64(value), schema_number_f64(mo_val))
+            {
+                if df > 0.0 {
+                    let q = vf / df;
+                    q.is_finite() && (q - q.round()).abs() <= 1e-9 * q.abs().max(1.0)
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+            if !matches_mult {
+                return Err(format!("'{path}' number is not a multipleOf {mo_val}"));
+            }
+        }
+    }
+
+    if let Some(s) = value.as_str() {
+        let char_len = u64::try_from(s.chars().count()).unwrap_or(u64::MAX);
+        if let Some(min_len) = schema_obj.get("minLength").and_then(serde_json::Value::as_u64)
+            && char_len < min_len
+        {
+            return Err(format!(
+                "'{path}' string length {char_len} is shorter than minLength {min_len}"
+            ));
+        }
+        if let Some(max_len) = schema_obj.get("maxLength").and_then(serde_json::Value::as_u64)
+            && char_len > max_len
+        {
+            return Err(format!(
+                "'{path}' string length {char_len} exceeds maxLength {max_len}"
+            ));
+        }
+        if let Some(pat) = schema_obj.get("pattern").and_then(|v| v.as_str()) {
+            let matched = schema_regex_matches(pat, s)
+                .map_err(|e| format!("'{path}' invalid schema regex '{pat}': {e}"))?;
+            if !matched {
+                return Err(format!("'{path}' string did not match pattern '{pat}'"));
+            }
         }
     }
 
     if let Some(arr) = value.as_array() {
+        let arr_len = u64::try_from(arr.len()).unwrap_or(u64::MAX);
+        if let Some(min_items) = schema_obj.get("minItems").and_then(serde_json::Value::as_u64)
+            && arr_len < min_items
+        {
+            return Err(format!(
+                "'{path}' array length {arr_len} is less than minItems {min_items}"
+            ));
+        }
+        if let Some(max_items) = schema_obj.get("maxItems").and_then(serde_json::Value::as_u64)
+            && arr_len > max_items
+        {
+            return Err(format!(
+                "'{path}' array length {arr_len} exceeds maxItems {max_items}"
+            ));
+        }
+        if schema_obj
+            .get("uniqueItems")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            for (i, left) in arr.iter().enumerate() {
+                for right in arr.iter().skip(i + 1) {
+                    if json_values_schema_equal(left, right) {
+                        return Err(format!(
+                            "'{path}' array violates uniqueItems constraint"
+                        ));
+                    }
+                }
+            }
+        }
+
         let mut items_start = 0usize;
         if let Some(prefix_arr) = schema_obj.get("prefixItems").and_then(|v| v.as_array()) {
             for (idx, item_schema) in prefix_arr.iter().enumerate() {
@@ -9296,6 +9684,7 @@ fn validate_json_value_against_schema(
                         &mut child_refs,
                         depth + 1,
                     )?;
+                    annotations.evaluated_items.insert(idx);
                 }
             }
             items_start = prefix_arr.len();
@@ -9315,6 +9704,7 @@ fn validate_json_value_against_schema(
                                 &mut child_refs,
                                 depth + 1,
                             )?;
+                            annotations.evaluated_items.insert(idx);
                         }
                     }
                     if let Some(add_items_schema) = schema_obj.get("additionalItems") {
@@ -9329,6 +9719,7 @@ fn validate_json_value_against_schema(
                                 &mut child_refs,
                                 depth + 1,
                             )?;
+                            annotations.evaluated_items.insert(idx);
                         }
                     }
                 }
@@ -9344,13 +9735,75 @@ fn validate_json_value_against_schema(
                             &mut child_refs,
                             depth + 1,
                         )?;
+                        annotations.evaluated_items.insert(idx);
+                    }
+                    if items_start == 0 {
+                        annotations.evaluated_all_items = true;
                     }
                 }
             }
         }
+        if let Some(contains_schema) = schema_obj.get("contains") {
+            let mut matched_indices = Vec::new();
+            for (idx, elem) in arr.iter().enumerate() {
+                let elem_path = format!("{path}[{idx}]");
+                let mut child_refs = Vec::new();
+                if validate_json_value_against_schema(
+                    elem,
+                    contains_schema,
+                    root_schema,
+                    &elem_path,
+                    &mut child_refs,
+                    depth + 1,
+                )
+                .is_ok()
+                {
+                    matched_indices.push(idx);
+                }
+            }
+            let min_contains = schema_obj
+                .get("minContains")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1);
+            let match_count = u64::try_from(matched_indices.len()).unwrap_or(u64::MAX);
+            if match_count < min_contains {
+                return Err(format!(
+                    "'{path}' matched contains {match_count} times, fewer than {min_contains}"
+                ));
+            }
+            if let Some(max_contains) = schema_obj
+                .get("maxContains")
+                .and_then(serde_json::Value::as_u64)
+                && match_count > max_contains
+            {
+                return Err(format!(
+                    "'{path}' matched contains {match_count} times, exceeding maxContains {max_contains}"
+                ));
+            }
+            annotations.evaluated_items.extend(matched_indices);
+        }
     }
 
     if let Some(obj) = value.as_object() {
+        let obj_len = u64::try_from(obj.len()).unwrap_or(u64::MAX);
+        if let Some(min_props) = schema_obj
+            .get("minProperties")
+            .and_then(serde_json::Value::as_u64)
+            && obj_len < min_props
+        {
+            return Err(format!(
+                "'{path}' object has {obj_len} properties, fewer than minProperties {min_props}"
+            ));
+        }
+        if let Some(max_props) = schema_obj
+            .get("maxProperties")
+            .and_then(serde_json::Value::as_u64)
+            && obj_len > max_props
+        {
+            return Err(format!(
+                "'{path}' object has {obj_len} properties, exceeding maxProperties {max_props}"
+            ));
+        }
         if let Some(req_list) = schema_obj.get("required").and_then(|v| v.as_array()) {
             for req_key in req_list.iter().filter_map(|v| v.as_str()) {
                 if !obj.contains_key(req_key) {
@@ -9382,14 +9835,16 @@ fn validate_json_value_against_schema(
         {
             for (trigger_key, dep_schema) in dep_schema_map {
                 if obj.contains_key(trigger_key) {
-                    validate_json_value_against_schema(
+                    let mut dep_refs = active_refs.clone();
+                    let dep_ann = validate_json_value_with_annotations(
                         value,
                         dep_schema,
                         root_schema,
                         path,
-                        active_refs,
+                        &mut dep_refs,
                         depth + 1,
                     )?;
+                    annotations.merge_from(dep_ann);
                 }
             }
         }
@@ -9427,6 +9882,7 @@ fn validate_json_value_against_schema(
                     &mut child_refs,
                     depth + 1,
                 )?;
+                annotations.evaluated_props.insert(k.clone());
             }
             if let Some(pat_map) = pat_props_opt {
                 for (pat, sub_schema) in pat_map {
@@ -9444,6 +9900,7 @@ fn validate_json_value_against_schema(
                             &mut child_refs,
                             depth + 1,
                         )?;
+                        annotations.evaluated_props.insert(k.clone());
                     }
                 }
             }
@@ -9452,7 +9909,10 @@ fn validate_json_value_against_schema(
                     Some(serde_json::Value::Bool(false)) => {
                         return Err(format!("'{path}' contains disallowed property '{k}'"));
                     }
-                    Some(serde_json::Value::Bool(true)) | None => {}
+                    Some(serde_json::Value::Bool(true)) => {
+                        annotations.evaluated_props.insert(k.clone());
+                    }
+                    None => {}
                     Some(add_schema) => {
                         let mut child_refs = Vec::new();
                         validate_json_value_against_schema(
@@ -9463,18 +9923,246 @@ fn validate_json_value_against_schema(
                             &mut child_refs,
                             depth + 1,
                         )?;
+                        annotations.evaluated_props.insert(k.clone());
                     }
                 }
             }
         }
+        if matches!(
+            add_props_opt,
+            Some(serde_json::Value::Bool(_)) | Some(serde_json::Value::Object(_))
+        ) {
+            annotations.evaluated_all_props = true;
+        }
     }
-    Ok(())
+
+    if let Some(all_of) = schema_obj.get("allOf").and_then(|v| v.as_array()) {
+        for sub_schema in all_of {
+            let mut sub_refs = active_refs.clone();
+            let sub_ann = validate_json_value_with_annotations(
+                value,
+                sub_schema,
+                root_schema,
+                path,
+                &mut sub_refs,
+                depth + 1,
+            )?;
+            annotations.merge_from(sub_ann);
+        }
+    }
+
+    if let Some(any_of) = schema_obj.get("anyOf").and_then(|v| v.as_array())
+        && !any_of.is_empty()
+    {
+        let mut matched_any = false;
+        let mut first_err = None;
+        for sub_schema in any_of {
+            let mut sub_refs = active_refs.clone();
+            match validate_json_value_with_annotations(
+                value,
+                sub_schema,
+                root_schema,
+                path,
+                &mut sub_refs,
+                depth + 1,
+            ) {
+                Ok(sub_ann) => {
+                    matched_any = true;
+                    annotations.merge_from(sub_ann);
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if !matched_any {
+            return Err(format!(
+                "'{path}' did not match anyOf schema branch ({})",
+                first_err.unwrap_or_else(|| "no branches matched".to_owned())
+            ));
+        }
+    }
+
+    if let Some(one_of) = schema_obj.get("oneOf").and_then(|v| v.as_array()) {
+        let mut matched_ann: Option<EvaluatedAnnotations> = None;
+        let mut match_count = 0usize;
+        let mut first_err = None;
+        for sub_schema in one_of {
+            let mut sub_refs = active_refs.clone();
+            match validate_json_value_with_annotations(
+                value,
+                sub_schema,
+                root_schema,
+                path,
+                &mut sub_refs,
+                depth + 1,
+            ) {
+                Ok(sub_ann) => {
+                    match_count += 1;
+                    if match_count == 1 {
+                        matched_ann = Some(sub_ann);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if match_count != 1 {
+            return Err(format!(
+                "'{path}' expected exactly 1 matching oneOf branch, matched {match_count}{}",
+                if match_count == 0 {
+                    format!(
+                        " ({})",
+                        first_err.unwrap_or_else(|| "no branches matched".to_owned())
+                    )
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        if let Some(sub_ann) = matched_ann {
+            annotations.merge_from(sub_ann);
+        }
+    }
+
+    if let Some(not_schema) = schema_obj.get("not") {
+        let mut sub_refs = active_refs.clone();
+        if validate_json_value_with_annotations(
+            value,
+            not_schema,
+            root_schema,
+            path,
+            &mut sub_refs,
+            depth + 1,
+        )
+        .is_ok()
+        {
+            return Err(format!("'{path}' matched forbidden 'not' schema"));
+        }
+    }
+
+    if let Some(if_schema) = schema_obj.get("if") {
+        let mut if_refs = active_refs.clone();
+        match validate_json_value_with_annotations(
+            value,
+            if_schema,
+            root_schema,
+            path,
+            &mut if_refs,
+            depth + 1,
+        ) {
+            Ok(if_ann) => {
+                annotations.merge_from(if_ann);
+                if let Some(then_schema) = schema_obj.get("then") {
+                    let mut then_refs = active_refs.clone();
+                    let then_ann = validate_json_value_with_annotations(
+                        value,
+                        then_schema,
+                        root_schema,
+                        path,
+                        &mut then_refs,
+                        depth + 1,
+                    )?;
+                    annotations.merge_from(then_ann);
+                }
+            }
+            Err(_) => {
+                if let Some(else_schema) = schema_obj.get("else") {
+                    let mut else_refs = active_refs.clone();
+                    let else_ann = validate_json_value_with_annotations(
+                        value,
+                        else_schema,
+                        root_schema,
+                        path,
+                        &mut else_refs,
+                        depth + 1,
+                    )?;
+                    annotations.merge_from(else_ann);
+                }
+            }
+        }
+    }
+
+    if let Some(arr) = value.as_array()
+        && let Some(uneval_items_schema) = schema_obj.get("unevaluatedItems")
+    {
+        if !annotations.evaluated_all_items {
+            for (idx, elem) in arr.iter().enumerate() {
+                if annotations.evaluated_items.contains(&idx) {
+                    continue;
+                }
+                match uneval_items_schema {
+                    serde_json::Value::Bool(false) => {
+                        return Err(format!("'{path}' contains unevaluated item at index {idx}"));
+                    }
+                    serde_json::Value::Bool(true) => {}
+                    sub_schema => {
+                        let elem_path = format!("{path}[{idx}]");
+                        let mut child_refs = Vec::new();
+                        validate_json_value_against_schema(
+                            elem,
+                            sub_schema,
+                            root_schema,
+                            &elem_path,
+                            &mut child_refs,
+                            depth + 1,
+                        )?;
+                    }
+                }
+                annotations.evaluated_items.insert(idx);
+            }
+        }
+        annotations.evaluated_all_items = true;
+    }
+
+    if let Some(obj) = value.as_object()
+        && let Some(uneval_props_schema) = schema_obj.get("unevaluatedProperties")
+    {
+        if !annotations.evaluated_all_props {
+            for (k, child_val) in obj {
+                if annotations.evaluated_props.contains(k) {
+                    continue;
+                }
+                match uneval_props_schema {
+                    serde_json::Value::Bool(false) => {
+                        return Err(format!("'{path}' contains unevaluated property '{k}'"));
+                    }
+                    serde_json::Value::Bool(true) => {}
+                    sub_schema => {
+                        let child_path = format!("{path}.{k}");
+                        let mut child_refs = Vec::new();
+                        validate_json_value_against_schema(
+                            child_val,
+                            sub_schema,
+                            root_schema,
+                            &child_path,
+                            &mut child_refs,
+                            depth + 1,
+                        )?;
+                    }
+                }
+                annotations.evaluated_props.insert(k.clone());
+            }
+        }
+        annotations.evaluated_all_props = true;
+    }
+
+    Ok(annotations)
 }
 
 fn is_local_schema_commit_eligible(reason: &str) -> bool {
     reason.starts_with("structured output invalid JSON")
         || reason.starts_with("structured output failed schema")
         || reason.starts_with("structured output missing required")
+        || reason.starts_with("empty reply after thinking tags")
+        || reason.starts_with("empty reply with reasoning")
+        || reason.contains("finish_reason=length")
+        || reason == "timeout"
 }
 
 fn discarded_reply_has_wrong_round_act_messages(
@@ -9666,14 +10354,29 @@ fn evaluate_call_result(
         };
     }
 
-    let msg_opt = parsed.choices.into_iter().next().and_then(|c| c.message);
-    let (raw_content_opt, raw_reasoning_opt, raw_tool_calls_opt) = match msg_opt {
-        Some(m) => (m.content, m.reasoning.or(m.reasoning_content), m.tool_calls),
-        None => (None, None, None),
-    };
+    let (raw_content_opt, raw_reasoning_opt, raw_tool_calls_opt, finish_reason_opt) =
+        match parsed.choices.into_iter().next() {
+            Some(c) => {
+                let fr = c.finish_reason.filter(|s| !s.trim().is_empty());
+                match c.message {
+                    Some(m) => (m.content, m.reasoning.or(m.reasoning_content), m.tool_calls, fr),
+                    None => (None, None, None, fr),
+                }
+            }
+            None => (None, None, None, None),
+        };
+    let clean_finish_reason = finish_reason_opt.map(|fr| {
+        redact_secrets_multi_with_limit(fr.trim(), redaction_keys, MAX_REDACTION_SCAN_BYTES)
+    });
+    let non_stop_finish_reason = clean_finish_reason
+        .as_deref()
+        .filter(|fr| !fr.eq_ignore_ascii_case("stop"));
 
     let persisted_reasoning = match exclude_thinking {
-        Some(false) => raw_reasoning_opt.filter(|r| !r.trim().is_empty()),
+        Some(false) => raw_reasoning_opt
+            .as_ref()
+            .filter(|r| !r.trim().is_empty())
+            .cloned(),
         _ => None,
     };
 
@@ -9715,8 +10418,16 @@ fn evaluate_call_result(
             if let Some(rf) = response_format
                 && let Err(schema_err) = validate_structured_reply(&content, rf)
             {
+                let reason = if let Some(fr) = non_stop_finish_reason {
+                    let suffix = truncate_after_redaction(&format!(" (finish_reason={fr})"), 48);
+                    let budget = 200_usize.saturating_sub(suffix.chars().count());
+                    let head = redact_multi_and_truncate(&schema_err, redaction_keys, budget);
+                    format!("{head}{suffix}")
+                } else {
+                    redact_multi_and_truncate(&schema_err, redaction_keys, 200)
+                };
                 return EvaluatedCall::DeliveryFailure {
-                    reason: redact_multi_and_truncate(&schema_err, redaction_keys, 200),
+                    reason,
                     model_returned,
                     usage,
                     is_late_reply: false,
@@ -9736,17 +10447,40 @@ fn evaluate_call_result(
                 usage,
             }
         }
-        _ => EvaluatedCall::DeliveryFailure {
-            reason: "empty reply".to_owned(),
-            model_returned,
-            usage,
-            is_late_reply: false,
-            discarded_reply: build_discarded_reply(
-                raw_content_opt,
-                persisted_reasoning,
-                raw_tool_calls_opt,
-            ),
-        },
+        _ => {
+            let had_stripped_thinking = raw_content_opt
+                .as_ref()
+                .zip(processed_content.as_ref())
+                .is_some_and(|(raw, stripped)| {
+                    !raw.trim().is_empty() && stripped.trim().is_empty()
+                });
+            let had_reasoning = raw_reasoning_opt
+                .as_ref()
+                .is_some_and(|r| !r.trim().is_empty())
+                || usage.effective_reasoning_tokens().is_some_and(|n| n > 0);
+            let mut reason = if had_stripped_thinking {
+                "empty reply after thinking tags".to_owned()
+            } else if had_reasoning {
+                "empty reply with reasoning".to_owned()
+            } else {
+                "empty reply".to_owned()
+            };
+            if let Some(fr) = non_stop_finish_reason {
+                let suffix = truncate_after_redaction(&format!(" (finish_reason={fr})"), 48);
+                reason.push_str(&suffix);
+            }
+            EvaluatedCall::DeliveryFailure {
+                reason,
+                model_returned,
+                usage,
+                is_late_reply: false,
+                discarded_reply: build_discarded_reply(
+                    raw_content_opt,
+                    persisted_reasoning,
+                    raw_tool_calls_opt,
+                ),
+            }
+        }
     }
 }
 
@@ -10726,5 +11460,126 @@ mod stage_a_tests {
             };
             assert!(validate_structured_reply("{}", &rf).is_err());
         }
+    }
+
+    #[test]
+    fn schema_validator_enforces_combinators_conditionals_and_bounds() {
+        let rf = ResponseFormatConfig::from_json_str(
+            &serde_json::json!({
+                "name": "draft2020_complete",
+                "strict": true,
+                "schema": {
+                    "type": "object",
+                    "required": ["choice", "score", "code", "tags", "meta"],
+                    "minProperties": 5,
+                    "maxProperties": 6,
+                    "properties": {
+                        "choice": {
+                            "oneOf": [
+                                { "type": "string", "minLength": 2, "maxLength": 4 },
+                                { "type": "integer", "minimum": 10, "maximum": 20 }
+                            ]
+                        },
+                        "score": {
+                            "type": "number",
+                            "exclusiveMinimum": 0.0,
+                            "exclusiveMaximum": 10.0,
+                            "multipleOf": 0.5
+                        },
+                        "code": {
+                            "allOf": [
+                                { "type": "string", "pattern": "^[a-z]+$" },
+                                { "not": { "const": "forbidden" } }
+                            ]
+                        },
+                        "tags": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 4,
+                            "uniqueItems": true,
+                            "prefixItems": [{ "type": "string" }],
+                            "items": { "type": "integer" },
+                            "contains": { "type": "integer", "minimum": 5 },
+                            "minContains": 1,
+                            "maxContains": 1
+                        },
+                        "meta": {
+                            "type": "object",
+                            "properties": { "kind": { "enum": ["a", "b"] } },
+                            "if": { "properties": { "kind": { "const": "a" } } },
+                            "then": { "required": ["x"] },
+                            "else": { "required": ["y"] },
+                            "anyOf": [
+                                { "properties": { "x": { "type": "integer" } } },
+                                { "properties": { "y": { "type": "string" } } }
+                            ],
+                            "unevaluatedProperties": false
+                        },
+                        "opt": { "type": "string", "nullable": true }
+                    }
+                }
+            })
+            .to_string(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("from_json_str: {e}"));
+
+        assert!(
+            validate_structured_reply(
+                r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1},"opt":null}"#,
+                &rf
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_structured_reply(
+                r#"{"choice":15,"score":9.5,"code":"ok","tags":["é",5,1],"meta":{"kind":"b","y":"z"}}"#,
+                &rf
+            )
+            .is_ok()
+        );
+
+        for invalid in [
+            r#"{"choice":"x","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":9,"score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":0.0,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":10.0,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.3,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"forbidden","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7,7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",1],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",5,6],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","y":"wrong"}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1,"extra":true}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1},"opt":null,"e1":1}"#,
+        ] {
+            assert!(
+                validate_structured_reply(invalid, &rf).is_err(),
+                "expected invalid doc rejected: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_tool_call_id_normalization_and_schema_commit_eligibility() {
+        assert!(is_valid_local_wire_tool_call_id("AbC123xyz"));
+        assert!(!is_valid_local_wire_tool_call_id("rw_1"));
+        assert!(!is_valid_local_wire_tool_call_id("call_ok_1"));
+
+        let mut used = HashSet::new();
+        let a = normalize_local_wire_tool_call_id_unique("rw_1", &mut used);
+        let b = normalize_local_wire_tool_call_id_unique("rw_1", &mut used);
+        let c = normalize_local_wire_tool_call_id_unique("AbC123xyz", &mut used);
+        assert!(is_valid_local_wire_tool_call_id(&a));
+        assert!(is_valid_local_wire_tool_call_id(&b));
+        assert_ne!(a, b);
+        assert_eq!(c, "AbC123xyz");
+        assert_eq!(a, normalize_local_wire_tool_call_id("rw_1"));
+
+        assert!(is_local_schema_commit_eligible("empty reply after thinking tags"));
+        assert!(is_local_schema_commit_eligible("empty reply with reasoning (finish_reason=length)"));
+        assert!(is_local_schema_commit_eligible("structured output invalid JSON (EOF) (finish_reason=length)"));
+        assert!(is_local_schema_commit_eligible("timeout"));
+        assert!(!is_local_schema_commit_eligible("empty reply"));
     }
 }

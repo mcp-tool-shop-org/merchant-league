@@ -53,7 +53,13 @@ impl FundamentalParities {
                 if total_in <= 0 {
                     continue;
                 }
-                let out_ref = refined_per_unit[usize::from(conv.output_good)] as i128;
+                let Some(out_ref_units) = refined_per_unit
+                    .get(usize::from(conv.output_good))
+                    .copied()
+                else {
+                    continue;
+                };
+                let out_ref = out_ref_units as i128;
                 let unit_parity = ((conv.output_amount as i128) * out_ref) / total_in;
                 for &(raw_g, amt) in &conv.inputs {
                     let g = usize::from(raw_g);

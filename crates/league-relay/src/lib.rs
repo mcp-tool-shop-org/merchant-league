@@ -32,8 +32,9 @@ pub use relay::{
     ResponseFormatConfig, Round, SavedDiscardedReplyRecord, SavedHttpReplyRecord,
     SavedToolRoundCall, SavedToolRoundRecord, SeatOutcome, SeatReport, SetupSeatRecord,
     TranscriptEntry, TurnConfig, TurnSummary, discarded_reply_file_path, http_reply_file_path,
-    prepend_wrapper, run_turn, sha256_hex, tool_round_file_path, validate_day,
-    validate_scratchpad_setup,
+    is_valid_local_wire_tool_call_id, normalize_local_wire_tool_call_id,
+    normalize_local_wire_tool_call_id_unique, prepend_wrapper, run_turn, sha256_hex,
+    tool_round_file_path, validate_day, validate_scratchpad_setup,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub use relay::{
