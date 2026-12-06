@@ -67,6 +67,15 @@ umask 0027
 mkdir -p "$STAGE_DIR"
 trap 'rm -rf -- "$STAGE_DIR"' EXIT
 
+# Copy public non-secret Archivist mirror, reserve pool, and metadata BEFORE running sqlite3 .backup
+# so SQLite is always at least as recent as the copied JSON files (allowing daemon.rs:2070 prefix
+# recovery if a turn advances mid-backup; never `/etc/merchant-league/`).
+for fname in archivist.json reserve-pool.json meta.json; do
+  if [ -f "$DATA_DIR/$fname" ]; then
+    cp -p -- "$DATA_DIR/$fname" "$STAGE_DIR/$fname"
+  fi
+done
+
 # Safe online SQLite backup via the SQLite Online Backup API (WAL-safe, consistent snapshot).
 DEST_DB="$STAGE_DIR/steward.sqlite3"
 sqlite3 "$DB" ".timeout 5000" ".backup '$DEST_DB'"
@@ -77,13 +86,6 @@ if [ "$INTEGRITY" != "ok" ]; then
   echo "[backup-wal] ERROR: backup SQLite integrity_check failed: $INTEGRITY" >&2
   exit 1
 fi
-
-# Copy public non-secret Archivist mirror, reserve pool, and metadata (never `/etc/merchant-league/`).
-for fname in archivist.json reserve-pool.json meta.json; do
-  if [ -f "$DATA_DIR/$fname" ]; then
-    cp -p -- "$DATA_DIR/$fname" "$STAGE_DIR/$fname"
-  fi
-done
 
 if [ -e "$DEST_DIR" ]; then
   suffix=1

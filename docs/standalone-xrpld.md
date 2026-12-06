@@ -1,6 +1,6 @@
 # Stand-Alone `xrpld` Harness (`league-standalone`)
 
-**Status:** Authorized by the v2 orchestrator card Part 4 and the Publisher's container limits (2026-11-15). Conflict 11 in `docs/design-v2.md` section 9 (line 327) remains an open decision for the Director.
+**Status:** Authorized by the v2 orchestrator card Part 4 and the Publisher's container limits (2026-11-15). Conflict 11 in `docs/design-v2.md` section 9 (line 395) remains an open decision for the Director.
 
 This document specifies the containerized local stand-alone `xrpld` harness for headless evaluation and ledger-conformance testing (`crates/league-standalone`), keeping `league-ledger` strictly bound to public XRPL Testnet (`network_id == 1`).
 

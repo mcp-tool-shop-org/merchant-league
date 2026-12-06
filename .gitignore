@@ -2,9 +2,13 @@
 .league/
 *.seed
 .env
+.env.*
+/saves/
+.swarm/
 vendor/*/target/
 site/.astro/
 site/dist/
 site/node_modules/
+site/audit-report.json
 .polyglot-cache.json
 lcov.info
