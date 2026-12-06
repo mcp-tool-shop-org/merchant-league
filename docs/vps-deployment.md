@@ -60,7 +60,7 @@ sudo nano /etc/merchant-league/league-steward.env
 
 Keep `/etc/caddy/env/merchant-league.env` limited to `STEWARD_DOMAIN` and `STEWARD_PORT` so the `caddy` user never needs read access to `/etc/merchant-league/`.
 
-> **Required VPS unit settings:** `league-steward.service`, `league-steward-backup.service`, `backup-wal.sh`, and `Caddyfile` require `STEWARD_BIND_HOST=127.0.0.1` (neither `Caddyfile` nor `league-steward healthcheck` / `ExecStartPost` brackets IPv6 `::1`) and `STEWARD_DATA_DIR=/var/lib/merchant-league` (matching the systemd `WorkingDirectory`, `ReadWritePaths`, and `.shutdown-requested` sentinel paths). Keep both values unchanged in `/etc/merchant-league/league-steward.env`.
+> **Required VPS unit settings:** `league-steward.service`, `league-steward-backup.service`, `backup-wal.sh`, and `Caddyfile` require `STEWARD_BIND_HOST=127.0.0.1` (neither `Caddyfile` nor `league-steward healthcheck` / `ExecStartPost` brackets IPv6 `::1`), a non-empty `STEWARD_PORT` (default `8470`, required by `league-steward.service` `ExecStartPre`/`ExecStartPost`), and `STEWARD_DATA_DIR=/var/lib/merchant-league` (matching the systemd `WorkingDirectory`, `ReadWritePaths`, and `.shutdown-requested` sentinel paths). Keep these values set in `/etc/merchant-league/league-steward.env`.
 
 ---
 
@@ -159,8 +159,21 @@ Each player's Ed25519 session key lives solely in their own local `<save-dir>/.l
 
 ## 8. Monitoring, WAL Backups & Restore
 
-- **Readiness probe (`GET /v1/healthz`):** Unauthenticated JSON carrying strictly public operational state (`status`, `network_id`, `table_id`, `turn`, `phase`, `completed`, `seats_joined`, `seat_count`) — zero secrets, zero private seat observations.
+- **Readiness probe (`GET /v1/healthz`):** Unauthenticated JSON (`TableHealthStatus`) carrying strictly public operational state (`status`, `network_id`, `table_id`, `turn`, `phase`, `completed`, `seats_joined`, `seat_count`) plus degradation telemetry (`degraded`, `consecutive_poll_errors`, and optional scrubbed `last_poll_error` when `degraded == true`) — zero secrets, zero private seat observations. While background poll/settlement ticks hit transient RPC or `drand` errors, `/v1/healthz` remains responsive (`200 OK`, `degraded: true`) as long as the coordinator loop is pumping; if request dispatch stalls past `response_timeout` (`20s` default), exceeds max concurrent handlers (`8` default), or the server is shutting down, HTTP routes including `/v1/healthz` return `503 Service Unavailable` with `Retry-After: 1`.
 - **SQLite WAL status:** `sudo -u merchant-league /usr/local/bin/league-steward status --data-dir /var/lib/merchant-league`
+- **5-step crash reconciliation (`reconcile`):** If `serve` halts fail-closed on an interrupted in-flight transaction (`NeedsAction`), audit SQLite WAL and XRPL ledger state read-only first, then pass `--apply` to execute idempotent resubmission (`ResubmitExistingBlob`) and Step-5 turn completion before restarting `league-steward.service`:
+  ```bash
+  sudo -u merchant-league /usr/local/bin/league-steward reconcile \
+    --data-dir /var/lib/merchant-league \
+    --keyring-file /etc/merchant-league/keyring.json \
+    --treasury-file /etc/merchant-league/treasury.json
+  # Once verified, apply idempotent recovery:
+  sudo -u merchant-league /usr/local/bin/league-steward reconcile \
+    --data-dir /var/lib/merchant-league \
+    --keyring-file /etc/merchant-league/keyring.json \
+    --treasury-file /etc/merchant-league/treasury.json \
+    --apply
+  ```
 - **Service logs:** `journalctl -u league-steward -f` (structured JSON lines, secret-scrubbed).
 - **Caddy access logs:** `/var/log/caddy/merchant-league-access.log` (`X-Game-Signature` redacted to `[REDACTED]`).
 - **Automated hourly backups:** `league-steward-backup.timer` runs `/usr/local/bin/merchant-league-backup-wal.sh`, writing verified snapshots to `/var/backups/merchant-league/steward-<UTC>/` with 14-day retention.
@@ -198,14 +211,21 @@ If the Master Treasury itself was wiped during a Testnet reset, run `sudo -u mer
 
 ## 10. End-of-Season Cleanup & Account Recycling
 
-Once a season closes (`"completed": true` on `/v1/healthz`), stop the daemon and run the ordered 3-Wave Season Cleanup (`0` `AccountDelete` calls — seat accounts are cleaned and recycled cleanly for the next season):
+Once a season closes (`"completed": true` on `/v1/healthz`), stop the daemon, optionally preview the ordered 3-Wave Season Cleanup plan with `--dry-run` (JSON output with zero XRPL transactions signed or submitted), and run cleanup (`0` `AccountDelete` calls — seat accounts are cleaned and recycled cleanly for the next season, retaining a configurable `--recycle-buffer-xrp <u64>` liquid XRP buffer per account, default `2`):
 
 ```bash
 sudo systemctl stop league-steward.service
 sudo -u merchant-league /usr/local/bin/league-steward cleanup \
   --data-dir /var/lib/merchant-league \
   --keyring-file /etc/merchant-league/keyring.json \
-  --treasury-file /etc/merchant-league/treasury.json
+  --treasury-file /etc/merchant-league/treasury.json \
+  --dry-run
+
+sudo -u merchant-league /usr/local/bin/league-steward cleanup \
+  --data-dir /var/lib/merchant-league \
+  --keyring-file /etc/merchant-league/keyring.json \
+  --treasury-file /etc/merchant-league/treasury.json \
+  --recycle-buffer-xrp 2
 ```
 
 This cancels expired escrows and seat-signed checks (Wave 1), deletes credentials, oracles, permissioned domains, and Standing Regent delegations (Wave 2), zeroes IOU trust lines via `Clawback` and sweeps excess liquid Testnet XRP from seats, Regents, and Steward back to the Master Treasury while preserving the `2 XRP` recycle buffer (Wave 3). To start the next season on the same recycled seat accounts, archive only the files inside `/var/lib/merchant-league/` (preserving the directory itself and its `0750` `merchant-league:merchant-league` ownership/permissions), bump `STEWARD_TABLE_ID` in `/etc/merchant-league/league-steward.env`, and run `sudo systemctl start league-steward.service` directly to initialize the new season while keeping `/etc/merchant-league/keyring.json` intact (no one-time bootstrap pass is needed because `keyring.json` already exists).
