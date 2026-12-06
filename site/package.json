@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "preview": "astro preview"
+    "preview": "astro preview",
+    "check": "astro sync && astro build"
   },
   "dependencies": {
     "@mcptoolshop/site-theme": "^2.2.0",
