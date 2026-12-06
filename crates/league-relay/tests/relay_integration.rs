@@ -35576,14 +35576,11 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
     let tx_bounded = ScriptedTransport::new(vec![
         ScriptStep::SleepThenRespond(
             Duration::from_millis(350),
-            RawHttpResponse {
-                status: 200,
-                body: ok_completion_json(
-                    "TOO_LATE_FOR_GRACE",
-                    "google/gemini-2.5-pro-06-05",
-                    Some(0.01),
-                ),
-            },
+            ok_completion_json(
+                "TOO_LATE_FOR_GRACE",
+                "google/gemini-2.5-pro-06-05",
+                Some(0.01),
+            ),
         ),
         ScriptStep::Respond(ok_completion_json(
             "RETRY_OK",

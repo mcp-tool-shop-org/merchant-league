@@ -2424,8 +2424,10 @@ mod tests {
     #[test]
     fn apply_act_submissions_rolls_back_all_mutations_when_salt_lookup_fails()
     -> Result<(), EngineError> {
+        use crate::types::UNIT_SCALE;
+
         let mut host = explicit_host(TableId(910_049), 4, 0x23);
-        let cred0_before = host.observe_seat(Seat(0))?.cred;
+        let seat0_before = host.observe_seat(Seat(0))?.seats[0].clone();
         let state_before = host.engine.state_digest()?;
         let mut subs = BTreeMap::new();
         subs.insert(
@@ -2455,7 +2457,7 @@ mod tests {
         assert!(matches!(err, EngineError::InvalidConfig(_)));
         assert_eq!(host.phase(), TurnPhase::TalkAndMarket);
         assert!(!host.cancel_locked());
-        assert_eq!(host.observe_seat(Seat(0))?.cred, cred0_before);
+        assert_eq!(host.observe_seat(Seat(0))?.seats[0], seat0_before);
         assert_eq!(host.engine.state_digest()?, state_before);
         assert!(host.current_market_actions.is_empty());
         assert!(host.current_cancel_lock_at.is_none());

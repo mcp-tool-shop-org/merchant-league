@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+type CheckClearanceOutcome = (Vec<u64>, Vec<u64>, Vec<u8>);
+
 pub use league_seat_types::{
     BrokenPromiseRecord, ConverterOrderPreview, EscrowOrderPreview, ProjectOrderPreview, SeatState,
     SeatUpkeepPreview, ShockForecastEvent, TurnPhase,
@@ -3309,7 +3311,7 @@ impl TurnEngine {
         &mut self,
         turn: u8,
         bundles: &[SealedOrderBundle],
-    ) -> Result<(Vec<u64>, Vec<u64>, Vec<u8>), EngineError> {
+    ) -> Result<CheckClearanceOutcome, EngineError> {
         let mut check_ids = BTreeSet::new();
         for (s_idx, b) in bundles.iter().enumerate() {
             let presenter = s_idx as u8;
@@ -3399,9 +3401,9 @@ impl TurnEngine {
         let mut due = Vec::new();
         for wf in &self.state.pending_wash_freezes {
             if wf.turn == turn {
-                due.push(wf.clone());
+                due.push(*wf);
             } else {
-                remaining.push(wf.clone());
+                remaining.push(*wf);
             }
         }
         if due.is_empty() {

@@ -3169,7 +3169,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         let batch_count = batch_hashes.len();
 
         let (settled_ledger_index, new_ripple_close) = self.client.validated_close_time()?;
-        if ledger_went_backwards(self.last_observed_ledger, settled_ledger_index) {
+        if ledger_went_backwards(Some(self.last_observed_ledger), Some(settled_ledger_index)) {
             return Err(StewardError::LedgerRewind {
                 previous_ledger: self.last_observed_ledger,
                 observed_ledger: settled_ledger_index,
@@ -4910,6 +4910,7 @@ pub(crate) mod tests {
             self.state.borrow_mut().strict_escrow_finish_target = strict;
         }
 
+        #[allow(dead_code)]
         pub(crate) fn set_strict_escrow_cancel_target(&self, strict: bool) {
             self.state.borrow_mut().strict_escrow_cancel_target = strict;
         }
@@ -8857,7 +8858,7 @@ pub(crate) mod tests {
                 expiration_turn: 6,
             },
         })?;
-        let snapshot_digest = steward.engine().state_digest()?;
+        let snapshot_digest = steward.engine.state_digest()?;
         let snapshot_actions = steward.turn_market_actions.len();
 
         // Inject transient RPC failure on CheckCancel and PostOffer: engine & steward mirrors MUST roll back.
@@ -8867,7 +8868,7 @@ pub(crate) mod tests {
             check_id: 1,
         });
         assert!(cancel_err.is_err());
-        assert_eq!(steward.engine().state_digest()?, snapshot_digest);
+        assert_eq!(steward.engine.state_digest()?, snapshot_digest);
         assert_eq!(steward.turn_market_actions.len(), snapshot_actions);
         assert!(steward.native_checks.contains_key(&1));
 
@@ -8884,7 +8885,7 @@ pub(crate) mod tests {
             },
         });
         assert!(offer_err.is_err());
-        assert_eq!(steward.engine().state_digest()?, snapshot_digest);
+        assert_eq!(steward.engine.state_digest()?, snapshot_digest);
         assert_eq!(steward.turn_market_actions.len(), snapshot_actions);
 
         steward.submit_market_action(MarketAction::CreateCheck {

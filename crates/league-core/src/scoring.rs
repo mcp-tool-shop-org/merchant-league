@@ -770,6 +770,9 @@ mod tests {
             Units::MAX
         );
 
+        use crate::TurnEngine;
+        use crate::contracts::{ActiveCharter, CartelDomain};
+
         let Ok(spec) = TableSpec::standard_chiral_ring(TableId(88), 4, 1) else {
             panic!("spec");
         };

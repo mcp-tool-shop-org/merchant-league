@@ -3251,11 +3251,11 @@ mod tests {
             Testnet::with_transport(rpc, "https://s.altnet", "https://faucet"),
             "testnet client",
         );
-        let hit = ValidatedHit {
+        let hit = ValidatedCandidateHit {
             outer_hash,
             ledger_index: 105,
             engine_result: "tesSUCCESS".to_owned(),
-            raw_tx: json!({
+            raw_tx_reply: json!({
                 "validated": true,
                 "ledger_index": 105,
                 "meta": { "TransactionResult": "tesSUCCESS" }

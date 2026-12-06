@@ -1,6 +1,6 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-05 from commit 1bcf321 by Atlas 1.28.0.
+Mapped at 2026-12-06 from commit bc59d60 by Atlas 1.28.0.
 
 ## What this is
 
@@ -8,13 +8,18 @@ Merchant League: a slow-turn trading game for 2 to 6 players, played only on the
 
 20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-12-03 (1ad334e)
+## What changed since 2026-12-05 (1bcf321)
 
-Nothing structural changed since 2026-12-03; 13 files changed content.
+- CI now also runs crates/league-core/src/contracts.rs and crates/league-relay/src/wording.rs.
+- vendor/xrpl-rust/LICENSE is now read by scripts/test-guards.sh.
+- vendor/xrpl-rust/LICENSE-rippled is now read by scripts/test-guards.sh.
+- In crates/league-eval/src/cli.rs, `main_entry` gained a step, `validate_eval_seats_for_communication`, before `load_with_key`.
+- In crates/league-eval/src/cli.rs, `main_entry` lost a step, `validate_eval_seats_file`.
+- 63 files changed content, across 17 parts.
 
 ## What comes in
 
-1. **CI.** On a pull request; on a push to main touching 17 paths; or by hand. Runs scripts/check-audit-allowlist.mjs, scripts/check-audit-allowlist.test.mjs, scripts/check-copy.sh and 114 more; checks crates/league-eval/src/lib.rs, crates/league-eval/src/main.rs, crates/league-gen/src/lib.rs and 6 more.
+1. **CI.** On a pull request; on a push to main touching 17 paths; or by hand. Runs scripts/check-audit-allowlist.mjs, scripts/check-audit-allowlist.test.mjs, scripts/check-copy.sh and 116 more; checks crates/league-eval/src/lib.rs, crates/league-eval/src/main.rs, crates/league-gen/src/lib.rs and 6 more.
 2. **Deploy site to GitHub Pages.** On a push to main touching 2 paths; or by hand. Runs site/astro.config.mjs and site/src/.
 3. **league-steward** (a command people run). Runs crates/league-steward/src/bin/league-steward.rs.
 4. **testnet_qualification_drills** (a command people run with `cargo run --example testnet_qualification_drills`). Runs crates/league-steward/examples/testnet_qualification_drills.rs.
@@ -29,7 +34,7 @@ Nothing structural changed since 2026-12-03; 13 files changed content.
 
 ## What happens through CI
 
-1. The workflow runs 6 files in scripts, 20 files in league-core, crates/league-error/ in league-error, 21 files in league-eval, 10 files in league-gen, and 58 files in 10 more parts; it checks crates/league-eval/src/lib.rs and crates/league-eval/src/main.rs in league-eval, crates/league-gen/src/lib.rs in league-gen, crates/league-relay/src/lib.rs and crates/league-relay/src/main.rs in league-relay, crates/league-scorer/src/lib.rs and crates/league-scorer/src/main.rs in league-scorer, and crates/league-steward/src/bin/league-steward.rs and crates/league-steward/src/lib.rs in league-steward.
+1. The workflow runs 6 files in scripts, 21 files in league-core, crates/league-error/ in league-error, 21 files in league-eval, 10 files in league-gen, and 59 files in 10 more parts; it checks crates/league-eval/src/lib.rs and crates/league-eval/src/main.rs in league-eval, crates/league-gen/src/lib.rs in league-gen, crates/league-relay/src/lib.rs and crates/league-relay/src/main.rs in league-relay, crates/league-scorer/src/lib.rs and crates/league-scorer/src/main.rs in league-scorer, and crates/league-steward/src/bin/league-steward.rs and crates/league-steward/src/lib.rs in league-steward.
 2. It writes to site/audit-report.json, which is not tracked.
 3. It uploads coverage to Codecov.
 
@@ -74,15 +79,15 @@ CI writes only to site/audit-report.json, which is not tracked.
 
 ## What tends to change together
 
-- **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 8 of 8 commits, inside the league-eval part.
-- **crates/league-eval/src/cli.rs** and **crates/league-eval/src/lib.rs** changed together in 7 of 7 commits, inside the league-eval part.
-- **crates/league-seat-types/src/view.rs** and **crates/league-seat-ui/src/composer.rs** changed together in 6 of 6 commits, and the league-seat-ui part imports the league-seat-types part.
-- **crates/league-seat-types/src/view.rs** and **crates/league-seat-ui/src/lib.rs** changed together in 6 of 6 commits, and the league-seat-ui part imports the league-seat-types part.
-- **crates/league-seat-types/src/view.rs** and **crates/league-seat-ui/src/render.rs** changed together in 6 of 6 commits, and the league-seat-ui part imports the league-seat-types part.
+- **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 10 of 10 commits, inside the league-eval part.
+- **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/lib.rs** changed together in 8 of 8 commits, inside the league-seat-ui part.
+- **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/render.rs** changed together in 8 of 8 commits, inside the league-seat-ui part.
+- **crates/league-seat-ui/src/lib.rs** and **crates/league-seat-ui/src/render.rs** changed together in 8 of 8 commits, inside the league-seat-ui part.
+- **crates/league-scorer/src/cli.rs** and **crates/league-scorer/src/error.rs** changed together in 5 of 5 commits, inside the league-scorer part.
 
-Confidence is low: fewer than 20 source files reach 10 revisions in the window.
+Confidence is low: fewer than 25 source files reach 10 revisions in the window.
 
-Window: 180 days; a pair counts from 3 shared commits, since 14 source files reach 10 revisions; the floor rises to 10 when 25 do.
+Window: 180 days; a pair counts from 3 shared commits, since 17 source files reach 10 revisions; the floor rises to 10 when 25 do.
 
 ## What no test touches
 
@@ -118,12 +123,12 @@ Read those in order to follow one run of league-steward end to end. This path fo
 
 - 55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.
 - 1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.
-- 68 writes and 85 reads use paths built at run time and are not named here.
+- 68 writes and 84 reads use paths built at run time and are not named here.
 - 1 write goes to places this repository does not track, so it is not listed as generated.
-- 33 writes and 104 reads go to a path their caller passes, not to this repository.
+- 33 writes and 106 reads go to a path their caller passes, not to this repository.
 - 3 writes and 1 read go to a temporary directory, not to this repository.
 - 4 commands are built at run time and not followed.
 - There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.
-- Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window.
+- Statistics confidence is low: fewer than 25 source files reach 10 revisions in the window.
 
 Regenerate with `npx --yes @dogfood-lab/atlas map`.

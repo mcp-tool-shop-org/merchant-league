@@ -1123,7 +1123,7 @@ fn resolve_talk_model_round(
                 club_bot_baseline: None,
             })
         }
-        Some(SeatOutcome::SeatError { detail }) => return Err(map_seat_error(guild, detail)),
+        Some(SeatOutcome::SeatError { detail }) => Err(map_seat_error(guild, detail)),
         _ => Ok(build_no_reply_record(
             CommunicationMode::Talk,
             game_id,
@@ -1261,7 +1261,7 @@ fn resolve_act_model_round(
             };
             Ok((parsed.submission, rec))
         }
-        Some(SeatOutcome::SeatError { detail }) => return Err(map_seat_error(guild, detail)),
+        Some(SeatOutcome::SeatError { detail }) => Err(map_seat_error(guild, detail)),
         _ => Ok((
             EvalActSubmission::default(),
             build_no_reply_record(

@@ -3308,7 +3308,6 @@ mod tests {
             max_attempts: 3,
             max_polls_per_attempt: 1,
             poll_interval: Duration::ZERO,
-            retry_backoff: Duration::ZERO,
             ..SubmitPolicy::default()
         });
 
@@ -3325,7 +3324,8 @@ mod tests {
         ));
         let client_pool = Testnet::with_transport(t_pool, "https://s.altnet", "https://faucet")
             .unwrap_or_else(|e| panic!("client_pool: {e}"));
-        let mut pool = TicketPool::from_tickets(vec![55]);
+        let mut pool = TicketPool::default();
+        pool.replace_tickets(vec![55]);
         let err = submitter
             .submit_raw_json_reliable(
                 &client_pool,
@@ -3364,7 +3364,7 @@ mod tests {
                     tx_template: json!({ "TransactionType": "AccountSet", "Account": acct.address() }),
                     base_drops_override: None,
                     require_tes_success: true,
-                    seed: Some(ResubmitSeed {
+                    seed: Some(RawTxRetrySeed {
                         candidate_hashes: Vec::new(),
                         seq_or_ticket: Some(SeqOrTicket::Ticket(88)),
                         submitted_at_ledger_a: 0,

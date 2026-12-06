@@ -113,30 +113,69 @@
     "fileCounts": {
       "added": 0,
       "assigned": 0,
-      "changed": 13,
+      "changed": 63,
       "moved": 0,
-      "parts": 5,
+      "parts": 17,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
+        "kind": "door",
+        "sentence": "CI now also runs crates/league-core/src/contracts.rs and crates/league-relay/src/wording.rs.",
+        "subjects": [
+          ".github/workflows/ci.yml",
+          "crates/league-core/src/contracts.rs",
+          "crates/league-relay/src/wording.rs"
+        ]
+      },
+      {
+        "kind": "landing",
+        "sentence": "vendor/xrpl-rust/LICENSE is now read by scripts/test-guards.sh.",
+        "subjects": [
+          "vendor/xrpl-rust/LICENSE",
+          "scripts/test-guards.sh"
+        ]
+      },
+      {
+        "kind": "landing",
+        "sentence": "vendor/xrpl-rust/LICENSE-rippled is now read by scripts/test-guards.sh.",
+        "subjects": [
+          "vendor/xrpl-rust/LICENSE-rippled",
+          "scripts/test-guards.sh"
+        ]
+      },
+      {
+        "kind": "sequence",
+        "sentence": "In crates/league-eval/src/cli.rs, `main_entry` gained a step, `validate_eval_seats_for_communication`, before `load_with_key`.",
+        "subjects": [
+          "crates/league-eval/src/cli.rs"
+        ]
+      },
+      {
+        "kind": "sequence",
+        "sentence": "In crates/league-eval/src/cli.rs, `main_entry` lost a step, `validate_eval_seats_file`.",
+        "subjects": [
+          "crates/league-eval/src/cli.rs"
+        ]
+      },
+      {
         "kind": "counts",
-        "sentence": "Nothing structural changed since 2026-12-03; 13 files changed content.",
+        "sentence": "63 files changed content, across 17 parts.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "1ad334e27e90030048bed16e4187f7b35badae2e",
-      "generatedAt": "2026-12-03T15:19:15.197Z"
+      "commit": "1bcf321c1f2f0481aa3114a2eb752aac424382f6",
+      "generatedAt": "2026-12-05T18:18:45.340Z"
     },
-    "unchanged": true
+    "unchanged": false
   },
   "changesTogether": [
     {
       "a": "crates/league-eval/src/driver.rs",
       "b": "crates/league-eval/tests/play_and_branch.rs",
-      "either": 8,
+      "either": 10,
       "partLabels": [
         "league-eval",
         "league-eval"
@@ -144,77 +183,77 @@
       "parts": [
         "league-eval",
         "league-eval"
+      ],
+      "relation": "inside",
+      "shared": 10
+    },
+    {
+      "a": "crates/league-seat-ui/src/composer.rs",
+      "b": "crates/league-seat-ui/src/lib.rs",
+      "either": 8,
+      "partLabels": [
+        "league-seat-ui",
+        "league-seat-ui"
+      ],
+      "parts": [
+        "league-seat-ui",
+        "league-seat-ui"
       ],
       "relation": "inside",
       "shared": 8
     },
     {
-      "a": "crates/league-eval/src/cli.rs",
-      "b": "crates/league-eval/src/lib.rs",
-      "either": 7,
+      "a": "crates/league-seat-ui/src/composer.rs",
+      "b": "crates/league-seat-ui/src/render.rs",
+      "either": 8,
       "partLabels": [
-        "league-eval",
-        "league-eval"
+        "league-seat-ui",
+        "league-seat-ui"
       ],
       "parts": [
-        "league-eval",
-        "league-eval"
+        "league-seat-ui",
+        "league-seat-ui"
       ],
       "relation": "inside",
-      "shared": 7
+      "shared": 8
     },
     {
-      "a": "crates/league-seat-types/src/view.rs",
-      "b": "crates/league-seat-ui/src/composer.rs",
-      "either": 6,
-      "partLabels": [
-        "league-seat-types",
-        "league-seat-ui"
-      ],
-      "parts": [
-        "league-seat-types",
-        "league-seat-ui"
-      ],
-      "relation": "b-imports-a",
-      "shared": 6
-    },
-    {
-      "a": "crates/league-seat-types/src/view.rs",
-      "b": "crates/league-seat-ui/src/lib.rs",
-      "either": 6,
-      "partLabels": [
-        "league-seat-types",
-        "league-seat-ui"
-      ],
-      "parts": [
-        "league-seat-types",
-        "league-seat-ui"
-      ],
-      "relation": "b-imports-a",
-      "shared": 6
-    },
-    {
-      "a": "crates/league-seat-types/src/view.rs",
+      "a": "crates/league-seat-ui/src/lib.rs",
       "b": "crates/league-seat-ui/src/render.rs",
-      "either": 6,
+      "either": 8,
       "partLabels": [
-        "league-seat-types",
+        "league-seat-ui",
         "league-seat-ui"
       ],
       "parts": [
-        "league-seat-types",
+        "league-seat-ui",
         "league-seat-ui"
       ],
-      "relation": "b-imports-a",
-      "shared": 6
+      "relation": "inside",
+      "shared": 8
+    },
+    {
+      "a": "crates/league-scorer/src/cli.rs",
+      "b": "crates/league-scorer/src/error.rs",
+      "either": 5,
+      "partLabels": [
+        "league-scorer",
+        "league-scorer"
+      ],
+      "parts": [
+        "league-scorer",
+        "league-scorer"
+      ],
+      "relation": "inside",
+      "shared": 5
     }
   ],
   "changesTogetherNote": [
-    "Confidence is low: fewer than 20 source files reach 10 revisions in the window.",
-    "Window: 180 days; a pair counts from 3 shared commits, since 14 source files reach 10 revisions; the floor rises to 10 when 25 do."
+    "Confidence is low: fewer than 25 source files reach 10 revisions in the window.",
+    "Window: 180 days; a pair counts from 3 shared commits, since 17 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "1bcf321c1f2f0481aa3114a2eb752aac424382f6",
+  "commit": "bc59d601776f6583defd5a83a60befb0354ba1a7",
   "defaultBranch": "main",
   "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
@@ -323,6 +362,7 @@
         "scripts/test-guards.sh",
         "crates/league-core/src/club/host.rs",
         "crates/league-core/src/commit.rs",
+        "crates/league-core/src/contracts.rs",
         "crates/league-core/src/engine.rs",
         "crates/league-core/src/error.rs",
         "crates/league-core/src/eval/host.rs",
@@ -365,6 +405,7 @@
         "crates/league-relay/src/secret.rs",
         "crates/league-relay/src/transport.rs",
         "crates/league-relay/src/whisper_relay.rs",
+        "crates/league-relay/src/wording.rs",
         "crates/league-relay/tests/",
         "crates/league-scorer/build.rs",
         "crates/league-scorer/src/error.rs",
@@ -397,8 +438,8 @@
         "site/astro.config.mjs",
         "site/src/"
       ],
-      "runsCount": 81,
-      "runsMore": 114,
+      "runsCount": 83,
+      "runsMore": 116,
       "sends": [
         "uploads coverage to Codecov"
       ],
@@ -949,17 +990,17 @@
   ],
   "engine": "1.28.0",
   "generated": [],
-  "generatedAt": "2026-12-05T18:18:45.340Z",
+  "generatedAt": "2026-12-06T19:37:46.435Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
-    "68 writes and 85 reads use paths built at run time and are not named here.",
+    "68 writes and 84 reads use paths built at run time and are not named here.",
     "1 write goes to places this repository does not track, so it is not listed as generated.",
-    "33 writes and 104 reads go to a path their caller passes, not to this repository.",
+    "33 writes and 106 reads go to a path their caller passes, not to this repository.",
     "3 writes and 1 read go to a temporary directory, not to this repository.",
     "4 commands are built at run time and not followed.",
     "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
-    "Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window."
+    "Statistics confidence is low: fewer than 25 source files reach 10 revisions in the window."
   ],
   "mainDoor": ".github/workflows/ci.yml",
   "partLabels": {
@@ -1002,14 +1043,14 @@
   "startReason": "This path follows league-steward (a command people run) from its entry, since CI runs only tests, scripts that import no code here and checks.",
   "summary": "Merchant League: a slow-turn trading game for 2 to 6 players, played only on the XRPL Testnet.",
   "summaryFrom": "person",
-  "testFiles": 390,
+  "testFiles": 392,
   "testedBy": {
-    "league-core": 40,
+    "league-core": 41,
     "league-error": 15,
     "league-eval": 20,
     "league-gen": 11,
     "league-ledger": 9,
-    "league-relay": 21,
+    "league-relay": 22,
     "league-scorer": 10,
     "league-season": 2,
     "league-seat-types": 15,

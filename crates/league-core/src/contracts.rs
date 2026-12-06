@@ -144,18 +144,19 @@ pub fn audit_wash_freeze(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::TOWN_IMPORT_DEFAULT_PREMIUM_BPS;
+    use crate::types::DEFAULT_TOWN_IMPORT_PREMIUM_BPS;
 
     #[test]
     fn audit_wash_freeze_evaluates_overpriced_peer_fill_when_round_trip_disabled() {
         let parities = FundamentalParities {
+            cred_per_unit: UNIT_SCALE,
             raw_per_unit: vec![1_000, 1_000],
             refined_per_unit: vec![2_000, 2_000],
         };
         let import_cost = town_import_cost_cred(
             UNIT_SCALE,
             parities.asset_parity(AssetId::Raw(0)),
-            TOWN_IMPORT_DEFAULT_PREMIUM_BPS,
+            DEFAULT_TOWN_IMPORT_PREMIUM_BPS,
         )
         .unwrap_or_else(|e| panic!("import cost failed: {e}"));
         let fills = vec![FillRecord {
@@ -173,14 +174,14 @@ mod tests {
             &fills,
             0,
             &parities,
-            TOWN_IMPORT_DEFAULT_PREMIUM_BPS,
+            DEFAULT_TOWN_IMPORT_PREMIUM_BPS,
             0,
         ));
         assert!(audit_wash_freeze(
             &fills,
             1,
             &parities,
-            TOWN_IMPORT_DEFAULT_PREMIUM_BPS,
+            DEFAULT_TOWN_IMPORT_PREMIUM_BPS,
             -1,
         ));
 
@@ -212,7 +213,7 @@ mod tests {
             &non_overpriced_round_trip,
             0,
             &parities,
-            TOWN_IMPORT_DEFAULT_PREMIUM_BPS,
+            DEFAULT_TOWN_IMPORT_PREMIUM_BPS,
             0,
         ));
     }

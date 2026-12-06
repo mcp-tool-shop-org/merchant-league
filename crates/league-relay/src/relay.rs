@@ -11567,6 +11567,12 @@ mod stage_a_tests {
 
     #[test]
     fn local_tool_call_id_normalization_and_schema_commit_eligibility() {
+        use super::{
+            is_local_schema_commit_eligible, is_valid_local_wire_tool_call_id,
+            normalize_local_wire_tool_call_id, normalize_local_wire_tool_call_id_unique,
+        };
+        use std::collections::HashSet;
+
         assert!(is_valid_local_wire_tool_call_id("AbC123xyz"));
         assert!(!is_valid_local_wire_tool_call_id("rw_1"));
         assert!(!is_valid_local_wire_tool_call_id("call_ok_1"));

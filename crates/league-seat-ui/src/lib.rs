@@ -4473,8 +4473,8 @@ mod tests {
     #[test]
     fn screen_reader_accessibility_flattens_table_headers_order_and_modal_table() {
         use league_seat_types::{
-            SeatScreenView, ViewLabel, ViewModal, ViewPanel, ViewRow, ViewTable, ViewTableCell,
-            ViewTableColumn, ViewTableRow, ViewZonePanel,
+            ScreenLayout, SeatScreenView, ViewLabel, ViewModal, ViewPanel, ViewRow, ViewTable,
+            ViewTableCell, ViewTableColumn, ViewTableRow, ViewZoneId, ViewZonePanel,
         };
 
         let zone_table = ViewTable {

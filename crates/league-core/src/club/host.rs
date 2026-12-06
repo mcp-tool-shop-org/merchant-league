@@ -400,7 +400,7 @@ fn derive_turn_commit_salts(
     salts
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct ClubSealPayload {
     format_version: u32,
     layout_seed: u64,
@@ -1220,6 +1220,7 @@ impl ClubHost {
                 seal.logged_turns.len()
             )));
         }
+        validate_club_seal_replay_consistency(&seal)?;
 
         let commit_salt_entropy = match seal.commit_salt_entropy {
             Some(entropy) => {
@@ -1265,7 +1266,6 @@ impl ClubHost {
             untimed: seal.session_untimed,
         };
         validate_checkpoint_shapes(n, &ckpt)?;
-        validate_club_seal_replay_consistency(&seal)?;
 
         let host = Self {
             layout_seed: seal.layout_seed,

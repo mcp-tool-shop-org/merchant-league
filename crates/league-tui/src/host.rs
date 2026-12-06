@@ -11881,7 +11881,7 @@ mod tests {
 
     #[test]
     fn remote_tui_session_covers_connect_views_intents_and_errors() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
         let dir =
@@ -12054,7 +12054,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path {
                             "/v1/table-info" => (200, "OK", &info_bytes),
@@ -12688,7 +12688,7 @@ mod tests {
 
     #[test]
     fn remote_poll_backoff_records_errors_recovers_cleanly_and_gates_send_whisper() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
         use std::sync::{
             Arc,
@@ -12807,7 +12807,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path.as_str() {
                             "/v1/table-info" => (200, "OK", &info_bytes),
@@ -13110,7 +13110,7 @@ mod tests {
 
     #[test]
     fn transcript_export_failures_preserve_error_code_and_surface_banners() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
         use std::sync::{
             Arc,
@@ -13285,7 +13285,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path {
                             "/v1/table-info" => (200, "OK", &info_bytes),
@@ -13340,7 +13340,7 @@ mod tests {
 
     #[test]
     fn remote_session_persists_notes_and_digest_state_without_submitting_turn() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
         use std::sync::{
             Arc,
@@ -13470,7 +13470,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         if path == "/v1/submit-turn" {
                             settled_t3_bg.store(true, AtomicOrdering::SeqCst);
@@ -13598,7 +13598,7 @@ mod tests {
     #[test]
     fn remote_session_propagates_screen_reader_no_color_submitted_badge_and_poll_alert_persistence()
     {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
         use std::sync::{
             Arc,
@@ -13707,7 +13707,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path {
                             "/v1/table-info" => (200, "OK", &info_bytes),
@@ -13813,7 +13813,7 @@ mod tests {
 
     #[test]
     fn post_season_replay_and_interactive_transcript_failures_persist_separately() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
         use std::sync::{
             Arc,
@@ -13982,7 +13982,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path {
                             "/v1/table-info" => (200, "OK", &info_bytes),
@@ -14535,7 +14535,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path.as_str() {
                             "/v1/table-info" => (200, "OK", &info_bytes),
