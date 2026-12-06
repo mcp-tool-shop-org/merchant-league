@@ -6,10 +6,10 @@
       "id": "1247710",
       "package": "picomatch",
       "range": "<=4.0.7",
-      "reason": "GHSA-fc5q-39xc-vjpf (ReDoS through repeated extglobs, high): every version <= 4.0.7 is affected and no patched release exists yet. picomatch reaches this repo only through the static-site build toolchain (astro, via vite and tinyglobby); exploiting it needs an attacker-supplied glob pattern, and every glob in our site config is our own. The site ships static HTML, so nothing at run time uses picomatch. Remove this entry in the PR that bumps to a patched picomatch.",
+      "reason": "GHSA-fc5q-39xc-vjpf (ReDoS through repeated extglobs, high): renewed 2026-12-06 because picomatch@4.0.7 remains static-build-only in site/ (astro, via vite and tinyglobby; no patched non-downgrade fix reported in site/package-lock.json). Exploiting it requires an attacker-supplied glob pattern, and every glob in our site config is our own; the site ships static HTML so nothing at run time uses picomatch. Remove this entry in the PR that bumps to a patched picomatch.",
       "approvedBy": "mcp-tool-shop",
-      "addedOn": "2026-11-17",
-      "expiresOn": "2026-12-17"
+      "addedOn": "2026-12-06",
+      "expiresOn": "2027-01-05"
     }
   ]
 }

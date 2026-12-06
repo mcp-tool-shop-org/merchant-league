@@ -87,15 +87,6 @@ fi
 
 install -d -m 0750 -o caddy -g caddy /var/log/caddy
 
-echo "[provision] Configuring UFW firewall (allow ONLY 22/tcp, 80/tcp, 443/tcp; deny public 8470)..."
-ufw default deny incoming
-ufw default allow outgoing
-ufw allow 22/tcp comment 'SSH'
-ufw allow 80/tcp comment 'Caddy ACME HTTP-01 + HTTPS redirect'
-ufw allow 443/tcp comment 'Caddy Auto-TLS HTTPS'
-ufw deny 8470/tcp comment 'Deny public access to loopback league-steward port'
-ufw --force enable
-
 echo "[provision] Installing environment template, WAL backup script, systemd units, and Caddyfile..."
 if [ ! -f /etc/merchant-league/league-steward.env ]; then
   install -m 0600 -o merchant-league -g merchant-league \
@@ -133,6 +124,47 @@ cat > /etc/systemd/system/caddy.service.d/merchant-league.conf <<'EOF'
 EnvironmentFile=/etc/caddy/env/merchant-league.env
 EOF
 
+read_env_var() {
+  local env_file="$1"
+  local var_name="$2"
+  (
+    set -a
+    # shellcheck disable=SC1090
+    source "$env_file"
+    printf '%s' "${!var_name:-}"
+  )
+}
+
+CADDY_PORT=""
+if [ -f /etc/caddy/env/merchant-league.env ]; then
+  CADDY_PORT="$(read_env_var /etc/caddy/env/merchant-league.env STEWARD_PORT)"
+fi
+
+STEWARD_ENV_PORT=""
+if [ -f /etc/merchant-league/league-steward.env ]; then
+  STEWARD_ENV_PORT="$(read_env_var /etc/merchant-league/league-steward.env STEWARD_PORT)"
+fi
+
+if [ -n "$CADDY_PORT" ] && [ -n "$STEWARD_ENV_PORT" ] && [ "$CADDY_PORT" != "$STEWARD_ENV_PORT" ]; then
+  echo "[provision] ERROR: STEWARD_PORT mismatch between /etc/caddy/env/merchant-league.env ($CADDY_PORT) and /etc/merchant-league/league-steward.env ($STEWARD_ENV_PORT)" >&2
+  exit 1
+fi
+
+EFFECTIVE_STEWARD_PORT="${CADDY_PORT:-${STEWARD_ENV_PORT:-8470}}"
+if ! [[ "$EFFECTIVE_STEWARD_PORT" =~ ^[0-9]+$ ]] || [ "${#EFFECTIVE_STEWARD_PORT}" -gt 5 ] || [ "$EFFECTIVE_STEWARD_PORT" -lt 1 ] || [ "$EFFECTIVE_STEWARD_PORT" -gt 65535 ]; then
+  echo "[provision] ERROR: STEWARD_PORT must be a numeric port in 1..65535, got '$EFFECTIVE_STEWARD_PORT'" >&2
+  exit 1
+fi
+
+echo "[provision] Configuring UFW firewall (allow ONLY 22/tcp, 80/tcp, 443/tcp; deny public ${EFFECTIVE_STEWARD_PORT})..."
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow 22/tcp comment 'SSH'
+ufw allow 80/tcp comment 'Caddy ACME HTTP-01 + HTTPS redirect'
+ufw allow 443/tcp comment 'Caddy Auto-TLS HTTPS'
+ufw deny "${EFFECTIVE_STEWARD_PORT}/tcp" comment 'Deny public access to loopback league-steward port'
+ufw --force enable
+
 systemctl daemon-reload
 systemctl enable league-steward-backup.timer
 
@@ -142,6 +174,16 @@ set -a
 source /etc/caddy/env/merchant-league.env
 set +a
 caddy validate --config /etc/caddy/Caddyfile
+
+if [ -z "${STEWARD_DOMAIN:-}" ] || [ "${STEWARD_DOMAIN}" = "table.example.invalid" ]; then
+  echo "[provision] WARNING: STEWARD_DOMAIN is still placeholder '${STEWARD_DOMAIN:-unset}' in /etc/caddy/env/merchant-league.env; skipping systemctl enable --now caddy.service to prevent ACME failures." >&2
+elif systemctl is-active --quiet caddy.service; then
+  echo "[provision] Reloading active caddy.service for ${STEWARD_DOMAIN}..."
+  systemctl reload caddy.service
+else
+  echo "[provision] Enabling and starting caddy.service for ${STEWARD_DOMAIN}..."
+  systemctl enable --now caddy.service
+fi
 
 echo "[provision] OK: host provisioned."
 echo "Next steps:"

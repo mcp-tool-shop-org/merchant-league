@@ -21,6 +21,7 @@ on:
       - ".github/audit-allowlist.json"
       - "atlas/**"
       - "README.md"
+      - "LICENSE"
       - "SECURITY.md"
       - "docs/**"
       - "site/**"

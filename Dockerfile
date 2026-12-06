@@ -13,7 +13,7 @@ COPY vendor ./vendor
 # an empty `/saves` directory owned by distroless `nonroot` (`65532:65532`).
 RUN rustc --version && cargo --version && cargo fetch --locked
 RUN CARGO_NET_OFFLINE=true cargo build --release --locked --offline -p league-tui --bin league-tui \
-    && install -d -o 65532 -g 65532 -m 0755 /saves
+    && install -d -o 65532 -g 65532 -m 0750 /saves
 
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 
