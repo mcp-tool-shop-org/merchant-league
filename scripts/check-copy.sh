@@ -76,7 +76,7 @@ banned=(
 pattern=$(IFS='|'; echo "${banned[*]}")
 
 # Saying there is no real money: no, not, never, without, not for.
-disclaimer="\b(no|not|never|without)(${sep}+for)?${sep}+real${sep}*money\b"
+disclaimer="(^|[^[:alnum:]_])(no|not|never|without)(${sep}+for)?${sep}+real${sep}*money($|[^[:alnum:]_])"
 
 # The files: the crates, the docs, the site's source (site/src: the landing
 # page and the handbook), the README and SECURITY.md, less the licence files
@@ -158,7 +158,18 @@ hits=$(
   while IFS= read -r line; do
     [ -z "$line" ] && continue
     # Drop the disclaimers, then see whether anything banned is left.
-    rest=$(printf '%s\n' "$line" | sed -E "s/$disclaimer//Ig") || exit $?
+    rest=$(printf '%s\n' "$line" | awk -v pat="$disclaimer" '{
+      s = tolower($0)
+      out = ""
+      while (match(s, pat)) {
+        m = substr(s, RSTART, RLENGTH)
+        lead = (substr(m, 1, 1) ~ /[^[:alnum:]_]/) ? substr(m, 1, 1) : ""
+        trail = (length(m) > 1 && substr(m, length(m), 1) ~ /[^[:alnum:]_]/) ? substr(m, length(m), 1) : ""
+        out = out substr(s, 1, RSTART - 1) lead
+        s = trail substr(s, RSTART + RLENGTH)
+      }
+      print out s
+    }') || exit $?
     rc=0
     printf '%s\n' "$rest" | grep -qiE -e "$pattern" || rc=$?
     if [ "$rc" -eq 0 ]; then
