@@ -40,34 +40,36 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 sep='[[:space:]_-]'
+wb='(^|[^[:alnum:]_])'
+we='($|[^[:alnum:]_])'
 money='(money|cash|prizes?|rewards?|xrp|dollars?|euros?)'
 
 banned=(
-  "\bbuy[_-]ins?\b"                                                    # buy-in, buy_in
-  "\b(xrp|[0-9]+)${sep}+buy${sep}+in\b"                                # a 50 XRP buy in
-  "\bbuy${sep}+in${sep}+(fee|to${sep}+join|price|cost)"                # buy in to join, buy in fee
-  "\bcash(es|ed|ing)?${sep}*outs?\b"                                   # cash out, cashed  out, cashout
-  "\bcash${sep}+prizes?\b"
-  "\bfor${sep}+cash\b"
-  "\b(pay|pays|paying|paid)${sep}*outs?\b"                             # payout, pays out, paid_out
-  "\binvest(s|ed|ing|ment|ments|or|ors)?\b"                            # invest, investor
-  "\bwallet${sep}*values?\b"                                           # wallet value, walletValue
-  "\bwithdr(aw|aws|awing|awn|ew)${sep}+([a-z]+${sep}+)?(funds|money|xrp|winnings)\b"  # withdraw your funds
-  "\bdeposit(s|ed|ing)?${sep}+([a-z]+${sep}+)?(funds|money|xrp)\b"     # deposit XRP
-  "\bwager(s|ed|ing)?\b"
-  "\bjackpots?\b"
-  "\breal${sep}*money\b"                                               # real money (disclaimers excepted)
-  "\breal${sep}+profits?\b"                                           # real profit: banned under the ruling
-  "\bprize${sep}+money\b"
-  "\b(earn|earns|earned|earning|make|makes|made|making|win|wins|won|winning)${sep}+(real${sep}+)?money\b"
-  "\b(earn|earns|earned|earning|make|makes|made|making|win|wins|won|winning)${sep}+real${sep}+${money}\b"
+  "${wb}buy[_-]ins?${we}"                                                    # buy-in, buy_in
+  "${wb}(xrp|[0-9]+)${sep}+buy${sep}+in${we}"                                # a 50 XRP buy in
+  "${wb}buy${sep}+in${sep}+(fee|to${sep}+join|price|cost)"                   # buy in to join, buy in fee
+  "${wb}cash(es|ed|ing)?${sep}*outs?${we}"                                   # cash out, cashed  out, cashout
+  "${wb}cash${sep}+prizes?${we}"
+  "${wb}for${sep}+cash${we}"
+  "${wb}(pay|pays|paying|paid)${sep}*outs?${we}"                             # payout, pays out, paid_out
+  "${wb}invest(s|ed|ing|ment|ments|or|ors)?${we}"                            # invest, investor
+  "${wb}wallet${sep}*values?${we}"                                           # wallet value, walletValue
+  "${wb}withdr(aw|aws|awing|awn|ew)${sep}+([a-z]+${sep}+)?(funds|money|xrp|winnings)${we}"  # withdraw your funds
+  "${wb}deposit(s|ed|ing)?${sep}+([a-z]+${sep}+)?(funds|money|xrp)${we}"     # deposit XRP
+  "${wb}wager(s|ed|ing)?${we}"
+  "${wb}jackpots?${we}"
+  "${wb}real${sep}*money${we}"                                               # real money (disclaimers excepted)
+  "${wb}real${sep}+profits?${we}"                                           # real profit: banned under the ruling
+  "${wb}prize${sep}+money${we}"
+  "${wb}(earn|earns|earned|earning|make|makes|made|making|win|wins|won|winning)${sep}+(real${sep}+)?money${we}"
+  "${wb}(earn|earns|earned|earning|make|makes|made|making|win|wins|won|winning)${sep}+real${sep}+${money}${we}"
   "\\\$${sep}*[0-9]"                                                   # \$5
   # A currency code only next to an amount: XRPL test data uses USD as an
   # ordinary ledger currency code ("currency": "USD"), which isn't a price.
-  "\b[0-9]+${sep}*(usd|eur|gbp)\b"                                     # 5 USD
-  "\b(usd|eur|gbp)${sep}*[0-9]"                                        # USD 5
-  "[0-9]${sep}*(dollars?|euros?)\b"                                    # 5 dollars
-  "\b(for|into|to)${sep}+(dollars|euros|usd|eur|gbp)\b"               # sell marks for dollars, for USD
+  "${wb}[0-9]+${sep}*(usd|eur|gbp)${we}"                                     # 5 USD
+  "${wb}(usd|eur|gbp)${sep}*[0-9]"                                        # USD 5
+  "[0-9]${sep}*(dollars?|euros?)${we}"                                    # 5 dollars
+  "${wb}(for|into|to)${sep}+(dollars|euros|usd|eur|gbp)${we}"               # sell marks for dollars, for USD
   # Alternation, not a bracket: where grep reads bytes, a bracket of
   # multi-byte symbols would match any of their bytes, such as the first
   # byte of an ellipsis.
@@ -76,7 +78,7 @@ banned=(
 pattern=$(IFS='|'; echo "${banned[*]}")
 
 # Saying there is no real money: no, not, never, without, not for.
-disclaimer="(^|[^[:alnum:]_])(no|not|never|without)(${sep}+for)?${sep}+real${sep}*money($|[^[:alnum:]_])"
+disclaimer="${wb}(no|not|never|without)(${sep}+for)?${sep}+real${sep}*money${we}"
 
 # The files: the crates, the docs, the site's source (site/src: the landing
 # page and the handbook), the README and SECURITY.md, less the licence files
@@ -121,10 +123,12 @@ fi
 
 # Text files only.
 xargs -0 bash -c '
+  [ "$#" -eq 0 ] && exit 0
   rc=0
   out=$(grep -lI -- "" "$@") || rc=$?
   if [ "$rc" -gt 1 ]; then
-    exit 2
+    echo "[check-copy] ERROR: text-file grep exited with code $rc" >&2
+    exit 255
   fi
   if [ -n "$out" ]; then
     while IFS= read -r match; do
@@ -142,15 +146,22 @@ fi
   # Each line, then each pair of adjacent lines joined with a space.
   xargs -0 bash -c '
     pat=$1; shift
+    [ "$#" -eq 0 ] && exit 0
     rc=0
     grep -nHiE -e "$pat" -- "$@" || rc=$?
-    [ "$rc" -le 1 ]
+    if [ "$rc" -gt 1 ]; then
+      echo "[check-copy] ERROR: line grep exited with code $rc" >&2
+      exit 255
+    fi
   ' _ "$pattern" < "$tmp_dir/text.nul"
   xargs -0 awk 'FNR > 1 { print FILENAME ":" FNR - 1 ":" prev " " $0 } { prev = $0 }' < "$tmp_dir/text.nul" \
     | {
       rc=0
       grep -iE -e "$pattern" || rc=$?
-      [ "$rc" -le 1 ]
+      if [ "$rc" -gt 1 ]; then
+        echo "[check-copy] ERROR: adjacent-line grep exited with code $rc" >&2
+        exit 2
+      fi
     }
 } > "$tmp_dir/candidates.txt"
 
@@ -175,6 +186,7 @@ hits=$(
     if [ "$rc" -eq 0 ]; then
       printf '%s\n' "$line"
     elif [ "$rc" -gt 1 ]; then
+      echo "[check-copy] ERROR: disclaimer-filtered grep exited with code $rc" >&2
       exit "$rc"
     fi
   done < "$tmp_dir/candidates.txt" | sort -u
