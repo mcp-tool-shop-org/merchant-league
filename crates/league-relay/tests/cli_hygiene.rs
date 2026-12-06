@@ -1,9 +1,9 @@
 //! CLI hygiene integration tests for `league-relay` (`SHIP_GATE.md` `:26`, `:27`, `:28`, `:40`).
 //!
-//! Covers canonical `StructuredError` JSON/text encoding, `--error-format`, unified `0/1/2/3`
-//! exit codes (and complete retirement of `4`), `--log-level` / `-q` / `-v` / `--debug` /
-//! `LEAGUE_LOG_LEVEL` handling, `--debug`-gated redacted panic backtraces, and secret redaction
-//! across all four log verbosity levels.
+//! Covers canonical `StructuredError` JSON/text encoding, `--error-format`, the `0/1/2/3/4`
+//! exit codes (with `TURN_LOCKED` carrying its own distinct `4`, `#21`), `--log-level` / `-q` /
+//! `-v` / `--debug` / `LEAGUE_LOG_LEVEL` handling, `--debug`-gated redacted panic backtraces, and
+//! secret redaction across all four log verbosity levels.
 
 use league_relay::cli::{
     USAGE_TEXT, execute_cli, infer_error_format_best_effort, infer_log_level_best_effort,
@@ -11,7 +11,8 @@ use league_relay::cli::{
 };
 use league_relay::{
     ApiKey, CallLogEntry, CostUnit, EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR,
-    EXIT_USER_ERROR, ErrorFormat, FORBIDDEN_LOCAL_KEY_ENVS, LEAGUE_LOG_LEVEL_ENV, LogLevel,
+    EXIT_TURN_LOCKED, EXIT_USER_ERROR, ErrorFormat, FORBIDDEN_LOCAL_KEY_ENVS, LEAGUE_LOG_LEVEL_ENV,
+    LogLevel,
     MODEL_FACING_WORDING, NegotiationInputs, OPENROUTER_API_KEY_ENV, REDACTED_MARKER,
     RawHttpResponse, RelayError, Round, SeatFile, SeatOutcome, SeatReport, StructuredError,
     ToStructuredError, Transport, TransportError, TurnConfig, TurnSummary, UntrustedWhisper,
@@ -444,7 +445,7 @@ fn cli_error_format_text_and_json_on_usage_and_runtime_errors() -> TestResult {
     assert_eq!(io_val["retryable"], false);
     assert!(io_val["cause"].is_string());
 
-    // 3. Explicit `--error-format text` on TURN_LOCKED (exit 2, retryable).
+    // 3. Explicit `--error-format text` on TURN_LOCKED (exit 4, retryable; #21).
     let locked_game = tmp.path().join("locked_game");
     write_board(&locked_game, "Saltworks", "MOCK_OK")?;
     fs::create_dir_all(locked_game.join("relay"))?;
@@ -480,7 +481,7 @@ fn cli_error_format_text_and_json_on_usage_and_runtime_errors() -> TestResult {
         &mut out,
         &mut err,
     );
-    assert_eq!(code_lock_text, EXIT_RUNTIME_ERROR);
+    assert_eq!(code_lock_text, EXIT_TURN_LOCKED);
     let lock_text = String::from_utf8(err.clone())?;
     assert!(lock_text.starts_with("error: [TURN_LOCKED] "));
     assert!(lock_text.contains("; hint: "));
@@ -510,7 +511,7 @@ fn cli_error_format_text_and_json_on_usage_and_runtime_errors() -> TestResult {
         &mut err,
     );
     let _ = lock_file.unlock();
-    assert_eq!(code_lock_json, EXIT_RUNTIME_ERROR);
+    assert_eq!(code_lock_json, EXIT_TURN_LOCKED);
     let lock_json: serde_json::Value = serde_json::from_slice(&err)?;
     assert_eq!(lock_json["code"], "TURN_LOCKED");
     assert_eq!(lock_json["retryable"], true);
@@ -798,7 +799,7 @@ fn exit_code_1_on_every_user_and_config_error_variant() -> TestResult {
 }
 
 #[test]
-fn exit_code_2_on_turn_locked_unrecorded_charge_io_corrupt_log_prebook_fail_and_zero_clean_turn()
+fn turn_locked_exits_4_while_unrecorded_charge_io_corrupt_log_prebook_fail_and_zero_clean_turn_exit_2()
 -> TestResult {
     let tmp = TempDir::new()?;
     let wrapper = write_wrapper(tmp.path())?;
@@ -834,8 +835,8 @@ fn exit_code_2_on_turn_locked_unrecorded_charge_io_corrupt_log_prebook_fail_and_
         EXIT_RUNTIME_ERROR
     );
 
-    // 2. TurnLocked -> exit 2
-    let locked_game = tmp.path().join("lock_exit2");
+    // 2. TurnLocked -> exit 4 (#21)
+    let locked_game = tmp.path().join("lock_exit4");
     write_board(&locked_game, "Saltworks", "MOCK_OK")?;
     fs::create_dir_all(locked_game.join("relay"))?;
     let lock_f = OpenOptions::new()
@@ -866,7 +867,7 @@ fn exit_code_2_on_turn_locked_unrecorded_charge_io_corrupt_log_prebook_fail_and_
             &mut out,
             &mut err,
         ),
-        EXIT_RUNTIME_ERROR
+        EXIT_TURN_LOCKED
     );
     out.clear();
     err.clear();
@@ -893,7 +894,7 @@ fn exit_code_2_on_turn_locked_unrecorded_charge_io_corrupt_log_prebook_fail_and_
             &mut out,
             &mut err,
         ),
-        EXIT_RUNTIME_ERROR
+        EXIT_TURN_LOCKED
     );
     let lock_err_str = String::from_utf8(err.clone())?;
     let lock_json: serde_json::Value = serde_json::from_str(&lock_err_str)
@@ -1110,7 +1111,9 @@ fn exit_code_3_only_on_cleanly_recorded_partial_turn() -> TestResult {
 }
 
 #[test]
-fn exit_code_4_is_never_returned_across_all_outcomes_and_errors() -> TestResult {
+fn exit_code_4_is_returned_only_by_turn_locked_across_all_outcomes_and_errors() -> TestResult {
+    // #21: exit code 4 is reserved exclusively for TurnLocked; every other error maps to 1 or 2,
+    // and every turn-summary outcome maps to 0/2/3. No other variant may claim 4.
     let errors = [
         RelayError::Usage("u".to_owned()),
         RelayError::SecretInForbiddenPlace("s".to_owned()),
@@ -1144,8 +1147,12 @@ fn exit_code_4_is_never_returned_across_all_outcomes_and_errors() -> TestResult 
     ];
     for e in &errors {
         let c = e.exit_code();
-        assert_ne!(c, 4, "retired exit code 4 returned by {:?}", e.code());
-        assert!((0..=3).contains(&c));
+        if matches!(e, RelayError::TurnLocked { .. }) {
+            assert_eq!(c, EXIT_TURN_LOCKED, "TurnLocked must own distinct exit code 4");
+        } else {
+            assert_ne!(c, EXIT_TURN_LOCKED, "only TurnLocked may return 4, not {:?}", e.code());
+            assert!((1..=2).contains(&c));
+        }
     }
 
     for clean in 0..=3 {
@@ -1167,7 +1174,7 @@ fn exit_code_4_is_never_returned_across_all_outcomes_and_errors() -> TestResult 
             }
             let summary = TurnSummary { reports };
             let c = summary.exit_code();
-            assert_ne!(c, 4);
+            assert_ne!(c, EXIT_TURN_LOCKED);
             assert!((0..=3).contains(&c));
             match (clean, failed) {
                 (_, 0) => assert_eq!(c, EXIT_OK),
@@ -1177,7 +1184,7 @@ fn exit_code_4_is_never_returned_across_all_outcomes_and_errors() -> TestResult 
         }
     }
 
-    // Live subprocess check on TurnLocked also returns 2, never 4.
+    // Live subprocess check: a concurrent-turn TurnLocked returns its distinct exit 4 (#21).
     let tmp = TempDir::new()?;
     let wrapper = write_wrapper(tmp.path())?;
     let seats = write_file_seats(tmp.path())?;
@@ -1207,8 +1214,7 @@ fn exit_code_4_is_never_returned_across_all_outcomes_and_errors() -> TestResult 
         ])
         .output()?;
     let _ = lock_f.unlock();
-    assert_eq!(output.status.code(), Some(2));
-    assert_ne!(output.status.code(), Some(4));
+    assert_eq!(output.status.code(), Some(4));
     Ok(())
 }
 
