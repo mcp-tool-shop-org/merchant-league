@@ -1169,12 +1169,14 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                 .get(&eid)
                 .copied()
                 .unwrap_or(esc.xrpl_sequence);
-            let finish_after_ripple = esc
-                .finish_after_turn
-                .filter(|&ft| ft > current_turn)
-                .map(|ft| outcome.rehydrated_ripple_close + u64::from(ft - current_turn) * 15);
-            let cancel_after_ripple = outcome.rehydrated_ripple_close
-                + u64::from(esc.cancel_after_turn.saturating_sub(current_turn).max(1)) * 60;
+            let (finish_after_ripple, cancel_after_ripple) = native_escrow_deadlines_ripple(
+                outcome.rehydrated_ripple_close,
+                current_turn,
+                esc.finish_after_turn,
+                esc.cancel_after_turn,
+                self.turn_span_ripple_secs,
+                self.engine.state().spec.drand_schedule,
+            )?;
             self.native_escrows.insert(
                 eid,
                 NativeEscrowRecord {
@@ -1818,12 +1820,14 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                         .address()
                         .to_string();
                     let val = format_milli_units(escrow.amount)?;
-                    let finish_after_ripple = escrow
-                        .finish_after_turn
-                        .filter(|&ft| ft > turn)
-                        .map(|ft| ripple_close + u64::from(ft - turn) * 15);
-                    let cancel_after_ripple = ripple_close
-                        + u64::from(escrow.cancel_after_turn.saturating_sub(turn).max(1)) * 60;
+                    let (finish_after_ripple, cancel_after_ripple) = native_escrow_deadlines_ripple(
+                        ripple_close,
+                        turn,
+                        escrow.finish_after_turn,
+                        escrow.cancel_after_turn,
+                        self.turn_span_ripple_secs,
+                        self.engine.state().spec.drand_schedule,
+                    )?;
                     let mut fields = json!({
                         "Amount": {
                             "currency": self.cred_currency,
@@ -1934,12 +1938,13 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                 let dest_addr = self.seat_accounts[usize::from(check.payee)]
                     .address()
                     .to_string();
-                let exp_ripple = u32::try_from(
-                    ripple_close
-                        + u64::from(check.expiration_turn.saturating_sub(turn).max(1))
-                            .saturating_mul(120),
-                )
-                .map_err(|_| StewardError::Protocol("Check expiration overflow".into()))?;
+                let exp_ripple = native_check_expiration_ripple(
+                    ripple_close,
+                    turn,
+                    check.expiration_turn,
+                    self.turn_span_ripple_secs,
+                    self.engine.state().spec.drand_schedule,
+                )?;
                 let (check_id, create_tx_hash) = submit_check_create_with_hash(
                     self.client,
                     &self.seat_accounts[usize::from(seat)],
@@ -2043,8 +2048,11 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             league_standalone::conformance::preimage_sha256_condition_and_fulfillment(
                 &commit_preimage,
             );
-        let cancel_after = u32::try_from(now_close + 3_600)
-            .map_err(|_| StewardError::Protocol("commit Escrow CancelAfter overflow".into()))?;
+        let cancel_after = commit_escrow_cancel_after_ripple(
+            now_close,
+            self.turn_span_ripple_secs,
+            self.engine.state().spec.drand_schedule,
+        )?;
         let memos = encode_commit_memos_json(commitment);
         self.seat_tickets[s_idx].ensure_headroom(
             self.client,
@@ -2647,8 +2655,11 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         }
 
         let (_, now_close) = self.observe_validated_header()?;
-        let cancel_after = u32::try_from(now_close + 3_600)
-            .map_err(|_| StewardError::Protocol("commit Escrow CancelAfter overflow".into()))?;
+        let cancel_after = commit_escrow_cancel_after_ripple(
+            now_close,
+            self.turn_span_ripple_secs,
+            self.engine.state().spec.drand_schedule,
+        )?;
 
         // Ensure ticket headroom across all participating seats in one wave if any is low.
         let mut replenish_indices = Vec::new();
@@ -4711,15 +4722,92 @@ fn seat_identity_credential(identity: SeatIdentity) -> &'static str {
     }
 }
 
+pub(crate) fn effective_turn_span_secs(
+    turn_span_ripple_secs: u64,
+    drand_schedule: Option<DrandSchedule>,
+) -> u64 {
+    turn_span_ripple_secs
+        .max(drand_schedule.map_or(0, |s| s.turn_period_secs))
+        .max(1)
+}
+
+pub(crate) fn native_escrow_deadlines_ripple(
+    base_ripple_close: u64,
+    current_turn: u8,
+    finish_after_turn: Option<u8>,
+    cancel_after_turn: u8,
+    turn_span_ripple_secs: u64,
+    drand_schedule: Option<DrandSchedule>,
+) -> Result<(Option<u64>, u64), StewardError> {
+    let per_turn_secs = effective_turn_span_secs(turn_span_ripple_secs, drand_schedule);
+    let slack_secs = per_turn_secs.min(120);
+    let finish_after_ripple = match finish_after_turn.filter(|&ft| ft > current_turn) {
+        Some(ft) => {
+            let finish_turns = u64::from(ft.saturating_sub(current_turn));
+            let fa = finish_turns
+                .checked_mul(per_turn_secs)
+                .and_then(|s| base_ripple_close.checked_add(s))
+                .ok_or_else(|| StewardError::Protocol("FinishAfter overflow".into()))?;
+            let _ = u32::try_from(fa)
+                .map_err(|_| StewardError::Protocol("FinishAfter overflow".into()))?;
+            Some(fa)
+        }
+        None => None,
+    };
+    let cancel_turns = u64::from(cancel_after_turn.saturating_sub(current_turn).max(1));
+    let mut cancel_after_ripple = cancel_turns
+        .checked_mul(per_turn_secs)
+        .and_then(|s| s.checked_add(slack_secs))
+        .and_then(|s| base_ripple_close.checked_add(s))
+        .ok_or_else(|| StewardError::Protocol("CancelAfter overflow".into()))?;
+    if let Some(fa) = finish_after_ripple {
+        cancel_after_ripple = cancel_after_ripple.max(fa.saturating_add(1));
+    }
+    let _ = u32::try_from(cancel_after_ripple)
+        .map_err(|_| StewardError::Protocol("CancelAfter overflow".into()))?;
+    Ok((finish_after_ripple, cancel_after_ripple))
+}
+
+pub(crate) fn native_check_expiration_ripple(
+    base_ripple_close: u64,
+    current_turn: u8,
+    expiration_turn: u8,
+    turn_span_ripple_secs: u64,
+    drand_schedule: Option<DrandSchedule>,
+) -> Result<u32, StewardError> {
+    let per_turn_secs = effective_turn_span_secs(turn_span_ripple_secs, drand_schedule);
+    let slack_secs = per_turn_secs.min(120);
+    let remaining_turns = u64::from(expiration_turn.saturating_sub(current_turn).max(1));
+    let total = remaining_turns
+        .checked_mul(per_turn_secs)
+        .and_then(|s| s.checked_add(slack_secs))
+        .and_then(|s| base_ripple_close.checked_add(s))
+        .ok_or_else(|| StewardError::Protocol("Check expiration overflow".into()))?;
+    u32::try_from(total).map_err(|_| StewardError::Protocol("Check expiration overflow".into()))
+}
+
+pub(crate) fn commit_escrow_cancel_after_ripple(
+    base_ripple_close: u64,
+    turn_span_ripple_secs: u64,
+    drand_schedule: Option<DrandSchedule>,
+) -> Result<u32, StewardError> {
+    let per_turn_secs = effective_turn_span_secs(turn_span_ripple_secs, drand_schedule);
+    let slack_secs = per_turn_secs.min(120);
+    let offset = per_turn_secs.saturating_add(slack_secs).max(3_600);
+    let total = base_ripple_close
+        .checked_add(offset)
+        .ok_or_else(|| StewardError::Protocol("commit Escrow CancelAfter overflow".into()))?;
+    u32::try_from(total)
+        .map_err(|_| StewardError::Protocol("commit Escrow CancelAfter overflow".into()))
+}
+
 pub(crate) fn charter_credential_expiration_ripple(
     base_ripple_close: u64,
     remaining_turns: u64,
     turn_span_ripple_secs: u64,
     drand_schedule: Option<DrandSchedule>,
 ) -> Result<u32, StewardError> {
-    let per_turn_secs = turn_span_ripple_secs
-        .max(drand_schedule.map_or(0, |s| s.turn_period_secs))
-        .max(1);
+    let per_turn_secs = effective_turn_span_secs(turn_span_ripple_secs, drand_schedule);
     let total_secs = remaining_turns
         .max(1)
         .checked_mul(per_turn_secs)
@@ -8686,6 +8774,431 @@ pub(crate) mod tests {
             u64::from(phoenix_exp) >= 815_000_000 + 6 * 43_200 + 3_600,
             "expected post-Phoenix SeasonMode 6-turn charter expiration, got {phoenix_exp}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn charter_retention_and_replacement_across_turn_6k_reconnect_and_phoenix()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ledger_client::{TestnetFundingConfig, TestnetLedgerClient};
+        use crate::testnet_submit::SubmitPolicy;
+        use league_ledger::client::Testnet;
+        use std::time::Duration;
+
+        let treasury = StandAloneAccount::generate_ed25519()?;
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        let testnet = Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet")?;
+        let client = TestnetLedgerClient::with_config(
+            &testnet,
+            treasury.clone_ed25519()?,
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 3,
+                max_attempts: 1,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 10,
+                ..TestnetFundingConfig::default()
+            },
+        );
+        let schedule = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let table_id = TableId(7422);
+        let (mut spec, deal) =
+            TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 43, schedule)?;
+        for seat in &mut spec.seats {
+            seat.initial_cred = 500 * UNIT_SCALE;
+        }
+        let mut steward = GameTableSteward::bootstrap(&client, spec, 43, deal)?;
+        let steward_addr = steward.steward_account().address().to_owned();
+        let seat0_addr = steward
+            .seat_account(0)
+            .ok_or("missing seat 0")?
+            .address()
+            .to_owned();
+        let seat1_addr = steward
+            .seat_account(1)
+            .ok_or("missing seat 1")?
+            .address()
+            .to_owned();
+
+        // Play Turns 1..=11: Seat 0 wins ClearinghouseBroker at Turn 6 (expires_turn == 12).
+        for turn in 1..=11_u8 {
+            steward.advance_to_commit()?;
+            let mut commits = Vec::new();
+            let mut reveals = Vec::new();
+            for s in 0..4_u8 {
+                let mut bundle = SealedOrderBundle::default();
+                if turn == 6 && s == 0 {
+                    bundle.charter_bids.push(CharterBidOrder {
+                        role: CharterRole::ClearinghouseBroker,
+                        bid_cred: UNIT_SCALE,
+                    });
+                }
+                let reveal = OrderReveal {
+                    bundle,
+                    salt: RevealSalt([s.wrapping_add(turn).wrapping_mul(7).max(1); 32]),
+                };
+                let ch = compute_order_commitment(table_id, Turn(turn), Seat(s), &reveal)?;
+                commits.push((s, ch, [s.wrapping_add(turn).wrapping_add(9).max(1); 32]));
+                reveals.push((s, reveal));
+            }
+            let _ = steward.submit_seat_commits_wave(&commits)?;
+            steward.advance_to_reveal()?;
+            steward.submit_seat_reveals_wave(reveals)?;
+            let round = steward.current_window().expected_drand_round;
+            let _ = steward.sweep_turn(round, &quicknet_sig_for_round(round))?;
+        }
+
+        // At Turn 12 (6k), ArchivistMirror replay must still retain Turn 6's charter (expires_turn == 12).
+        assert_eq!(steward.turn(), 12);
+        let mat_turn12 = steward.archivist().materialize()?;
+        assert!(mat_turn12.active_charters.iter().any(|ch| {
+            ch.role == CharterRole::ClearinghouseBroker && ch.holder == 0 && ch.expires_turn == 12
+        }));
+
+        // Reconnect + Phoenix at Turn 12 must retain last_charter_holders[ClearinghouseBroker] == 0
+        // and re-issue CHARTER_BROKER to Seat 0 on the fresh ledger.
+        let disconnected = steward.into_disconnected();
+        node.wipe_to_fresh_testnet(treasury.address());
+        let mut reconnected = disconnected.reconnect(&client)?;
+        assert_eq!(
+            reconnected
+                .last_charter_holders
+                .get(&CharterRole::ClearinghouseBroker),
+            Some(&0)
+        );
+        let phoenix = reconnected
+            .rehydrate_if_wiped()?
+            .ok_or("expected Phoenix rehydration at turn 12")?;
+        assert_eq!(phoenix.turn, 12);
+        assert_eq!(
+            reconnected
+                .last_charter_holders
+                .get(&CharterRole::ClearinghouseBroker),
+            Some(&0)
+        );
+        assert!(node.has_credential(&steward_addr, &seat0_addr, "CHARTER_BROKER"));
+
+        // On Turn 12 sweep, Seat 1 wins ClearinghouseBroker; Seat 0's credential must be deleted
+        // and Seat 1 must hold the newly issued CHARTER_BROKER credential.
+        reconnected.advance_to_commit()?;
+        let mut t12_commits = Vec::new();
+        let mut t12_reveals = Vec::new();
+        for s in 0..4_u8 {
+            let mut bundle = SealedOrderBundle::default();
+            if s == 1 {
+                bundle.charter_bids.push(CharterBidOrder {
+                    role: CharterRole::ClearinghouseBroker,
+                    bid_cred: 2 * UNIT_SCALE,
+                });
+            }
+            let reveal = OrderReveal {
+                bundle,
+                salt: RevealSalt([s.wrapping_add(12).wrapping_mul(7).max(1); 32]),
+            };
+            let ch = compute_order_commitment(table_id, Turn(12), Seat(s), &reveal)?;
+            t12_commits.push((s, ch, [s.wrapping_add(12).wrapping_add(9).max(1); 32]));
+            t12_reveals.push((s, reveal));
+        }
+        let _ = reconnected.submit_seat_commits_wave(&t12_commits)?;
+        reconnected.advance_to_reveal()?;
+        reconnected.submit_seat_reveals_wave(t12_reveals)?;
+        let round12 = reconnected.current_window().expected_drand_round;
+        let _ = reconnected.sweep_turn(round12, &quicknet_sig_for_round(round12))?;
+
+        assert_eq!(reconnected.turn(), 13);
+        assert!(!node.has_credential(&steward_addr, &seat0_addr, "CHARTER_BROKER"));
+        assert!(node.has_credential(&steward_addr, &seat1_addr, "CHARTER_BROKER"));
+        let mat_turn13 = reconnected.archivist().materialize()?;
+        assert!(mat_turn13.active_charters.iter().any(|ch| {
+            ch.role == CharterRole::ClearinghouseBroker && ch.holder == 1 && ch.expires_turn == 18
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn native_escrow_and_check_deadlines_track_season_mode_turn_span_and_phoenix()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ledger_client::{TestnetFundingConfig, TestnetLedgerClient};
+        use crate::testnet_submit::{SubmitPolicy, XrplRpcClient};
+        use league_ledger::client::Testnet;
+        use std::time::Duration;
+
+        // 1. Direct helper checks across short (60s), LiveClub (900s), and SeasonMode (43_200s).
+        let short_sched = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let (short_fa, short_ca) =
+            native_escrow_deadlines_ripple(815_000_000, 1, Some(2), 4, 60, Some(short_sched))?;
+        assert_eq!(short_fa, Some(815_000_000 + 60));
+        assert_eq!(short_ca, 815_000_000 + 3 * 60 + 60);
+        let short_chk =
+            native_check_expiration_ripple(815_000_000, 1, 4, 60, Some(short_sched))?;
+        assert_eq!(short_chk, 815_000_000 + 3 * 60 + 60);
+
+        let live_club_sched = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 900,
+            turn_period_secs: 900,
+        };
+        let (lc_fa, lc_ca) =
+            native_escrow_deadlines_ripple(815_000_000, 1, Some(2), 4, 400, Some(live_club_sched))?;
+        assert_eq!(lc_fa, Some(815_000_000 + 900));
+        assert_eq!(lc_ca, 815_000_000 + 3 * 900 + 120);
+        assert!(lc_ca > lc_fa.unwrap_or(0));
+
+        let season_sched = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 43_200,
+        };
+        let (sm_fa, sm_ca) =
+            native_escrow_deadlines_ripple(815_000_000, 1, Some(2), 4, 400, Some(season_sched))?;
+        assert_eq!(sm_fa, Some(815_000_000 + 43_200));
+        assert_eq!(sm_ca, 815_000_000 + 3 * 43_200 + 120);
+        assert!(sm_ca > sm_fa.unwrap_or(0));
+        let sm_chk =
+            native_check_expiration_ripple(815_000_000, 1, 4, 400, Some(season_sched))?;
+        assert_eq!(sm_chk, 815_000_000 + 3 * 43_200 + 120);
+
+        // 2. End-to-end SeasonMode (43_200s) live CreateEscrow/CreateCheck + Testnet Phoenix.
+        let treasury = StandAloneAccount::generate_ed25519()?;
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        let testnet = Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet")?;
+        let client = TestnetLedgerClient::with_config(
+            &testnet,
+            treasury.clone_ed25519()?,
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 3,
+                max_attempts: 1,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 10,
+                ..TestnetFundingConfig::default()
+            },
+        );
+        let table_id = TableId(7423);
+        let (mut spec, deal) =
+            TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 47, season_sched)?;
+        for seat in &mut spec.seats {
+            seat.initial_cred = 500 * UNIT_SCALE;
+        }
+        let mut steward = GameTableSteward::bootstrap_with_ripple_turn_span_and_keyring(
+            &client, spec.clone(), 47, deal.clone(), 43_320, None,
+        )?;
+
+        let (_, live_base_close) = client.validated_close_time()?;
+        steward.submit_market_action(MarketAction::CreateCheck {
+            seat: 0,
+            check: CheckProposal {
+                payee: 1,
+                asset: AssetId::Cred,
+                send_max: 5 * UNIT_SCALE,
+                deliver_min: 5 * UNIT_SCALE,
+                due_turn: 2,
+                expiration_turn: 4,
+            },
+        })?;
+        let escrow_cond = compute_preimage_condition(&PreimageSecret([0x44_u8; 32]))?;
+        steward.submit_market_action(MarketAction::CreateEscrow {
+            seat: 0,
+            escrow: EscrowProposal {
+                destination: 2,
+                asset: AssetId::Cred,
+                amount: 5 * UNIT_SCALE,
+                finish_after_turn: Some(2),
+                cancel_after_turn: 4,
+                condition_hash: Some(escrow_cond),
+                bond: None,
+            },
+        })?;
+
+        let live_esc = steward
+            .native_escrows
+            .get(&1)
+            .ok_or("missing live native escrow")?;
+        let live_fa = live_esc
+            .finish_after_ripple
+            .ok_or("missing live finish_after_ripple")?;
+        assert!(live_fa >= live_base_close + 43_320);
+        assert!(live_esc.cancel_after_ripple >= live_base_close + 3 * 43_320 + 120);
+        assert!(live_esc.cancel_after_ripple > live_fa);
+        let live_esc_hash = live_esc
+            .create_tx_hash
+            .as_deref()
+            .ok_or("missing live escrow tx hash")?;
+        let live_esc_tx = client.lookup_tx(live_esc_hash)?;
+        let live_esc_json = live_esc_tx
+            .get("tx_json")
+            .or_else(|| live_esc_tx.get("tx"))
+            .ok_or("missing live escrow tx_json")?;
+        assert_eq!(
+            live_esc_json.get("FinishAfter").and_then(Value::as_u64),
+            Some(live_fa)
+        );
+        assert_eq!(
+            live_esc_json.get("CancelAfter").and_then(Value::as_u64),
+            Some(live_esc.cancel_after_ripple)
+        );
+
+        let live_chk_hash = steward
+            .native_checks
+            .get(&1)
+            .and_then(|c| c.create_tx_hash.as_deref())
+            .ok_or("missing live check tx hash")?;
+        let live_chk_tx = client.lookup_tx(live_chk_hash)?;
+        let live_chk_json = live_chk_tx
+            .get("tx_json")
+            .or_else(|| live_chk_tx.get("tx"))
+            .ok_or("missing live check tx_json")?;
+        let live_chk_exp = live_chk_json
+            .get("Expiration")
+            .and_then(Value::as_u64)
+            .ok_or("missing live check Expiration")?;
+        assert!(live_chk_exp >= live_base_close + 3 * 43_320 + 120);
+
+        steward.advance_to_commit()?;
+        let rev0 = OrderReveal {
+            bundle: SealedOrderBundle::default(),
+            salt: RevealSalt([0x31_u8; 32]),
+        };
+        let ch0 = compute_order_commitment(table_id, Turn(1), Seat(0), &rev0)?;
+        let commit0 = steward.submit_seat_commit_via_xrpld(0, ch0, [0x32_u8; 32])?;
+        let commit_tx = client.lookup_tx(&commit0.tx_hash)?;
+        let commit_json = commit_tx
+            .get("tx_json")
+            .or_else(|| commit_tx.get("tx"))
+            .ok_or("missing commit tx_json")?;
+        let commit_cancel_after = commit_json
+            .get("CancelAfter")
+            .and_then(Value::as_u64)
+            .ok_or("missing commit CancelAfter")?;
+        assert!(commit_cancel_after >= live_base_close + 43_320);
+
+        // Wipe and rehydrate via Testnet Phoenix: re-created escrow & check must retain 43_320s spans.
+        let disconnected = steward.into_disconnected();
+        node.wipe_to_fresh_testnet(treasury.address());
+        let mut reconnected = disconnected.reconnect(&client)?;
+        let _ = reconnected
+            .rehydrate_if_wiped()?
+            .ok_or("expected Testnet Phoenix rehydration")?;
+
+        let phx_esc = reconnected
+            .native_escrows
+            .get(&1)
+            .ok_or("missing post-Phoenix native escrow")?;
+        let phx_fa = phx_esc
+            .finish_after_ripple
+            .ok_or("missing post-Phoenix finish_after_ripple")?;
+        assert!(phx_fa >= 815_000_000 + 43_320);
+        assert!(phx_esc.cancel_after_ripple >= 815_000_000 + 3 * 43_320 + 120);
+        assert!(phx_esc.cancel_after_ripple > phx_fa);
+
+        let phx_esc_hash = phx_esc
+            .create_tx_hash
+            .as_deref()
+            .ok_or("missing post-Phoenix escrow hash")?;
+        let phx_esc_tx = client.lookup_tx(phx_esc_hash)?;
+        let phx_esc_json = phx_esc_tx
+            .get("tx_json")
+            .or_else(|| phx_esc_tx.get("tx"))
+            .ok_or("missing post-Phoenix escrow tx_json")?;
+        let phx_ledger_fa = phx_esc_json
+            .get("FinishAfter")
+            .and_then(Value::as_u64)
+            .ok_or("missing post-Phoenix FinishAfter")?;
+        let phx_ledger_ca = phx_esc_json
+            .get("CancelAfter")
+            .and_then(Value::as_u64)
+            .ok_or("missing post-Phoenix CancelAfter")?;
+        assert!(phx_ledger_fa >= 815_000_000 + 43_320);
+        assert!(phx_ledger_ca >= 815_000_000 + 3 * 43_320 + 120);
+        assert!(phx_ledger_ca > phx_ledger_fa);
+
+        let phx_chk_hash = reconnected
+            .native_checks
+            .get(&1)
+            .and_then(|c| c.create_tx_hash.as_deref())
+            .ok_or("missing post-Phoenix check hash")?;
+        let phx_chk_tx = client.lookup_tx(phx_chk_hash)?;
+        let phx_chk_json = phx_chk_tx
+            .get("tx_json")
+            .or_else(|| phx_chk_tx.get("tx"))
+            .ok_or("missing post-Phoenix check tx_json")?;
+        let phx_chk_exp = phx_chk_json
+            .get("Expiration")
+            .and_then(Value::as_u64)
+            .ok_or("missing post-Phoenix Check Expiration")?;
+        assert!(phx_chk_exp >= 815_000_000 + 3 * 43_320 + 120);
+
+        // 3. Also verify standalone Phoenix (turn_period_secs = 43_200 with turn_span_ripple_secs = 400).
+        let sa_node = ScriptedXrplNode::new();
+        let sa_client = StandAlone::with_transport("http://127.0.0.1:5005", sa_node.clone())?;
+        let mut sa_steward = GameTableSteward::bootstrap(&sa_client, spec, 47, deal)?;
+        sa_steward.submit_market_action(MarketAction::CreateCheck {
+            seat: 0,
+            check: CheckProposal {
+                payee: 1,
+                asset: AssetId::Cred,
+                send_max: 2 * UNIT_SCALE,
+                deliver_min: 2 * UNIT_SCALE,
+                due_turn: 2,
+                expiration_turn: 4,
+            },
+        })?;
+        sa_steward.submit_market_action(MarketAction::CreateEscrow {
+            seat: 0,
+            escrow: EscrowProposal {
+                destination: 2,
+                asset: AssetId::Cred,
+                amount: 2 * UNIT_SCALE,
+                finish_after_turn: Some(2),
+                cancel_after_turn: 4,
+                condition_hash: Some(escrow_cond),
+                bond: None,
+            },
+        })?;
+        let sa_disc = sa_steward.into_disconnected();
+        sa_node.wipe_to_fresh_genesis();
+        let sa_post_client = StandAlone::with_transport("http://127.0.0.1:5005", sa_node)?;
+        let mut sa_post = sa_disc.reconnect(&sa_post_client)?;
+        let _ = sa_post
+            .rehydrate_if_wiped()?
+            .ok_or("expected standalone Phoenix rehydration")?;
+        let sa_phx_esc = sa_post
+            .native_escrows
+            .get(&1)
+            .ok_or("missing standalone post-Phoenix escrow")?;
+        assert!(
+            sa_phx_esc.finish_after_ripple.unwrap_or(0) >= 815_000_000 + 43_200,
+            "expected standalone Phoenix FinishAfter >= 43_200s ahead"
+        );
+        assert!(
+            sa_phx_esc.cancel_after_ripple >= 815_000_000 + 3 * 43_200 + 120,
+            "expected standalone Phoenix CancelAfter >= 3 * 43_200 + 120s ahead"
+        );
+        let sa_chk_hash = sa_post
+            .native_checks
+            .get(&1)
+            .and_then(|c| c.create_tx_hash.as_deref())
+            .ok_or("missing standalone post-Phoenix check hash")?;
+        let sa_chk_tx = sa_post_client.lookup_tx(sa_chk_hash)?;
+        let sa_chk_json = sa_chk_tx
+            .get("tx_json")
+            .or_else(|| sa_chk_tx.get("tx"))
+            .ok_or("missing standalone post-Phoenix check tx_json")?;
+        let sa_chk_exp = sa_chk_json
+            .get("Expiration")
+            .and_then(Value::as_u64)
+            .ok_or("missing standalone post-Phoenix check Expiration")?;
+        assert!(sa_chk_exp >= 815_000_000 + 3 * 43_200 + 120);
         Ok(())
     }
 

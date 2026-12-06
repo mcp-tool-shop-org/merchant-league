@@ -626,12 +626,20 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
             for esc in owned_escrows {
                 let dest_addr = seat_accounts[usize::from(esc.dest_seat)].address();
                 let val = format_milli_units(esc.amount_milli)?;
-                let finish_after_ripple = esc
-                    .finish_after_turn
-                    .filter(|&ft| ft > current_turn)
-                    .map(|ft| wave2_ripple_close + u64::from(ft - current_turn) * 15);
-                let cancel_after_ripple = wave2_ripple_close
-                    + u64::from(esc.cancel_after_turn.saturating_sub(current_turn).max(1)) * 60;
+                let (finish_after_ripple, cancel_after_ripple) =
+                    crate::steward::native_escrow_deadlines_ripple(
+                        wave2_ripple_close,
+                        current_turn,
+                        esc.finish_after_turn,
+                        esc.cancel_after_turn,
+                        materialized.turn_span_ripple_secs,
+                        state.spec.drand_schedule,
+                    )
+                    .map_err(|err| {
+                        StewardError::PhoenixRehydrationFailed(format!(
+                            "Escrow deadline error: {err}"
+                        ))
+                    })?;
                 let mut escrow_leg = json!({
                     "TransactionType": "EscrowCreate",
                     "Account": seat_acc.address(),
@@ -747,12 +755,16 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
         let drawer_acc = &seat_accounts[d_idx];
         let payee_addr = seat_accounts[usize::from(chk.payee_seat)].address();
         let val = format_milli_units(chk.amount_milli)?;
-        let exp_ripple = u32::try_from(
-            wave2_ripple_close
-                + u64::from(chk.expiration_turn.saturating_sub(current_turn).max(1))
-                    .saturating_mul(120),
+        let exp_ripple = crate::steward::native_check_expiration_ripple(
+            wave2_ripple_close,
+            current_turn,
+            chk.expiration_turn,
+            materialized.turn_span_ripple_secs,
+            state.spec.drand_schedule,
         )
-        .map_err(|_| StewardError::PhoenixRehydrationFailed("Check Expiration overflow".into()))?;
+        .map_err(|err| {
+            StewardError::PhoenixRehydrationFailed(format!("Check Expiration error: {err}"))
+        })?;
         check_legs.push((
             cid,
             d_idx,
@@ -892,8 +904,12 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
     for (&seat, ce) in &materialized.active_commit_escrows {
         let s_idx = usize::from(seat);
         let seat_acc = &seat_accounts[s_idx];
-        let cancel_after = u32::try_from(wave2_ripple_close + 3_600)
-            .map_err(|_| StewardError::PhoenixRehydrationFailed("commit Escrow overflow".into()))?;
+        let cancel_after = crate::steward::commit_escrow_cancel_after_ripple(
+            wave2_ripple_close,
+            materialized.turn_span_ripple_secs,
+            state.spec.drand_schedule,
+        )
+        .map_err(|_| StewardError::PhoenixRehydrationFailed("commit Escrow overflow".into()))?;
         let t = pop_ticket_or_err(&mut seat_tickets[s_idx], "commit EscrowCreate")?;
         let qtx = queue_raw_json_tx(
             client,
@@ -1425,12 +1441,20 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
             for esc in owned_escrows {
                 let dest_addr = seat_accounts[usize::from(esc.dest_seat)].address();
                 let val = format_milli_units(esc.amount_milli)?;
-                let finish_after_ripple = esc
-                    .finish_after_turn
-                    .filter(|&ft| ft > current_turn)
-                    .map(|ft| wave2_ripple_close + u64::from(ft - current_turn) * 15);
-                let cancel_after_ripple = wave2_ripple_close
-                    + u64::from(esc.cancel_after_turn.saturating_sub(current_turn).max(1)) * 60;
+                let (finish_after_ripple, cancel_after_ripple) =
+                    crate::steward::native_escrow_deadlines_ripple(
+                        wave2_ripple_close,
+                        current_turn,
+                        esc.finish_after_turn,
+                        esc.cancel_after_turn,
+                        materialized.turn_span_ripple_secs,
+                        state.spec.drand_schedule,
+                    )
+                    .map_err(|err| {
+                        StewardError::PhoenixRehydrationFailed(format!(
+                            "Escrow deadline error: {err}"
+                        ))
+                    })?;
                 let mut escrow_leg = json!({
                     "TransactionType": "EscrowCreate",
                     "Account": seat_acc.address(),
@@ -1530,12 +1554,16 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
         let drawer_acc = &seat_accounts[d_idx];
         let payee_addr = seat_accounts[usize::from(chk.payee_seat)].address();
         let val = format_milli_units(chk.amount_milli)?;
-        let exp_ripple = u32::try_from(
-            wave2_ripple_close
-                + u64::from(chk.expiration_turn.saturating_sub(current_turn).max(1))
-                    .saturating_mul(120),
+        let exp_ripple = crate::steward::native_check_expiration_ripple(
+            wave2_ripple_close,
+            current_turn,
+            chk.expiration_turn,
+            materialized.turn_span_ripple_secs,
+            state.spec.drand_schedule,
         )
-        .map_err(|_| StewardError::PhoenixRehydrationFailed("Check Expiration overflow".into()))?;
+        .map_err(|err| {
+            StewardError::PhoenixRehydrationFailed(format!("Check Expiration error: {err}"))
+        })?;
         check_legs.push((
             cid,
             d_idx,
@@ -1673,8 +1701,12 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
     for (&seat, ce) in &materialized.active_commit_escrows {
         let s_idx = usize::from(seat);
         let seat_acc = &seat_accounts[s_idx];
-        let cancel_after = u32::try_from(wave2_ripple_close + 3_600)
-            .map_err(|_| StewardError::PhoenixRehydrationFailed("commit Escrow overflow".into()))?;
+        let cancel_after = crate::steward::commit_escrow_cancel_after_ripple(
+            wave2_ripple_close,
+            materialized.turn_span_ripple_secs,
+            state.spec.drand_schedule,
+        )
+        .map_err(|_| StewardError::PhoenixRehydrationFailed("commit Escrow overflow".into()))?;
         let seat_pool = seat_ticket_map
             .get_mut(seat_acc.address())
             .ok_or_else(|| StewardError::TicketPoolExhausted("missing seat ticket pool".into()))?;
