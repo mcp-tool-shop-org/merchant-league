@@ -364,6 +364,10 @@ pub fn count_bundle_legs(bundle: &SealedOrderBundle) -> u32 {
     u32::try_from(total).unwrap_or(u32::MAX)
 }
 
+const fn is_zero_u32(val: &u32) -> bool {
+    *val == 0
+}
+
 /// Per-decision structured record written for every round and branch evaluation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvalDecisionRecord {
@@ -417,6 +421,9 @@ pub struct EvalDecisionRecord {
     /// Count of draft/preview tool calls executed in this round (`0..=3`).
     #[serde(default)]
     pub tool_calls_used: u32,
+    /// Count of `SCHEMA_COMMIT` fallback transitions recorded in `relay/calls.jsonl` for this seat-round.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub schema_commit_recoveries: u32,
     /// `true` when reply parsing or JSON schema validation failed on the seat-round.
     #[serde(default)]
     pub parse_failure: bool,

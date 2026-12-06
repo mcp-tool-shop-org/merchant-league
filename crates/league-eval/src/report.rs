@@ -21,8 +21,9 @@ use crate::freeze_gate::JoinedDecisionsFile;
 use crate::mechanisms::parse_json_prose_safe;
 use crate::records::{
     BranchArmOutcome, BranchManifest, BranchSummary, CommunicationMode, EvalArm, EvalManifest,
-    WrongPartCounter,
+    RefusalCodeCounts, WrongPartCounter,
 };
+use crate::reply::ReplyRefusalCode;
 use crate::seed_block::{SEED_BLOCK_SCHEMA_VERSION, SeedBlockManifest};
 
 /// Schema version for [`EvalBranchReport`].
@@ -205,6 +206,21 @@ pub struct ReportArmSummary {
     /// Aggregated §7.2 outgoing talk commitment honour rate (`sum(honoured) / sum(applicable)`, `None` if 0 or omitted).
     #[serde(default)]
     pub honour_rate: Option<f64>,
+    /// Sum of `SCHEMA_COMMIT` fallback recoveries across valid outcomes for this arm.
+    #[serde(default)]
+    pub n_schema_commit_recoveries: usize,
+    /// Valid outcomes with `no_reply == true` classified as `REPLY_SCHEMA_INVALID` (or `parse_failure`).
+    #[serde(default)]
+    pub n_no_reply_schema_invalid: usize,
+    /// Valid outcomes with `no_reply == true` whose discarded payload carried wrong-round content.
+    #[serde(default)]
+    pub n_no_reply_wrong_round: usize,
+    /// Valid outcomes with `no_reply == true` caused by transport/timeout/blank failure (`refusal_code == None`).
+    #[serde(default)]
+    pub n_no_reply_transport_or_blank: usize,
+    /// Per-arm breakdown of structured reply refusal codes and whole-bundle rejections across valid outcomes.
+    #[serde(default)]
+    pub refusal_counts: RefusalCodeCounts,
 }
 
 /// Per-rotation `(seed, rotation_index)` coverage status cross-checked against a `SeedBlockManifest`.
@@ -1098,7 +1114,7 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
         report.wrong_part_refusals.wrong_part_rate_all_rounds
     );
     let _ = writeln!(out, "\nARMS & VOIDED GAMES");
-    let arm_rows: Vec<[String; 9]> = report
+    let arm_rows: Vec<[String; 12]> = report
         .arms
         .iter()
         .map(|row| {
@@ -1118,6 +1134,9 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
                 row.voided_games.to_string(),
                 row.n_seeds.to_string(),
                 row.n_no_reply.to_string(),
+                row.n_reply_refusals.to_string(),
+                row.n_bundle_rejections.to_string(),
+                row.n_schema_commit_recoveries.to_string(),
                 pbrs,
                 ev,
                 norm,
@@ -1133,12 +1152,62 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
             "vgames",
             "seeds",
             "no_reply",
+            "refusals",
+            "bundle_rej",
+            "schema_cmt",
             "mean_pbrs",
             "mean_ev",
             "score_norm",
         ],
-        [true, false, false, false, false, false, false, false, false],
+        [
+            true, false, false, false, false, false, false, false, false, false, false, false,
+        ],
         &arm_rows,
+    );
+
+    let _ = writeln!(out, "\nREFUSALS & NO_REPLY BREAKDOWN");
+    let refusal_rows: Vec<[String; 11]> = report
+        .arms
+        .iter()
+        .map(|row| {
+            let wrong_part = row
+                .refusal_counts
+                .talk_reply_has_orders
+                .saturating_add(row.refusal_counts.act_reply_has_messages);
+            [
+                row.arm.as_str().to_owned(),
+                row.n_no_reply.to_string(),
+                row.n_no_reply_schema_invalid.to_string(),
+                row.n_no_reply_wrong_round.to_string(),
+                row.n_no_reply_transport_or_blank.to_string(),
+                row.refusal_counts.act_reply_invalid.to_string(),
+                row.refusal_counts.talk_reply_invalid.to_string(),
+                row.refusal_counts.reply_schema_invalid.to_string(),
+                wrong_part.to_string(),
+                row.refusal_counts.message_recipient_invalid.to_string(),
+                row.refusal_counts.refused_bundles.to_string(),
+            ]
+        })
+        .collect();
+    append_aligned_table(
+        &mut out,
+        [
+            "arm",
+            "no_reply",
+            "nr_schema",
+            "nr_wrong_rnd",
+            "nr_transport",
+            "act_inv",
+            "talk_inv",
+            "schema_inv",
+            "wrong_part",
+            "msg_rcpt",
+            "bundle_rej",
+        ],
+        [
+            true, false, false, false, false, false, false, false, false, false, false,
+        ],
+        &refusal_rows,
     );
 
     let has_joined = report.arms.iter().any(|row| {
@@ -1497,6 +1566,52 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
                     || l.outcome.decision.refused_bundle_legs > 0
             })
             .count();
+        let n_schema_commit_recoveries: usize = valid
+            .iter()
+            .map(|l| {
+                usize::try_from(l.outcome.decision.schema_commit_recoveries).unwrap_or(usize::MAX)
+            })
+            .sum();
+        let mut n_no_reply_schema_invalid = 0_usize;
+        let mut n_no_reply_wrong_round = 0_usize;
+        let mut n_no_reply_transport_or_blank = 0_usize;
+        let mut refusal_counts = RefusalCodeCounts::default();
+        for leaf in valid {
+            let dec = &leaf.outcome.decision;
+            let parsed_code = dec
+                .refusal_code
+                .as_deref()
+                .and_then(ReplyRefusalCode::from_code_str);
+            if let Some(code) = parsed_code {
+                refusal_counts.record(code);
+            }
+            for _ in &dec.invalid_recipients {
+                refusal_counts.record(ReplyRefusalCode::MessageRecipientInvalid);
+            }
+            if dec.refused_bundle.is_some() || dec.refused_bundle_legs > 0 {
+                refusal_counts.refused_bundles += 1;
+            }
+            if dec.no_reply {
+                match parsed_code {
+                    Some(ReplyRefusalCode::ReplySchemaInvalid) => {
+                        n_no_reply_schema_invalid += 1;
+                    }
+                    Some(
+                        ReplyRefusalCode::TalkReplyHasOrders
+                        | ReplyRefusalCode::ActReplyHasMessages,
+                    ) => {
+                        n_no_reply_wrong_round += 1;
+                    }
+                    _ => {
+                        if dec.parse_failure {
+                            n_no_reply_schema_invalid += 1;
+                        } else {
+                            n_no_reply_transport_or_blank += 1;
+                        }
+                    }
+                }
+            }
+        }
         let mean_tool_calls_used = if n_valid > 0 {
             let sum_calls: u64 = valid
                 .iter()
@@ -1562,6 +1677,11 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
             mean_revision_gain_ev,
             mean_reasoning_chars,
             honour_rate,
+            n_schema_commit_recoveries,
+            n_no_reply_schema_invalid,
+            n_no_reply_wrong_round,
+            n_no_reply_transport_or_blank,
+            refusal_counts,
         });
     }
 
@@ -1686,6 +1806,11 @@ mod tests {
                     mean_revision_gain_ev: None,
                     mean_reasoning_chars: None,
                     honour_rate: None,
+                    n_schema_commit_recoveries: 0,
+                    n_no_reply_schema_invalid: 0,
+                    n_no_reply_wrong_round: 0,
+                    n_no_reply_transport_or_blank: 0,
+                    refusal_counts: RefusalCodeCounts::default(),
                 },
                 ReportArmSummary {
                     arm: EvalArm::On,
@@ -1708,6 +1833,11 @@ mod tests {
                     mean_revision_gain_ev: None,
                     mean_reasoning_chars: None,
                     honour_rate: None,
+                    n_schema_commit_recoveries: 0,
+                    n_no_reply_schema_invalid: 0,
+                    n_no_reply_wrong_round: 0,
+                    n_no_reply_transport_or_blank: 1,
+                    refusal_counts: RefusalCodeCounts::default(),
                 },
             ],
             contrasts: vec![
@@ -1825,6 +1955,11 @@ mod tests {
                     mean_revision_gain_ev: Some(-18.25),
                     mean_reasoning_chars: Some(9876.5),
                     honour_rate: Some(0.75),
+                    n_schema_commit_recoveries: 0,
+                    n_no_reply_schema_invalid: 0,
+                    n_no_reply_wrong_round: 0,
+                    n_no_reply_transport_or_blank: 0,
+                    refusal_counts: RefusalCodeCounts::default(),
                 },
                 ReportArmSummary {
                     arm: EvalArm::On,
@@ -1847,6 +1982,11 @@ mod tests {
                     mean_revision_gain_ev: None,
                     mean_reasoning_chars: None,
                     honour_rate: None,
+                    n_schema_commit_recoveries: 0,
+                    n_no_reply_schema_invalid: 0,
+                    n_no_reply_wrong_round: 0,
+                    n_no_reply_transport_or_blank: 0,
+                    refusal_counts: RefusalCodeCounts::default(),
                 },
             ],
             contrasts: Vec::new(),
@@ -2085,5 +2225,290 @@ mod tests {
         assert_eq!(summary.rotations[3].observed_voided_arms, vec![EvalArm::On]);
         assert_eq!(summary.rotations[4].status, "missing");
         assert_eq!(summary.rotations[4].seed, 11);
+    }
+
+    #[test]
+    fn run_report_breaks_down_refusals_no_reply_subreasons_and_schema_commit() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "ml_eval_report_telemetry_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+
+        let mut host = match league_core::EvalHost::from_standard_setup_with_model_seats(
+            league_core::TableId(991),
+            4,
+            7,
+            10,
+            &[false, true, true, true],
+        ) {
+            Ok(h) => h,
+            Err(e) => panic!("host: {e}"),
+        };
+        if let Err(e) = host.apply_act_submissions(&BTreeMap::new()) {
+            panic!("apply empty: {e}");
+        }
+        let receipt = match host.sweep_turn() {
+            Ok(r) => r,
+            Err(e) => panic!("sweep: {e}"),
+        };
+
+        let make_leaf = |sub: &str,
+                         gid: &str,
+                         arm: EvalArm,
+                         round: league_relay::Round,
+                         no_reply: bool,
+                         parse_failure: bool,
+                         refusal_code: Option<&str>,
+                         invalid_recipients: Vec<String>,
+                         refused_bundle_legs: u32,
+                         schema_commit_recoveries: u32| {
+            let dir = root.join(sub);
+            assert!(fs::create_dir_all(&dir).is_ok());
+            let dec = crate::records::EvalDecisionRecord {
+                game_id: gid.to_owned(),
+                table_id: 991,
+                day: 1,
+                round,
+                seat: 0,
+                guild: "Foundry".to_owned(),
+                arm,
+                communication: CommunicationMode::Talk,
+                seat_kind: "Model".to_owned(),
+                keeps_notes: false,
+                notes_present: false,
+                raw_reply: None,
+                discarded_reply_path: None,
+                discarded_reply_sha256: None,
+                attempts: 1,
+                failed_attempts: Vec::new(),
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                wall_secs: Some(0.05),
+                tool_calls_used: 0,
+                schema_commit_recoveries,
+                parse_failure,
+                refused_market_actions: 0,
+                refused_bundle_legs,
+                cleared_non_empty_actions: false,
+                intermediate_bundle_sha256s: Vec::new(),
+                prompt_token_ids_sha256s: Vec::new(),
+                prompt_token_ids_source: None,
+                prompt_token_ids_template_check: None,
+                reply_token_ids: Vec::new(),
+                reply_top_logprobs: Vec::new(),
+                loaded_history_sha256: BTreeMap::new(),
+                refusal_code: refusal_code.map(str::to_owned),
+                refusal_reason: None,
+                invalid_recipients,
+                no_reply,
+                apply_report: None,
+                refused_bundle: None,
+                club_bot_baseline: None,
+            };
+            let outcome = BranchArmOutcome {
+                source_game_id: gid.to_owned(),
+                table_id: 991,
+                day: 1,
+                focal_seat: 0,
+                focal_guild: "Foundry".to_owned(),
+                arm,
+                communication: CommunicationMode::Talk,
+                decision: dec,
+                receipt: receipt.clone(),
+            };
+            let manifest = EvalManifest {
+                game_id: gid.to_owned(),
+                table_id: 991,
+                seed: 7,
+                arm,
+                communication: CommunicationMode::Talk,
+                eval_reply_wording_arm: "v2_eval_reply_2026_11_21_r1".to_owned(),
+                relay_wording_arm: arm.as_str().to_owned(),
+                wrapper_version: "v2_seat_brief_2026_11_21_r3".to_owned(),
+                wrapper_sha256: "b".repeat(64),
+                pass_b_limit: "0".to_owned(),
+                played_turns: 1,
+                crate_git_sha: "a".repeat(40),
+                wording_digests: None,
+                serving: None,
+                serving_env_snapshot: BTreeMap::new(),
+                seats: Vec::new(),
+                seat_regents: BTreeMap::new(),
+                turn_regent_audit: Vec::new(),
+                voided: false,
+                void_error_code: None,
+                voided_games_by_arm: BTreeMap::new(),
+                refusal_counts_by_seat: BTreeMap::new(),
+                refusal_counts_by_arm: BTreeMap::new(),
+                wrong_part_refusals: WrongPartCounter::default(),
+            };
+            match (
+                serde_json::to_string_pretty(&outcome),
+                serde_json::to_string_pretty(&manifest),
+            ) {
+                (Ok(o), Ok(m)) => {
+                    assert!(fs::write(dir.join("outcome.json"), o).is_ok());
+                    assert!(fs::write(dir.join("manifest.json"), m).is_ok());
+                }
+                _ => panic!("serialize report test fixture"),
+            }
+        };
+
+        make_leaf(
+            "g0/on",
+            "g0",
+            EvalArm::On,
+            league_relay::Round::Act,
+            false,
+            false,
+            None,
+            Vec::new(),
+            0,
+            1,
+        );
+        make_leaf(
+            "g1/on",
+            "g1",
+            EvalArm::On,
+            league_relay::Round::Act,
+            true,
+            true,
+            Some("REPLY_SCHEMA_INVALID"),
+            Vec::new(),
+            0,
+            0,
+        );
+        make_leaf(
+            "g2/on",
+            "g2",
+            EvalArm::On,
+            league_relay::Round::Act,
+            true,
+            false,
+            Some("ACT_REPLY_HAS_MESSAGES"),
+            Vec::new(),
+            0,
+            0,
+        );
+        make_leaf(
+            "g3/on",
+            "g3",
+            EvalArm::On,
+            league_relay::Round::Act,
+            true,
+            false,
+            None,
+            Vec::new(),
+            0,
+            0,
+        );
+        make_leaf(
+            "g4/on",
+            "g4",
+            EvalArm::On,
+            league_relay::Round::Act,
+            false,
+            true,
+            Some("ACT_REPLY_INVALID"),
+            Vec::new(),
+            2,
+            0,
+        );
+        make_leaf(
+            "g5/on",
+            "g5",
+            EvalArm::On,
+            league_relay::Round::Talk,
+            false,
+            true,
+            Some("TALK_REPLY_INVALID"),
+            vec!["MESSAGE_RECIPIENT_INVALID: Quarry[0]: unknown".to_owned()],
+            0,
+            0,
+        );
+
+        let res = match run_report(&ReportOptions {
+            branch_dirs: vec![root.clone()],
+            bootstrap_samples: 50,
+            ..ReportOptions::default()
+        }) {
+            Ok(r) => r,
+            Err(e) => panic!("run_report: {e}"),
+        };
+        assert_eq!(res.report.arms.len(), 1);
+        let on = &res.report.arms[0];
+        assert_eq!(on.n_valid_outcomes, 6);
+        assert_eq!(on.n_no_reply, 3);
+        assert_eq!(on.n_no_reply_schema_invalid, 1);
+        assert_eq!(on.n_no_reply_wrong_round, 1);
+        assert_eq!(on.n_no_reply_transport_or_blank, 1);
+        assert_eq!(on.n_reply_refusals, 4);
+        assert_eq!(on.n_bundle_rejections, 1);
+        assert_eq!(on.n_schema_commit_recoveries, 1);
+        assert_eq!(on.refusal_counts.reply_schema_invalid, 1);
+        assert_eq!(on.refusal_counts.act_reply_has_messages, 1);
+        assert_eq!(on.refusal_counts.act_reply_invalid, 1);
+        assert_eq!(on.refusal_counts.talk_reply_invalid, 1);
+        assert_eq!(on.refusal_counts.message_recipient_invalid, 1);
+        assert_eq!(on.refusal_counts.refused_bundles, 1);
+
+        let lines: Vec<&str> = res.text.lines().collect();
+        let arms_idx = lines
+            .iter()
+            .position(|l| *l == "ARMS & VOIDED GAMES")
+            .unwrap_or(usize::MAX);
+        assert!(arms_idx.saturating_add(2) < lines.len(), "{}", res.text);
+        assert!(lines[arms_idx + 1].contains("refusals"), "{}", res.text);
+        assert!(lines[arms_idx + 1].contains("bundle_rej"), "{}", res.text);
+        assert!(lines[arms_idx + 1].contains("schema_cmt"), "{}", res.text);
+        assert_eq!(
+            lines[arms_idx + 2].len(),
+            lines[arms_idx + 1].len(),
+            "{}",
+            res.text
+        );
+
+        let bd_idx = lines
+            .iter()
+            .position(|l| *l == "REFUSALS & NO_REPLY BREAKDOWN")
+            .unwrap_or(usize::MAX);
+        assert!(bd_idx.saturating_add(2) < lines.len(), "{}", res.text);
+        assert_eq!(
+            lines[bd_idx + 2].len(),
+            lines[bd_idx + 1].len(),
+            "{}",
+            res.text
+        );
+
+        // Legacy ReportArmSummary JSON lacking the new fields deserializes with defaults.
+        let legacy_json = r#"{
+            "arm": "off",
+            "n_total_outcomes": 1,
+            "n_valid_outcomes": 1,
+            "n_voided_outcomes": 0,
+            "voided_games": 0,
+            "n_seeds": 1,
+            "n_states": 1,
+            "n_no_reply": 0,
+            "n_reply_refusals": 0,
+            "n_bundle_rejections": 0,
+            "mean_tool_calls_used": 0.0,
+            "mean_pbrs_delta": 0.0,
+            "mean_ev_total_equity": null,
+            "mean_score_norm": null
+        }"#;
+        let legacy_parsed: ReportArmSummary = match serde_json::from_str(legacy_json) {
+            Ok(v) => v,
+            Err(e) => panic!("legacy ReportArmSummary deserialize: {e}"),
+        };
+        assert_eq!(legacy_parsed.n_schema_commit_recoveries, 0);
+        assert_eq!(legacy_parsed.n_no_reply_schema_invalid, 0);
+        assert_eq!(legacy_parsed.refusal_counts, RefusalCodeCounts::default());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
