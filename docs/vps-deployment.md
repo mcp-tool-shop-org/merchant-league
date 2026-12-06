@@ -48,8 +48,10 @@ The script is idempotent and configures:
 - `/var/lib/merchant-league` (`0750`), `/var/backups/merchant-league` (`0750`), `/etc/merchant-league` (`0700`)
 - Official Caddy 2 Debian package + `/etc/caddy/Caddyfile` + `caddy validate`
 - `systemd-timesyncd` NTP synchronization
-- `ufw` firewall allowing **only** `22/tcp`, `80/tcp`, and `443/tcp` (explicitly denying public `8470/tcp`)
+- `ufw` firewall allowing **only** `22/tcp`, `80/tcp`, and `443/tcp` (explicitly denying public access to `${STEWARD_PORT}/tcp`, default `8470/tcp`)
 - `league-steward.service`, `league-steward-backup.service`, and `league-steward-backup.timer`
+
+When both `/etc/caddy/env/merchant-league.env` and `/etc/merchant-league/league-steward.env` exist, `provision-ubuntu.sh` verifies that `STEWARD_PORT` matches across both files before updating `ufw` and validating `/etc/caddy/Caddyfile`. While `STEWARD_DOMAIN` remains `table.example.invalid`, `provision-ubuntu.sh` logs a warning and skips enabling/starting `caddy.service` so ACME issuance does not fail; once you set a real domain and re-run `provision-ubuntu.sh`, it reloads an already-active `caddy.service` or enables/starts it cleanly.
 
 Edit both environment files to set your public hostname and desired table parameters:
 
@@ -58,9 +60,9 @@ sudo nano /etc/caddy/env/merchant-league.env
 sudo nano /etc/merchant-league/league-steward.env
 ```
 
-Keep `/etc/caddy/env/merchant-league.env` limited to `STEWARD_DOMAIN` and `STEWARD_PORT` so the `caddy` user never needs read access to `/etc/merchant-league/`.
+Keep `/etc/caddy/env/merchant-league.env` limited to `STEWARD_DOMAIN` and `STEWARD_PORT` (matching `/etc/merchant-league/league-steward.env`) so the `caddy` user never needs read access to `/etc/merchant-league/`.
 
-> **Required VPS unit settings:** `league-steward.service`, `league-steward-backup.service`, `backup-wal.sh`, and `Caddyfile` require `STEWARD_BIND_HOST=127.0.0.1` (neither `Caddyfile` nor `league-steward healthcheck` / `ExecStartPost` brackets IPv6 `::1`), a non-empty `STEWARD_PORT` (default `8470`, required by `league-steward.service` `ExecStartPre`/`ExecStartPost`), and `STEWARD_DATA_DIR=/var/lib/merchant-league` (matching the systemd `WorkingDirectory`, `ReadWritePaths`, and `.shutdown-requested` sentinel paths). Keep these values set in `/etc/merchant-league/league-steward.env`.
+> **Required VPS unit settings:** `league-steward.service`, `league-steward-backup.service`, `backup-wal.sh`, and `Caddyfile` require `STEWARD_BIND_HOST=127.0.0.1` (neither `Caddyfile` nor `league-steward healthcheck` / `ExecStartPost` brackets IPv6 `::1`), a numeric `STEWARD_PORT` in `1..65535` (default `8470`, validated by `ExecStartPre` and required by `ExecStartPost`), `STEWARD_DATA_DIR=/var/lib/merchant-league` (matching the systemd `WorkingDirectory`, `ReadWritePaths`, and `.shutdown-requested` sentinel paths), and readable `STEWARD_KEYRING_FILE` (`/etc/merchant-league/keyring.json`) and `STEWARD_TREASURY_FILE` (`/etc/merchant-league/treasury.json`) files. Keep these values set in `/etc/merchant-league/league-steward.env`.
 
 ---
 
@@ -73,6 +75,42 @@ cargo build --release -p league-steward --bin league-steward --locked
 sudo install -m 0755 -o root -g root target/release/league-steward /usr/local/bin/league-steward
 /usr/local/bin/league-steward --version
 ```
+
+### Safe Binary Upgrade & Rollback
+
+When upgrading `/usr/local/bin/league-steward` on an active table:
+
+1. Stop the backup timer and daemon cleanly (waiting for any active backup unit to finish first):
+   ```bash
+   sudo systemctl stop league-steward-backup.timer
+   sudo systemctl stop league-steward.service
+   ```
+2. Preserve the previous binary and take a manual pre-upgrade WAL snapshot (passing `REQUIRE_DB=1` so a missing database aborts loudly):
+   ```bash
+   sudo cp -p /usr/local/bin/league-steward /usr/local/bin/league-steward.prev
+   sudo -u merchant-league REQUIRE_DB=1 /usr/local/bin/merchant-league-backup-wal.sh
+   ```
+3. Install the replacement binary and verify its version:
+   ```bash
+   sudo install -m 0755 -o root -g root target/release/league-steward /usr/local/bin/league-steward
+   /usr/local/bin/league-steward --version
+   ```
+4. Run read-only `status` and `reconcile` checks before starting the daemon:
+   ```bash
+   sudo -u merchant-league /usr/local/bin/league-steward status --data-dir /var/lib/merchant-league
+   sudo -u merchant-league /usr/local/bin/league-steward reconcile \
+     --data-dir /var/lib/merchant-league \
+     --keyring-file /etc/merchant-league/keyring.json \
+     --treasury-file /etc/merchant-league/treasury.json
+   ```
+5. Restart `league-steward.service` and `league-steward-backup.timer`, then confirm `/v1/healthz`:
+   ```bash
+   sudo systemctl start league-steward.service
+   sudo systemctl start league-steward-backup.timer
+   curl -fsS "https://<your-domain>/v1/healthz"
+   ```
+
+To **roll back** if the new binary fails startup or health checks: stop `league-steward-backup.timer` and `league-steward.service`, restore `/usr/local/bin/league-steward.prev` over `/usr/local/bin/league-steward` (and restore the pre-upgrade WAL snapshot per Section 8 if on-disk state was modified), verify read-only `status` and `reconcile`, and start `league-steward.service` and `league-steward-backup.timer`.
 
 ---
 
@@ -113,7 +151,7 @@ sudo -u merchant-league bash -c '
   set +a
   /usr/local/bin/league-steward serve --stop-file "$STOP_FILE" &
   PID=$!
-  /usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}" --retries 180 --retry-delay-ms 1000
+  /usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}" --retries 240 --retry-delay-ms 1000
   touch "$STOP_FILE"
   wait "$PID"
 '
@@ -127,12 +165,17 @@ sudo systemctl enable caddy.service && sudo systemctl restart caddy.service
 sudo systemctl enable --now league-steward-backup.timer
 ```
 
-Verify readiness locally and through Caddy 2 HTTPS:
+> **Startup & Phoenix timeout tuning:** Live XRPL Testnet qualification measured new-table bootstrap at `99.8s` and 3-Wave Phoenix wipe rehydration at `92.08s` (down from `198.89s` prior to HTTP keep-alive and expanded-ledger caching; see `docs/receipts/phase4a-testnet-qualification-2026-11-30/README.md`). `league-steward.service` therefore sets `ExecStartPost` `--retries 240 --retry-delay-ms 1000` (`240s` readiness window) under `TimeoutStartSec=300s`, and bounds permanent failure loops via `[Unit]` `StartLimitIntervalSec=120s` / `StartLimitBurst=5` and `RestartPreventExitStatus=1`. If Testnet RPC congestion or larger tables push startup past `240s`, raise `--retries` and `TimeoutStartSec=` together via a systemd override (`sudo systemctl edit league-steward.service`).
+
+Verify readiness locally, through Caddy 2 HTTPS, and with an initial WAL backup smoke test:
 
 ```bash
 /usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}"
 sudo -u merchant-league /usr/local/bin/league-steward status --data-dir /var/lib/merchant-league
 curl -fsS "https://<your-domain>/v1/healthz"
+sudo systemctl is-active league-steward-backup.timer
+sudo systemctl start league-steward-backup.service
+ls -ld /var/backups/merchant-league/steward-*
 ```
 
 ---
@@ -176,23 +219,53 @@ Each player's Ed25519 session key lives solely in their own local `<save-dir>/.l
   ```
 - **Service logs:** `journalctl -u league-steward -f` (structured JSON lines, secret-scrubbed).
 - **Caddy access logs:** `/var/log/caddy/merchant-league-access.log` (`X-Game-Signature` redacted to `[REDACTED]`).
-- **Automated hourly backups:** `league-steward-backup.timer` runs `/usr/local/bin/merchant-league-backup-wal.sh`, writing verified snapshots to `/var/backups/merchant-league/steward-<UTC>/` with 14-day retention.
+- **Automated hourly backups:** `league-steward-backup.timer` runs `/usr/local/bin/merchant-league-backup-wal.sh`, writing verified snapshots to `/var/backups/merchant-league/steward-<UTC>/`. Retention defaults to `STEWARD_BACKUP_RETENTION_DAYS=14`, always preserving at least `MIN_SNAPSHOTS=5` newest valid snapshots regardless of age and capping total snapshots at `MAX_SNAPSHOTS=168`. Before initial bootstrap (`meta.json` absent and `REQUIRE_DB=0`), a missing `steward.sqlite3` logs `PRE_BOOTSTRAP_NO_DB` and exits `0`; once `meta.json` exists (or `REQUIRE_DB=1`), a missing `steward.sqlite3` fails loudly with `exit 1`.
+- **Backup freshness & failure alerting:** Verify timer health, recent journal runs, and newest snapshot age regularly, and optionally attach an `OnFailure=` unit drop-in (`sudo systemctl edit league-steward-backup.service` with `[Unit]\nOnFailure=<your-alert-unit>@%n.service`):
+  ```bash
+  systemctl status league-steward-backup.timer
+  journalctl -u league-steward-backup -n 20 --no-pager
+  find /var/backups/merchant-league -mindepth 1 -maxdepth 1 -type d -name 'steward-*' -printf '%T@ %Tc %p\n' | sort -rn | head -n 5
+  ```
 - **Seed backups (separate & encrypted):** Back up `/etc/merchant-league/keyring.json` and `/etc/merchant-league/treasury.json` separately in an encrypted vault — never mix them into plain `/var/backups/merchant-league/` archives.
 
 ### Restoring from a WAL Backup
 
-```bash
-BACKUP_SRC="/var/backups/merchant-league/steward-<STAMP>"
-if sudo -u merchant-league test -f "$BACKUP_SRC/steward.sqlite3" \
-  && [ "$(sudo -u merchant-league sqlite3 "$BACKUP_SRC/steward.sqlite3" "PRAGMA integrity_check;")" = "ok" ]; then
-  sudo systemctl stop league-steward.service
-  sudo -u merchant-league rm -f /var/lib/merchant-league/steward.sqlite3*
-  sudo -u merchant-league cp -p "$BACKUP_SRC"/* /var/lib/merchant-league/
-  sudo systemctl start league-steward.service
-else
-  echo "Restore aborted: missing or corrupt backup at $BACKUP_SRC/steward.sqlite3" >&2
-fi
-```
+1. Verify the candidate snapshot's integrity and ownership/permissions (`merchant-league:merchant-league`, mode `0640`/`0750`):
+   ```bash
+   BACKUP_SRC="/var/backups/merchant-league/steward-<STAMP>"
+   sudo -u merchant-league test -f "$BACKUP_SRC/steward.sqlite3" \
+     && [ "$(sudo -u merchant-league sqlite3 "$BACKUP_SRC/steward.sqlite3" "PRAGMA integrity_check;")" = "ok" ]
+   ls -la "$BACKUP_SRC"
+   ```
+2. Stop `league-steward-backup.timer` (waiting for any active `league-steward-backup.service` run to finish) **before** stopping `league-steward.service` so an hourly backup cannot race with file replacement:
+   ```bash
+   sudo systemctl stop league-steward-backup.timer
+   while systemctl is-active --quiet league-steward-backup.service; do sleep 1; done
+   sudo systemctl stop league-steward.service
+   ```
+3. Archive or remove stale `steward.sqlite3*` **and** `archivist.json`, `reserve-pool.json`, and `meta.json` in `/var/lib/merchant-league/` so older SQLite state is never paired with newer JSON files, then copy the verified snapshot into `/var/lib/merchant-league/`:
+   ```bash
+   sudo -u merchant-league rm -f \
+     /var/lib/merchant-league/steward.sqlite3* \
+     /var/lib/merchant-league/archivist.json \
+     /var/lib/merchant-league/reserve-pool.json \
+     /var/lib/merchant-league/meta.json
+   sudo -u merchant-league cp -p "$BACKUP_SRC"/* /var/lib/merchant-league/
+   ```
+4. Run read-only `status` and `reconcile` checks before starting the daemon:
+   ```bash
+   sudo -u merchant-league /usr/local/bin/league-steward status --data-dir /var/lib/merchant-league
+   sudo -u merchant-league /usr/local/bin/league-steward reconcile \
+     --data-dir /var/lib/merchant-league \
+     --keyring-file /etc/merchant-league/keyring.json \
+     --treasury-file /etc/merchant-league/treasury.json
+   ```
+5. Start `league-steward.service`, confirm `/v1/healthz`, and restart `league-steward-backup.timer`:
+   ```bash
+   sudo systemctl start league-steward.service
+   curl -fsS "https://<your-domain>/v1/healthz"
+   sudo systemctl start league-steward-backup.timer
+   ```
 
 ---
 
@@ -206,6 +279,28 @@ Public XRPL Testnet resets periodically. On restart (or after a reset is detecte
 4. Persists the updated `archivist.json` + `reserve-pool.json` atomically, restores `StewardTableCoordinator` with **zero turn-timer resets**, and emits `{"event":"phoenix_rehydrated",...}`.
 
 If the Master Treasury itself was wiped during a Testnet reset, run `sudo -u merchant-league /usr/local/bin/league-steward preflight --treasury-file /etc/merchant-league/treasury.json --prewarm-xrp 400` first so the recovered `treasury.json` retains `0600` `merchant-league:merchant-league` ownership before starting `league-steward.service`.
+
+### Post-Reset & Post-Phoenix Operator Verification
+
+After a Testnet wipe and automatic Phoenix rehydration, verify all three checks before resuming normal monitoring:
+
+1. **Confirm Phoenix rehydration event in journald:**
+   ```bash
+   journalctl -u league-steward -n 100 --no-pager | grep phoenix_rehydrated
+   ```
+2. **Verify `/v1/healthz` turn continuity and cleared degradation:** confirm `"degraded": false` and that `"turn"` matches the pre-reset turn (confirming zero turn-timer resets):
+   ```bash
+   curl -fsS "https://<your-domain>/v1/healthz"
+   ```
+3. **Run the post-reset amendment alignment check** (see `docs/design-v2.md` line 375): re-run `league-steward preflight` and verify via read-only `feature` RPC against Testnet (`https://s.altnet.rippletest.net:51234`) that all 9 required protocol features (`BatchV1_1`, `PermissionDelegationV1_1`, `PriceOracle`, `TokenEscrow`, `PermissionedDEX`, `Credentials`, `Checks`, `Clawback`, and `TicketBatch`) remain active after the Testnet reset:
+   ```bash
+   sudo -u merchant-league /usr/local/bin/league-steward preflight \
+     --treasury-file /etc/merchant-league/treasury.json \
+     --prewarm-xrp 400
+   curl -fsS -X POST https://s.altnet.rippletest.net:51234 \
+     -H 'Content-Type: application/json' \
+     -d '{"method":"feature","params":[{}]}' | head -c 4096
+   ```
 
 ---
 
