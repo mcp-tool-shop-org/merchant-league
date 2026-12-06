@@ -5955,9 +5955,9 @@ fn llama_server_tools_and_schema_commit_end_to_end_across_off_control_on() {
         if expect_multi_turn {
             assert_eq!(msgs.len(), 4);
             assert_eq!(msgs[2]["role"], json!("assistant"));
-            assert_eq!(msgs[2]["tool_calls"][0]["id"], json!("call00001"));
+            assert_eq!(msgs[2]["tool_calls"][0]["id"], json!("call_preflight_1"));
             assert_eq!(msgs[3]["role"], json!("tool"));
-            assert_eq!(msgs[3]["tool_call_id"], json!("call00001"));
+            assert_eq!(msgs[3]["tool_call_id"], json!("call_preflight_1"));
         } else {
             assert_eq!(msgs.len(), 2);
         }
@@ -6109,7 +6109,7 @@ fn startup_apply_template_tool_and_tool_call_id_preflight_fails_fast() {
     let play_tpl_bodies = must_ok(play_reject_tx.tpl_bodies.lock(), "lock play tpl_bodies");
     assert_eq!(play_tpl_bodies.len(), 2);
     let multi_req: Value = must_ok(serde_json::from_str(&play_tpl_bodies[1]), "parse multi_req");
-    assert_eq!(multi_req["messages"][3]["tool_call_id"], json!("call00001"));
+    assert_eq!(multi_req["messages"][3]["tool_call_id"], json!("call_preflight_1"));
     drop(play_tpl_bodies);
 
     // 3. `branch --arms off,control,on`: fails fast at startup BEFORE running `off` or writing `--out`.

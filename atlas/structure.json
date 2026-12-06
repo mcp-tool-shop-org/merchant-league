@@ -7273,7 +7273,7 @@
           "path": "crates/league-eval/tests/fixtures/day-01-talk-Foundry.expected.md"
         },
         {
-          "hash": "2a51d0d213d07792f5fcd684ff12d5cda95af1e2ed01c9c419b4f7bf2649621b",
+          "hash": "c30443922ad636989ed2c8ea84374b3e446d7d071f2e1286eb769ed3340a87fa",
           "importsFiles": [
             "crates/league-core/src/lib.rs",
             "crates/league-eval/src/lib.rs",
@@ -43272,7 +43272,7 @@
   ],
   "engine": "1.28.0",
   "generatedFrom": {
-    "commit": "fb0954cab626ed4f04670da4a302dba1234b8373",
+    "commit": "f148433acbb72292c0bb586e1b9f3e73272176ae",
     "tracked": 740
   },
   "landings": [

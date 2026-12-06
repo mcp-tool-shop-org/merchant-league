@@ -113,41 +113,26 @@
     "fileCounts": {
       "added": 0,
       "assigned": 0,
-      "changed": 13,
+      "changed": 1,
       "moved": 0,
-      "parts": 5,
+      "parts": 1,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
         "kind": "counts",
-        "sentence": "Nothing structural changed since 2026-12-06; 13 files changed content.",
+        "sentence": "Nothing structural changed since 2026-12-06; 1 file changed content.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "bc59d601776f6583defd5a83a60befb0354ba1a7",
-      "generatedAt": "2026-12-06T19:37:46.435Z"
+      "commit": "fb0954cab626ed4f04670da4a302dba1234b8373",
+      "generatedAt": "2026-12-06T20:23:17.604Z"
     },
     "unchanged": true
   },
   "changesTogether": [
-    {
-      "a": "crates/league-seat-ui/src/composer.rs",
-      "b": "crates/league-seat-ui/src/render.rs",
-      "either": 8,
-      "partLabels": [
-        "league-seat-ui",
-        "league-seat-ui"
-      ],
-      "parts": [
-        "league-seat-ui",
-        "league-seat-ui"
-      ],
-      "relation": "inside",
-      "shared": 8
-    },
     {
       "a": "crates/league-scorer/src/cli.rs",
       "b": "crates/league-scorer/src/error.rs",
@@ -207,14 +192,29 @@
       ],
       "relation": "inside",
       "shared": 5
+    },
+    {
+      "a": "crates/league-scorer/src/error.rs",
+      "b": "crates/league-scorer/src/rollout.rs",
+      "either": 5,
+      "partLabels": [
+        "league-scorer",
+        "league-scorer"
+      ],
+      "parts": [
+        "league-scorer",
+        "league-scorer"
+      ],
+      "relation": "inside",
+      "shared": 5
     }
   ],
   "changesTogetherNote": [
     "Confidence is low: fewer than 25 source files reach 10 revisions in the window.",
-    "Window: 180 days; a pair counts from 3 shared commits, since 17 source files reach 10 revisions; the floor rises to 10 when 25 do."
+    "Window: 180 days; a pair counts from 3 shared commits, since 18 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "fb0954cab626ed4f04670da4a302dba1234b8373",
+  "commit": "f148433acbb72292c0bb586e1b9f3e73272176ae",
   "defaultBranch": "main",
   "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
@@ -951,7 +951,7 @@
   ],
   "engine": "1.28.0",
   "generated": [],
-  "generatedAt": "2026-12-06T20:23:17.604Z",
+  "generatedAt": "2026-12-06T20:30:03.379Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
