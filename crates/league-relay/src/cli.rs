@@ -16,9 +16,9 @@ use crate::remote_table::{
 use crate::seats::{SeatBackend, SeatFile, validate_vm_host_allowance};
 use crate::secret::{
     ApiKey, FORBIDDEN_LOCAL_KEY_ENVS, LEAGUE_LOG_LEVEL_ENV, LiveGate, LocalGate, LogLevel,
-    MAX_UNRECORDED_CHARGE_SCAN_BYTES, OPENROUTER_API_KEY_ENV, collect_env_redaction_keys,
-    panic_hook_log_level, redact_secrets, redact_secrets_multi_with_limit,
-    set_panic_hook_log_level, truncate_after_redaction,
+    MAX_REDACTION_SCAN_BYTES, MAX_UNRECORDED_CHARGE_SCAN_BYTES, OPENROUTER_API_KEY_ENV,
+    collect_env_redaction_keys, panic_hook_log_level, redact_secrets,
+    redact_secrets_multi_with_limit, set_panic_hook_log_level, truncate_after_redaction,
 };
 use crate::transport::{
     LocalOpenAiTransport, MockDirTransport, RawHttpResponse, Transport, TransportError,
@@ -28,7 +28,11 @@ use crate::whisper_relay::{
     UnsignedWhisperEnvelope, WhisperRelayCoordinator, WhisperRelayStateSnapshot,
     WhisperTableConfig, batch_to_negotiation_inputs,
 };
-use crate::wording::{PreviewToolMode, wording_slot};
+use crate::wording::{
+    PreviewToolMode, build_control_turn_orders_tool_definition,
+    build_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
+    control_wording_slot, preview_wording_slot, wording_slot,
+};
 use league_core::{AiPreviewRequest, preview_seat_bundle};
 use league_seat_types::{
     AssetId, ConverterRunOrder, IntentHeader, OfferSide, ProjectDeliveryOrder, SealedOrderBundle,
@@ -994,7 +998,6 @@ where
             | CliRunOutcome::WhisperTickOk
             | CliRunOutcome::RemoteJoinOk,
         ) => EXIT_OK,
-        Ok(CliRunOutcome::PrebookSeatFailed) => EXIT_RUNTIME_ERROR,
         Err(e) => {
             let exit_code = e.exit_code();
             let scan_limit = e.redaction_scan_limit();
@@ -1039,7 +1042,6 @@ enum CliRunOutcome {
     Help,
     Turn(TurnSummary),
     PrebookOk,
-    PrebookSeatFailed,
     WhisperTickOk,
     RemoteJoinOk,
 }
@@ -1756,6 +1758,83 @@ fn infer_prebook_vm_hosts(seats_path: &std::path::Path) -> Vec<String> {
     hosts
 }
 
+fn validate_prebook_act_preview_setup(
+    cfg: &TurnConfig,
+    diag_sink: &RelayDiagSink,
+) -> Result<(), RelayError> {
+    if !matches!(
+        cfg.preview_tool,
+        PreviewToolMode::On | PreviewToolMode::Control
+    ) {
+        return Ok(());
+    }
+    let mut act_cfg = cfg.clone();
+    act_cfg.round = Round::Act;
+    validate_scratchpad_setup(&act_cfg)?;
+
+    let (tool_def, budget_sentence) = match cfg.preview_tool {
+        PreviewToolMode::On => (
+            build_preview_turn_orders_tool_definition(),
+            preview_wording_slot("preview_call_budget_sentence"),
+        ),
+        PreviewToolMode::Control => (
+            build_control_turn_orders_tool_definition(),
+            control_wording_slot("preview_call_budget_sentence"),
+        ),
+        PreviewToolMode::Off => return Ok(()),
+    };
+    let tool_name = tool_def["function"]["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            RelayError::SeatConfig(
+                "Act-round preview tool definition missing non-empty function.name".to_owned(),
+            )
+        })?;
+    if !tool_def["function"]["parameters"].is_object() {
+        return Err(RelayError::SeatConfig(
+            "Act-round preview tool definition missing parameters object".to_owned(),
+        ));
+    }
+    if budget_sentence.trim().is_empty() {
+        return Err(RelayError::SeatConfig(
+            "Act-round preview wording slot 'preview_call_budget_sentence' is empty".to_owned(),
+        ));
+    }
+    let tool_sha256 = canonical_tool_definition_sha256(&tool_def);
+    diag_sink.record(LogLevel::Verbose, || {
+        format!(
+            "prebook_preview_tool_ok mode={} tool_name={tool_name} sha256={tool_sha256}",
+            cfg.preview_tool.as_str()
+        )
+    });
+    Ok(())
+}
+
+fn format_prebook_seat_failure_detail(
+    outcome: &SeatOutcome,
+    redaction_keys: &[ApiKey],
+) -> String {
+    let raw = match outcome {
+        SeatOutcome::SeatError { detail } => format!("SeatError: {detail}"),
+        SeatOutcome::NoReply { calls_path, .. } => {
+            format!("NoReply (calls: {})", calls_path.display())
+        }
+        SeatOutcome::CapReached { calls_path, .. } => {
+            format!("CapReached (calls: {})", calls_path.display())
+        }
+        SeatOutcome::CostUnknownRefused { calls_path, .. } => {
+            format!("CostUnknownRefused (calls: {})", calls_path.display())
+        }
+        SeatOutcome::CostOverEstimateRefused { calls_path, .. } => {
+            format!("CostOverEstimateRefused (calls: {})", calls_path.display())
+        }
+        SeatOutcome::Delivered { .. } => "Delivered".to_owned(),
+        SeatOutcome::RelayedByHand => "RelayedByHand".to_owned(),
+    };
+    redact_secrets_multi_with_limit(&raw, redaction_keys, MAX_REDACTION_SCAN_BYTES)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_prebook_check(
     args: PrebookCheckArgs,
@@ -1869,6 +1948,7 @@ fn run_prebook_check(
     .with_extra_redaction_keys(redaction_keys.to_vec());
 
     validate_scratchpad_setup(&cfg)?;
+    validate_prebook_act_preview_setup(&cfg, diag_sink)?;
 
     let turn_res = if seats.has_local_seat() || seats.has_openrouter_seat() {
         let mock_transport = MockDirTransport::load_with_key(&mock_dir, redact_ref)?;
@@ -1892,32 +1972,43 @@ fn run_prebook_check(
         ))
     })?;
 
-    if log_level != LogLevel::Silent {
-        for (seat_spec, report) in seats.seats.iter().zip(summary.reports.iter()) {
-            let backend_label = match seat_spec.backend {
-                SeatBackend::Local(_) => "local",
-                SeatBackend::Openrouter(_) => "openrouter",
-                SeatBackend::File { .. } => "file",
-            };
-            match &report.outcome {
-                SeatOutcome::Delivered { attempts, .. } => {
+    let mut failed_summaries: Vec<String> = Vec::new();
+    for (seat_spec, report) in seats.seats.iter().zip(summary.reports.iter()) {
+        let backend_label = match seat_spec.backend {
+            SeatBackend::Local(_) => "local",
+            SeatBackend::Openrouter(_) => "openrouter",
+            SeatBackend::File { .. } => "file",
+        };
+        match &report.outcome {
+            SeatOutcome::Delivered { attempts, .. } => {
+                if log_level != LogLevel::Silent {
                     let _ = writeln!(
                         stdout,
                         "prebook-check: seat={} backend={backend_label} outcome=OK attempts={attempts}",
                         report.guild
                     );
                 }
-                SeatOutcome::RelayedByHand => {
+            }
+            SeatOutcome::RelayedByHand => {
+                if log_level != LogLevel::Silent {
                     let _ = writeln!(
                         stdout,
                         "prebook-check: seat={} backend={backend_label} outcome=FILE_MANUAL",
                         report.guild
                     );
                 }
-                _ => {
+            }
+            _ => {
+                let failure_detail =
+                    format_prebook_seat_failure_detail(&report.outcome, redaction_keys);
+                failed_summaries.push(format!(
+                    "seat={} backend={backend_label} ({failure_detail})",
+                    report.guild
+                ));
+                if log_level != LogLevel::Silent {
                     let _ = writeln!(
                         stdout,
-                        "prebook-check: seat={} backend={backend_label} outcome=FAILED",
+                        "prebook-check: seat={} backend={backend_label} outcome=FAILED detail={failure_detail}",
                         report.guild
                     );
                 }
@@ -1939,7 +2030,12 @@ fn run_prebook_check(
         }
         Ok(CliRunOutcome::PrebookOk)
     } else {
-        Ok(CliRunOutcome::PrebookSeatFailed)
+        if failed_summaries.is_empty() {
+            failed_summaries.push("one or more seats did not complete cleanly".to_owned());
+        }
+        Err(RelayError::PrebookCheckFailed {
+            detail: failed_summaries.join("; "),
+        })
     }
 }
 
@@ -3403,6 +3499,156 @@ mod silent_flag_tests {
                 matches!(&res, Err(RelayError::CorruptLog(m)) if m.contains(expected_sub)),
                 "expected `{expected_sub}` in {res:?}"
             );
+        }
+    }
+
+    #[test]
+    fn prebook_check_surfaces_seat_failures_in_text_json_and_silent_and_validates_preview_tool() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let seats_path = tmp.path().join("seats.json");
+        let wrapper_path = tmp.path().join("wrapper.md");
+        let bad_schema_path = tmp.path().join("strict_schema.json");
+        let ok_schema_path = tmp.path().join("ok_schema.json");
+
+        std::fs::write(&wrapper_path, "CLEAN PREBOOK WRAPPER\n")
+            .unwrap_or_else(|e| panic!("write wrapper: {e}"));
+        std::fs::write(
+            &seats_path,
+            serde_json::json!({
+                "seats": [{
+                    "guild": "Saltworks",
+                    "backend": "local",
+                    "base_url": "http://127.0.0.1:8000",
+                    "model": "Qwen/Qwen3-14B",
+                    "temperature": 0.2,
+                    "max_output_tokens": 128,
+                    "timeout_secs": 1.0,
+                    "max_gpu_secs_per_call": 1.5
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap_or_else(|e| panic!("write seats: {e}"));
+        // `minItems: 1` causes `synthesize_mock_value_for_schema` (`[]`) to fail schema validation -> `NoReply`.
+        std::fs::write(
+            &bad_schema_path,
+            serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["orders"],
+                "properties": {
+                    "orders": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string" }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap_or_else(|e| panic!("write bad schema: {e}"));
+        std::fs::write(
+            &ok_schema_path,
+            serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["orders"],
+                "properties": {
+                    "orders": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap_or_else(|e| panic!("write ok schema: {e}"));
+
+        // 1. Failing seat in text mode surfaces detail on both stdout and stderr with exit 2.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let rc_text = execute_cli(
+            [
+                "prebook-check",
+                "--seats",
+                seats_path.to_str().unwrap_or_default(),
+                "--wrapper",
+                wrapper_path.to_str().unwrap_or_default(),
+                "--response-schema",
+                bad_schema_path.to_str().unwrap_or_default(),
+            ],
+            |_| None,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(rc_text, EXIT_RUNTIME_ERROR);
+        let out_s = String::from_utf8_lossy(&out);
+        let err_s = String::from_utf8_lossy(&err);
+        assert!(out_s.contains("prebook-check: seat=Saltworks backend=local outcome=FAILED detail=NoReply"));
+        assert!(err_s.contains("PREBOOK_CHECK_FAILED"));
+        assert!(err_s.contains("Saltworks"));
+        assert!(err_s.contains("NoReply"));
+
+        // 2. Failing seat under `-q` + `--error-format json` suppresses stdout while still printing JSON error to stderr.
+        out.clear();
+        err.clear();
+        let rc_json_silent = execute_cli(
+            [
+                "-q",
+                "--error-format",
+                "json",
+                "prebook-check",
+                "--seats",
+                seats_path.to_str().unwrap_or_default(),
+                "--wrapper",
+                wrapper_path.to_str().unwrap_or_default(),
+                "--response-schema",
+                bad_schema_path.to_str().unwrap_or_default(),
+            ],
+            |_| None,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(rc_json_silent, EXIT_RUNTIME_ERROR);
+        assert!(out.is_empty());
+        let err_json: serde_json::Value = serde_json::from_slice(&err)
+            .unwrap_or_else(|e| panic!("parse json err: {e}: {}", String::from_utf8_lossy(&err)));
+        assert_eq!(err_json["code"], "PREBOOK_CHECK_FAILED");
+        assert!(
+            err_json["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Saltworks") && m.contains("NoReply"))
+        );
+
+        // 3. `--preview-tool on` and `control` validate Act-round preview definitions without extra mock replies.
+        for mode in ["on", "control"] {
+            out.clear();
+            err.clear();
+            let rc_ok = execute_cli(
+                [
+                    "-v",
+                    "prebook-check",
+                    "--seats",
+                    seats_path.to_str().unwrap_or_default(),
+                    "--wrapper",
+                    wrapper_path.to_str().unwrap_or_default(),
+                    "--response-schema",
+                    ok_schema_path.to_str().unwrap_or_default(),
+                    "--preview-tool",
+                    mode,
+                ],
+                |_| None,
+                &mut out,
+                &mut err,
+            );
+            assert_eq!(
+                rc_ok,
+                EXIT_OK,
+                "mode={mode} failed: {}",
+                String::from_utf8_lossy(&err)
+            );
+            let verbose_err = String::from_utf8_lossy(&err);
+            assert!(verbose_err.contains(&format!("prebook_preview_tool_ok mode={mode}")));
         }
     }
 }

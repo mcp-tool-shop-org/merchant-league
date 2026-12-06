@@ -8,7 +8,7 @@
 use crate::error::{PreviewStateErrorKind, RelayError};
 use crate::seats::{
     BackendKind, CostUnit, LocalSeat, OpenRouterSeat, ReasoningEffort, SeatBackend, SeatFile,
-    SeatReasoningConfig, validate_local_base_url,
+    SeatReasoningConfig, ToolCallIdFormat, validate_local_base_url,
 };
 use crate::secret::{
     ApiKey, LogLevel, MAX_REDACTION_SCAN_BYTES, MAX_UNRECORDED_CHARGE_SCAN_BYTES, REDACTED_MARKER,
@@ -2710,6 +2710,10 @@ pub struct SavedToolRoundCall {
     pub call_index: usize,
     /// OpenAI tool call identifier echoed back onto the follow-up `role: "tool"` message (or synthesized pinned fallback when missing).
     pub id: String,
+    /// Canonicalized 9-char alphanumeric `tool_call_id` echoed on the wire when local
+    /// Mistral/Tekken normalization rewrote [`Self::id`] (`None` when `wire_id == id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_id: Option<String>,
     /// Tool call type echoed on the wire (`"function"` for standard or filled fallback).
     #[serde(rename = "type")]
     pub kind: String,
@@ -3022,6 +3026,37 @@ struct ChatCompletionRequestWire<'a> {
     logprobs: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     top_logprobs: Option<u32>,
+}
+
+fn resolve_local_reasoning_budget_wire_fields(
+    seat_override: Option<&str>,
+    config_default: LocalReasoningBudgetKey,
+    budget: Option<u32>,
+) -> (Option<u32>, Option<u32>, Option<(&str, u32)>) {
+    match seat_override {
+        Some("thinking_token_budget") => (budget, None, None),
+        Some("reasoning_budget_tokens") => (None, budget, None),
+        Some(custom_key) => (None, None, budget.map(|b| (custom_key, b))),
+        None => match config_default {
+            LocalReasoningBudgetKey::ThinkingTokenBudget => (budget, None, None),
+            LocalReasoningBudgetKey::ReasoningBudgetTokens => (None, budget, None),
+        },
+    }
+}
+
+fn encode_wire_with_custom_budget<T: Serialize>(
+    wire: &T,
+    custom_budget: Option<(&str, u32)>,
+) -> Result<String, serde_json::Error> {
+    let Some((key, val)) = custom_budget else {
+        // Preserve exact struct field order and byte-identity when no custom key is used.
+        return serde_json::to_string(wire);
+    };
+    let mut obj = serde_json::to_value(wire)?;
+    if let Some(map) = obj.as_object_mut() {
+        map.insert(key.to_owned(), serde_json::Value::from(val));
+    }
+    serde_json::to_string(&obj)
 }
 
 #[derive(Debug, Deserialize)]
@@ -5433,6 +5468,7 @@ struct AutomatedSeatView<'a> {
     max_per_call_spend: f64,
     cost_unit: CostUnit,
     reasoning: Option<&'a SeatReasoningConfig>,
+    tool_call_id_format: ToolCallIdFormat,
 }
 
 fn validate_wrapper_text_for_label(
@@ -6101,6 +6137,7 @@ fn view_openrouter_seat<'a>(
         max_per_call_spend: seat.max_cost_per_call,
         cost_unit: CostUnit::Credits,
         reasoning: seat.reasoning.as_ref(),
+        tool_call_id_format: ToolCallIdFormat::Auto,
     }
 }
 
@@ -6117,6 +6154,7 @@ fn view_local_seat(seat: &LocalSeat, keeps_scratchpad: bool) -> AutomatedSeatVie
         max_per_call_spend: seat.max_gpu_secs_per_call,
         cost_unit: CostUnit::GpuSeconds,
         reasoning: seat.reasoning.as_ref(),
+        tool_call_id_format: seat.tool_call_id_format,
     }
 }
 
@@ -6218,12 +6256,10 @@ pub fn normalize_local_wire_tool_call_id(raw_id: &str) -> String {
     hash_to_base62_9(format!("merchant-league-local-tool-id:{raw_id}").as_bytes())
 }
 
-/// Canonicalize `raw_id` for `BackendKind::Local` wire requests while ensuring uniqueness
-/// against `used_wire_ids` across multi-round / multi-call tool histories.
-pub fn normalize_local_wire_tool_call_id_unique(
+fn normalize_local_wire_tool_call_id_unique_with_probes(
     raw_id: &str,
     used_wire_ids: &mut HashSet<String>,
-) -> String {
+) -> (String, u64) {
     let mut candidate = normalize_local_wire_tool_call_id(raw_id);
     let mut probe = 0u64;
     while !used_wire_ids.insert(candidate.clone()) {
@@ -6231,7 +6267,27 @@ pub fn normalize_local_wire_tool_call_id_unique(
         candidate =
             hash_to_base62_9(format!("merchant-league-local-tool-id:{raw_id}#{probe}").as_bytes());
     }
-    candidate
+    (candidate, probe)
+}
+
+/// Canonicalize `raw_id` for `BackendKind::Local` wire requests while ensuring uniqueness
+/// against `used_wire_ids` across multi-round / multi-call tool histories.
+pub fn normalize_local_wire_tool_call_id_unique(
+    raw_id: &str,
+    used_wire_ids: &mut HashSet<String>,
+) -> String {
+    normalize_local_wire_tool_call_id_unique_with_probes(raw_id, used_wire_ids).0
+}
+
+fn seat_uses_9char_alnum_tool_call_id(seat: &AutomatedSeatView<'_>) -> bool {
+    if seat.backend_kind != BackendKind::Local {
+        return false;
+    }
+    match seat.tool_call_id_format {
+        ToolCallIdFormat::Auto => model_requires_9char_alnum_tool_call_id(seat.model),
+        ToolCallIdFormat::Alnum9 => true,
+        ToolCallIdFormat::Verbatim => false,
+    }
 }
 
 struct OwnedToolHistoryMessage {
@@ -6658,11 +6714,13 @@ fn run_single_automated_seat(
                     },
                 })
         };
-        let (local_thinking_budget, local_reasoning_budget) =
-            match config.local_reasoning_budget_key {
-                LocalReasoningBudgetKey::ThinkingTokenBudget => (local_budget, None),
-                LocalReasoningBudgetKey::ReasoningBudgetTokens => (None, local_budget),
-            };
+        let (local_thinking_budget, local_reasoning_budget, local_custom_budget) =
+            resolve_local_reasoning_budget_wire_fields(
+                seat.reasoning
+                    .and_then(|r| r.local_reasoning_budget_key.as_deref()),
+                config.local_reasoning_budget_key,
+                local_budget,
+            );
         let apply_template_body = if eval_local {
             let tpl_wire = ApplyTemplateRequestWire {
                 messages: &messages,
@@ -6675,7 +6733,7 @@ fn run_single_automated_seat(
                 include_reasoning: local_include_reasoning,
                 tools: request_tools,
             };
-            let Ok(encoded) = serde_json::to_string(&tpl_wire) else {
+            let Ok(encoded) = encode_wire_with_custom_budget(&tpl_wire, local_custom_budget) else {
                 return SeatOutcome::SeatError {
                     detail: "failed to encode apply-template request".to_owned(),
                 };
@@ -6701,7 +6759,7 @@ fn run_single_automated_seat(
             logprobs: logprobs_wire,
             top_logprobs: top_logprobs_wire,
         };
-        let Ok(request_body) = serde_json::to_string(&request_wire) else {
+        let Ok(request_body) = encode_wire_with_custom_budget(&request_wire, local_custom_budget) else {
             return SeatOutcome::SeatError {
                 detail: "failed to encode chat-completion request".to_owned(),
             };
@@ -6873,6 +6931,10 @@ fn run_single_automated_seat(
                     round_started,
                     seat.timeout,
                     &all_keys,
+                    guild,
+                    attempt,
+                    trigger,
+                    diag_sink,
                 ) {
                     Ok(meta) => Some(meta),
                     Err(detail) => {
@@ -6889,6 +6951,8 @@ fn run_single_automated_seat(
                             detail,
                             round_started.elapsed(),
                             redaction_key,
+                            &all_keys,
+                            diag_sink,
                         );
                     }
                 }
@@ -7610,7 +7674,7 @@ fn run_single_automated_seat(
                         )
                     });
                     if is_schema_commit_transition {
-                        diag_log(diag_sink, LogLevel::Verbose, || {
+                        diag_log(diag_sink, LogLevel::Normal, || {
                             format!(
                                 "schema_commit_transition seat={guild} round_index={tool_round_index} attempt={attempt} trigger_reason={}",
                                 redact_secrets_multi_with_limit(
@@ -7758,19 +7822,35 @@ fn run_single_automated_seat(
                             };
                             (true, Some(tool_body))
                         };
-                        let wire_id = if seat.backend_kind == BackendKind::Local
-                            && model_requires_9char_alnum_tool_call_id(seat.model)
-                        {
-                            normalize_local_wire_tool_call_id_unique(
+                        let (wire_id, collision_probes) = if seat_uses_9char_alnum_tool_call_id(seat) {
+                            normalize_local_wire_tool_call_id_unique_with_probes(
                                 &call.id,
                                 &mut used_local_wire_tool_call_ids,
                             )
                         } else {
-                            call.id.clone()
+                            (call.id.clone(), 0)
                         };
+                        if wire_id != call.id {
+                            diag_log(diag_sink, LogLevel::Verbose, || {
+                                let safe_raw = redact_secrets_multi_with_limit(
+                                    &call.id,
+                                    &all_keys,
+                                    MAX_REDACTION_SCAN_BYTES,
+                                );
+                                let safe_wire = redact_secrets_multi_with_limit(
+                                    &wire_id,
+                                    &all_keys,
+                                    MAX_REDACTION_SCAN_BYTES,
+                                );
+                                format!(
+                                    "local_tool_call_id_rewritten seat={guild} round_index={tool_round_index} attempt={attempt} call_index={call_idx} raw_id={safe_raw} wire_id={safe_wire} collision_probes={collision_probes}"
+                                )
+                            });
+                        }
                         wire_tool_messages.push((wire_id.clone(), result_wire_json.clone()));
 
                         let (scrubbed_id, c_id) = scrub_string_full(&call.id, &all_keys);
+                        let (scrubbed_wire_id, c_wire_id) = scrub_string_full(&wire_id, &all_keys);
                         let (scrubbed_kind, c_kind) = scrub_string_full(&call.kind, &all_keys);
                         let (scrubbed_name, c_name) =
                             scrub_string_full(&call.function.name, &all_keys);
@@ -7779,9 +7859,11 @@ fn run_single_automated_seat(
                         let (scrubbed_raw_call, c_raw) = scrub_json_value_full(call_val, &all_keys);
                         let (scrubbed_res_wire, c_res) =
                             scrub_opt_string_full(result_wire_json, &all_keys);
-                        if c_id || c_kind || c_name || c_args || c_raw || c_res {
+                        if c_id || c_wire_id || c_kind || c_name || c_args || c_raw || c_res {
                             record_redacted = true;
                         }
+                        let recorded_wire_id =
+                            (scrubbed_wire_id != scrubbed_id).then_some(scrubbed_wire_id);
                         let call_json_bytes =
                             serde_json::to_string(&scrubbed_raw_call).unwrap_or_default();
                         received_wire_vals.push(scrubbed_raw_call.clone());
@@ -7791,6 +7873,7 @@ fn run_single_automated_seat(
                         saved_calls.push(SavedToolRoundCall {
                             call_index: call_idx,
                             id: scrubbed_id,
+                            wire_id: recorded_wire_id,
                             kind: scrubbed_kind,
                             name: scrubbed_name,
                             arguments_sha256: sha256_hex(scrubbed_args.as_bytes()),
@@ -8181,6 +8264,7 @@ fn remaining_round_budget(round_started: Instant, total_timeout: Duration) -> Du
     total_timeout.saturating_sub(round_started.elapsed())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_eval_local_prompt_telemetry(
     transport: &dyn Transport,
     endpoint_url: &str,
@@ -8189,6 +8273,10 @@ fn prepare_eval_local_prompt_telemetry(
     round_started: Instant,
     total_timeout: Duration,
     redaction_keys: &[ApiKey],
+    guild: &str,
+    attempt: u8,
+    trigger: &str,
+    diag_sink: Option<&RelayDiagSink>,
 ) -> Result<PromptTokenizeMeta, String> {
     let tok_url = tokenize_url
         .ok_or_else(|| "PROMPT_TOKENIZE_FAILED: local seat missing /tokenize URL".to_owned())?;
@@ -8255,8 +8343,16 @@ fn prepare_eval_local_prompt_telemetry(
     }
     let token_bytes = serde_json::to_vec(&token_ids)
         .map_err(|e| format!("PROMPT_TOKENIZE_FAILED: failed to serialize token IDs: {e}"))?;
+    let sha256 = sha256_hex(&token_bytes);
+    let prep_elapsed_ms = u64::try_from(round_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    diag_log(diag_sink, LogLevel::Verbose, || {
+        format!(
+            "eval_prompt_prep seat={guild} attempt={attempt} trigger={trigger} prompt_tokens={} prompt_token_ids_sha256={sha256} elapsed_ms={prep_elapsed_ms}",
+            token_ids.len()
+        )
+    });
     Ok(PromptTokenizeMeta {
-        sha256: sha256_hex(&token_bytes),
+        sha256,
         count: token_ids.len(),
         source: PROMPT_TOKEN_IDS_SOURCE_SERVER_TOKENIZE,
         template_check: PROMPT_TEMPLATE_CHECK_DOUBLE_APPLY_EQUAL,
@@ -8277,6 +8373,8 @@ fn finish_eval_prompt_prep_error(
     detail: String,
     elapsed: Duration,
     redaction_key: Option<&ApiKey>,
+    all_keys: &[ApiKey],
+    diag_sink: Option<&RelayDiagSink>,
 ) -> SeatOutcome {
     let wall_secs = elapsed.as_secs_f64();
     let latency_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
@@ -8287,6 +8385,13 @@ fn finish_eval_prompt_prep_error(
     } else {
         "PROMPT_PREP_ERROR"
     };
+    diag_log(diag_sink, LogLevel::Normal, || {
+        let safe_detail =
+            redact_secrets_multi_with_limit(&detail, all_keys, MAX_REDACTION_SCAN_BYTES);
+        format!(
+            "eval_prompt_prep_failed seat={guild} attempt={attempt} trigger={trigger} outcome={outcome} latency_ms={latency_ms} detail={safe_detail}"
+        )
+    });
     let mut entry = refused_call_entry(
         config,
         guild,
@@ -11780,5 +11885,130 @@ mod stage_a_tests {
             Some(0.05),
             0.01,
         ));
+    }
+
+    #[test]
+    fn tool_call_id_format_override_budget_key_override_and_saved_wire_id_serde() {
+        use super::{
+            AutomatedSeatView, ChatMessageWire, ChatCompletionRequestWire, LocalReasoningBudgetKey,
+            SavedToolRoundCall, ToolCallIdFormat, encode_wire_with_custom_budget,
+            normalize_local_wire_tool_call_id_unique_with_probes,
+            resolve_local_reasoning_budget_wire_fields, seat_uses_9char_alnum_tool_call_id,
+        };
+        use crate::seats::{BackendKind, CostUnit};
+        use std::collections::HashSet;
+        use std::time::Duration;
+
+        let mk_view = |model: &'static str, fmt: ToolCallIdFormat| AutomatedSeatView {
+            backend_kind: BackendKind::Local,
+            endpoint_url: "http://127.0.0.1:8000/v1/chat/completions",
+            tokenize_url: Some("http://127.0.0.1:8000/tokenize"),
+            keeps_scratchpad: false,
+            model,
+            temperature: 0.2,
+            max_output_tokens: 128,
+            timeout: Duration::from_secs(5),
+            max_per_call_spend: 10.0,
+            cost_unit: CostUnit::GpuSeconds,
+            reasoning: None,
+            tool_call_id_format: fmt,
+        };
+
+        assert!(!seat_uses_9char_alnum_tool_call_id(&mk_view(
+            "custom/tekken-v1",
+            ToolCallIdFormat::Auto
+        )));
+        assert!(seat_uses_9char_alnum_tool_call_id(&mk_view(
+            "custom/tekken-v1",
+            ToolCallIdFormat::Alnum9
+        )));
+        assert!(!seat_uses_9char_alnum_tool_call_id(&mk_view(
+            "mistralai/Mistral-Nemo-Instruct-2407",
+            ToolCallIdFormat::Verbatim
+        )));
+
+        let mut used = HashSet::new();
+        let (first_id, first_probes) =
+            normalize_local_wire_tool_call_id_unique_with_probes("call_abc_1", &mut used);
+        let (second_id, second_probes) =
+            normalize_local_wire_tool_call_id_unique_with_probes("call_abc_1", &mut used);
+        assert_ne!(first_id, second_id);
+        assert_eq!(first_probes, 0);
+        assert_eq!(second_probes, 1);
+
+        assert_eq!(
+            resolve_local_reasoning_budget_wire_fields(
+                Some("reasoning_budget_tokens"),
+                LocalReasoningBudgetKey::ThinkingTokenBudget,
+                Some(256)
+            ),
+            (None, Some(256), None)
+        );
+        assert_eq!(
+            resolve_local_reasoning_budget_wire_fields(
+                Some("thinking_token_budget"),
+                LocalReasoningBudgetKey::ReasoningBudgetTokens,
+                Some(256)
+            ),
+            (Some(256), None, None)
+        );
+        assert_eq!(
+            resolve_local_reasoning_budget_wire_fields(
+                Some("custom_thinking_cap"),
+                LocalReasoningBudgetKey::ThinkingTokenBudget,
+                Some(128)
+            ),
+            (None, None, Some(("custom_thinking_cap", 128)))
+        );
+
+        let wire = ChatCompletionRequestWire {
+            model: "Qwen/Qwen3-14B",
+            messages: vec![ChatMessageWire {
+                role: "user",
+                content: Some("hi"),
+                tool_calls: None,
+                tool_call_id: None,
+            }],
+            temperature: 0.2,
+            max_tokens: 64,
+            response_format: None,
+            reasoning: None,
+            reasoning_effort: None,
+            thinking_token_budget: None,
+            reasoning_budget_tokens: None,
+            chat_template_kwargs: None,
+            include_reasoning: None,
+            tools: None,
+            cache_prompt: None,
+            logprobs: None,
+            top_logprobs: None,
+        };
+        let encoded_custom = encode_wire_with_custom_budget(&wire, Some(("custom_thinking_cap", 128)))
+            .unwrap_or_default();
+        assert!(encoded_custom.contains("\"custom_thinking_cap\":128"));
+
+        let omitted_call = SavedToolRoundCall {
+            call_index: 0,
+            id: "call_1".to_owned(),
+            wire_id: None,
+            kind: "function".to_owned(),
+            name: "preview_turn_orders".to_owned(),
+            arguments: "{}".to_owned(),
+            raw_received_call: serde_json::json!({}),
+            call_sha256: "a".repeat(64),
+            arguments_sha256: "b".repeat(64),
+            tool_result_sent: true,
+            result_wire_json: Some("{}".to_owned()),
+            result_sha256: Some("c".repeat(64)),
+        };
+        let omitted_json = serde_json::to_string(&omitted_call).unwrap_or_default();
+        assert!(!omitted_json.contains("\"wire_id\""));
+
+        let rewritten_call = SavedToolRoundCall {
+            wire_id: Some("AbC123xyz".to_owned()),
+            ..omitted_call
+        };
+        let rewritten_json = serde_json::to_string(&rewritten_call).unwrap_or_default();
+        assert!(rewritten_json.contains("\"wire_id\":\"AbC123xyz\""));
     }
 }
