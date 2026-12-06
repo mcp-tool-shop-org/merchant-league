@@ -15,8 +15,8 @@ use league_core::{
     AiPreviewRequest, AssetId, ClubBot, ClubHost, CounterpartyAssumptions,
     DEFAULT_CLUB_HUMAN_REGENT_DOCTRINE, HARD_TURN_CAP, HumanWhatIfRequest, OrderReveal,
     PreviewTieMode, RESERVED_TEST_LAYOUT_SEEDS, RevealSalt, SealedEvalSeed, SealedOrderBundle,
-    SeasonReplayLog, Seat, SeatIdentity, TableId, TableMode, ToStructuredError as _, UNIT_SCALE,
-    TurnPhase, Units, compute_season_metrics, preview_seat_bundle, preview_what_if,
+    SeasonReplayLog, Seat, SeatIdentity, TableId, TableMode, ToStructuredError as _, TurnPhase,
+    UNIT_SCALE, Units, compute_season_metrics, preview_seat_bundle, preview_what_if,
     replay_club_season, replay_season_with_state_predicates, scrub_secret_text,
 };
 use league_gen::{
@@ -429,7 +429,10 @@ fn ring_table_binding_converters_preserve_capacity_and_bind_cleanly_after_bridge
                 assert_eq!(recipe.owner, src.owner);
                 assert_eq!(recipe.output_good, src.output_good);
                 assert_eq!(recipe.is_secondary, src.is_secondary);
-                assert!(recipe.max_runs_per_turn >= 1, "run cap must stay binding (>= 1)");
+                assert!(
+                    recipe.max_runs_per_turn >= 1,
+                    "run cap must stay binding (>= 1)"
+                );
                 assert_eq!(recipe.inputs.len(), src.inputs.len());
 
                 // Integer run cap is the nearest integer to the fractional design cap (NOT the
@@ -467,18 +470,21 @@ fn ring_table_binding_converters_preserve_capacity_and_bind_cleanly_after_bridge
                 );
 
                 // Each input's consumption capacity is preserved on the same good, in order.
-                for (&(got_g, got_amt), &(src_g, src_amt)) in
-                    recipe.inputs.iter().zip(&src.inputs)
+                for (&(got_g, got_amt), &(src_g, src_amt)) in recipe.inputs.iter().zip(&src.inputs)
                 {
                     assert_eq!(got_g, src_g, "converter input good order must be stable");
-                    let design_in_milli = (src_amt * src.max_runs_per_turn * 1_000.0).round() as i64;
+                    let design_in_milli =
+                        (src_amt * src.max_runs_per_turn * 1_000.0).round() as i64;
                     let got_in_milli = i64::from(runs) * got_amt;
                     assert!(
                         (got_in_milli - design_in_milli).abs() <= slack,
                         "seat {} input[{got_g}] capacity not preserved: design={design_in_milli} got={got_in_milli} (slack={slack})",
                         src.owner
                     );
-                    assert!(got_amt >= 1, "per-run input amount must be a positive milli-unit");
+                    assert!(
+                        got_amt >= 1,
+                        "per-run input amount must be a positive milli-unit"
+                    );
                 }
                 assert!(
                     recipe.output_amount >= 1,

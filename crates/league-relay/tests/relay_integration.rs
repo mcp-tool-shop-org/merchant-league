@@ -6026,7 +6026,10 @@ fn c2_turn_locked_exits_4_distinct_from_1_2_and_3() -> TestResult {
         &mut out4,
         &mut err4,
     );
-    assert_eq!(code4, 4, "TurnLocked must return its distinct exit code 4 (#21)");
+    assert_eq!(
+        code4, 4,
+        "TurnLocked must return its distinct exit code 4 (#21)"
+    );
     let stderr4 = String::from_utf8(err4)?;
     assert!(stderr4.contains("another league-relay turn is already running"));
     assert_no_8char_key_piece(&stderr4, C2_KEY, "C2 exit 4 stderr");
@@ -10014,7 +10017,10 @@ fn part1_local_refuses_keys_outside_hosts_and_preserves_fix7_fix8_ledger_safety(
         &mut err_out,
     );
     let _ = lock_file.unlock();
-    assert_eq!(code_exit4, 4, "live turn.lock on local turn must exit 4 (TurnLocked, #21)");
+    assert_eq!(
+        code_exit4, 4,
+        "live turn.lock on local turn must exit 4 (TurnLocked, #21)"
+    );
 
     Ok(())
 }

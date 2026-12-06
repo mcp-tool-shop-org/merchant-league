@@ -12,8 +12,7 @@ use league_relay::cli::{
 use league_relay::{
     ApiKey, CallLogEntry, CostUnit, EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR,
     EXIT_TURN_LOCKED, EXIT_USER_ERROR, ErrorFormat, FORBIDDEN_LOCAL_KEY_ENVS, LEAGUE_LOG_LEVEL_ENV,
-    LogLevel,
-    MODEL_FACING_WORDING, NegotiationInputs, OPENROUTER_API_KEY_ENV, REDACTED_MARKER,
+    LogLevel, MODEL_FACING_WORDING, NegotiationInputs, OPENROUTER_API_KEY_ENV, REDACTED_MARKER,
     RawHttpResponse, RelayError, Round, SeatFile, SeatOutcome, SeatReport, StructuredError,
     ToStructuredError, Transport, TransportError, TurnConfig, TurnSummary, UntrustedWhisper,
     extract_scratchpad_update, format_negotiation_block, render_json_escaped_whisper_line,
@@ -1148,9 +1147,17 @@ fn exit_code_4_is_returned_only_by_turn_locked_across_all_outcomes_and_errors() 
     for e in &errors {
         let c = e.exit_code();
         if matches!(e, RelayError::TurnLocked { .. }) {
-            assert_eq!(c, EXIT_TURN_LOCKED, "TurnLocked must own distinct exit code 4");
+            assert_eq!(
+                c, EXIT_TURN_LOCKED,
+                "TurnLocked must own distinct exit code 4"
+            );
         } else {
-            assert_ne!(c, EXIT_TURN_LOCKED, "only TurnLocked may return 4, not {:?}", e.code());
+            assert_ne!(
+                c,
+                EXIT_TURN_LOCKED,
+                "only TurnLocked may return 4, not {:?}",
+                e.code()
+            );
             assert!((1..=2).contains(&c));
         }
     }
