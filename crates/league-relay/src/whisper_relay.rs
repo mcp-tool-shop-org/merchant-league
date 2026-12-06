@@ -5,7 +5,9 @@
 //! Track-1 `TableMode::Eval` stays strictly frozen on `talk_rules_v2` and is refused.
 
 use crate::error::RelayError;
-use crate::remote_table::{build_loopback_http_agent, parse_and_validate_loopback_http_url};
+use crate::remote_table::{
+    build_loopback_http_agent, build_loopback_poll_http_agent, parse_and_validate_loopback_http_url,
+};
 use crate::wording::{
     MAX_INTENT_HEADER_DEPTH, MAX_WHISPER_CHARS, MAX_WHISPER_WORDS, NegotiationInputs,
     UntrustedWhisper, escape_default_ignorable_code_points, json_escape_untrusted_str,
@@ -1875,6 +1877,7 @@ fn map_loopback_http_error(status: u16, endpoint: &str, body: &str) -> RelayErro
 pub struct WhisperLoopbackClient {
     base_url: String,
     agent: ureq::Agent,
+    poll_agent: ureq::Agent,
 }
 
 impl fmt::Debug for WhisperLoopbackClient {
@@ -1898,7 +1901,12 @@ impl WhisperLoopbackClient {
     pub fn connect_loopback(raw_url: &str) -> Result<Self, RelayError> {
         let base_url = parse_and_validate_loopback_http_url(raw_url, true)?;
         let agent = build_loopback_http_agent();
-        Ok(Self { base_url, agent })
+        let poll_agent = build_loopback_poll_http_agent();
+        Ok(Self {
+            base_url,
+            agent,
+            poll_agent,
+        })
     }
 
     /// Returns the normalized base URL (`http://127.0.0.1:<port>`).
@@ -1974,12 +1982,12 @@ impl WhisperLoopbackClient {
             .map_err(|e| RelayError::CorruptLog(format!("invalid /v1/tick JSON: {e}")))
     }
 
-    /// Fetches delivered whispers and active sub-round state for `seat`.
+    /// Fetches delivered whispers and active sub-round state for `seat` using the short bounded poll agent.
     pub fn fetch_inbox(&self, seat: u8) -> Result<WhisperInboxResponse, RelayError> {
         let endpoint = format!("/v1/inbox/{seat}");
         let url = format!("{}{endpoint}", self.base_url);
         let mut resp = self
-            .agent
+            .poll_agent
             .get(&url)
             .call()
             .map_err(|e| RelayError::Io(format!("loopback {endpoint} failed: {e}")))?;
@@ -3211,5 +3219,38 @@ mod tests {
             .unwrap_or_else(|e| panic!("fetch_stats after oversized line probes: {e}"));
         assert_eq!(stats.table_id, TableId(77));
         srv.shutdown();
+    }
+
+    #[test]
+    fn fetch_inbox_uses_short_poll_timeout_on_stalled_server() {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+        let addr = listener.local_addr().unwrap_or_else(|e| panic!("addr: {e}"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let th = std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                while !stop_bg.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        });
+
+        let cli = WhisperLoopbackClient::connect_loopback(&format!("http://{addr}"))
+            .unwrap_or_else(|e| panic!("connect: {e}"));
+        let started = Instant::now();
+        let res = cli.fetch_inbox(0);
+        let elapsed = started.elapsed();
+        stop.store(true, Ordering::SeqCst);
+        let _ = th.join();
+
+        assert!(matches!(res, Err(RelayError::Io(_))));
+        assert!(
+            elapsed < Duration::from_secs(15),
+            "fetch_inbox stalled too long ({elapsed:?}), expected <=5s poll timeout"
+        );
     }
 }

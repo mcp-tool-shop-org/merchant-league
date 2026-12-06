@@ -1442,13 +1442,22 @@ fn parse_and_validate_join_url(
     Ok((base_url, mode))
 }
 
-fn build_guarded_agent(mode: JoinNetworkMode) -> ureq::Agent {
+const DEFAULT_HTTP_TIMEOUT_CONNECT: Duration = Duration::from_secs(10);
+const DEFAULT_HTTP_TIMEOUT_GLOBAL: Duration = Duration::from_secs(180);
+const POLL_HTTP_TIMEOUT_CONNECT: Duration = Duration::from_secs(5);
+const POLL_HTTP_TIMEOUT_GLOBAL: Duration = Duration::from_secs(5);
+
+fn build_guarded_agent_with_timeouts(
+    mode: JoinNetworkMode,
+    timeout_connect: Duration,
+    timeout_global: Duration,
+) -> ureq::Agent {
     let builder = Config::builder()
         .http_status_as_error(false)
         .max_redirects(0)
         .proxy(None)
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(180)));
+        .timeout_connect(Some(timeout_connect))
+        .timeout_global(Some(timeout_global));
     let config = match mode {
         JoinNetworkMode::RemoteHttps => builder.https_only(true).build(),
         JoinNetworkMode::LoopbackHttp => builder.build(),
@@ -1458,6 +1467,18 @@ fn build_guarded_agent(mode: JoinNetworkMode) -> ureq::Agent {
         DefaultConnector::default(),
         SsrfGuardedResolver { mode },
     )
+}
+
+fn build_guarded_agent(mode: JoinNetworkMode) -> ureq::Agent {
+    build_guarded_agent_with_timeouts(
+        mode,
+        DEFAULT_HTTP_TIMEOUT_CONNECT,
+        DEFAULT_HTTP_TIMEOUT_GLOBAL,
+    )
+}
+
+fn build_guarded_poll_agent(mode: JoinNetworkMode) -> ureq::Agent {
+    build_guarded_agent_with_timeouts(mode, POLL_HTTP_TIMEOUT_CONNECT, POLL_HTTP_TIMEOUT_GLOBAL)
 }
 
 pub(crate) fn parse_and_validate_loopback_http_url(
@@ -1477,6 +1498,10 @@ pub(crate) fn build_loopback_http_agent() -> ureq::Agent {
     build_guarded_agent(JoinNetworkMode::LoopbackHttp)
 }
 
+pub(crate) fn build_loopback_poll_http_agent() -> ureq::Agent {
+    build_guarded_poll_agent(JoinNetworkMode::LoopbackHttp)
+}
+
 /// Hardened HTTP/HTTPS client connecting `league-tui --join` and `league-relay --join` to a
 /// [`GameTableSteward`](https://docs.rs/) table server with SSRF/DNS-rebinding protection and
 /// canonical Ed25519 read authentication.
@@ -1485,6 +1510,7 @@ pub struct GameTableLoopbackClient {
     base_url: String,
     mode: JoinNetworkMode,
     agent: ureq::Agent,
+    poll_agent: ureq::Agent,
 }
 
 impl fmt::Debug for GameTableLoopbackClient {
@@ -1519,10 +1545,12 @@ impl GameTableLoopbackClient {
     ) -> Result<Self, RelayError> {
         let (base_url, mode) = parse_and_validate_join_url(raw_url, allow_loopback_http)?;
         let agent = build_guarded_agent(mode);
+        let poll_agent = build_guarded_poll_agent(mode);
         Ok(Self {
             base_url,
             mode,
             agent,
+            poll_agent,
         })
     }
 
@@ -1536,10 +1564,12 @@ impl GameTableLoopbackClient {
             )));
         }
         let agent = build_guarded_agent(mode);
+        let poll_agent = build_guarded_poll_agent(mode);
         Ok(Self {
             base_url,
             mode,
             agent,
+            poll_agent,
         })
     }
 
@@ -1620,6 +1650,7 @@ impl GameTableLoopbackClient {
 
     fn authenticated_get_text(
         &self,
+        agent: &ureq::Agent,
         keystore: &mut LocalKeyStore,
         table_id: TableId,
         seat: u8,
@@ -1629,8 +1660,7 @@ impl GameTableLoopbackClient {
         let nonce = generate_read_auth_nonce()?;
         let headers = sign_http_read_auth(keystore, table_id, seat, endpoint, unix_ts, nonce)?;
         let url = format!("{}{endpoint}", self.base_url);
-        let mut resp = self
-            .agent
+        let mut resp = agent
             .get(&url)
             .header(HEADER_GAME_TABLE, &headers.table)
             .header(HEADER_GAME_SEAT, &headers.seat)
@@ -1648,7 +1678,7 @@ impl GameTableLoopbackClient {
     }
 
     /// Fetches the Ed25519-authenticated [`RemoteTableSnapshot`] for `seat` from
-    /// `GET /v1/state/<seat>`.
+    /// `GET /v1/state/<seat>` using the short bounded poll agent.
     pub fn fetch_state(
         &self,
         keystore: &mut LocalKeyStore,
@@ -1656,7 +1686,8 @@ impl GameTableLoopbackClient {
         seat: u8,
     ) -> Result<RemoteTableSnapshot, RelayError> {
         let endpoint = format!("/v1/state/{seat}");
-        let (status, text) = self.authenticated_get_text(keystore, table_id, seat, &endpoint)?;
+        let (status, text) =
+            self.authenticated_get_text(&self.poll_agent, keystore, table_id, seat, &endpoint)?;
         Self::parse_json_text(status, &text, &endpoint)
     }
 
@@ -1777,7 +1808,8 @@ impl GameTableLoopbackClient {
         seat: u8,
     ) -> Result<RemoteTranscriptSource, RelayError> {
         let endpoint = format!("/v1/transcript-source/{seat}");
-        let (status, text) = self.authenticated_get_text(keystore, table_id, seat, &endpoint)?;
+        let (status, text) =
+            self.authenticated_get_text(&self.agent, keystore, table_id, seat, &endpoint)?;
         Self::parse_json_text(status, &text, &endpoint)
     }
 }
@@ -2579,6 +2611,50 @@ mod tests {
         assert_eq!(
             sidecar_direct,
             direct_dot_league.join("table-17-seat-2.resume.json")
+        );
+    }
+
+    #[test]
+    fn fetch_state_uses_short_poll_timeout_on_stalled_server() {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        use std::time::Instant;
+
+        assert!(POLL_HTTP_TIMEOUT_CONNECT <= Duration::from_secs(5));
+        assert!(POLL_HTTP_TIMEOUT_GLOBAL <= Duration::from_secs(5));
+        assert_eq!(DEFAULT_HTTP_TIMEOUT_GLOBAL, Duration::from_secs(180));
+
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let mut ks = LocalKeyStore::open(tmp.path()).unwrap_or_else(|e| panic!("keystore: {e}"));
+        let _ = ks
+            .ensure_seat_key(TableId(9), 0)
+            .unwrap_or_else(|e| panic!("ensure key: {e}"));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}"));
+        let addr = listener.local_addr().unwrap_or_else(|e| panic!("addr: {e}"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let th = std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                while !stop_bg.load(AtomicOrdering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        });
+
+        let cli = GameTableLoopbackClient::connect_loopback(&format!("http://{addr}"))
+            .unwrap_or_else(|e| panic!("connect: {e}"));
+        let started = Instant::now();
+        let res = cli.fetch_state(&mut ks, TableId(9), 0);
+        let elapsed = started.elapsed();
+        stop.store(true, AtomicOrdering::SeqCst);
+        let _ = th.join();
+
+        assert!(matches!(res, Err(RelayError::Io(_))));
+        assert!(
+            elapsed < Duration::from_secs(15),
+            "fetch_state stalled too long ({elapsed:?}), expected <=5s poll timeout"
         );
     }
 }

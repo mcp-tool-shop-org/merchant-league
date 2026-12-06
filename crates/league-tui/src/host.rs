@@ -1823,6 +1823,26 @@ impl TuiHostSession {
         Ok(())
     }
 
+    /// Flushes autosave on clean exit (`quit_requested` or stream EOF) when autosave is enabled,
+    /// the session is not wedged, and post-season replay export has not already wiped `.seal`.
+    pub(crate) fn flush_autosave_on_exit(&mut self) -> Result<(), StructuredError> {
+        if self.is_wedged()
+            || self.autosave_paths.is_none()
+            || self.autosave_halted_info.is_some()
+        {
+            return Ok(());
+        }
+        if self.host.phase() == TurnPhase::Completed
+            && self
+                .end_of_season
+                .as_ref()
+                .is_some_and(|eos| eos.data.export_state == ReplayExportState::Exported)
+        {
+            return Ok(());
+        }
+        self.maybe_autosave()
+    }
+
     /// Returns the CLI-level [`TuiError`] corresponding to a halted autosave, wedged pass advance,
     /// or post-season export partial failure (`None` on clean exit).
     #[must_use]
@@ -4904,7 +4924,6 @@ impl RemoteTuiSession {
             Err(err) => {
                 let failed_at = std::time::Instant::now();
                 self.last_poll_attempt_at = failed_at;
-                self.last_poll_at = failed_at;
                 self.consecutive_poll_failures = self.consecutive_poll_failures.saturating_add(1);
                 let structured = err.to_structured_error();
                 self.last_error = Some(structured.clone());
@@ -12856,8 +12875,10 @@ mod tests {
             "connect",
         );
         state_hits.store(0, AtomicOrdering::SeqCst);
+        let initial_last_poll_at = remote.last_poll_at;
 
-        // Simulate disconnect (`503`): poll attempt fires once when due, then backs off cleanly.
+        // Simulate disconnect (`503`): poll attempt fires once when due, then backs off cleanly
+        // without overwriting `last_poll_at`.
         fail_mode.store(1, AtomicOrdering::SeqCst);
         remote.last_poll_attempt_at = std::time::Instant::now() - Duration::from_secs(1);
         assert!(matches!(
@@ -12869,6 +12890,8 @@ mod tests {
         ));
         assert_eq!(state_hits.load(AtomicOrdering::SeqCst), 1);
         assert_eq!(remote.consecutive_poll_failures, 1);
+        assert_eq!(remote.last_poll_at, initial_last_poll_at);
+        assert!(remote.last_poll_attempt_at > initial_last_poll_at);
         assert!(remote.last_error.is_some());
         assert!(remote.poll_alert_active);
 
@@ -12950,7 +12973,8 @@ mod tests {
                 .is_some_and(|s| s.is_error && s.message.contains("refresh failed"))
         );
 
-        // Server recovers (`fail_mode = 0`): next due poll clears alert & resets backoff.
+        // Server recovers (`fail_mode = 0`): next due poll clears alert, resets backoff, and
+        // updates `last_poll_at` inside `sync_from_snapshot`.
         fail_mode.store(0, AtomicOrdering::SeqCst);
         remote.last_poll_attempt_at = std::time::Instant::now() - Duration::from_secs(20);
         assert!(matches!(
@@ -12960,6 +12984,7 @@ mod tests {
             }
         ));
         assert_eq!(remote.consecutive_poll_failures, 0);
+        assert!(remote.last_poll_at > initial_last_poll_at);
         assert!(remote.last_error.is_none());
         assert!(!remote.poll_alert_active);
 
@@ -14621,6 +14646,136 @@ mod tests {
 
         stop.store(true, AtomicOrdering::SeqCst);
         let _ = th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_autosave_on_exit_preserves_mid_pass_notes_and_pending_bundle_across_resume() {
+        let dir = std::env::temp_dir().join(format!("ml_flush_exit_autosave_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        must_ok(std::fs::create_dir_all(&dir), "mkdir dir");
+        let save_path = dir.join("club-88950.save.json");
+        let seal_path = dir.join("club-88950.seal");
+        let ring = dev_ring_table_for_seats(1, SeatCount::Four);
+        let vp = ViewportSize::new(100, 30);
+
+        {
+            let mut session =
+                must_ok(TuiHostSession::from_ring_table(&ring, TableId(88_950), &[0], 9), "session");
+            session.enable_autosave(save_path.clone(), seal_path.clone());
+
+            // Advance into SubPassB, lift Curtain, edit notes and stage a pending bundle, then quit via `q`.
+            must_ok(
+                session.apply_seat_intent(Seat(0), SeatIntent::lock_and_hand_off()),
+                "lock pass a",
+            );
+            assert_eq!(session.pass(), PassKind::SubPassB);
+            assert!(session.is_curtain_open());
+            session.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+            must_ok(
+                session.handle_key_event(
+                    SeatKeyEvent::new(SeatKeyCode::Char(' '), SeatKeyModifiers::NONE),
+                    vp,
+                ),
+                "arm subpass b curtain",
+            );
+            must_ok(
+                session.handle_key_event(
+                    SeatKeyEvent::new(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+                    vp,
+                ),
+                "lift subpass b curtain",
+            );
+            session.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+            must_ok(
+                session.handle_key_event(
+                    SeatKeyEvent::new(SeatKeyCode::Char('n'), SeatKeyModifiers::NONE),
+                    vp,
+                ),
+                "open note",
+            );
+            for ch in "EXIT_NOTE_951".chars() {
+                must_ok(
+                    session.handle_key_event(
+                        SeatKeyEvent::new(SeatKeyCode::Char(ch), SeatKeyModifiers::NONE),
+                        vp,
+                    ),
+                    "type note",
+                );
+            }
+            must_ok(
+                session.handle_key_event(
+                    SeatKeyEvent::new(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+                    vp,
+                ),
+                "commit note",
+            );
+            must_ok(
+                session.apply_seat_intent(
+                    Seat(0),
+                    SeatIntent::update_bundle(BundleDraftAction::SetDebtRepaymentCred(555)),
+                ),
+                "stage bundle",
+            );
+            must_ok(
+                session.handle_key_event(
+                    SeatKeyEvent::new(SeatKeyCode::Char('q'), SeatKeyModifiers::NONE),
+                    vp,
+                ),
+                "quit key",
+            );
+            assert!(session.quit_requested());
+            must_ok(session.flush_autosave_on_exit(), "flush autosave on quit");
+        }
+
+        let mut resumed = must_ok(
+            TuiHostSession::read_save_and_seal(&save_path, &seal_path, None),
+            "resume after exit flush",
+        );
+        resumed.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+        must_ok(
+            resumed.handle_key_event(
+                SeatKeyEvent::new(SeatKeyCode::Char(' '), SeatKeyModifiers::NONE),
+                vp,
+            ),
+            "arm curtain",
+        );
+        must_ok(
+            resumed.handle_key_event(
+                SeatKeyEvent::new(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+                vp,
+            ),
+            "lift curtain",
+        );
+        assert_eq!(resumed.pass(), PassKind::SubPassB);
+        assert_eq!(resumed.seat_notes[0], "EXIT_NOTE_951");
+        assert_eq!(
+            resumed
+                .seat_ui_state(Seat(0))
+                .map(|s| s.notes_draft()),
+            Some("EXIT_NOTE_951")
+        );
+        assert_eq!(
+            resumed
+                .pending_bundle(Seat(0))
+                .map(|b| b.debt_repayment_cred),
+            Some(555)
+        );
+
+        // Failure case: blocked save path records TuiError::AutosaveFailed (exit 2) into terminal_tui_error().
+        let blocker = dir.join("blocker_file");
+        must_ok(std::fs::write(&blocker, b"file"), "write blocker");
+        let mut fail_session =
+            must_ok(TuiHostSession::from_ring_table(&ring, TableId(88_951), &[0], 9), "fail session");
+        fail_session.enable_autosave(
+            blocker.join("club-88951.save.json"),
+            blocker.join("club-88951.seal"),
+        );
+        let err = must_err(fail_session.flush_autosave_on_exit(), "blocked exit autosave");
+        assert_eq!(err.code, "TUI_AUTOSAVE_FAILED");
+        let tui_err = must_some(fail_session.terminal_tui_error(), "terminal_tui_error");
+        assert_eq!(tui_err.exit_code(), 2);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
