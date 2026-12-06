@@ -18,7 +18,8 @@ use league_relay::{
     ApiKey, CallLogEntry, LocalReasoningBudgetKey, LocalSeat, MAX_REDACTION_SCAN_BYTES, MemoryMode,
     PreviewToolMode, RawHttpResponse, ReasoningEffort, Round, SavedDiscardedReplyRecord,
     SavedHttpReplyRecord, SavedToolRoundRecord, SeatBackend, SeatFile, SeatOutcome, SeatSpec,
-    TranscriptEntry, Transport, TransportError, TurnConfig, TurnSummary, UntrustedWhisper,
+    ToolCallIdFormat, TranscriptEntry, Transport, TransportError, TurnConfig, TurnSummary,
+    UntrustedWhisper,
     build_control_turn_orders_tool_definition, build_preview_turn_orders_tool_definition,
     build_silent_control_turn_orders_tool_definition,
     build_silent_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
@@ -2106,6 +2107,42 @@ fn derive_apply_template_url_for_local(local: &LocalSeat) -> Result<String, Eval
     ))
 }
 
+fn local_reasoning_budget_key_str(key: LocalReasoningBudgetKey) -> &'static str {
+    match key {
+        LocalReasoningBudgetKey::ThinkingTokenBudget => "thinking_token_budget",
+        LocalReasoningBudgetKey::ReasoningBudgetTokens => "reasoning_budget_tokens",
+    }
+}
+
+fn resolve_preflight_budget_fields(
+    effective_reasoning_key: &str,
+    budget: Option<u32>,
+) -> (Option<u32>, Option<u32>, Option<(&str, u32)>) {
+    match effective_reasoning_key {
+        "thinking_token_budget" => (budget, None, None),
+        "reasoning_budget_tokens" => (None, budget, None),
+        custom_key => (None, None, budget.map(|b| (custom_key, b))),
+    }
+}
+
+fn encode_preflight_request_body(
+    req: &PreflightApplyTemplateRequest<'_>,
+    custom_budget: Option<(&str, u32)>,
+    context: &str,
+) -> Result<String, EvalError> {
+    let Some((key, val)) = custom_budget else {
+        return serde_json::to_string(req)
+            .map_err(|e| EvalError::SchemaValidation(format!("{context}: {e}")));
+    };
+    let mut obj = serde_json::to_value(req)
+        .map_err(|e| EvalError::SchemaValidation(format!("{context}: {e}")))?;
+    if let Some(map) = obj.as_object_mut() {
+        map.insert(key.to_owned(), serde_json::Value::from(val));
+    }
+    serde_json::to_string(&obj)
+        .map_err(|e| EvalError::SchemaValidation(format!("{context}: {e}")))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn probe_local_tool_template(
     guild: &str,
@@ -2142,10 +2179,14 @@ fn probe_local_tool_template(
         ),
         None => (None, None, None, None),
     };
-    let (thinking_token_budget, reasoning_budget_tokens) = match local_budget_key {
-        LocalReasoningBudgetKey::ThinkingTokenBudget => (local_budget, None),
-        LocalReasoningBudgetKey::ReasoningBudgetTokens => (None, local_budget),
-    };
+    let default_reasoning_key = local_reasoning_budget_key_str(local_budget_key);
+    let effective_reasoning_key = local
+        .reasoning
+        .as_ref()
+        .and_then(|r| r.local_reasoning_budget_key.as_deref())
+        .unwrap_or(default_reasoning_key);
+    let (thinking_token_budget, reasoning_budget_tokens, custom_budget) =
+        resolve_preflight_budget_fields(effective_reasoning_key, local_budget);
 
     let tools_slice = std::slice::from_ref(&tool_def);
     let init_msgs = [
@@ -2171,9 +2212,11 @@ fn probe_local_tool_template(
         include_reasoning: local_include_reasoning,
         tools: tools_slice,
     };
-    let init_body = serde_json::to_string(&init_req).map_err(|e| {
-        EvalError::SchemaValidation(format!("encode initial tool-template preflight body: {e}"))
-    })?;
+    let init_body = encode_preflight_request_body(
+        &init_req,
+        custom_budget,
+        "encode initial tool-template preflight body",
+    )?;
     let init_rendered = transport
         .apply_template(&tpl_url, &init_body, local.timeout)
         .map_err(|e| {
@@ -2196,8 +2239,12 @@ fn probe_local_tool_template(
         )));
     }
 
-    let requires_9char = league_relay::model_requires_9char_alnum_tool_call_id(&local.model);
-    let probe_tool_call_id = if requires_9char {
+    let effective_requires_9char = match local.tool_call_id_format {
+        ToolCallIdFormat::Auto => league_relay::model_requires_9char_alnum_tool_call_id(&local.model),
+        ToolCallIdFormat::Alnum9 => true,
+        ToolCallIdFormat::Verbatim => false,
+    };
+    let probe_tool_call_id = if effective_requires_9char {
         league_relay::normalize_local_wire_tool_call_id(PREFLIGHT_RAW_TOOL_CALL_ID)
     } else {
         PREFLIGHT_RAW_TOOL_CALL_ID.to_owned()
@@ -2246,11 +2293,11 @@ fn probe_local_tool_template(
             include_reasoning: local_include_reasoning,
             tools: tools_slice,
         };
-        serde_json::to_string(&multi_req).map_err(|e| {
-            EvalError::SchemaValidation(format!(
-                "encode multi-turn tool-template preflight body: {e}"
-            ))
-        })
+        encode_preflight_request_body(
+            &multi_req,
+            custom_budget,
+            "encode multi-turn tool-template preflight body",
+        )
     };
     let multi_body = encode_multi_turn_body(&probe_tool_call_id)?;
     let multi_rendered = match transport.apply_template(&tpl_url, &multi_body, local.timeout) {
@@ -2262,7 +2309,7 @@ fn probe_local_tool_template(
                 MAX_REDACTION_SCAN_BYTES,
             );
             let mut hint = String::new();
-            if !requires_9char {
+            if !effective_requires_9char {
                 let norm_id =
                     league_relay::normalize_local_wire_tool_call_id(PREFLIGHT_RAW_TOOL_CALL_ID);
                 if let Ok(diag_body) = encode_multi_turn_body(&norm_id)
@@ -2270,10 +2317,17 @@ fn probe_local_tool_template(
                         transport.apply_template(&tpl_url, &diag_body, local.timeout)
                     && !diag_rendered.trim().is_empty()
                 {
-                    hint = format!(
-                        "; remediation hint: secondary probe with 9-char alphanumeric tool_call_id '{}' succeeded, indicating the local server Jinja template enforces 9-char alphanumeric tool_call_ids while model '{}' did not match league_relay::model_requires_9char_alnum_tool_call_id (configure \"tool_call_id_format\": \"9char_alnum\" in seats.json or use a recognized model slug)",
-                        norm_id, local.model
-                    );
+                    hint = match local.tool_call_id_format {
+                        ToolCallIdFormat::Auto => format!(
+                            "; remediation hint: secondary probe with 9-char alphanumeric tool_call_id '{}' succeeded, indicating the local server Jinja template enforces 9-char alphanumeric tool_call_ids while model '{}' did not match league_relay::model_requires_9char_alnum_tool_call_id (configure \"tool_call_id_format\": \"9char_alnum\" in seats.json or use a recognized model slug)",
+                            norm_id, local.model
+                        ),
+                        ToolCallIdFormat::Verbatim => format!(
+                            "; remediation hint: secondary probe with 9-char alphanumeric tool_call_id '{}' succeeded, indicating the local server Jinja template enforces 9-char alphanumeric tool_call_ids while seat '{guild}' pins \"tool_call_id_format\": \"verbatim\" (switch \"tool_call_id_format\" to \"9char_alnum\" or \"auto\" in seats.json)",
+                            norm_id
+                        ),
+                        ToolCallIdFormat::Alnum9 => String::new(),
+                    };
                 }
             }
             return Err(EvalError::PromptTemplateFailed(format!(
@@ -2294,6 +2348,17 @@ fn probe_local_tool_template(
     Ok(())
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct PreflightProbeKey {
+    tokenize_url: String,
+    endpoint_url: String,
+    model: String,
+    reasoning_key: String,
+    arm: &'static str,
+    tool_call_id_format: &'static str,
+    effective_reasoning_key: String,
+}
+
 fn preflight_local_tool_templates_for_seats(
     seats: &[SeatSpec],
     seat_indices: &BTreeSet<usize>,
@@ -2305,7 +2370,8 @@ fn preflight_local_tool_templates_for_seats(
 ) -> Result<(), EvalError> {
     let redaction_keys: Vec<ApiKey> = redaction_key.cloned().into_iter().collect();
     let local_budget_key = local_reasoning_budget_key_for_manifest(serving_record);
-    let mut seen_probes: BTreeSet<(String, String, String, String, &'static str)> = BTreeSet::new();
+    let default_reasoning_key = local_reasoning_budget_key_str(local_budget_key);
+    let mut seen_probes: BTreeSet<PreflightProbeKey> = BTreeSet::new();
 
     for &idx in seat_indices {
         let Some(seat) = seats.get(idx) else {
@@ -2317,17 +2383,24 @@ fn preflight_local_tool_templates_for_seats(
         let reasoning_key = serde_json::to_string(&local.reasoning).map_err(|e| {
             EvalError::SchemaValidation(format!("encode local reasoning config key: {e}"))
         })?;
+        let effective_reasoning_key = local
+            .reasoning
+            .as_ref()
+            .and_then(|r| r.local_reasoning_budget_key.as_deref())
+            .unwrap_or(default_reasoning_key);
         for &arm in arms {
             if !matches!(arm, EvalArm::Control | EvalArm::On) {
                 continue;
             }
-            if !seen_probes.insert((
-                local.tokenize_url.clone(),
-                local.endpoint_url.clone(),
-                local.model.clone(),
-                reasoning_key.clone(),
-                arm.as_str(),
-            )) {
+            if !seen_probes.insert(PreflightProbeKey {
+                tokenize_url: local.tokenize_url.clone(),
+                endpoint_url: local.endpoint_url.clone(),
+                model: local.model.clone(),
+                reasoning_key: reasoning_key.clone(),
+                arm: arm.as_str(),
+                tool_call_id_format: local.tool_call_id_format.as_str(),
+                effective_reasoning_key: effective_reasoning_key.to_owned(),
+            }) {
                 continue;
             }
             probe_local_tool_template(
@@ -5398,6 +5471,278 @@ mod tests {
             "lock seen_same",
         );
         assert_eq!(*seen_same, vec![expected_norm]);
+    }
+
+    #[test]
+    fn preflight_local_tool_templates_honors_tool_call_id_format_and_budget_key_override() {
+        struct Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex<Vec<String>>,
+            seen_bodies: std::sync::Mutex<Vec<String>>,
+        }
+        impl Transport for Recording9CharTransport {
+            fn post_chat_completions(
+                &self,
+                _url: &str,
+                _body: &str,
+                _timeout: Duration,
+            ) -> Result<RawHttpResponse, TransportError> {
+                Err(TransportError::Network("unused in template preflight".to_owned()))
+            }
+
+            fn apply_template(
+                &self,
+                _apply_template_url: &str,
+                body: &str,
+                _timeout: Duration,
+            ) -> Result<String, TransportError> {
+                must_ok(self.seen_bodies.lock(), "lock seen_bodies").push(body.to_owned());
+                let v: serde_json::Value = serde_json::from_str(body)
+                    .map_err(|e| TransportError::Network(format!("invalid json: {e}")))?;
+                if let Some(cid) = v["messages"].as_array().and_then(|msgs| {
+                    msgs.iter()
+                        .find_map(|m| m.get("tool_call_id").and_then(serde_json::Value::as_str))
+                }) {
+                    must_ok(self.seen_tool_call_ids.lock(), "lock seen_tool_call_ids")
+                        .push(cid.to_owned());
+                    if !league_relay::is_valid_local_wire_tool_call_id(cid) {
+                        return Err(TransportError::Network(
+                            "HTTP 400: Tool call IDs should be alphanumeric strings with length 9"
+                                .to_owned(),
+                        ));
+                    }
+                }
+                Ok(format!("TEMPLATED:{body}"))
+            }
+        }
+
+        let make_local_seat = |guild: &str,
+                               model: &str,
+                               fmt: ToolCallIdFormat,
+                               reasoning: Option<league_relay::SeatReasoningConfig>| {
+            SeatSpec {
+                guild: guild.to_owned(),
+                backend: SeatBackend::Local(LocalSeat {
+                    base_url: "http://127.0.0.1:18080/v1".to_owned(),
+                    endpoint_url: "http://127.0.0.1:18080/v1/chat/completions".to_owned(),
+                    tokenize_url: "http://127.0.0.1:18080/tokenize".to_owned(),
+                    host: "127.0.0.1".to_owned(),
+                    model: model.to_owned(),
+                    temperature: 0.0,
+                    max_output_tokens: 512,
+                    timeout: Duration::from_secs(5),
+                    max_gpu_secs_per_call: 10.0,
+                    reasoning,
+                    tool_call_id_format: fmt,
+                }),
+                scratchpad: None,
+            }
+        };
+
+        let expected_norm =
+            league_relay::normalize_local_wire_tool_call_id(PREFLIGHT_RAW_TOOL_CALL_ID);
+
+        // 1. `ToolCallIdFormat::Alnum9` on an unrecognized custom slug passes preflight cleanly.
+        let alnum9_custom = vec![make_local_seat(
+            "Foundry",
+            "custom/my-finetuned-model",
+            ToolCallIdFormat::Alnum9,
+            None,
+        )];
+        let tx_alnum9 = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        must_ok(
+            preflight_local_tool_templates_for_seats(
+                &alnum9_custom,
+                &BTreeSet::from([0_usize]),
+                &[EvalArm::On],
+                CommunicationMode::Talk,
+                None,
+                &tx_alnum9,
+                None,
+            ),
+            "ToolCallIdFormat::Alnum9 on custom/my-finetuned-model must pass preflight",
+        );
+        assert_eq!(
+            *must_ok(tx_alnum9.seen_tool_call_ids.lock(), "lock alnum9 ids"),
+            vec![expected_norm.clone()]
+        );
+
+        // 2. `seen_probes` distinguishes `ToolCallIdFormat` on identical endpoint/model/reasoning.
+        let distinct_formats = vec![
+            make_local_seat(
+                "Foundry",
+                "mistralai/Mistral-Nemo-Base",
+                ToolCallIdFormat::Auto,
+                None,
+            ),
+            make_local_seat(
+                "Quarry",
+                "mistralai/Mistral-Nemo-Base",
+                ToolCallIdFormat::Alnum9,
+                None,
+            ),
+        ];
+        let tx_distinct = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        must_ok(
+            preflight_local_tool_templates_for_seats(
+                &distinct_formats,
+                &BTreeSet::from([0_usize, 1_usize]),
+                &[EvalArm::On],
+                CommunicationMode::Talk,
+                None,
+                &tx_distinct,
+                None,
+            ),
+            "distinct ToolCallIdFormat values must not collapse in seen_probes",
+        );
+        assert_eq!(
+            *must_ok(tx_distinct.seen_tool_call_ids.lock(), "lock distinct ids"),
+            vec![expected_norm.clone(), expected_norm.clone()]
+        );
+
+        // 2b. `seen_probes` also separates `Alnum9` from `Auto` on the same custom slug so seat 1
+        //     still gets probed with raw `call_preflight_1` and fails fast.
+        let custom_alnum9_then_auto = vec![
+            make_local_seat(
+                "Foundry",
+                "custom/my-finetuned-model",
+                ToolCallIdFormat::Alnum9,
+                None,
+            ),
+            make_local_seat(
+                "Quarry",
+                "custom/my-finetuned-model",
+                ToolCallIdFormat::Auto,
+                None,
+            ),
+        ];
+        let tx_mixed_custom = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        let mixed_err = match preflight_local_tool_templates_for_seats(
+            &custom_alnum9_then_auto,
+            &BTreeSet::from([0_usize, 1_usize]),
+            &[EvalArm::On],
+            CommunicationMode::Talk,
+            None,
+            &tx_mixed_custom,
+            None,
+        ) {
+            Err(e) => e,
+            Ok(()) => panic!("seat 1 with Auto on custom slug must not be deduplicated by seat 0 Alnum9"),
+        };
+        assert_eq!(mixed_err.code(), "PROMPT_TEMPLATE_FAILED");
+        assert_eq!(
+            *must_ok(tx_mixed_custom.seen_tool_call_ids.lock(), "lock mixed custom ids"),
+            vec![
+                expected_norm.clone(),
+                PREFLIGHT_RAW_TOOL_CALL_ID.to_owned(),
+                expected_norm.clone(),
+            ]
+        );
+
+        // 3. `ToolCallIdFormat::Verbatim` forces raw tool_call_id even on a Mistral-family slug,
+        //    runs the secondary 9-char diagnostic probe, and emits a Verbatim-tailored hint.
+        let verbatim_mistral = vec![make_local_seat(
+            "Foundry",
+            "mistralai/Mistral-Nemo-Base",
+            ToolCallIdFormat::Verbatim,
+            None,
+        )];
+        let tx_verbatim = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        let verbatim_err = match preflight_local_tool_templates_for_seats(
+            &verbatim_mistral,
+            &BTreeSet::from([0_usize]),
+            &[EvalArm::On],
+            CommunicationMode::Talk,
+            None,
+            &tx_verbatim,
+            None,
+        ) {
+            Err(e) => e,
+            Ok(()) => panic!("ToolCallIdFormat::Verbatim must send raw tool_call_id and fail"),
+        };
+        let verbatim_msg = verbatim_err.to_string();
+        assert!(
+            verbatim_msg.contains("\"tool_call_id_format\": \"verbatim\""),
+            "{verbatim_msg}"
+        );
+        assert!(
+            !verbatim_msg.contains("model_requires_9char_alnum_tool_call_id"),
+            "{verbatim_msg}"
+        );
+        assert_eq!(
+            *must_ok(tx_verbatim.seen_tool_call_ids.lock(), "lock verbatim ids"),
+            vec![PREFLIGHT_RAW_TOOL_CALL_ID.to_owned(), expected_norm]
+        );
+
+        // 4. `local.reasoning.local_reasoning_budget_key` overrides the default budget key in
+        //    preflight payloads (both standard and custom key names).
+        let seats_budget_keys = vec![
+            make_local_seat(
+                "Foundry",
+                "custom/my-finetuned-model",
+                ToolCallIdFormat::Alnum9,
+                Some(league_relay::SeatReasoningConfig {
+                    effort: None,
+                    budget_tokens: Some(256),
+                    local_reasoning_budget_key: Some("custom_thinking_cap".to_owned()),
+                    chat_template_kwargs: None,
+                    exclude_from_transcript: false,
+                }),
+            ),
+            make_local_seat(
+                "Quarry",
+                "custom/my-finetuned-model",
+                ToolCallIdFormat::Alnum9,
+                Some(league_relay::SeatReasoningConfig {
+                    effort: None,
+                    budget_tokens: Some(256),
+                    local_reasoning_budget_key: Some("reasoning_budget_tokens".to_owned()),
+                    chat_template_kwargs: None,
+                    exclude_from_transcript: false,
+                }),
+            ),
+        ];
+        let tx_budget = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        must_ok(
+            preflight_local_tool_templates_for_seats(
+                &seats_budget_keys,
+                &BTreeSet::from([0_usize, 1_usize]),
+                &[EvalArm::On],
+                CommunicationMode::Talk,
+                None,
+                &tx_budget,
+                None,
+            ),
+            "budget key overrides must probe cleanly",
+        );
+        let bodies = must_ok(tx_budget.seen_bodies.lock(), "lock budget bodies");
+        assert_eq!(bodies.len(), 4);
+        for (idx, body) in bodies.iter().enumerate() {
+            let parsed: serde_json::Value = must_ok(serde_json::from_str(body), "parse body");
+            if idx < 2 {
+                assert_eq!(parsed["custom_thinking_cap"], serde_json::json!(256));
+                assert!(parsed.get("thinking_token_budget").is_none());
+                assert!(parsed.get("reasoning_budget_tokens").is_none());
+            } else {
+                assert_eq!(parsed["reasoning_budget_tokens"], serde_json::json!(256));
+                assert!(parsed.get("thinking_token_budget").is_none());
+                assert!(parsed.get("custom_thinking_cap").is_none());
+            }
+        }
     }
 
     #[test]
