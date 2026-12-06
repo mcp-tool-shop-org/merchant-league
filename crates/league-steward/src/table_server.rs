@@ -7956,7 +7956,7 @@ mod tests {
         assert!(
             !coord
                 .whisper_coord
-                .snapshot()
+                .to_snapshot()
                 .last_seq
                 .iter()
                 .any(|e| e.sender_seat == 0 && e.recipient_seat == 2)

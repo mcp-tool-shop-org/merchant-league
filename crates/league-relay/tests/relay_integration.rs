@@ -35812,7 +35812,11 @@ fn sub_180ms_local_timeout_and_eval_prompt_prep_cost_over_estimate_refusal() -> 
         "expected CostOverEstimateRefused, got {:?}",
         sum_prep_coe.reports[0].outcome
     );
-    assert!(sum_prep_coe.format_paths_and_hashes().contains("outcome=COST_OVER_ESTIMATE"));
+    assert!(
+        sum_prep_coe
+            .format_paths_and_hashes()
+            .contains("outcome=COST_OVER_ESTIMATE")
+    );
     let prep_coe_calls = read_calls_log(&g_prep_coe)?;
     assert_eq!(prep_coe_calls.len(), 1);
     assert_eq!(prep_coe_calls[0].outcome, "COST_OVER_ESTIMATE");

@@ -1820,14 +1820,15 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                         .address()
                         .to_string();
                     let val = format_milli_units(escrow.amount)?;
-                    let (finish_after_ripple, cancel_after_ripple) = native_escrow_deadlines_ripple(
-                        ripple_close,
-                        turn,
-                        escrow.finish_after_turn,
-                        escrow.cancel_after_turn,
-                        self.turn_span_ripple_secs,
-                        self.engine.state().spec.drand_schedule,
-                    )?;
+                    let (finish_after_ripple, cancel_after_ripple) =
+                        native_escrow_deadlines_ripple(
+                            ripple_close,
+                            turn,
+                            escrow.finish_after_turn,
+                            escrow.cancel_after_turn,
+                            self.turn_span_ripple_secs,
+                            self.engine.state().spec.drand_schedule,
+                        )?;
                     let mut fields = json!({
                         "Amount": {
                             "currency": self.cred_currency,
@@ -4731,6 +4732,32 @@ pub(crate) fn effective_turn_span_secs(
         .max(1)
 }
 
+fn deadline_turn_span_secs(
+    turn_span_ripple_secs: u64,
+    drand_schedule: Option<DrandSchedule>,
+    min_floor_secs: u64,
+) -> (u64, u64) {
+    let per_turn_secs = match drand_schedule {
+        Some(s)
+            if turn_span_ripple_secs == DEFAULT_TURN_SPAN_RIPPLE_SECS
+                && s.turn_period_secs < DEFAULT_TURN_SPAN_RIPPLE_SECS =>
+        {
+            s.turn_period_secs.max(min_floor_secs)
+        }
+        Some(s) => turn_span_ripple_secs
+            .max(s.turn_period_secs)
+            .max(min_floor_secs),
+        None => turn_span_ripple_secs.max(min_floor_secs),
+    }
+    .max(1);
+    let slack_secs = if per_turn_secs >= DEFAULT_TURN_SPAN_RIPPLE_SECS {
+        120
+    } else {
+        0
+    };
+    (per_turn_secs, slack_secs)
+}
+
 pub(crate) fn native_escrow_deadlines_ripple(
     base_ripple_close: u64,
     current_turn: u8,
@@ -4739,13 +4766,15 @@ pub(crate) fn native_escrow_deadlines_ripple(
     turn_span_ripple_secs: u64,
     drand_schedule: Option<DrandSchedule>,
 ) -> Result<(Option<u64>, u64), StewardError> {
-    let per_turn_secs = effective_turn_span_secs(turn_span_ripple_secs, drand_schedule);
-    let slack_secs = per_turn_secs.min(120);
+    let (finish_per_turn_secs, _) =
+        deadline_turn_span_secs(turn_span_ripple_secs, drand_schedule, 15);
+    let (cancel_per_turn_secs, slack_secs) =
+        deadline_turn_span_secs(turn_span_ripple_secs, drand_schedule, 60);
     let finish_after_ripple = match finish_after_turn.filter(|&ft| ft > current_turn) {
         Some(ft) => {
             let finish_turns = u64::from(ft.saturating_sub(current_turn));
             let fa = finish_turns
-                .checked_mul(per_turn_secs)
+                .checked_mul(finish_per_turn_secs)
                 .and_then(|s| base_ripple_close.checked_add(s))
                 .ok_or_else(|| StewardError::Protocol("FinishAfter overflow".into()))?;
             let _ = u32::try_from(fa)
@@ -4756,7 +4785,7 @@ pub(crate) fn native_escrow_deadlines_ripple(
     };
     let cancel_turns = u64::from(cancel_after_turn.saturating_sub(current_turn).max(1));
     let mut cancel_after_ripple = cancel_turns
-        .checked_mul(per_turn_secs)
+        .checked_mul(cancel_per_turn_secs)
         .and_then(|s| s.checked_add(slack_secs))
         .and_then(|s| base_ripple_close.checked_add(s))
         .ok_or_else(|| StewardError::Protocol("CancelAfter overflow".into()))?;
@@ -4775,8 +4804,8 @@ pub(crate) fn native_check_expiration_ripple(
     turn_span_ripple_secs: u64,
     drand_schedule: Option<DrandSchedule>,
 ) -> Result<u32, StewardError> {
-    let per_turn_secs = effective_turn_span_secs(turn_span_ripple_secs, drand_schedule);
-    let slack_secs = per_turn_secs.min(120);
+    let (per_turn_secs, slack_secs) =
+        deadline_turn_span_secs(turn_span_ripple_secs, drand_schedule, 120);
     let remaining_turns = u64::from(expiration_turn.saturating_sub(current_turn).max(1));
     let total = remaining_turns
         .checked_mul(per_turn_secs)
@@ -8937,10 +8966,9 @@ pub(crate) mod tests {
         let (short_fa, short_ca) =
             native_escrow_deadlines_ripple(815_000_000, 1, Some(2), 4, 60, Some(short_sched))?;
         assert_eq!(short_fa, Some(815_000_000 + 60));
-        assert_eq!(short_ca, 815_000_000 + 3 * 60 + 60);
-        let short_chk =
-            native_check_expiration_ripple(815_000_000, 1, 4, 60, Some(short_sched))?;
-        assert_eq!(short_chk, 815_000_000 + 3 * 60 + 60);
+        assert_eq!(short_ca, 815_000_000 + 3 * 60);
+        let short_chk = native_check_expiration_ripple(815_000_000, 1, 4, 60, Some(short_sched))?;
+        assert_eq!(short_chk, 815_000_000 + 3 * 120);
 
         let live_club_sched = DrandSchedule {
             turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 900,
@@ -8961,8 +8989,7 @@ pub(crate) mod tests {
         assert_eq!(sm_fa, Some(815_000_000 + 43_200));
         assert_eq!(sm_ca, 815_000_000 + 3 * 43_200 + 120);
         assert!(sm_ca > sm_fa.unwrap_or(0));
-        let sm_chk =
-            native_check_expiration_ripple(815_000_000, 1, 4, 400, Some(season_sched))?;
+        let sm_chk = native_check_expiration_ripple(815_000_000, 1, 4, 400, Some(season_sched))?;
         assert_eq!(sm_chk, 815_000_000 + 3 * 43_200 + 120);
 
         // 2. End-to-end SeasonMode (43_200s) live CreateEscrow/CreateCheck + Testnet Phoenix.
@@ -8991,7 +9018,12 @@ pub(crate) mod tests {
             seat.initial_cred = 500 * UNIT_SCALE;
         }
         let mut steward = GameTableSteward::bootstrap_with_ripple_turn_span_and_keyring(
-            &client, spec.clone(), 47, deal.clone(), 43_320, None,
+            &client,
+            spec.clone(),
+            47,
+            deal.clone(),
+            43_320,
+            None,
         )?;
 
         let (_, live_base_close) = client.validated_close_time()?;

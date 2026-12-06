@@ -107,7 +107,7 @@
           "path": "docs/design.md"
         },
         {
-          "hash": "668ee3916921147a06ce810e4f9c1561784b1b546dda66f3284cb723e9c3d692",
+          "hash": "091871339577d3a706fa3dc59ab1bc43e9734bd1d58f8f5a7580b772c0896e63",
           "path": "docs/eval-harness.md"
         },
         {
@@ -223,7 +223,7 @@
           "path": "docs/paper-test/game-06/setup.md"
         },
         {
-          "hash": "ad35183c649ce3ba7e35fd0ecc17c9aa2539bbfe1de0dfdc40b827985a9da987",
+          "hash": "0f68b61b7ec28a1559ce2b9994ecd20aaff92301bfcc28960ed5786306c02d7e",
           "path": "docs/paper-test/relay.md"
         },
         {
@@ -12958,122 +12958,102 @@
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 6939
+              "line": 6950
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 6986
+              "line": 6997
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7014
+              "line": 7025
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7018
+              "line": 7029
             },
             {
               "in": "run_single_automated_seat",
               "kind": "err",
-              "line": 7093
+              "line": 7104
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7122
+              "line": 7133
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7169
+              "line": 7180
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7212
+              "line": 7223
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7314
+              "line": 7325
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7329
+              "line": 7340
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7337
+              "line": 7348
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7367
+              "line": 7378
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7376
+              "line": 7387
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7400
+              "line": 7411
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7423
+              "line": 7434
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7440
+              "line": 7451
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7544
+              "line": 7562
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7611
+              "line": 7629
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7881
+              "line": 7899
             },
             {
               "in": "run_single_automated_seat",
               "kind": "match-err",
-              "line": 7929
-            },
-            {
-              "in": "prepare_eval_local_prompt_telemetry",
-              "kind": "err",
-              "line": 8142
-            },
-            {
-              "in": "prepare_eval_local_prompt_telemetry",
-              "kind": "err",
-              "line": 8159
-            },
-            {
-              "in": "prepare_eval_local_prompt_telemetry",
-              "kind": "err",
-              "line": 8175
-            },
-            {
-              "in": "prepare_eval_local_prompt_telemetry",
-              "kind": "err",
-              "line": 8182
+              "line": 7947
             },
             {
               "in": "prepare_eval_local_prompt_telemetry",
@@ -13081,189 +13061,169 @@
               "line": 8198
             },
             {
+              "in": "prepare_eval_local_prompt_telemetry",
+              "kind": "err",
+              "line": 8215
+            },
+            {
+              "in": "prepare_eval_local_prompt_telemetry",
+              "kind": "err",
+              "line": 8231
+            },
+            {
+              "in": "prepare_eval_local_prompt_telemetry",
+              "kind": "err",
+              "line": 8238
+            },
+            {
+              "in": "prepare_eval_local_prompt_telemetry",
+              "kind": "err",
+              "line": 8254
+            },
+            {
               "in": "finish_eval_prompt_prep_error",
               "kind": "match-err",
-              "line": 8250
-            },
-            {
-              "in": "call_with_wall_timeout",
-              "kind": "match-err",
-              "line": 8306
-            },
-            {
-              "in": "call_with_wall_timeout",
-              "kind": "err",
-              "line": 8306
-            },
-            {
-              "in": "call_with_wall_timeout",
-              "kind": "match-err",
-              "line": 8307
-            },
-            {
-              "in": "call_with_wall_timeout",
-              "kind": "err",
               "line": 8308
             },
             {
               "in": "call_with_wall_timeout",
               "kind": "match-err",
-              "line": 8314
+              "line": 8378
             },
             {
               "in": "call_with_wall_timeout",
               "kind": "err",
-              "line": 8314
+              "line": 8378
             },
             {
               "in": "call_with_wall_timeout",
               "kind": "match-err",
-              "line": 8327
+              "line": 8379
+            },
+            {
+              "in": "call_with_wall_timeout",
+              "kind": "err",
+              "line": 8380
             },
             {
               "in": "call_with_wall_timeout",
               "kind": "match-err",
-              "line": 8331
+              "line": 8386
+            },
+            {
+              "in": "call_with_wall_timeout",
+              "kind": "err",
+              "line": 8386
+            },
+            {
+              "in": "call_with_wall_timeout",
+              "kind": "match-err",
+              "line": 8397
+            },
+            {
+              "in": "call_with_wall_timeout",
+              "kind": "match-err",
+              "line": 8409
             },
             {
               "in": "persist_raw_http_reply_at_boundary",
               "kind": "match-err",
-              "line": 8464
+              "line": 8546
             },
             {
               "in": "persist_raw_http_reply_at_boundary",
               "kind": "err",
-              "line": 8465
+              "line": 8547
             },
             {
               "in": "parse_single_tool_call_item",
               "kind": "err",
-              "line": 8698
+              "line": 8780
             },
             {
               "in": "parse_hex_char_escape",
               "kind": "err",
-              "line": 8846
+              "line": 8928
             },
             {
               "in": "parse_regex_escape_atom",
               "kind": "err",
-              "line": 8859
+              "line": 8941
             },
             {
               "in": "parse_regex_escape_atom",
               "kind": "err",
-              "line": 8884
+              "line": 8966
             },
             {
               "in": "parse_regex_char_class",
               "kind": "err",
-              "line": 8934
+              "line": 9016
             },
             {
               "in": "parse_regex_char_class",
               "kind": "err",
-              "line": 8947
+              "line": 9029
             },
             {
               "in": "parse_regex_char_class",
               "kind": "err",
-              "line": 8955
+              "line": 9037
             },
             {
               "in": "parse_regex_char_class",
               "kind": "err",
-              "line": 8963
+              "line": 9045
             },
             {
               "in": "parse_regex_quantifier",
               "kind": "err",
-              "line": 8988
+              "line": 9070
             },
             {
               "in": "parse_regex_quantifier",
               "kind": "err",
-              "line": 9004
+              "line": 9086
             },
             {
               "in": "parse_regex_alts",
               "kind": "err",
-              "line": 9050
+              "line": 9132
             },
             {
               "in": "parse_regex_alts",
               "kind": "err",
-              "line": 9060
+              "line": 9142
             },
             {
               "in": "parse_regex_alts",
               "kind": "err",
-              "line": 9091
+              "line": 9173
             },
             {
               "in": "parse_regex_alts",
               "kind": "err",
-              "line": 9096
+              "line": 9178
             },
             {
               "in": "parse_regex_alts",
               "kind": "err",
-              "line": 9145
+              "line": 9227
             },
             {
               "in": "try_regex_repeat",
               "kind": "err",
-              "line": 9194
+              "line": 9276
             },
             {
               "in": "run_regex_cont",
               "kind": "err",
-              "line": 9241
+              "line": 9323
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9482
-            },
-            {
-              "in": "validate_json_value_with_annotations",
-              "kind": "err",
-              "line": 9489
-            },
-            {
-              "in": "validate_json_value_with_annotations",
-              "kind": "err",
-              "line": 9499
-            },
-            {
-              "in": "validate_json_value_with_annotations",
-              "kind": "err",
-              "line": 9502
-            },
-            {
-              "in": "validate_json_value_with_annotations",
-              "kind": "err",
-              "line": 9528
-            },
-            {
-              "in": "validate_json_value_with_annotations",
-              "kind": "err",
-              "line": 9538
-            },
-            {
-              "in": "validate_json_value_with_annotations",
-              "kind": "err",
-              "line": 9547
-            },
-            {
-              "in": "validate_json_value_with_annotations",
-              "kind": "err",
-              "line": 9555
-            },
-            {
-              "in": "validate_json_value_with_annotations",
-              "kind": "err",
-              "line": 9566
+              "line": 9564
             },
             {
               "in": "validate_json_value_with_annotations",
@@ -13273,265 +13233,305 @@
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9577
+              "line": 9581
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9588
+              "line": 9584
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9593
+              "line": 9610
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9599
+              "line": 9620
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9621
+              "line": 9629
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9633
+              "line": 9637
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9642
+              "line": 9648
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9650
+              "line": 9653
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9662
+              "line": 9659
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9671
+              "line": 9670
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9683
+              "line": 9675
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9786
+              "line": 9681
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9795
+              "line": 9703
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9810
+              "line": 9715
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9819
+              "line": 9724
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9826
+              "line": 9732
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9840
+              "line": 9744
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9926
+              "line": 9753
+            },
+            {
+              "in": "validate_json_value_with_annotations",
+              "kind": "err",
+              "line": 9765
+            },
+            {
+              "in": "validate_json_value_with_annotations",
+              "kind": "err",
+              "line": 9868
+            },
+            {
+              "in": "validate_json_value_with_annotations",
+              "kind": "err",
+              "line": 9877
+            },
+            {
+              "in": "validate_json_value_with_annotations",
+              "kind": "err",
+              "line": 9892
+            },
+            {
+              "in": "validate_json_value_with_annotations",
+              "kind": "err",
+              "line": 9901
+            },
+            {
+              "in": "validate_json_value_with_annotations",
+              "kind": "err",
+              "line": 9908
+            },
+            {
+              "in": "validate_json_value_with_annotations",
+              "kind": "err",
+              "line": 9922
+            },
+            {
+              "in": "validate_json_value_with_annotations",
+              "kind": "err",
+              "line": 10008
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "match-err",
-              "line": 9989
+              "line": 10071
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 9997
+              "line": 10079
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "match-err",
-              "line": 10024
+              "line": 10106
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 10032
+              "line": 10114
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 10061
+              "line": 10143
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "match-err",
-              "line": 10090
+              "line": 10172
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 10117
+              "line": 10199
             },
             {
               "in": "validate_json_value_with_annotations",
               "kind": "err",
-              "line": 10149
+              "line": 10231
             },
             {
               "in": "evaluate_call_result",
               "kind": "match-err",
-              "line": 10242
+              "line": 10324
             },
             {
               "in": "evaluate_call_result",
               "kind": "match-err",
-              "line": 10251
+              "line": 10333
             },
             {
               "in": "evaluate_call_result",
               "kind": "match-err",
-              "line": 10300
+              "line": 10382
             },
             {
               "in": "evaluate_call_result",
               "kind": "match-err",
-              "line": 10328
+              "line": 10410
             },
             {
               "in": "evaluate_call_result",
               "kind": "match-err",
-              "line": 10342
+              "line": 10424
             },
             {
               "in": "evaluate_call_result",
               "kind": "match-err",
-              "line": 10416
+              "line": 10498
             },
             {
               "in": "evaluate_call_result",
               "kind": "match-err",
-              "line": 10440
+              "line": 10522
             },
             {
               "in": "probe_tool_round_store",
               "kind": "err",
-              "line": 10539
+              "line": 10621
             },
             {
               "in": "probe_tool_round_store",
               "kind": "err",
-              "line": 10550
+              "line": 10632
             },
             {
               "in": "probe_tool_round_store",
               "kind": "match-err",
-              "line": 10571
+              "line": 10653
             },
             {
               "in": "probe_tool_round_store",
               "kind": "err",
-              "line": 10573
+              "line": 10655
             },
             {
               "in": "write_json_record_atomic",
               "kind": "err",
-              "line": 10694
-            },
-            {
-              "in": "write_json_record_atomic",
-              "kind": "match-err",
-              "line": 10703
-            },
-            {
-              "in": "write_json_record_atomic",
-              "kind": "err",
-              "line": 10705
+              "line": 10776
             },
             {
               "in": "write_json_record_atomic",
               "kind": "match-err",
-              "line": 10707
+              "line": 10785
             },
             {
               "in": "write_json_record_atomic",
               "kind": "err",
-              "line": 10709
+              "line": 10787
+            },
+            {
+              "in": "write_json_record_atomic",
+              "kind": "match-err",
+              "line": 10789
+            },
+            {
+              "in": "write_json_record_atomic",
+              "kind": "err",
+              "line": 10791
             },
             {
               "in": "load_transcript",
               "kind": "err",
-              "line": 10788
+              "line": 10870
             },
             {
               "in": "load_transcript",
               "kind": "err",
-              "line": 10797
+              "line": 10879
             },
             {
               "in": "load_transcript",
               "kind": "err",
-              "line": 10809
+              "line": 10891
             },
             {
               "in": "load_transcript",
               "kind": "err",
-              "line": 10819
+              "line": 10901
             },
             {
               "in": "write_verbatim_reply",
               "kind": "err",
-              "line": 10865
+              "line": 10947
             },
             {
               "in": "write_verbatim_reply",
               "kind": "match-err",
-              "line": 10874
+              "line": 10956
             },
             {
               "in": "write_verbatim_reply",
               "kind": "err",
-              "line": 10876
+              "line": 10958
             },
             {
               "in": "write_verbatim_reply",
               "kind": "match-err",
-              "line": 10878
+              "line": 10960
             },
             {
               "in": "write_verbatim_reply",
               "kind": "err",
-              "line": 10880
+              "line": 10962
             },
             {
               "in": "format_system_time_utc_rfc3339",
               "kind": "match-err",
-              "line": 10954
+              "line": 11036
             }
           ],
-          "hash": "dbb1efe817358e928cee42e8c3e449d693964aadd6ff51793f1d76cd00072be4",
+          "hash": "afe6cf8a3ff054fadddf54523aa0d2a35d653a11d6a2180747a0d576edbee291",
           "importOrder": [
             "crates/league-relay/src/error.rs",
             "crates/league-relay/src/seats.rs",
@@ -14166,45 +14166,45 @@
             {
               "in": "apply_template",
               "kind": "err",
-              "line": 415
+              "line": 422
             },
             {
               "in": "apply_template",
               "kind": "err",
-              "line": 425
+              "line": 432
             },
             {
               "in": "tokenize_prompt",
               "kind": "err",
-              "line": 443
+              "line": 450
             },
             {
               "in": "post_tokenize_tokens",
               "kind": "err",
-              "line": 471
+              "line": 478
             },
             {
               "in": "post_tokenize_tokens",
               "kind": "err",
-              "line": 481
+              "line": 488
             },
             {
               "in": "post_tokenize_tokens",
               "kind": "err",
-              "line": 486
+              "line": 493
             },
             {
               "in": "post_tokenize_tokens",
               "kind": "err",
-              "line": 491
+              "line": 498
             },
             {
               "in": "post_chat_completions",
               "kind": "err",
-              "line": 620
+              "line": 627
             }
           ],
-          "hash": "069ce79227e941dfedd3e2fdf038086f502904432539f93a96b06ec818afb497",
+          "hash": "dba96f8704289b365eff055ad53c015984d75849251858eba388c50bcdec57be",
           "importsFiles": [
             "crates/league-relay/src/error.rs",
             "crates/league-relay/src/seats.rs",
@@ -14934,7 +14934,7 @@
           "path": "crates/league-relay/tests/fixtures/play_mode_on_golden/to-seat/day-02-talk-Saltworks.md"
         },
         {
-          "hash": "92884262f336e533f035ebeb2fd81810c27f0854d7dafdb3c44a31736af30686",
+          "hash": "108e3ea1990c3e4837e52b93ba19030617663839ecfcbc580aa2a9dc9192ce2f",
           "importsFiles": [
             "crates/league-core/src/club/host.rs",
             "crates/league-core/src/lib.rs",
@@ -21284,7 +21284,7 @@
               "line": 847
             }
           ],
-          "hash": "7b24eb740fb061be4ab993f2c5ca342332739adff84df49d74d0bcda33316c8b",
+          "hash": "30a4ed1016d41f5890accb65241677ce1f986b75bdfc6e5317eb0d7b6d81ab2e",
           "importsFiles": [
             "crates/league-core/src/lib.rs",
             "crates/league-steward/src/error.rs",
@@ -27443,40 +27443,40 @@
             {
               "in": "execute_three_wave_phoenix",
               "kind": "err",
-              "line": 674
+              "line": 682
             },
             {
               "in": "execute_three_wave_phoenix",
               "kind": "err",
-              "line": 971
+              "line": 987
             },
             {
               "in": "execute_three_wave_phoenix_testnet",
               "kind": "err",
-              "line": 1457
+              "line": 1481
             },
             {
               "in": "assign_inner_tickets",
               "kind": "err",
-              "line": 1900
+              "line": 1932
             },
             {
               "in": "verify_steward_flags_after_wave1",
               "kind": "err",
-              "line": 1978
+              "line": 2010
             },
             {
               "in": "verify_steward_flags_after_wave1",
               "kind": "err",
-              "line": 1993
+              "line": 2025
             },
             {
               "in": "verify_steward_flags_after_wave1",
               "kind": "err",
-              "line": 2000
+              "line": 2032
             }
           ],
-          "hash": "94a394a3fc41a1c114b3115d3243451ac2e8aa7a83d2253fb492a03e25b9ade1",
+          "hash": "93e0dc7f7a7393df5d08b97d08d2ea773686bdd25d70c6b6d36b6fc23de4b2ba",
           "importOrder": [
             "crates/league-core/src/lib.rs",
             "crates/league-season/src/lib.rs",
@@ -27729,7 +27729,11 @@
         },
         {
           "exports": [
-            "charter_credential_expiration_ripple"
+            "charter_credential_expiration_ripple",
+            "commit_escrow_cancel_after_ripple",
+            "effective_turn_span_secs",
+            "native_check_expiration_ripple",
+            "native_escrow_deadlines_ripple"
           ],
           "failurePaths": [
             {
@@ -27795,227 +27799,217 @@
             {
               "in": "sync_turn_1_anchor",
               "kind": "err",
-              "line": 1342
+              "line": 1344
             },
             {
               "in": "observe_validated_header",
               "kind": "err",
-              "line": 1589
+              "line": 1591
             },
             {
               "in": "submit_market_action",
               "kind": "match-err",
-              "line": 1688
+              "line": 1690
             },
             {
               "in": "submit_market_action",
               "kind": "match-err",
-              "line": 1691
+              "line": 1693
             },
             {
               "in": "submit_market_action",
               "kind": "err",
-              "line": 1699
+              "line": 1701
             },
             {
               "in": "submit_market_action",
               "kind": "err",
-              "line": 1704
+              "line": 1706
             },
             {
               "in": "submit_market_action",
               "kind": "err",
-              "line": 1710
+              "line": 1712
             },
             {
               "in": "submit_market_action",
               "kind": "match-err",
-              "line": 1713
+              "line": 1715
             },
             {
               "in": "submit_market_action",
               "kind": "err",
-              "line": 1732
-            },
-            {
-              "in": "submit_market_action",
-              "kind": "match-err",
               "line": 1734
             },
             {
               "in": "submit_market_action",
+              "kind": "match-err",
+              "line": 1736
+            },
+            {
+              "in": "submit_market_action",
               "kind": "err",
-              "line": 1735
+              "line": 1737
             },
             {
               "in": "execute_accepted_market_action_xrpl",
               "kind": "err",
-              "line": 1814
+              "line": 1816
             },
             {
               "in": "execute_accepted_market_action_xrpl",
               "kind": "match-err",
-              "line": 1859
+              "line": 1864
             },
             {
               "in": "execute_accepted_market_action_xrpl",
               "kind": "err",
-              "line": 1863
+              "line": 1868
             },
             {
               "in": "execute_accepted_market_action_xrpl",
               "kind": "err",
-              "line": 1917
+              "line": 1922
             },
             {
               "in": "execute_accepted_market_action_xrpl",
               "kind": "err",
-              "line": 1985
+              "line": 1991
             },
             {
               "in": "submit_seat_commit_via_xrpld",
               "kind": "err",
-              "line": 2073
+              "line": 2082
             },
             {
               "in": "ingest_commit_tx_with_escrow",
               "kind": "match-err",
-              "line": 2133
-            },
-            {
-              "in": "ingest_commit_tx_with_escrow",
-              "kind": "err",
-              "line": 2137
-            },
-            {
-              "in": "ingest_commit_tx_with_escrow",
-              "kind": "err",
               "line": 2142
             },
             {
-              "in": "verify_commit_escrow_consumed_on_ledger",
-              "kind": "match-err",
-              "line": 2204
+              "in": "ingest_commit_tx_with_escrow",
+              "kind": "err",
+              "line": 2146
+            },
+            {
+              "in": "ingest_commit_tx_with_escrow",
+              "kind": "err",
+              "line": 2151
             },
             {
               "in": "verify_commit_escrow_consumed_on_ledger",
               "kind": "match-err",
-              "line": 2205
+              "line": 2213
             },
             {
               "in": "verify_commit_escrow_consumed_on_ledger",
               "kind": "match-err",
-              "line": 2210
+              "line": 2214
+            },
+            {
+              "in": "verify_commit_escrow_consumed_on_ledger",
+              "kind": "match-err",
+              "line": 2219
             },
             {
               "in": "verify_commit_escrow_consumed_on_ledger",
               "kind": "err",
-              "line": 2210
+              "line": 2219
             },
             {
               "in": "verify_commit_escrow_consumed_on_ledger",
               "kind": "err",
-              "line": 2263
+              "line": 2272
             },
             {
               "in": "verify_commit_escrow_consumed_on_ledger",
               "kind": "err",
-              "line": 2294
+              "line": 2303
             },
             {
               "in": "verify_native_escrow_absent_after_create",
               "kind": "match-err",
-              "line": 2319
+              "line": 2328
             },
             {
               "in": "verify_native_escrow_absent_after_create",
               "kind": "match-err",
-              "line": 2320
+              "line": 2329
             },
             {
               "in": "verify_native_escrow_absent_after_create",
               "kind": "match-err",
-              "line": 2325
+              "line": 2334
             },
             {
               "in": "verify_native_escrow_absent_after_create",
               "kind": "err",
-              "line": 2325
+              "line": 2334
             },
             {
               "in": "verify_native_escrow_absent_after_create",
               "kind": "err",
-              "line": 2378
+              "line": 2387
             },
             {
               "in": "verify_native_escrow_absent_after_create",
               "kind": "err",
-              "line": 2412
+              "line": 2421
             },
             {
               "in": "verify_native_check_absent_after_create",
               "kind": "match-err",
-              "line": 2433
+              "line": 2442
             },
             {
               "in": "verify_native_check_absent_after_create",
               "kind": "match-err",
-              "line": 2434
+              "line": 2443
             },
             {
               "in": "verify_native_check_absent_after_create",
               "kind": "match-err",
-              "line": 2439
+              "line": 2448
             },
             {
               "in": "verify_native_check_absent_after_create",
               "kind": "err",
-              "line": 2439
+              "line": 2448
             },
             {
               "in": "verify_native_check_absent_after_create",
               "kind": "err",
-              "line": 2480
+              "line": 2489
             },
             {
               "in": "verify_native_check_absent_after_create",
               "kind": "err",
-              "line": 2509
+              "line": 2518
             },
             {
               "in": "recover_consumed_commit_reveal",
               "kind": "err",
-              "line": 2533
+              "line": 2542
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
               "kind": "match-err",
-              "line": 2587
+              "line": 2596
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
               "kind": "err",
-              "line": 2592
+              "line": 2601
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
               "kind": "err",
-              "line": 2598
+              "line": 2607
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
               "kind": "match-err",
-              "line": 2603
-            },
-            {
-              "in": "submit_seat_reveal_via_xrpld_inner",
-              "kind": "match-err",
-              "line": 2604
-            },
-            {
-              "in": "submit_seat_reveal_via_xrpld_inner",
-              "kind": "err",
-              "line": 2609
+              "line": 2612
             },
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
@@ -28025,147 +28019,152 @@
             {
               "in": "submit_seat_reveal_via_xrpld_inner",
               "kind": "err",
-              "line": 2615
+              "line": 2618
+            },
+            {
+              "in": "submit_seat_reveal_via_xrpld_inner",
+              "kind": "match-err",
+              "line": 2622
+            },
+            {
+              "in": "submit_seat_reveal_via_xrpld_inner",
+              "kind": "err",
+              "line": 2624
             },
             {
               "in": "submit_seat_commits_wave",
               "kind": "err",
-              "line": 2658
+              "line": 2670
             },
             {
               "in": "submit_seat_commits_wave",
               "kind": "match-err",
-              "line": 2721
+              "line": 2733
             },
             {
               "in": "submit_seat_commits_wave",
               "kind": "err",
-              "line": 2729
+              "line": 2741
             },
             {
               "in": "submit_seat_commits_wave",
               "kind": "err",
-              "line": 2743
+              "line": 2755
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "err",
-              "line": 2813
+              "line": 2825
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "match-err",
-              "line": 2911
+              "line": 2923
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "match-err",
-              "line": 2921
+              "line": 2933
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "match-err",
-              "line": 2940
+              "line": 2952
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "match-err",
-              "line": 2941
+              "line": 2953
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "match-err",
-              "line": 2948
+              "line": 2960
             },
             {
               "in": "submit_seat_reveals_wave_with_hashes",
               "kind": "err",
-              "line": 2962
+              "line": 2974
             },
             {
               "in": "exercise_regent_delegation_on_xrpld",
               "kind": "err",
-              "line": 3014
+              "line": 3026
             },
             {
               "in": "sweep_turn_impl",
               "kind": "err",
-              "line": 3076
+              "line": 3088
             },
             {
               "in": "sweep_turn_impl",
               "kind": "match-err",
-              "line": 3133
+              "line": 3145
             },
             {
               "in": "sweep_turn_impl",
               "kind": "err",
-              "line": 3150
+              "line": 3162
             },
             {
               "in": "sweep_turn_xrpl_and_commit",
               "kind": "err",
-              "line": 3173
+              "line": 3185
             },
             {
               "in": "sweep_xrpl_steps_and_parity",
               "kind": "err",
-              "line": 3302
+              "line": 3314
             },
             {
               "in": "sweep_xrpl_steps_and_parity",
               "kind": "err",
-              "line": 3331
+              "line": 3343
             },
             {
               "in": "sweep_xrpl_steps_and_parity",
               "kind": "err",
-              "line": 3380
+              "line": 3392
             },
             {
               "in": "sweep_xrpl_steps_and_parity",
               "kind": "err",
-              "line": 3421
+              "line": 3433
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3456
+              "line": 3468
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3482
+              "line": 3494
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3487
+              "line": 3499
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3492
+              "line": 3504
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3502
+              "line": 3514
             },
             {
               "in": "finalize_and_verify_replay",
               "kind": "err",
-              "line": 3511
+              "line": 3523
             },
             {
               "in": "assert_account_lines_parity",
               "kind": "err",
-              "line": 3586
-            },
-            {
-              "in": "assert_account_lines_parity",
-              "kind": "err",
-              "line": 3601
+              "line": 3598
             },
             {
               "in": "assert_account_lines_parity",
@@ -28175,90 +28174,95 @@
             {
               "in": "assert_account_lines_parity",
               "kind": "err",
-              "line": 3634
+              "line": 3625
+            },
+            {
+              "in": "assert_account_lines_parity",
+              "kind": "err",
+              "line": 3646
             },
             {
               "in": "mirror_seat_free_delta_after_action",
               "kind": "err",
-              "line": 3679
+              "line": 3691
             },
             {
               "in": "reconcile_balances_via_batch",
               "kind": "err",
-              "line": 3748
+              "line": 3760
             },
             {
               "in": "ensure_credential_issued_and_accepted",
               "kind": "match-err",
-              "line": 4059
+              "line": 4071
             },
             {
               "in": "ensure_credential_issued_and_accepted",
               "kind": "err",
-              "line": 4065
+              "line": 4077
             },
             {
               "in": "ensure_credential_issued_and_accepted",
               "kind": "err",
-              "line": 4088
+              "line": 4100
             },
             {
               "in": "ensure_credential_issued_and_accepted",
               "kind": "match-err",
-              "line": 4094
+              "line": 4106
             },
             {
               "in": "ensure_credential_issued_and_accepted",
               "kind": "err",
-              "line": 4094
+              "line": 4106
             },
             {
               "in": "ensure_credential_issued_and_accepted",
               "kind": "match-err",
-              "line": 4099
+              "line": 4111
             },
             {
               "in": "ensure_credential_issued_and_accepted",
               "kind": "err",
-              "line": 4099
+              "line": 4111
             },
             {
               "in": "inspect_credential_on_ledger",
               "kind": "err",
-              "line": 4125
+              "line": 4137
             },
             {
               "in": "inspect_credential_on_ledger",
               "kind": "err",
-              "line": 4152
+              "line": 4164
             },
             {
               "in": "find_cartel_domain_on_ledger",
               "kind": "err",
-              "line": 4174
+              "line": 4186
             },
             {
               "in": "find_cartel_domain_on_ledger",
               "kind": "err",
-              "line": 4205
+              "line": 4217
             },
             {
               "in": "delete_credential_if_present",
               "kind": "match-err",
-              "line": 4740
+              "line": 4857
             },
             {
               "in": "delete_credential_if_present",
               "kind": "match-err",
-              "line": 4745
+              "line": 4862
             },
             {
               "in": "delete_credential_if_present",
               "kind": "err",
-              "line": 4745
+              "line": 4862
             }
           ],
-          "hash": "1618c0c6208e8ad164476bc22ca31593ebf76cc7ab1eb8933f0267b8c8042b28",
+          "hash": "5f25b12ecb6c8dc653862f3f4e917f0db9da234ee671bfa80901b5b91e07fa99",
           "importOrder": [
             "crates/league-core/src/lib.rs",
             "crates/league-ledger/src/client.rs",
@@ -28515,163 +28519,178 @@
             },
             {
               "in": "handle_whisper_submit",
+              "kind": "match-err",
+              "line": 1551
+            },
+            {
+              "in": "handle_whisper_submit",
+              "kind": "match-err",
+              "line": 1552
+            },
+            {
+              "in": "handle_whisper_submit",
+              "kind": "err",
+              "line": 1553
+            },
+            {
+              "in": "handle_whisper_submit",
               "kind": "err",
               "line": 1555
             },
             {
+              "in": "handle_whisper_submit",
+              "kind": "err",
+              "line": 1558
+            },
+            {
               "in": "on_validated_ledger_header",
               "kind": "err",
-              "line": 1624
+              "line": 1627
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1832
+              "line": 1835
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1838
+              "line": 1841
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1868
+              "line": 1871
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1880
+              "line": 1883
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1888
+              "line": 1891
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1894
+              "line": 1897
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1908
+              "line": 1911
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1919
+              "line": 1922
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1933
+              "line": 1936
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1963
+              "line": 1966
             },
             {
               "in": "verify_read_auth",
               "kind": "err",
-              "line": 1971
+              "line": 1974
             },
             {
               "in": "snapshot_for_seat",
               "kind": "err",
-              "line": 2005
+              "line": 2008
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2152
+              "line": 2155
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2158
+              "line": 2161
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "err",
-              "line": 2158
+              "line": 2161
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "err",
-              "line": 2181
+              "line": 2184
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2209
+              "line": 2212
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "match-err",
-              "line": 2215
+              "line": 2218
             },
             {
               "in": "try_resolve_consensus_anchor",
               "kind": "err",
-              "line": 2215
+              "line": 2218
             },
             {
               "in": "settle_active_turn",
               "kind": "match-err",
-              "line": 2300
+              "line": 2303
             },
             {
               "in": "settle_active_turn",
               "kind": "err",
-              "line": 2302
+              "line": 2305
             },
             {
               "in": "settle_active_turn",
               "kind": "match-err",
-              "line": 2332
+              "line": 2335
             },
             {
               "in": "settle_active_turn",
               "kind": "err",
-              "line": 2334
+              "line": 2337
             },
             {
               "in": "checkpoint_truncate_non_fatal",
               "kind": "match-err",
-              "line": 2487
+              "line": 2490
             },
             {
               "in": "checkpoint_truncate_non_fatal",
               "kind": "match-err",
-              "line": 2496
+              "line": 2499
             },
             {
               "in": "checkpoint_truncate_non_fatal",
               "kind": "err",
-              "line": 2496
+              "line": 2499
             },
             {
               "in": "extract_single_header",
               "kind": "err",
-              "line": 2525
+              "line": 2528
             },
             {
               "in": "extract_read_auth_headers",
               "kind": "match-err",
-              "line": 2545
+              "line": 2548
             },
             {
               "in": "parse_canonical_i64",
               "kind": "err",
-              "line": 2561
-            },
-            {
-              "in": "parse_canonical_i64",
-              "kind": "err",
-              "line": 2565
+              "line": 2564
             },
             {
               "in": "parse_canonical_i64",
@@ -28684,182 +28703,187 @@
               "line": 2571
             },
             {
-              "in": "parse_canonical_route",
+              "in": "parse_canonical_i64",
               "kind": "err",
-              "line": 2594
-            },
-            {
-              "in": "parse_canonical_route",
-              "kind": "err",
-              "line": 2600
+              "line": 2574
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2607
+              "line": 2597
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2613
+              "line": 2603
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2622
+              "line": 2610
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2632
+              "line": 2616
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2643
+              "line": 2625
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2656
+              "line": 2635
             },
             {
               "in": "parse_canonical_route",
               "kind": "err",
-              "line": 2664
+              "line": 2646
+            },
+            {
+              "in": "parse_canonical_route",
+              "kind": "err",
+              "line": 2659
+            },
+            {
+              "in": "parse_canonical_route",
+              "kind": "err",
+              "line": 2667
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2808
+              "line": 2811
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2823
+              "line": 2826
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2825
+              "line": 2828
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2831
+              "line": 2834
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2835
+              "line": 2838
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2853
+              "line": 2856
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2872
+              "line": 2875
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2874
+              "line": 2877
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2896
+              "line": 2899
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2898
+              "line": 2901
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2907
+              "line": 2910
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2909
+              "line": 2912
             },
             {
               "in": "dispatch_steward_request_with_context",
               "kind": "match-err",
-              "line": 2922
+              "line": 2925
             },
             {
               "in": "handle_hyper_request",
               "kind": "match-err",
-              "line": 3012
+              "line": 3015
             },
             {
               "in": "handle_hyper_request",
               "kind": "match-err",
-              "line": 3026
+              "line": 3029
             },
             {
               "in": "handle_hyper_request",
               "kind": "match-err",
-              "line": 3070
+              "line": 3073
             },
             {
               "in": "handle_hyper_request",
               "kind": "match-err",
-              "line": 3080
+              "line": 3083
             },
             {
               "in": "bind_loopback_ip_with_config",
               "kind": "err",
-              "line": 3169
+              "line": 3172
             },
             {
               "in": "bind_loopback_ip_with_config",
               "kind": "match-err",
-              "line": 3223
+              "line": 3226
             },
             {
               "in": "poll_once",
               "kind": "match-err",
-              "line": 3329
+              "line": 3332
             },
             {
               "in": "poll_once",
               "kind": "match-err",
-              "line": 3356
+              "line": 3359
             },
             {
               "in": "poll_once",
               "kind": "match-err",
-              "line": 3357
+              "line": 3360
             },
             {
               "in": "poll_once",
               "kind": "err",
-              "line": 3358
+              "line": 3361
             },
             {
               "in": "poll_once",
               "kind": "err",
-              "line": 3365
+              "line": 3368
             },
             {
               "in": "poll_once",
               "kind": "match-err",
-              "line": 3375
+              "line": 3378
             },
             {
               "in": "poll_once",
               "kind": "err",
-              "line": 3380
+              "line": 3383
             }
           ],
-          "hash": "9974a4cc41ab982602f29e4ac1a87d1e032ecd30263b1d5feb92465cc98d482a",
+          "hash": "a7d7ab32055089142513e09c9b859b79d11c7a09a599d84f720e3c1ede396d17",
           "importOrder": [
             "crates/league-steward/src/ledger_client.rs",
             "crates/league-core/src/lib.rs",
@@ -32681,7 +32705,7 @@
           "testFramework": "node --test"
         },
         {
-          "hash": "44150f88cef0208b64f0f418f1c4539f0558904680d779bf40368c926fcdb5a6",
+          "hash": "a278446efbd8e618881d704f7b97a664659c9ddef9d590901da462fff157a93c",
           "path": "scripts/check-copy.sh"
         },
         {
@@ -43272,7 +43296,7 @@
   ],
   "engine": "1.28.0",
   "generatedFrom": {
-    "commit": "89dc3df57e6526faa441d26fd2e4d3cd2829359e",
+    "commit": "e05014204bd1cafa77af639b7bb8f84ae50f8fde",
     "tracked": 740
   },
   "landings": [
