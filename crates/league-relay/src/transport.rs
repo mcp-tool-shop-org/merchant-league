@@ -302,6 +302,21 @@ fn format_non_200_local_error(endpoint: &str, status: u16, body: &str) -> String
     }
 }
 
+/// Compute a cooperative socket timeout for `ureq` inside [`LocalOpenAiTransport::post_local_json`]
+/// so `ureq` times out before the relay's outer wall-clock `recv_timeout(timeout)` fires.
+fn local_http_request_timeout(timeout: Duration) -> Duration {
+    if timeout >= Duration::from_millis(500) {
+        timeout.saturating_sub(Duration::from_millis(30))
+    } else if timeout >= Duration::from_millis(180) {
+        timeout.saturating_sub(Duration::from_millis(15))
+    } else if timeout > Duration::from_millis(4) {
+        let margin = (timeout / 5).max(Duration::from_millis(2));
+        timeout.saturating_sub(margin)
+    } else {
+        timeout
+    }
+}
+
 impl LocalOpenAiTransport {
     /// Build a keyless local transport from a verified [`LocalGate`].
     pub fn new(gate: LocalGate) -> Self {
@@ -330,15 +345,7 @@ impl LocalOpenAiTransport {
         body: &str,
         timeout: Duration,
     ) -> Result<RawHttpResponse, TransportError> {
-        let req_timeout = timeout
-            .checked_sub(Duration::from_millis(30))
-            .filter(|_| timeout >= Duration::from_millis(500))
-            .or_else(|| {
-                timeout
-                    .checked_sub(Duration::from_millis(15))
-                    .filter(|_| timeout >= Duration::from_millis(180))
-            })
-            .unwrap_or(timeout);
+        let req_timeout = local_http_request_timeout(timeout);
         let resp = self
             .agent
             .post(validated_url)
@@ -1097,5 +1104,75 @@ mod tests {
         assert!(blank_err.ends_with("POST /apply-template returned HTTP 404"));
 
         let _ = handle.join();
+    }
+
+    #[test]
+    fn local_http_request_timeout_preserves_margin_below_180ms() {
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(600)),
+            Duration::from_millis(570)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(250)),
+            Duration::from_millis(235)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(180)),
+            Duration::from_millis(165)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(150)),
+            Duration::from_millis(120)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(50)),
+            Duration::from_millis(40)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(10)),
+            Duration::from_millis(8)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(5)),
+            Duration::from_millis(3)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(4)),
+            Duration::from_millis(4)
+        );
+
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => panic!("bind: {e}"),
+        };
+        let addr = match listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => panic!("local_addr: {e}"),
+        };
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let server_th = thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            }
+        });
+        let gate = match LocalGate::acquire(false, Some(20.0), false, &[]) {
+            Ok(g) => g,
+            Err(e) => panic!("LocalGate: {e}"),
+        };
+        let tx = LocalOpenAiTransport::new(gate);
+        let started = std::time::Instant::now();
+        let res = tx.post_chat_completions(
+            &format!("http://127.0.0.1:{}/v1/chat/completions", addr.port()),
+            "{}",
+            Duration::from_millis(120),
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(res, Err(TransportError::Timeout));
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "sub-180ms timeout must abort cooperatively: {elapsed:?}"
+        );
+        let _ = release_tx.send(());
+        let _ = server_th.join();
     }
 }

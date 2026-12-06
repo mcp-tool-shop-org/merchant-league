@@ -35609,3 +35609,239 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
 
     Ok(())
 }
+
+#[test]
+fn sub_180ms_local_timeout_and_eval_prompt_prep_cost_over_estimate_refusal() -> TestResult {
+    let tmp = TempDir::new()?;
+    let preview_state = standard_preview_state(0)?;
+    let wrapper = tmp.path().join("wrapper.md");
+    fs::write(&wrapper, "SUB_180MS_LOCAL_WRAPPER")?;
+
+    let rf = ResponseFormatConfig::from_json_str(
+        &json!({
+            "name": "sub_180ms_schema_commit",
+            "strict": true,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "market_actions": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    "bundle": { "type": "object" }
+                },
+                "required": ["market_actions", "bundle"],
+                "additionalProperties": false
+            }
+        })
+        .to_string(),
+        None,
+    )?;
+
+    let make_local_seat =
+        |base_url: &str, timeout_secs: f64, max_gpu: f64| -> Result<SeatFile, Box<dyn Error>> {
+            let s = SeatFile::from_json_str(
+                &json!({
+                    "seats": [
+                        {
+                            "guild": "Saltworks",
+                            "backend": "local",
+                            "base_url": base_url,
+                            "model": "Qwen/Qwen3-14B",
+                            "temperature": 0.2,
+                            "max_output_tokens": 256,
+                            "timeout_secs": timeout_secs,
+                            "max_gpu_secs_per_call": max_gpu,
+                            "scratchpad": false,
+                            "reasoning": {
+                                "effort": "medium",
+                                "exclude_from_transcript": false
+                            }
+                        },
+                        { "guild": "Weavers", "backend": "file" },
+                        { "guild": "Smiths", "backend": "file" },
+                        { "guild": "Dyers", "backend": "file" }
+                    ]
+                })
+                .to_string(),
+                None,
+            )?;
+            Ok(s)
+        };
+
+    // (a) F-523461fa: <180ms local timeout after eval prompt-prep on exact 0.05s margin
+    // transitions cleanly to SCHEMA_COMMIT -> OK without false COST_OVER_ESTIMATE.
+    let srv_sub_180 = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(500),
+                body: local_completion_body("too late", "Qwen/Qwen3-14B", 20, 5, None, None),
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(2),
+                body: local_completion_body(
+                    r#"{"market_actions":[3],"bundle":{}}"#,
+                    "Qwen/Qwen3-14B",
+                    24,
+                    8,
+                    None,
+                    None,
+                ),
+            },
+        ],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_sub_180 = tmp.path().join("g_sub_180");
+    write_to_seat(&g_sub_180, "01", "act", "Saltworks", "SUB 180MS BOARD")?;
+    write_preview_state(&g_sub_180, "01", "Saltworks", &preview_state)?;
+    let tx_local = LocalOpenAiTransport::new(LocalGate::acquire(false, Some(20.0), false, &[])?);
+    let cfg_sub_180 = TurnConfig::new(
+        g_sub_180.clone(),
+        "01".to_owned(),
+        Round::Act,
+        make_local_seat(&srv_sub_180.base_url, 0.16, 0.21)?,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::Control)
+    .with_response_format(Some(rf))
+    .with_eval_mode(true);
+    let sum_sub_180 = run_turn(&cfg_sub_180, &tx_local, None)?;
+    assert!(
+        sum_sub_180.all_clean(),
+        "expected clean SCHEMA_COMMIT recovery under <180ms timeout, got {:?}",
+        sum_sub_180.reports
+    );
+    let calls_sub_180 = read_calls_log(&g_sub_180)?;
+    assert_eq!(calls_sub_180.len(), 2);
+    assert_eq!(calls_sub_180[0].outcome, "SCHEMA_COMMIT");
+    assert_eq!(calls_sub_180[1].trigger, "schema_commit");
+    assert_eq!(calls_sub_180[1].outcome, "OK");
+
+    // (b) F-523461fa: GpuSeconds bounded late_grace does not capture replies arriving 60ms past
+    // timeout (would have landed inside the old 250ms late_grace window).
+    let g_gpu_grace = tmp.path().join("g_gpu_grace");
+    write_to_seat(&g_gpu_grace, "01", "talk", "Saltworks", "GPU GRACE BOARD")?;
+    let tx_gpu_grace = ScriptedTransport::new(vec![
+        ScriptStep::SleepThenRespond(
+            Duration::from_millis(160),
+            ok_completion_json("TOO_LATE_FOR_GPU_GRACE", "Qwen/Qwen3-14B", None),
+        ),
+        ScriptStep::Respond(ok_completion_json(
+            "RETRY_AFTER_BOUNDED_GPU_TIMEOUT",
+            "Qwen/Qwen3-14B",
+            None,
+        )),
+    ]);
+    let cfg_gpu_grace = TurnConfig::new(
+        g_gpu_grace.clone(),
+        "01".to_owned(),
+        Round::Talk,
+        make_local_seat("http://127.0.0.1:18090/v1", 0.10, 0.25)?,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(5.0))
+    .with_preview_tool(PreviewToolMode::Off);
+    let sum_gpu_grace = run_turn(&cfg_gpu_grace, &tx_gpu_grace, None)?;
+    assert!(sum_gpu_grace.all_clean());
+    let calls_gpu_grace = read_calls_log(&g_gpu_grace)?;
+    assert_eq!(calls_gpu_grace.len(), 2);
+    assert_eq!(calls_gpu_grace[0].outcome, "harness");
+    assert_eq!(calls_gpu_grace[1].outcome, "OK");
+
+    // (c) F-052b395c: finish_eval_prompt_prep_error returns SeatOutcome::CostOverEstimateRefused
+    // when elapsed exceeds max_gpu_secs_per_call, matching CallLogEntry::outcome and ledger state.
+    struct SlowPromptPrepFailTransport;
+    impl Transport for SlowPromptPrepFailTransport {
+        fn post_chat_completions(
+            &self,
+            _url: &str,
+            _body: &str,
+            _timeout: Duration,
+        ) -> Result<RawHttpResponse, TransportError> {
+            Err(TransportError::Network(
+                "post_chat_completions must not run when prompt prep failed".to_owned(),
+            ))
+        }
+
+        fn apply_template(
+            &self,
+            _apply_template_url: &str,
+            _body: &str,
+            _timeout: Duration,
+        ) -> Result<String, TransportError> {
+            thread::sleep(Duration::from_millis(95));
+            Err(TransportError::Network(
+                "simulated slow /apply-template failure".to_owned(),
+            ))
+        }
+    }
+
+    let g_prep_coe = tmp.path().join("g_prep_coe");
+    write_to_seat(&g_prep_coe, "01", "act", "Saltworks", "PREP COE BOARD")?;
+    let seats_prep_coe = make_local_seat("http://127.0.0.1:18090/v1", 0.02, 0.08)?;
+    let cfg_prep_coe = TurnConfig::new(
+        g_prep_coe.clone(),
+        "01".to_owned(),
+        Round::Act,
+        seats_prep_coe.clone(),
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::Off)
+    .with_eval_mode(true);
+    let sum_prep_coe = run_turn(&cfg_prep_coe, &SlowPromptPrepFailTransport, None)?;
+    let expected_calls_path = g_prep_coe.join("relay").join("calls.jsonl");
+    assert!(
+        matches!(
+            &sum_prep_coe.reports[0].outcome,
+            SeatOutcome::CostOverEstimateRefused { calls_path, .. }
+                if calls_path == &expected_calls_path
+        ),
+        "expected CostOverEstimateRefused, got {:?}",
+        sum_prep_coe.reports[0].outcome
+    );
+    assert!(sum_prep_coe.format_paths_and_hashes().contains("outcome=COST_OVER_ESTIMATE"));
+    let prep_coe_calls = read_calls_log(&g_prep_coe)?;
+    assert_eq!(prep_coe_calls.len(), 1);
+    assert_eq!(prep_coe_calls[0].outcome, "COST_OVER_ESTIMATE");
+    assert!((prep_coe_calls[0].charged_credits - 0.08).abs() < 1e-9);
+    assert!(prep_coe_calls[0].wall_secs.unwrap_or(0.0) > 0.08);
+
+    // Re-opening the same (day, round) also refuses pre-call with CostOverEstimateRefused.
+    let tx_unused = ScriptedTransport::new(vec![]);
+    let rerun_prep_coe = run_turn(
+        &TurnConfig::new(
+            g_prep_coe,
+            "01".to_owned(),
+            Round::Act,
+            seats_prep_coe,
+            Some(wrapper),
+            false,
+            None,
+        )
+        .with_cap_gpu_secs(Some(20.0))
+        .with_preview_tool(PreviewToolMode::Off)
+        .with_eval_mode(true),
+        &tx_unused,
+        None,
+    )?;
+    assert_eq!(tx_unused.call_count(), 0);
+    assert!(matches!(
+        &rerun_prep_coe.reports[0].outcome,
+        SeatOutcome::CostOverEstimateRefused { .. }
+    ));
+
+    Ok(())
+}
