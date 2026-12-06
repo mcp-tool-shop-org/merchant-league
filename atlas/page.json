@@ -111,28 +111,58 @@
   ],
   "changes": {
     "fileCounts": {
-      "added": 0,
+      "added": 3,
       "assigned": 0,
-      "changed": 10,
+      "changed": 42,
       "moved": 0,
-      "parts": 4,
+      "parts": 12,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
+        "kind": "door",
+        "sentence": "CI's push trigger now also names `LICENSE`.",
+        "subjects": [
+          ".github/workflows/ci.yml"
+        ]
+      },
+      {
+        "kind": "door",
+        "sentence": "CI now also runs crates/league-relay/src/seats.rs.",
+        "subjects": [
+          ".github/workflows/ci.yml",
+          "crates/league-relay/src/seats.rs"
+        ]
+      },
+      {
         "kind": "counts",
-        "sentence": "Nothing structural changed since 2026-12-06; 10 files changed content.",
+        "sentence": "3 files added and 42 changed content, across 12 parts.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "89dc3df57e6526faa441d26fd2e4d3cd2829359e",
-      "generatedAt": "2026-12-06T20:55:11.233Z"
+      "commit": "e05014204bd1cafa77af639b7bb8f84ae50f8fde",
+      "generatedAt": "2026-12-06T21:43:48.051Z"
     },
-    "unchanged": true
+    "unchanged": false
   },
   "changesTogether": [
+    {
+      "a": "crates/league-eval/src/freeze_gate.rs",
+      "b": "crates/league-eval/tests/scorer_s3a_pipeline.rs",
+      "either": 5,
+      "partLabels": [
+        "league-eval",
+        "league-eval"
+      ],
+      "parts": [
+        "league-eval",
+        "league-eval"
+      ],
+      "relation": "inside",
+      "shared": 5
+    },
     {
       "a": "crates/league-scorer/src/cli.rs",
       "b": "crates/league-scorer/src/error.rs",
@@ -192,31 +222,16 @@
       ],
       "relation": "inside",
       "shared": 5
-    },
-    {
-      "a": "crates/league-scorer/src/error.rs",
-      "b": "crates/league-scorer/src/rollout.rs",
-      "either": 5,
-      "partLabels": [
-        "league-scorer",
-        "league-scorer"
-      ],
-      "parts": [
-        "league-scorer",
-        "league-scorer"
-      ],
-      "relation": "inside",
-      "shared": 5
     }
   ],
   "changesTogetherNote": [
     "Confidence is low: fewer than 25 source files reach 10 revisions in the window.",
-    "Window: 180 days; a pair counts from 3 shared commits, since 19 source files reach 10 revisions; the floor rises to 10 when 25 do."
+    "Window: 180 days; a pair counts from 3 shared commits, since 23 source files reach 10 revisions and the floor had fallen; it rises back to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "e05014204bd1cafa77af639b7bb8f84ae50f8fde",
+  "commit": "102340903e1e620118fa3acd5df384d4304ff624",
   "defaultBranch": "main",
-  "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
+  "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), Astro (2), CSS (2) and TypeScript (2). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
     {
       "checks": [
@@ -311,7 +326,7 @@
         {
           "boundary": "site",
           "depth": 0,
-          "files": 5
+          "files": 6
         }
       ],
       "runs": [
@@ -363,6 +378,7 @@
         "crates/league-relay/src/keystore.rs",
         "crates/league-relay/src/relay.rs",
         "crates/league-relay/src/remote_table.rs",
+        "crates/league-relay/src/seats.rs",
         "crates/league-relay/src/secret.rs",
         "crates/league-relay/src/transport.rs",
         "crates/league-relay/src/whisper_relay.rs",
@@ -399,15 +415,15 @@
         "site/astro.config.mjs",
         "site/src/"
       ],
-      "runsCount": 83,
-      "runsMore": 116,
+      "runsCount": 84,
+      "runsMore": 117,
       "sends": [
         "uploads coverage to Codecov"
       ],
       "stages": [],
       "triggers": [
         "on a pull request",
-        "on a push to main touching 17 paths",
+        "on a push to main touching 18 paths",
         "or by hand"
       ],
       "untracked": "site/audit-report.json, which is not tracked"
@@ -425,7 +441,7 @@
         {
           "boundary": "site",
           "depth": 0,
-          "files": 5
+          "files": 6
         }
       ],
       "runs": [
@@ -951,7 +967,7 @@
   ],
   "engine": "1.28.0",
   "generated": [],
-  "generatedAt": "2026-12-06T21:43:48.051Z",
+  "generatedAt": "2026-12-06T22:38:26.313Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
@@ -1004,14 +1020,14 @@
   "startReason": "This path follows league-steward (a command people run) from its entry, since CI runs only tests, scripts that import no code here and checks.",
   "summary": "Merchant League: a slow-turn trading game for 2 to 6 players, played only on the XRPL Testnet.",
   "summaryFrom": "person",
-  "testFiles": 392,
+  "testFiles": 393,
   "testedBy": {
     "league-core": 41,
     "league-error": 15,
     "league-eval": 20,
     "league-gen": 11,
     "league-ledger": 9,
-    "league-relay": 22,
+    "league-relay": 23,
     "league-scorer": 10,
     "league-season": 2,
     "league-seat-types": 15,

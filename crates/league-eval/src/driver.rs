@@ -5328,6 +5328,7 @@ mod tests {
                 timeout: Duration::from_secs(5),
                 max_gpu_secs_per_call: 10.0,
                 reasoning: None,
+                tool_call_id_format: league_relay::ToolCallIdFormat::default(),
             }),
             scratchpad: None,
         };

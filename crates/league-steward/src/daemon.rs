@@ -1755,7 +1755,8 @@ impl TransientPollRetryPolicy {
     }
 
     const fn delay_ms_for_attempt(self, attempt: u32) -> u64 {
-        let shift = attempt.saturating_sub(1).min(16);
+        let raw_shift = attempt.saturating_sub(1);
+        let shift = if raw_shift > 16 { 16 } else { raw_shift };
         let raw = 25_u64.saturating_mul(1_u64 << shift);
         if raw > self.max_delay_ms {
             self.max_delay_ms
@@ -6007,12 +6008,14 @@ mod tests {
             "Group=merchant-league",
             "EnvironmentFile=/etc/merchant-league/league-steward.env",
             "WorkingDirectory=/var/lib/merchant-league",
+            "StartLimitIntervalSec=120s",
+            "StartLimitBurst=5",
             "ExecStartPre=/bin/rm -f /var/lib/merchant-league/.shutdown-requested",
             "ExecStart=/usr/local/bin/league-steward serve --stop-file /var/lib/merchant-league/.shutdown-requested",
-            "ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://${STEWARD_BIND_HOST}:${STEWARD_PORT} --retries 120 --retry-delay-ms 1000",
+            "ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://${STEWARD_BIND_HOST}:${STEWARD_PORT} --retries 240 --retry-delay-ms 1000",
             "ExecStop=/bin/sh -c 'touch /var/lib/merchant-league/.shutdown-requested",
             "ExecStopPost=/bin/rm -f /var/lib/merchant-league/.shutdown-requested",
-            "TimeoutStartSec=180s",
+            "TimeoutStartSec=300s",
             "NoNewPrivileges=yes",
             "ProtectSystem=strict",
             "ProtectHome=yes",
@@ -6065,7 +6068,7 @@ mod tests {
             "ufw allow 22/tcp",
             "ufw allow 80/tcp",
             "ufw allow 443/tcp",
-            "ufw deny 8470/tcp",
+            "ufw deny \"${EFFECTIVE_STEWARD_PORT}/tcp\"",
             "caddy validate --config /etc/caddy/Caddyfile",
         ] {
             assert!(

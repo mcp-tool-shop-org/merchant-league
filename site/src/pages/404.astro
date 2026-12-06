@@ -1,0 +1,54 @@
+---
+import '../styles/global.css';
+import BaseLayout from '@mcptoolshop/site-theme/components/BaseLayout.astro';
+import { config } from '../site-config';
+
+const base = import.meta.env.BASE_URL.endsWith('/')
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+
+const nav = [
+  { href: base, label: 'Home' },
+  { href: `${base}handbook/`, label: 'Handbook' },
+];
+
+const ogImageUrl = new URL(`${base}logo.png`, Astro.site ?? Astro.url).href;
+---
+
+<BaseLayout
+  title={`404 — ${config.brandName}`}
+  description="Page not found — return to the Merchant League landing page or handbook."
+  logoBadge={config.logoBadge}
+  brandName={config.brandName}
+  repoUrl={config.repoUrl}
+  footerText={config.footerText}
+  nav={nav}
+>
+  <Fragment slot="head">
+    <meta property="og:image" content={ogImageUrl} />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:image" content={ogImageUrl} />
+  </Fragment>
+
+  <section class="mx-auto max-w-3xl px-6 py-24 text-center">
+    <p class="text-sm font-semibold tracking-widest uppercase opacity-70">404</p>
+    <h1 class="mt-3 text-3xl font-bold tracking-tight sm:text-4xl">Page not found</h1>
+    <p class="mt-4 text-base opacity-80">
+      Check the URL or return to the Merchant League landing page or handbook.
+    </p>
+    <div class="mt-8 flex flex-wrap items-center justify-center gap-4">
+      <a
+        href={base}
+        class="rounded-md bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-amber-400"
+      >
+        Back to Merchant League
+      </a>
+      <a
+        href={`${base}handbook/`}
+        class="rounded-md border border-slate-700 px-5 py-2.5 text-sm font-semibold transition hover:border-slate-500"
+      >
+        Read the Handbook
+      </a>
+    </div>
+  </section>
+</BaseLayout>

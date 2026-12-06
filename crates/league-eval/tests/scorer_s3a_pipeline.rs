@@ -1083,6 +1083,7 @@ fn first_draft_call_index_ordering_no_reply_refusals_and_or_merge() -> TestResul
         |call_index: usize, sent: bool, wire: Option<&str>, args: &str| SavedToolRoundCall {
             call_index,
             id: format!("id_{call_index}"),
+            wire_id: None,
             kind: "function".to_owned(),
             name: "draft_turn_orders".to_owned(),
             arguments: args.to_owned(),

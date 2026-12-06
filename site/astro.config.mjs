@@ -17,6 +17,7 @@ export default defineConfig({
     starlight({
       title: 'Merchant League',
       description: 'The Merchant League handbook: the game, its design, how it is built and how to build it.',
+      disable404Route: true,
       logo: {
         src: './src/assets/logo.png',
         alt: 'Merchant League',

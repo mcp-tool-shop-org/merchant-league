@@ -195,25 +195,6 @@ impl DisconnectedSteward {
         &self.archivist
     }
 
-    /// Count of Phase-1 [`MarketAction`] submissions (accepted or rejected) recorded for `seat`
-    /// during the currently active turn.
-    #[must_use]
-    pub fn turn_market_action_count_for_seat(&self, seat: u8) -> usize {
-        self.turn_market_actions
-            .iter()
-            .filter(|act| action_actor_seat(act) == seat)
-            .count()
-    }
-
-    fn refresh_seat_ticket_pool_or_invalidate(&mut self, s_idx: usize) {
-        if let Some(acc) = self.seat_accounts.get(s_idx)
-            && let Some(pool) = self.seat_tickets.get_mut(s_idx)
-            && pool.refresh_from_ledger(self.client, acc.address()).is_err()
-        {
-            pool.invalidate();
-        }
-    }
-
     /// Borrow the mutable [`ArchivistMirror`] (for serialization round-trip replacement tests).
     pub fn archivist_mut(&mut self) -> &mut ArchivistMirror {
         &mut self.archivist
@@ -9702,6 +9683,13 @@ mod steward_proof_tests {
     #[test]
     fn seat_ticket_pool_invalidates_after_submit_and_refresh_error()
     -> Result<(), Box<dyn std::error::Error>> {
+        use super::GameTableSteward;
+        use league_core::{
+            AssetId, DrandSchedule, EscrowProposal, MarketAction, PreimageSecret, UNIT_SCALE,
+            compute_preimage_condition,
+        };
+        use league_standalone::client::StandAlone;
+
         let schedule = DrandSchedule {
             turn_1_close_unix: league_core::DRAND_QUICKNET_GENESIS_UNIX + 60,
             turn_period_secs: 60,

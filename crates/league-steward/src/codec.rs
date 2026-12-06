@@ -2930,7 +2930,8 @@ mod tests {
 
     #[test]
     fn ticket_pool_invalidate_clears_stale_tickets_and_forces_refresh_on_headroom() {
-        let fail_refresh = std::cell::Cell::new(false);
+        let fail_refresh = std::rc::Rc::new(std::cell::Cell::new(false));
+        let fail_refresh_inner = std::rc::Rc::clone(&fail_refresh);
         let t = FnTransport(RefCell::new(move |method: &str, _params: &Value| {
             match method {
                 "server_info" => Ok(json!({
@@ -2945,7 +2946,7 @@ mod tests {
                     }
                 })),
                 "account_objects" => {
-                    if fail_refresh.get() {
+                    if fail_refresh_inner.get() {
                         Err("simulated account_objects rpc outage".to_owned())
                     } else {
                         Ok(json!({

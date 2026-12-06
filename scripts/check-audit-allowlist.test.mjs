@@ -87,7 +87,7 @@ test('an allowed-only audit passes and names the advisory and its dates', () => 
   const res = run(allowedReport(), 1);
   assert.equal(res.code, 0, res.stderr);
   assert.ok(res.stdout.includes(`advisory ${SOURCE} (${GHSA}) in picomatch <=4.0.7`), res.stdout);
-  assert.ok(res.stdout.includes('added 2026-11-17, expires 2999-12-31'), res.stdout);
+  assert.ok(res.stdout.includes('added 2026-12-06, expires 2999-12-31'), res.stdout);
 });
 
 for (const severity of ['high', 'critical']) {
@@ -304,8 +304,8 @@ test('the committed allowlist holds exactly the one dated exception', () => {
   assert.equal(entry.package, 'picomatch');
   assert.equal(entry.range, '<=4.0.7');
   assert.equal(entry.approvedBy, 'mcp-tool-shop');
-  assert.equal(entry.addedOn, '2026-11-17');
-  assert.equal(entry.expiresOn, '2026-12-17');
+  assert.equal(entry.addedOn, '2026-12-06');
+  assert.equal(entry.expiresOn, '2027-01-05');
   assert.ok(entry.reason.startsWith(`${GHSA} `));
   assert.ok(entry.reason.includes('Remove this entry in the PR that bumps to a patched picomatch.'));
 });
