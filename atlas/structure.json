@@ -7273,7 +7273,7 @@
           "path": "crates/league-eval/tests/fixtures/day-01-talk-Foundry.expected.md"
         },
         {
-          "hash": "c30443922ad636989ed2c8ea84374b3e446d7d071f2e1286eb769ed3340a87fa",
+          "hash": "9a9f79f5b9b252633ab24ac0bf5544d9a24a0c4286f770bdc594a61cc625c02f",
           "importsFiles": [
             "crates/league-core/src/lib.rs",
             "crates/league-eval/src/lib.rs",
@@ -14934,7 +14934,7 @@
           "path": "crates/league-relay/tests/fixtures/play_mode_on_golden/to-seat/day-02-talk-Saltworks.md"
         },
         {
-          "hash": "8deab6ceec1086c591ba2d891abd82fd0b83ced9c0f70a099696257805e34e98",
+          "hash": "92884262f336e533f035ebeb2fd81810c27f0854d7dafdb3c44a31736af30686",
           "importsFiles": [
             "crates/league-core/src/club/host.rs",
             "crates/league-core/src/lib.rs",
@@ -43272,7 +43272,7 @@
   ],
   "engine": "1.28.0",
   "generatedFrom": {
-    "commit": "f148433acbb72292c0bb586e1b9f3e73272176ae",
+    "commit": "89dc3df57e6526faa441d26fd2e4d3cd2829359e",
     "tracked": 740
   },
   "landings": [

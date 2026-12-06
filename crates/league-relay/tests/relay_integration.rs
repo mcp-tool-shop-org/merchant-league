@@ -35,7 +35,8 @@ use league_relay::{
     control_wording_template, discarded_reply_file_path, execute_control_tool_call,
     execute_preview_tool_call, extract_scratchpad_update, format_negotiation_block,
     http_reply_file_path, install_redacting_panic_hook, is_valid_local_wire_tool_call_id,
-    json_escape_untrusted_str, load_negotiation_inputs_if_present, normalize_allowed_vm_hosts,
+    json_escape_untrusted_str, load_negotiation_inputs_if_present,
+    model_requires_9char_alnum_tool_call_id, normalize_allowed_vm_hosts,
     normalize_local_wire_tool_call_id, normalize_local_wire_tool_call_id_unique,
     parse_preview_tool_arguments, preview_r1_wording_slot,
     preview_seat_bundle_executions_for_table_for_test, preview_wording_slot, redact_and_truncate,
@@ -25373,19 +25374,11 @@ fn no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> TestResul
     );
     let real_reqs = srv_real.recorded_requests()?;
     assert_eq!(real_reqs.len(), 5);
-    let rw1 = normalize_local_wire_tool_call_id("rw_1");
-    let rw2 = normalize_local_wire_tool_call_id("rw_2");
-    let rw3 = normalize_local_wire_tool_call_id("rw_3");
-    let rw4 = normalize_local_wire_tool_call_id("rw_4");
     let expected_calls = [
-        (rw1.as_str(), "preview_turn_orders", valid_args.as_str()),
-        (
-            rw2.as_str(),
-            "preview_turn_orders",
-            engine_refusal_args.as_str(),
-        ),
-        (rw3.as_str(), "preview_turn_orders", malformed_args.as_str()),
-        (rw4.as_str(), "preview_turn_orders", fourth_args.as_str()),
+        ("rw_1", "preview_turn_orders", valid_args.as_str()),
+        ("rw_2", "preview_turn_orders", engine_refusal_args.as_str()),
+        ("rw_3", "preview_turn_orders", malformed_args.as_str()),
+        ("rw_4", "preview_turn_orders", fourth_args.as_str()),
     ];
     let mut followup_bodies_combined = String::new();
     for (round_idx, req) in real_reqs.iter().enumerate().skip(1) {
@@ -26149,10 +26142,7 @@ fn three_call_limit_and_per_round_cap_reservations() -> TestResult {
     let req5_msgs = req5["messages"].as_array().ok_or("req5 messages")?;
     let fourth_tool_msg = req5_msgs.last().ok_or("last msg")?;
     assert_eq!(fourth_tool_msg["role"], json!("tool"));
-    assert_eq!(
-        fourth_tool_msg["tool_call_id"],
-        json!(normalize_local_wire_tool_call_id("c4"))
-    );
+    assert_eq!(fourth_tool_msg["tool_call_id"], json!("c4"));
     assert_eq!(
         fourth_tool_msg["content"],
         json!(render_call_limit_reached_wire_json())
@@ -27285,6 +27275,7 @@ fn rebuild_followup_request_body_from_disk_only(
     }
 
     let is_local_seat = seat_obj["backend"].as_str() == Some("local");
+    let seat_model = seat_obj["model"].as_str().unwrap_or("");
     let mut used_local_ids = std::collections::HashSet::new();
     let round_wire_overrides: Vec<Vec<(String, String)>> = round_records
         .iter()
@@ -27292,11 +27283,12 @@ fn rebuild_followup_request_body_from_disk_only(
             rec.calls
                 .iter()
                 .map(|c| {
-                    let wire_id = if is_local_seat {
-                        normalize_local_wire_tool_call_id_unique(&c.id, &mut used_local_ids)
-                    } else {
-                        c.id.clone()
-                    };
+                    let wire_id =
+                        if is_local_seat && model_requires_9char_alnum_tool_call_id(seat_model) {
+                            normalize_local_wire_tool_call_id_unique(&c.id, &mut used_local_ids)
+                        } else {
+                            c.id.clone()
+                        };
                     let wire_args = if is_local_seat
                         && !matches!(
                             serde_json::from_str::<Json>(&c.arguments),
@@ -33274,15 +33266,11 @@ fn control_arm_unpinned_byte_walk_and_note_scratchpad_di_token_bans() -> TestRes
     );
     let reqs = srv.recorded_requests()?;
     assert_eq!(reqs.len(), 5);
-    let cw1 = normalize_local_wire_tool_call_id("cw_1");
-    let cw2 = normalize_local_wire_tool_call_id("cw_2");
-    let cw3 = normalize_local_wire_tool_call_id("cw_3");
-    let cw4 = normalize_local_wire_tool_call_id("cw_4");
     let expected_calls = [
-        (cw1.as_str(), "draft_turn_orders", valid_args.as_str()),
-        (cw2.as_str(), "draft_turn_orders", malformed_args.as_str()),
-        (cw3.as_str(), "draft_turn_orders", third_args.as_str()),
-        (cw4.as_str(), "draft_turn_orders", fourth_args.as_str()),
+        ("cw_1", "draft_turn_orders", valid_args.as_str()),
+        ("cw_2", "draft_turn_orders", malformed_args.as_str()),
+        ("cw_3", "draft_turn_orders", third_args.as_str()),
+        ("cw_4", "draft_turn_orders", fourth_args.as_str()),
     ];
     let bare_fixed = control_wording_slot("control_fixed_reply");
     for (idx, req) in reqs.iter().enumerate().skip(1) {

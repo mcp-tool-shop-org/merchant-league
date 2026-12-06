@@ -113,22 +113,22 @@
     "fileCounts": {
       "added": 0,
       "assigned": 0,
-      "changed": 1,
+      "changed": 2,
       "moved": 0,
-      "parts": 1,
+      "parts": 2,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
         "kind": "counts",
-        "sentence": "Nothing structural changed since 2026-12-06; 1 file changed content.",
+        "sentence": "Nothing structural changed since 2026-12-06; 2 files changed content.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "fb0954cab626ed4f04670da4a302dba1234b8373",
-      "generatedAt": "2026-12-06T20:23:17.604Z"
+      "commit": "f148433acbb72292c0bb586e1b9f3e73272176ae",
+      "generatedAt": "2026-12-06T20:30:03.379Z"
     },
     "unchanged": true
   },
@@ -214,7 +214,7 @@
     "Window: 180 days; a pair counts from 3 shared commits, since 18 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "f148433acbb72292c0bb586e1b9f3e73272176ae",
+  "commit": "89dc3df57e6526faa441d26fd2e4d3cd2829359e",
   "defaultBranch": "main",
   "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
@@ -951,7 +951,7 @@
   ],
   "engine": "1.28.0",
   "generated": [],
-  "generatedAt": "2026-12-06T20:30:03.379Z",
+  "generatedAt": "2026-12-06T20:55:11.233Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
