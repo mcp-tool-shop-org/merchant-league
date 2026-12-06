@@ -8,6 +8,17 @@ import DataTable from '@mcptoolshop/site-theme/components/DataTable.astro';
 import CodeCardGrid from '@mcptoolshop/site-theme/components/CodeCardGrid.astro';
 import ApiList from '@mcptoolshop/site-theme/components/ApiList.astro';
 import { config } from '../site-config';
+
+const base = import.meta.env.BASE_URL.endsWith('/')
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+
+const nav = [
+  ...config.sections.map((s) => ({ href: `#${s.id}`, label: s.title })),
+  { href: `${base}handbook/`, label: 'Handbook' },
+];
+
+const ogImageUrl = new URL(`${base}logo.png`, Astro.site ?? Astro.url).href;
 ---
 
 <BaseLayout
@@ -20,16 +31,34 @@ import { config } from '../site-config';
   packageLabel={config.packageLabel}
   npmUrl={config.npmUrl}
   footerText={config.footerText}
-  nav={config.sections.map(s => ({ href: `#${s.id}`, label: s.title }))}
+  nav={nav}
 >
+  <Fragment slot="head">
+    <meta property="og:image" content={ogImageUrl} />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:image" content={ogImageUrl} />
+  </Fragment>
+
   <Hero {...config.hero} />
 
   {config.sections.map((s) => (
     <Section id={s.id} title={s.title} subtitle={s.subtitle}>
-      {s.kind === 'features' && <FeatureGrid features={s.features} />}
-      {s.kind === 'data-table' && <DataTable columns={s.columns} rows={s.rows} />}
-      {s.kind === 'code-cards' && <CodeCardGrid cards={s.cards} />}
-      {s.kind === 'api' && <ApiList apis={s.apis} />}
+      {(() => {
+        switch (s.kind) {
+          case 'features':
+            return <FeatureGrid features={s.features} />;
+          case 'data-table':
+            return <DataTable columns={s.columns} rows={s.rows} />;
+          case 'code-cards':
+            return <CodeCardGrid cards={s.cards} />;
+          case 'api':
+            return <ApiList apis={s.apis} />;
+          default: {
+            const _exhaustive: never = s;
+            throw new Error(`Unhandled section kind: ${JSON.stringify(_exhaustive)}`);
+          }
+        }
+      })()}
     </Section>
   ))}
 </BaseLayout>
