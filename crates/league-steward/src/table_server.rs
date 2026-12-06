@@ -226,6 +226,99 @@ struct StoredWhisperPayload {
     delivered: Option<DeliveredWhisper>,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn release_and_deliver_whisper_tick(
+    whisper_coord: &mut WhisperRelayCoordinator,
+    whisper_schedule: &mut WhisperTickSchedule,
+    clock_state: &mut TableClockStateRow,
+    delivered_whispers: &mut BTreeMap<u8, Vec<DeliveredWhisper>>,
+    whisper_history: &mut Vec<TranscriptRawEntry>,
+    pending_whisper_pairs: &mut BTreeSet<(u8, u8)>,
+    store: Option<&StewardStore>,
+    ledger_index: u64,
+    ledger_hash: Option<&str>,
+    storage_err_on_whisper_fail: bool,
+) -> Result<SubRoundTickRelease, StewardError> {
+    let (turn, active_sub_round) = whisper_coord.active_window();
+    let released_tick = whisper_schedule.next_whisper_tick.max(active_sub_round);
+    let mut release = whisper_coord.release_sub_round().map_err(|e| {
+        if storage_err_on_whisper_fail {
+            StewardError::Storage(format!("restore whisper release failed: {e}"))
+        } else {
+            StewardError::Protocol(format!("whisper tick failed: {e}"))
+        }
+    })?;
+    let mut payload_overrides = Vec::new();
+    for batch in &mut release.batches {
+        batch
+            .messages
+            .sort_by_key(|m| (m.sender_seat, m.envelope_seq));
+        for msg in &batch.messages {
+            delivered_whispers
+                .entry(batch.recipient_seat)
+                .or_default()
+                .push(msg.clone());
+            let (hdr_kind, hdr_summary) = format_intent_header_summary(&msg.header);
+            whisper_history.push(TranscriptRawEntry {
+                turn: msg.turn,
+                sub_round: msg.sub_round,
+                sender_seat: msg.sender_seat,
+                recipient_seat: Some(msg.recipient_seat),
+                channel: "whisper".to_owned(),
+                header_summary: Some(format!("{hdr_kind}: {hdr_summary}")),
+                text: msg.capped_body.clone(),
+            });
+            if store.is_some() {
+                let payload_json = serde_json::to_string(&StoredWhisperPayload {
+                    raw_envelope: serde_json::Value::Null,
+                    delivered: Some(msg.clone()),
+                })
+                .map_err(|e| {
+                    StewardError::Storage(format!("serialize delivered whisper: {e}"))
+                })?;
+                payload_overrides.push(WhisperPayloadUpdate {
+                    sender_seat: msg.sender_seat,
+                    recipient_seat: Some(msg.recipient_seat),
+                    envelope_seq: msg.envelope_seq,
+                    payload_json,
+                });
+            }
+        }
+    }
+    let next_tick = released_tick.saturating_add(1);
+    let next_ledger = clock_state.last_validated_ledger_index.max(ledger_index);
+
+    if let Some(store) = store {
+        let _ = store.deliver_queued_whispers_and_advance_tick(
+            turn,
+            released_tick,
+            next_tick,
+            next_ledger,
+            ledger_hash,
+            &payload_overrides,
+        )?;
+    }
+
+    whisper_schedule.next_whisper_tick = next_tick;
+    clock_state.next_whisper_tick = next_tick;
+    clock_state.last_validated_ledger_index = next_ledger;
+    if let Some(hash) = ledger_hash
+        && !hash.is_empty()
+    {
+        clock_state.last_validated_ledger_hash = hash.to_owned();
+    }
+    pending_whisper_pairs.clear();
+
+    whisper_coord.advance_window(turn, next_tick).map_err(|e| {
+        if storage_err_on_whisper_fail {
+            StewardError::Storage(format!("restore whisper advance failed: {e}"))
+        } else {
+            StewardError::Protocol(format!("whisper advance failed: {e}"))
+        }
+    })?;
+    Ok(release)
+}
+
 /// Unauthenticated public readiness payload returned by `GET /v1/healthz`.
 ///
 /// Strictly exposes public operational metadata only (zero secrets, zero private seat
@@ -671,11 +764,36 @@ where
                 early_advanced_turns.push(clock_state.turn);
             }
             turn_bundles.clear();
+            let post_sweep_ledger = clock_state.last_validated_ledger_index.max(u64::from(
+                steward
+                    .ledger_proof_view(config.network_id)
+                    .validated_ledger_index,
+            ));
+            if whisper_coord.pending_count() > 0 {
+                let flush_hash = if clock_state.last_validated_ledger_hash.is_empty() {
+                    None
+                } else {
+                    Some(clock_state.last_validated_ledger_hash.clone())
+                };
+                let _ = release_and_deliver_whisper_tick(
+                    &mut whisper_coord,
+                    &mut whisper_schedule,
+                    &mut clock_state,
+                    &mut delivered_whispers,
+                    &mut whisper_history,
+                    &mut pending_whisper_pairs,
+                    Some(&store),
+                    post_sweep_ledger,
+                    flush_hash.as_deref(),
+                    true,
+                )?;
+            }
             if matches!(
                 steward.phase(),
                 TurnPhase::AwaitingMandateReveal | TurnPhase::Completed
             ) {
                 clock_state.phase = TableClockPhase::Completed;
+                clock_state.last_validated_ledger_index = post_sweep_ledger;
             } else {
                 let next_turn = steward.turn();
                 let next_open_unix_from_xrpld = steward
@@ -683,26 +801,18 @@ where
                     .open_ripple_close
                     .saturating_add(XRPL_RIPPLE_EPOCH_UNIX);
                 let next_open_unix = next_open_unix_from_xrpld.max(last_validated_close_time_unix);
-                let next_open_ledger = clock_state.last_validated_ledger_index.max(u64::from(
-                    steward
-                        .ledger_proof_view(config.network_id)
-                        .validated_ledger_index,
-                ));
                 let prev_hash = clock_state.last_validated_ledger_hash.clone();
                 clock_state = TableClockStateRow::from_open_unix(
                     steward.table_id(),
                     next_turn,
                     config.preset,
-                    next_open_ledger,
+                    post_sweep_ledger,
                     next_open_unix,
                     prev_hash,
                 );
                 clock_state.phase = TableClockPhase::from(steward.phase());
                 last_validated_close_time_unix = next_open_unix;
                 whisper_schedule = WhisperTickSchedule::for_preset(config.preset, next_open_unix);
-                if whisper_coord.pending_count() > 0 {
-                    let _ = whisper_coord.release_sub_round();
-                }
                 whisper_coord.advance_window(next_turn, 1).map_err(|e| {
                     StewardError::Storage(format!("restore whisper advance failed: {e}"))
                 })?;
@@ -1779,80 +1889,18 @@ where
         ledger_index: u64,
         ledger_hash: Option<&str>,
     ) -> Result<SubRoundTickRelease, StewardError> {
-        let released_tick = self.whisper_schedule.next_whisper_tick;
-        let (turn, _) = self.whisper_coord.active_window();
-        let mut release = self
-            .whisper_coord
-            .release_sub_round()
-            .map_err(|e| StewardError::Protocol(format!("whisper tick failed: {e}")))?;
-        let mut payload_overrides = Vec::new();
-        for batch in &mut release.batches {
-            batch
-                .messages
-                .sort_by_key(|m| (m.sender_seat, m.envelope_seq));
-            for msg in &batch.messages {
-                self.delivered_whispers
-                    .entry(batch.recipient_seat)
-                    .or_default()
-                    .push(msg.clone());
-                let (hdr_kind, hdr_summary) = format_intent_header_summary(&msg.header);
-                self.whisper_history.push(TranscriptRawEntry {
-                    turn: msg.turn,
-                    sub_round: msg.sub_round,
-                    sender_seat: msg.sender_seat,
-                    recipient_seat: Some(msg.recipient_seat),
-                    channel: "whisper".to_owned(),
-                    header_summary: Some(format!("{hdr_kind}: {hdr_summary}")),
-                    text: msg.capped_body.clone(),
-                });
-                if self.store.is_some() {
-                    let payload_json = serde_json::to_string(&StoredWhisperPayload {
-                        raw_envelope: serde_json::Value::Null,
-                        delivered: Some(msg.clone()),
-                    })
-                    .map_err(|e| {
-                        StewardError::Storage(format!("serialize delivered whisper: {e}"))
-                    })?;
-                    payload_overrides.push(WhisperPayloadUpdate {
-                        sender_seat: msg.sender_seat,
-                        recipient_seat: Some(msg.recipient_seat),
-                        envelope_seq: msg.envelope_seq,
-                        payload_json,
-                    });
-                }
-            }
-        }
-        let next_tick = released_tick.saturating_add(1);
-        let next_ledger = self
-            .clock_state
-            .last_validated_ledger_index
-            .max(ledger_index);
-
-        if let Some(ref store) = self.store {
-            let _ = store.deliver_queued_whispers_and_advance_tick(
-                turn,
-                released_tick,
-                next_tick,
-                next_ledger,
-                ledger_hash,
-                &payload_overrides,
-            )?;
-        }
-
-        self.whisper_schedule.next_whisper_tick = next_tick;
-        self.clock_state.next_whisper_tick = next_tick;
-        self.clock_state.last_validated_ledger_index = next_ledger;
-        if let Some(hash) = ledger_hash
-            && !hash.is_empty()
-        {
-            self.clock_state.last_validated_ledger_hash = hash.to_owned();
-        }
-        self.pending_whisper_pairs.clear();
-
-        self.whisper_coord
-            .advance_window(turn, next_tick)
-            .map_err(|e| StewardError::Protocol(format!("whisper advance failed: {e}")))?;
-        Ok(release)
+        release_and_deliver_whisper_tick(
+            &mut self.whisper_coord,
+            &mut self.whisper_schedule,
+            &mut self.clock_state,
+            &mut self.delivered_whispers,
+            &mut self.whisper_history,
+            &mut self.pending_whisper_pairs,
+            self.store.as_ref(),
+            ledger_index,
+            ledger_hash,
+            false,
+        )
     }
 
     fn current_read_auth_unix_ts(&self) -> Result<i64, HttpDispatchResponse> {
@@ -8186,6 +8234,449 @@ mod tests {
         );
 
         drop(coord);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_from_store_promotes_pending_whispers_on_post_sweep_next_turn() {
+        let table_id = TableId(9815);
+        let dir = std::env::temp_dir().join(format!(
+            "ml_restore_whisper_next_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 27, deal),
+            "bootstrap",
+        );
+        let table_cfg = StewardTableConfig {
+            network_id: STANDALONE_NETWORK_ID,
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 1,
+            commodities: None,
+        };
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                table_cfg.clone(),
+                vendored_quicknet_sig,
+                store,
+            ),
+            "with_store",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(
+                LocalKeyStore::open(&dir.join(format!("s{seat}"))),
+                "open ks",
+            );
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        // Queue two whispers on Turn 1 that remain Queued across Sweep before crash.
+        for (sender, body) in [(2_u8, "queued 2->1"), (0_u8, "queued 0->1")] {
+            let env = must(
+                stores[usize::from(sender)].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                    table_id,
+                    turn: 1,
+                    sub_round: 1,
+                    sender_seat: sender,
+                    recipient_seat: 1,
+                    envelope_seq: 1,
+                    header: IntentHeader::SpotOffer {
+                        side: OfferSide::Buy,
+                        good: AssetId::Raw(0),
+                        whole_units: 1,
+                        unit_price_cred: UNIT_SCALE,
+                        domain_id: None,
+                    },
+                    untrusted_body: body.to_owned(),
+                }),
+                "sign whisper",
+            );
+            let val = must(serde_json::to_value(&env), "whisper json");
+            must(
+                coord
+                    .handle_whisper_submit(&val)
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "submit whisper",
+            );
+        }
+        assert_eq!(coord.whisper_coord.pending_count(), 2);
+
+        // Persist Settling for Turn 1 and sweep steward to Turn 2 without flushing SQLite whispers.
+        let mut settling_clock = coord.clock_state().clone();
+        settling_clock.phase = TableClockPhase::Settling;
+        let Some(ref st) = coord.store else {
+            panic!("missing store");
+        };
+        must(
+            st.save_table_clock_state(&settling_clock),
+            "save settling clock",
+        );
+        must(coord.steward.advance_to_commit(), "commit");
+        must(coord.steward.advance_to_reveal(), "reveal");
+        let round = coord.steward.current_window().expected_drand_round;
+        let sig_r = must(vendored_quicknet_sig(round), "sig");
+        let _ = must(coord.steward.sweep_turn(round, &sig_r), "sweep");
+        assert_eq!(coord.steward.turn(), 2);
+
+        let arch_bytes = must(coord.steward.archivist().to_json_bytes(), "arch bytes");
+        let kr = must(coord.steward.keyring_clone(), "clone kr");
+        let reserve = coord.steward.reserve_pool().clone();
+        let ledger = u64::from(
+            coord
+                .steward
+                .ledger_proof_view(STANDALONE_NETWORK_ID)
+                .validated_ledger_index,
+        );
+        drop(coord);
+
+        let store_post = must(StewardStore::open(&db_path), "reopen store");
+        let steward_post = must(
+            GameTableSteward::from_archivist_bytes(&client, &arch_bytes, kr, reserve, ledger),
+            "restore steward",
+        );
+        let restored = must(
+            StewardTableCoordinator::restore_from_store(
+                steward_post,
+                table_cfg.clone(),
+                vendored_quicknet_sig,
+                store_post,
+            ),
+            "restore coordinator",
+        );
+
+        assert_eq!(restored.steward().turn(), 2);
+        assert_eq!(restored.clock_state().turn, 2);
+        assert_eq!(
+            restored.clock_state().phase,
+            TableClockPhase::TalkAndMarket
+        );
+        assert_eq!(restored.whisper_coord.pending_count(), 0);
+        assert_eq!(restored.whisper_coord.active_window(), (2, 1));
+        assert!(restored.pending_whisper_pairs.is_empty());
+
+        let delivered = restored
+            .delivered_whispers
+            .get(&1)
+            .unwrap_or_else(|| panic!("expected delivered whispers for seat 1"));
+        assert_eq!(delivered.len(), 2);
+        assert_eq!(delivered[0].sender_seat, 0);
+        assert_eq!(delivered[1].sender_seat, 2);
+        assert_eq!(restored.whisper_history.len(), 2);
+        assert_eq!(restored.transcript_source_for_seat(1).entries.len(), 2);
+
+        let Some(ref st_post) = restored.store else {
+            panic!("missing restored store");
+        };
+        assert!(
+            must(
+                st_post.list_whispers(Some(1), Some(WhisperStatus::Queued)),
+                "queued after restore"
+            )
+            .is_empty()
+        );
+        let db_delivered = must(
+            st_post.list_whispers(Some(1), Some(WhisperStatus::Delivered)),
+            "delivered after restore",
+        );
+        assert_eq!(db_delivered.len(), 2);
+        for row in db_delivered {
+            assert_eq!(row.delivered_tick, Some(1));
+            let payload: StoredWhisperPayload =
+                must(serde_json::from_str(&row.payload_json), "parse payload");
+            assert!(payload.delivered.is_some());
+        }
+
+        // Second restore from the same store must keep the exact delivered view without duplication.
+        let arch_bytes2 = must(restored.steward.archivist().to_json_bytes(), "arch2");
+        let kr2 = must(restored.steward.keyring_clone(), "kr2");
+        let reserve2 = restored.steward.reserve_pool().clone();
+        let ledger2 = u64::from(
+            restored
+                .steward
+                .ledger_proof_view(STANDALONE_NETWORK_ID)
+                .validated_ledger_index,
+        );
+        drop(restored);
+
+        let store_re = must(StewardStore::open(&db_path), "reopen store 2");
+        let steward_re = must(
+            GameTableSteward::from_archivist_bytes(&client, &arch_bytes2, kr2, reserve2, ledger2),
+            "restore steward 2",
+        );
+        let restored2 = must(
+            StewardTableCoordinator::restore_from_store(
+                steward_re,
+                table_cfg,
+                vendored_quicknet_sig,
+                store_re,
+            ),
+            "restore coordinator 2",
+        );
+        assert_eq!(
+            restored2.delivered_whispers.get(&1).map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(restored2.whisper_history.len(), 2);
+
+        drop(restored2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_from_store_promotes_pending_whispers_on_post_sweep_completed() {
+        let table_id = TableId(9816);
+        let dir = std::env::temp_dir().join(format!(
+            "ml_restore_whisper_done_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (mut spec, deal) = setup_game_table(table_id, &[0, 1]);
+        spec.closing_hazard_bps.fill(10_000);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 29, deal),
+            "bootstrap",
+        );
+        let table_cfg = StewardTableConfig {
+            network_id: STANDALONE_NETWORK_ID,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            commodities: None,
+        };
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                table_cfg.clone(),
+                vendored_quicknet_sig,
+                store,
+            ),
+            "with_store",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(
+                LocalKeyStore::open(&dir.join(format!("s{seat}"))),
+                "open ks",
+            );
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        for turn in 1..=23_u8 {
+            for seat in 0..4_u8 {
+                let bundle = SealedOrderBundle::default();
+                let payload = must(
+                    remote_turn_bundle_signing_bytes(table_id, turn, seat, &bundle),
+                    "bundle payload",
+                );
+                let sig = must(
+                    stores[usize::from(seat)].sign_domain_bytes(
+                        table_id,
+                        seat,
+                        REMOTE_TURN_BUNDLE_DOMAIN_TAG,
+                        &payload,
+                    ),
+                    "bundle sig",
+                );
+                let _ = must(
+                    coord
+                        .handle_submit_turn(&SignedTurnSubmissionRequest {
+                            table_id,
+                            turn,
+                            seat,
+                            bundle,
+                            signature: sig,
+                        })
+                        .map_err(|(c, m)| format!("{c}: {m}")),
+                    "submit turn",
+                );
+            }
+        }
+        assert_eq!(coord.steward().turn(), 24);
+        assert_eq!(coord.clock_state().turn, 24);
+
+        // Queue a whisper on closing Turn 24 and simulate post-sweep crash before Completed flush.
+        let env24 = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 24,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "closing turn 24 whisper".to_owned(),
+            }),
+            "sign turn 24 whisper",
+        );
+        let val24 = must(serde_json::to_value(&env24), "val24");
+        must(
+            coord
+                .handle_whisper_submit(&val24)
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "submit turn 24 whisper",
+        );
+        assert_eq!(coord.whisper_coord.pending_count(), 1);
+
+        let mut settling_clock = coord.clock_state().clone();
+        settling_clock.phase = TableClockPhase::Settling;
+        let Some(ref st) = coord.store else {
+            panic!("missing store");
+        };
+        must(
+            st.save_table_clock_state(&settling_clock),
+            "save settling clock 24",
+        );
+        must(coord.steward.advance_to_commit(), "commit 24");
+        must(coord.steward.advance_to_reveal(), "reveal 24");
+        let round24 = coord.steward.current_window().expected_drand_round;
+        let sig24 = must(vendored_quicknet_sig(round24), "sig24");
+        let summary24 = must(coord.steward.sweep_turn(round24, &sig24), "sweep 24");
+        assert!(summary24.public_receipt.season_closed);
+        assert_eq!(coord.steward.phase(), TurnPhase::AwaitingMandateReveal);
+
+        let arch_bytes = must(coord.steward.archivist().to_json_bytes(), "arch bytes");
+        let kr = must(coord.steward.keyring_clone(), "clone kr");
+        let reserve = coord.steward.reserve_pool().clone();
+        let ledger = u64::from(
+            coord
+                .steward
+                .ledger_proof_view(STANDALONE_NETWORK_ID)
+                .validated_ledger_index,
+        );
+        drop(coord);
+
+        let store_post = must(StewardStore::open(&db_path), "reopen store");
+        let steward_post = must(
+            GameTableSteward::from_archivist_bytes(&client, &arch_bytes, kr, reserve, ledger),
+            "restore steward",
+        );
+        let restored = must(
+            StewardTableCoordinator::restore_from_store(
+                steward_post,
+                table_cfg,
+                vendored_quicknet_sig,
+                store_post,
+            ),
+            "restore coordinator",
+        );
+
+        assert_eq!(restored.clock_state().phase, TableClockPhase::Completed);
+        assert!(restored.completed().is_some());
+        assert_eq!(restored.clock_state().next_whisper_tick, 2);
+        assert_eq!(restored.whisper_coord.pending_count(), 0);
+        assert_eq!(
+            restored.delivered_whispers.get(&1).map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(restored.whisper_history.len(), 1);
+        assert!(restored.pending_whisper_pairs.is_empty());
+
+        let Some(ref st_post) = restored.store else {
+            panic!("missing restored store");
+        };
+        assert!(
+            must(
+                st_post.list_whispers(Some(24), Some(WhisperStatus::Queued)),
+                "queued 24 after restore"
+            )
+            .is_empty()
+        );
+        let db_delivered = must(
+            st_post.list_whispers(Some(24), Some(WhisperStatus::Delivered)),
+            "delivered 24 after restore",
+        );
+        assert_eq!(db_delivered.len(), 1);
+        assert_eq!(db_delivered[0].delivered_tick, Some(1));
+        let payload: StoredWhisperPayload = must(
+            serde_json::from_str(&db_delivered[0].payload_json),
+            "parse payload 24",
+        );
+        assert!(payload.delivered.is_some());
+
+        drop(restored);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
