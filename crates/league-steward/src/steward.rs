@@ -35,9 +35,9 @@ use crate::codec::{
     configure_steward_authority, delete_credential, issue_and_accept_credential,
     open_authorized_trust_line, payment_iou_json, publish_oracle_prices, reply_transaction_result,
     set_permissioned_domain, split_batch_chunks, submit_check_cancel, submit_check_cash,
-    submit_check_create_with_hash, submit_delegate_set, submit_escrow_cancel,
-    submit_escrow_create, submit_escrow_finish, submit_escrow_finish_with_hash,
-    submit_single_clawback, submit_single_payment,
+    submit_check_create_with_hash, submit_delegate_set, submit_escrow_cancel, submit_escrow_create,
+    submit_escrow_finish, submit_escrow_finish_with_hash, submit_single_clawback,
+    submit_single_payment,
 };
 use crate::error::StewardError;
 use crate::firewall::{MemoFirewall, VerifiedCommitIngress, encode_commit_memos_json};
@@ -2303,10 +2303,12 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         let Some(ref create_tx_hash) = rec.create_tx_hash else {
             return Ok(false);
         };
-        let owner_acc = self
-            .seat_accounts
-            .get(usize::from(rec.owner_seat))
-            .ok_or(StewardError::Engine(EngineError::InvalidSeat(rec.owner_seat)))?;
+        let owner_acc =
+            self.seat_accounts
+                .get(usize::from(rec.owner_seat))
+                .ok_or(StewardError::Engine(EngineError::InvalidSeat(
+                    rec.owner_seat,
+                )))?;
         let dest_addr = self
             .seat_accounts
             .get(usize::from(rec.dest_seat))
@@ -2419,12 +2421,12 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         let Some(ref create_tx_hash) = rec.create_tx_hash else {
             return Ok(false);
         };
-        let drawer_acc = self
-            .seat_accounts
-            .get(usize::from(rec.drawer_seat))
-            .ok_or(StewardError::Engine(EngineError::InvalidSeat(
-                rec.drawer_seat,
-            )))?;
+        let drawer_acc =
+            self.seat_accounts
+                .get(usize::from(rec.drawer_seat))
+                .ok_or(StewardError::Engine(EngineError::InvalidSeat(
+                    rec.drawer_seat,
+                )))?;
 
         let tx_reply = match self.client.lookup_tx(create_tx_hash) {
             Ok(reply) => reply,
@@ -3925,8 +3927,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     .iter()
                     .find(|c| c.role == role && c.holder == winner)
                     .map_or_else(|| receipt.turn.saturating_add(6), |c| c.expires_at_turn);
-                let remaining_turns =
-                    u64::from(expires_turn.saturating_sub(receipt.turn).max(1));
+                let remaining_turns = u64::from(expires_turn.saturating_sub(receipt.turn).max(1));
                 let exp = charter_credential_expiration_ripple(
                     now_close,
                     remaining_turns,
@@ -4058,8 +4059,8 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
                 if result == "tecDUPLICATE" =>
             {
-                let Some(accepted_flag) =
-                    self.inspect_credential_on_ledger(subject_acc.address(), credential_type_ascii)?
+                let Some(accepted_flag) = self
+                    .inspect_credential_on_ledger(subject_acc.address(), credential_type_ascii)?
                 else {
                     return Err(StewardError::StandAlone(StandAloneError::TxFailed {
                         tx_type: "CredentialCreate".to_string(),
@@ -4074,10 +4075,13 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                         "Issuer": self.steward_account.address(),
                         "CredentialType": cred_hex
                     });
-                    match self
-                        .client
-                        .submit_raw_signed_tx(subject_acc, accept_tx, None, None, false)
-                    {
+                    match self.client.submit_raw_signed_tx(
+                        subject_acc,
+                        accept_tx,
+                        None,
+                        None,
+                        false,
+                    ) {
                         Ok((_, reply)) => {
                             let res = reply_transaction_result(&reply);
                             if res != "tesSUCCESS" && res != "tecDUPLICATE" {
@@ -4189,9 +4193,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                             .and_then(Value::as_str)
                             .is_some_and(|ct| ct.eq_ignore_ascii_case(&expected_hex))
                 });
-                if matches
-                    && let Some(idx) = obj.get("index").and_then(Value::as_str)
-                {
+                if matches && let Some(idx) = obj.get("index").and_then(Value::as_str) {
                     return Ok(Some(idx.to_string()));
                 }
             }

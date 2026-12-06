@@ -7784,7 +7784,11 @@ mod tests {
                 .is_some_and(|e| !e.contains("sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ"))
         );
         let warnings = coord.take_wal_warnings();
-        assert!(warnings.iter().any(|w| w["event"] == "clock_advance_failed"));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w["event"] == "clock_advance_failed")
+        );
 
         drop(coord);
         let _ = std::fs::remove_dir_all(&dir);

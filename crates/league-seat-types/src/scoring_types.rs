@@ -53,9 +53,8 @@ impl FundamentalParities {
                 if total_in <= 0 {
                     continue;
                 }
-                let Some(out_ref_units) = refined_per_unit
-                    .get(usize::from(conv.output_good))
-                    .copied()
+                let Some(out_ref_units) =
+                    refined_per_unit.get(usize::from(conv.output_good)).copied()
                 else {
                     continue;
                 };

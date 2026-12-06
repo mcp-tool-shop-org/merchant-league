@@ -6209,9 +6209,8 @@ pub fn normalize_local_wire_tool_call_id_unique(
     let mut probe = 0u64;
     while !used_wire_ids.insert(candidate.clone()) {
         probe = probe.saturating_add(1);
-        candidate = hash_to_base62_9(
-            format!("merchant-league-local-tool-id:{raw_id}#{probe}").as_bytes(),
-        );
+        candidate =
+            hash_to_base62_9(format!("merchant-league-local-tool-id:{raw_id}#{probe}").as_bytes());
     }
     candidate
 }
@@ -6599,9 +6598,7 @@ fn run_single_automated_seat(
 
     'http_rounds: loop {
         let mut messages = base_messages.clone();
-        if schema_commit_mode
-            && let Some(sys_msg) = messages.first_mut()
-        {
+        if schema_commit_mode && let Some(sys_msg) = messages.first_mut() {
             sys_msg.content = Some(&base_system_wire);
         }
         for tm in &tool_history {
@@ -8307,7 +8304,8 @@ mod raw_reply_gate {
                 let _ = tx.send(res);
             });
 
-            let late_grace = Duration::from_millis(250).max(timeout.min(Duration::from_millis(500)));
+            let late_grace =
+                Duration::from_millis(250).max(timeout.min(Duration::from_millis(500)));
             let outcome = match rx.recv_timeout(timeout) {
                 Ok(res) => CallTransportInner::OnTime(res),
                 Err(mpsc::RecvTimeoutError::Timeout) => match rx.recv_timeout(late_grace) {
@@ -9384,10 +9382,9 @@ fn json_values_schema_equal(a: &serde_json::Value, b: &serde_json::Value) -> boo
         }
         (serde_json::Value::Object(oa), serde_json::Value::Object(ob)) => {
             oa.len() == ob.len()
-                && oa.iter().all(|(k, va)| {
-                    ob.get(k)
-                        .is_some_and(|vb| json_values_schema_equal(va, vb))
-                })
+                && oa
+                    .iter()
+                    .all(|(k, va)| ob.get(k).is_some_and(|vb| json_values_schema_equal(va, vb)))
         }
         _ => a == b,
     }
@@ -9510,8 +9507,7 @@ fn validate_json_value_with_annotations(
 
     match schema_obj.get("type") {
         Some(serde_json::Value::String(expected_type)) => {
-            if !(nullable_true && value.is_null())
-                && !value_matches_json_type(value, expected_type)
+            if !(nullable_true && value.is_null()) && !value_matches_json_type(value, expected_type)
             {
                 return Err(format!("'{path}' expected JSON type '{expected_type}'"));
             }
@@ -9536,7 +9532,9 @@ fn validate_json_value_with_annotations(
     }
 
     if let Some(allowed) = schema_obj.get("enum").and_then(|v| v.as_array())
-        && !allowed.iter().any(|cand| json_values_schema_equal(value, cand))
+        && !allowed
+            .iter()
+            .any(|cand| json_values_schema_equal(value, cand))
     {
         return Err(format!("'{path}' value not in schema enum"));
     }
@@ -9557,9 +9555,7 @@ fn validate_json_value_with_annotations(
                 return Err(format!("'{path}' number is less than minimum {min_v}"));
             }
         }
-        if let Some(ex_min_v) = schema_obj
-            .get("exclusiveMinimum")
-            .filter(|v| v.is_number())
+        if let Some(ex_min_v) = schema_obj.get("exclusiveMinimum").filter(|v| v.is_number())
             && number_le_bound(value, ex_min_v)
         {
             return Err(format!(
@@ -9581,9 +9577,7 @@ fn validate_json_value_with_annotations(
                 return Err(format!("'{path}' number exceeds maximum {max_v}"));
             }
         }
-        if let Some(ex_max_v) = schema_obj
-            .get("exclusiveMaximum")
-            .filter(|v| v.is_number())
+        if let Some(ex_max_v) = schema_obj.get("exclusiveMaximum").filter(|v| v.is_number())
             && number_ge_bound(value, ex_max_v)
         {
             return Err(format!(
@@ -9615,14 +9609,18 @@ fn validate_json_value_with_annotations(
 
     if let Some(s) = value.as_str() {
         let char_len = u64::try_from(s.chars().count()).unwrap_or(u64::MAX);
-        if let Some(min_len) = schema_obj.get("minLength").and_then(serde_json::Value::as_u64)
+        if let Some(min_len) = schema_obj
+            .get("minLength")
+            .and_then(serde_json::Value::as_u64)
             && char_len < min_len
         {
             return Err(format!(
                 "'{path}' string length {char_len} is shorter than minLength {min_len}"
             ));
         }
-        if let Some(max_len) = schema_obj.get("maxLength").and_then(serde_json::Value::as_u64)
+        if let Some(max_len) = schema_obj
+            .get("maxLength")
+            .and_then(serde_json::Value::as_u64)
             && char_len > max_len
         {
             return Err(format!(
@@ -9640,14 +9638,18 @@ fn validate_json_value_with_annotations(
 
     if let Some(arr) = value.as_array() {
         let arr_len = u64::try_from(arr.len()).unwrap_or(u64::MAX);
-        if let Some(min_items) = schema_obj.get("minItems").and_then(serde_json::Value::as_u64)
+        if let Some(min_items) = schema_obj
+            .get("minItems")
+            .and_then(serde_json::Value::as_u64)
             && arr_len < min_items
         {
             return Err(format!(
                 "'{path}' array length {arr_len} is less than minItems {min_items}"
             ));
         }
-        if let Some(max_items) = schema_obj.get("maxItems").and_then(serde_json::Value::as_u64)
+        if let Some(max_items) = schema_obj
+            .get("maxItems")
+            .and_then(serde_json::Value::as_u64)
             && arr_len > max_items
         {
             return Err(format!(
@@ -9662,9 +9664,7 @@ fn validate_json_value_with_annotations(
             for (i, left) in arr.iter().enumerate() {
                 for right in arr.iter().skip(i + 1) {
                     if json_values_schema_equal(left, right) {
-                        return Err(format!(
-                            "'{path}' array violates uniqueItems constraint"
-                        ));
+                        return Err(format!("'{path}' array violates uniqueItems constraint"));
                     }
                 }
             }
@@ -10359,7 +10359,12 @@ fn evaluate_call_result(
             Some(c) => {
                 let fr = c.finish_reason.filter(|s| !s.trim().is_empty());
                 match c.message {
-                    Some(m) => (m.content, m.reasoning.or(m.reasoning_content), m.tool_calls, fr),
+                    Some(m) => (
+                        m.content,
+                        m.reasoning.or(m.reasoning_content),
+                        m.tool_calls,
+                        fr,
+                    ),
                     None => (None, None, None, fr),
                 }
             }
@@ -11576,9 +11581,15 @@ mod stage_a_tests {
         assert_eq!(c, "AbC123xyz");
         assert_eq!(a, normalize_local_wire_tool_call_id("rw_1"));
 
-        assert!(is_local_schema_commit_eligible("empty reply after thinking tags"));
-        assert!(is_local_schema_commit_eligible("empty reply with reasoning (finish_reason=length)"));
-        assert!(is_local_schema_commit_eligible("structured output invalid JSON (EOF) (finish_reason=length)"));
+        assert!(is_local_schema_commit_eligible(
+            "empty reply after thinking tags"
+        ));
+        assert!(is_local_schema_commit_eligible(
+            "empty reply with reasoning (finish_reason=length)"
+        ));
+        assert!(is_local_schema_commit_eligible(
+            "structured output invalid JSON (EOF) (finish_reason=length)"
+        ));
         assert!(is_local_schema_commit_eligible("timeout"));
         assert!(!is_local_schema_commit_eligible("empty reply"));
     }

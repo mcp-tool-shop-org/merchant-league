@@ -136,9 +136,7 @@ fn bid_executable_by_seller(state: &EngineState, seller: u8, bid: &CredOffer) ->
                 .get(usize::from(seller))
                 .is_some_and(|s| s.credit_tier.may_access_prime_cartel());
             let seller_broker = seller_prime && seat_has_active_broker(state, seller);
-            (seller_prime && dom.members.contains(&seller))
-                || seller_broker
-                || maker_hybrid_broker
+            (seller_prime && dom.members.contains(&seller)) || seller_broker || maker_hybrid_broker
         }
     }
 }

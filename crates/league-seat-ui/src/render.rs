@@ -1584,8 +1584,7 @@ fn build_market_tab_rows(
         )
     {
         rows.push(ViewRow::from_plain(
-            "Hard Turn 32 cap reached: checks/escrows cannot extend beyond Turn 32."
-                .to_owned(),
+            "Hard Turn 32 cap reached: checks/escrows cannot extend beyond Turn 32.".to_owned(),
         ));
     }
 

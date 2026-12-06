@@ -42,8 +42,7 @@ use league_seat_types::{
     SeatKeyModifiers, SeatScreenView, TableMode, TranscriptExportState, TurnClockDisplay,
     TurnPacePreset, ViewAlign, ViewAxis, ViewColor, ViewLayoutMode, ViewPanel, ViewRow,
     ViewSizeHint, ViewSpan, ViewStyle, ViewTabBar, ViewTable, ViewTableRow, ViewZoneId,
-    ViewportSize,
-    WhatIfPreview, WhisperDeskStatus, WhisperInboxSnapshot,
+    ViewportSize, WhatIfPreview, WhisperDeskStatus, WhisperInboxSnapshot,
 };
 use league_seat_ui::{
     EndOfSeasonTab, EndOfSeasonUiState, LobbyAction, LobbyState, PassKind, SeatUiState,
@@ -14409,7 +14408,10 @@ mod tests {
             status_line: None,
             modal: None,
         };
-        must_ok(terminal.draw(|f| draw_screen_view(f, &view)), "draw 1-row table");
+        must_ok(
+            terminal.draw(|f| draw_screen_view(f, &view)),
+            "draw 1-row table",
+        );
         let txt = screen_text(&terminal);
         assert!(
             txt.contains("ROW_ONE") && txt.contains("selected"),
@@ -14585,7 +14587,10 @@ mod tests {
             },
             body: bad_words,
         });
-        must_ok(remote.apply_remote_intent(&obs, pre_send), "pre-send refusal");
+        must_ok(
+            remote.apply_remote_intent(&obs, pre_send),
+            "pre-send refusal",
+        );
         assert!(
             remote
                 .seat_state
@@ -14608,7 +14613,9 @@ mod tests {
                 .whisper_inbox()
                 .last_status
                 .as_ref()
-                .is_some_and(|s| !s.is_error && s.message.contains("Whisper ticks advance automatically")),
+                .is_some_and(
+                    |s| !s.is_error && s.message.contains("Whisper ticks advance automatically")
+                ),
             "expected seat_state whisper tick notice immediately after ReleaseWhisperTick"
         );
 

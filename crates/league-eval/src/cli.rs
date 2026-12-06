@@ -1960,8 +1960,14 @@ mod tests {
         let wrapper_s = wrapper_path.to_string_lossy().into_owned();
         let game_s = dir.join("game").to_string_lossy().into_owned();
         let out_s = dir.join("branch_out").to_string_lossy().into_owned();
-        let missing_mock_s = dir.join("does_not_exist_mock").to_string_lossy().into_owned();
-        let missing_ckpt_s = dir.join("missing_ckpt_prefix").to_string_lossy().into_owned();
+        let missing_mock_s = dir
+            .join("does_not_exist_mock")
+            .to_string_lossy()
+            .into_owned();
+        let missing_ckpt_s = dir
+            .join("missing_ckpt_prefix")
+            .to_string_lossy()
+            .into_owned();
 
         let cases: &[Vec<&str>] = &[
             vec![

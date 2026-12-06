@@ -282,7 +282,12 @@ pub fn execute_three_wave_cleanup(
         });
         let receipt = submitter.submit_raw_json_reliable(client, steward, tx, None, None, false)?;
         let mut count = report.escrows_canceled;
-        record_cleanup_outcome("EscrowCancel", &receipt.engine_result, &mut report, &mut count);
+        record_cleanup_outcome(
+            "EscrowCancel",
+            &receipt.engine_result,
+            &mut report,
+            &mut count,
+        );
         report.escrows_canceled = count;
     }
     for check_id in &plan.check_ids {
@@ -298,7 +303,12 @@ pub fn execute_three_wave_cleanup(
         });
         let receipt = submitter.submit_raw_json_reliable(client, signer, tx, None, None, false)?;
         let mut count = report.checks_canceled;
-        record_cleanup_outcome("CheckCancel", &receipt.engine_result, &mut report, &mut count);
+        record_cleanup_outcome(
+            "CheckCancel",
+            &receipt.engine_result,
+            &mut report,
+            &mut count,
+        );
         report.checks_canceled = count;
     }
 
@@ -330,7 +340,12 @@ pub fn execute_three_wave_cleanup(
         });
         let receipt = submitter.submit_raw_json_reliable(client, steward, tx, None, None, false)?;
         let mut count = report.oracles_deleted;
-        record_cleanup_outcome("OracleDelete", &receipt.engine_result, &mut report, &mut count);
+        record_cleanup_outcome(
+            "OracleDelete",
+            &receipt.engine_result,
+            &mut report,
+            &mut count,
+        );
         report.oracles_deleted = count;
     }
     for domain_id in &plan.domain_ids {
@@ -365,7 +380,12 @@ pub fn execute_three_wave_cleanup(
         let receipt =
             submitter.submit_raw_json_reliable(client, seat_acc, tx, None, None, false)?;
         let mut count = report.delegations_cleared;
-        record_cleanup_outcome("DelegateSet", &receipt.engine_result, &mut report, &mut count);
+        record_cleanup_outcome(
+            "DelegateSet",
+            &receipt.engine_result,
+            &mut report,
+            &mut count,
+        );
         report.delegations_cleared = count;
     }
 
@@ -965,38 +985,39 @@ mod tests {
         let steward = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("st: {e}"));
         let seat0 = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("s0: {e}"));
         let treasury = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("tr: {e}"));
-        let transport = CleanupTransport(RefCell::new(
-            move |method: &str, _params: &Value| match method {
-                "server_info" => Ok(json!({
-                    "result": {
-                        "status": "success",
-                        "info": {
-                            "network_id": 1,
-                            "complete_ledgers": "1000-50000",
-                            "validated_ledger": { "seq": 50_000 }
+        let transport =
+            CleanupTransport(RefCell::new(
+                move |method: &str, _params: &Value| match method {
+                    "server_info" => Ok(json!({
+                        "result": {
+                            "status": "success",
+                            "info": {
+                                "network_id": 1,
+                                "complete_ledgers": "1000-50000",
+                                "validated_ledger": { "seq": 50_000 }
+                            }
                         }
-                    }
-                })),
-                "fee" => Ok(json!({
-                    "result": { "drops": { "base_fee": "10", "open_ledger_fee": "10" } }
-                })),
-                "account_lines" => Ok(json!({ "result": { "lines": [] } })),
-                "account_info" => Ok(json!({
-                    "result": {
-                        "account_data": { "Sequence": 1, "Balance": "3000000", "OwnerCount": 0 }
-                    }
-                })),
-                "submit" => Ok(json!({ "result": { "engine_result": "tesSUCCESS" } })),
-                "tx" => Ok(json!({
-                    "result": {
-                        "validated": true,
-                        "ledger_index": 50_001,
-                        "meta": { "TransactionResult": "tecNO_PERMISSION" }
-                    }
-                })),
-                _ => Err(format!("unexpected {method}")),
-            },
-        ));
+                    })),
+                    "fee" => Ok(json!({
+                        "result": { "drops": { "base_fee": "10", "open_ledger_fee": "10" } }
+                    })),
+                    "account_lines" => Ok(json!({ "result": { "lines": [] } })),
+                    "account_info" => Ok(json!({
+                        "result": {
+                            "account_data": { "Sequence": 1, "Balance": "3000000", "OwnerCount": 0 }
+                        }
+                    })),
+                    "submit" => Ok(json!({ "result": { "engine_result": "tesSUCCESS" } })),
+                    "tx" => Ok(json!({
+                        "result": {
+                            "validated": true,
+                            "ledger_index": 50_001,
+                            "meta": { "TransactionResult": "tecNO_PERMISSION" }
+                        }
+                    })),
+                    _ => Err(format!("unexpected {method}")),
+                },
+            ));
         let client = Testnet::with_transport(transport, "https://s.altnet", "https://faucet")
             .unwrap_or_else(|e| panic!("client: {e}"));
         let submitter = TestnetSubmitter::new(SubmitPolicy {

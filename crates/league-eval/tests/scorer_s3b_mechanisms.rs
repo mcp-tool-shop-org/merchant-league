@@ -1085,9 +1085,14 @@ fn measures_1_to_4_and_missing_data_in_join_report() -> TestResult {
     assert_eq!(ctrl_sum.mean_ev_total_equity, Some(15.0));
     assert_eq!(ctrl_sum.non_prescreened_mechanisms.n_decisions, 1);
     assert_eq!(ctrl_sum.non_prescreened_mechanisms.n_with_tool_call, 1);
-    assert_eq!(ctrl_sum.non_prescreened_mechanisms.tool_call_rate, Some(1.0));
     assert_eq!(
-        ctrl_sum.non_prescreened_mechanisms.mean_revision_gain_ev_total_equity,
+        ctrl_sum.non_prescreened_mechanisms.tool_call_rate,
+        Some(1.0)
+    );
+    assert_eq!(
+        ctrl_sum
+            .non_prescreened_mechanisms
+            .mean_revision_gain_ev_total_equity,
         Some(10.0)
     );
 

@@ -699,17 +699,16 @@ fn apply_event(
             st.last_credit_tiers = state_now.seats.iter().map(|s| s.credit_tier).collect();
             st.last_identities = state_now.seats.iter().map(|s| s.identity).collect();
             st.cartel_domain_ids = cartel_domain_ids.clone();
-            st.cartel_member_credentials = if cartel_member_credentials.is_empty()
-                && !state_now.domains.is_empty()
-            {
-                state_now
-                    .domains
-                    .iter()
-                    .map(|d| (d.domain_id, d.members.clone()))
-                    .collect()
-            } else {
-                cartel_member_credentials.clone()
-            };
+            st.cartel_member_credentials =
+                if cartel_member_credentials.is_empty() && !state_now.domains.is_empty() {
+                    state_now
+                        .domains
+                        .iter()
+                        .map(|d| (d.domain_id, d.members.clone()))
+                        .collect()
+                } else {
+                    cartel_member_credentials.clone()
+                };
             st.active_charters
                 .retain(|ch| ch.expires_turn > state_now.turn);
             for ch in awarded_charters {

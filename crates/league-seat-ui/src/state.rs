@@ -819,7 +819,9 @@ impl WhisperComposerFields {
         let cancel_turn = t.saturating_add(4).clamp(2, HARD_TURN_CAP);
         let finish_turn = t.saturating_add(1).min(cancel_turn - 1);
         let exp_turn = t.saturating_add(3).clamp(1, HARD_TURN_CAP);
-        let office_turn = (t.saturating_add(3) / 4).saturating_mul(4).clamp(4, HARD_TURN_CAP);
+        let office_turn = (t.saturating_add(3) / 4)
+            .saturating_mul(4)
+            .clamp(4, HARD_TURN_CAP);
 
         match self.selected_kind() {
             DiplomaticIntentKind::SpotOffer => IntentHeader::SpotOffer {

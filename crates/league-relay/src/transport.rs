@@ -1081,11 +1081,11 @@ mod tests {
         assert!(!tpl_err.contains(secret));
         assert!(tpl_err.chars().count() <= 260);
 
-        let tok_err = match tx.tokenize_prompt(&format!("{base}/tokenize"), "hi", true, true, timeout)
-        {
-            Ok(v) => panic!("expected HTTP 502 error, got {v:?}"),
-            Err(e) => e.to_string(),
-        };
+        let tok_err =
+            match tx.tokenize_prompt(&format!("{base}/tokenize"), "hi", true, true, timeout) {
+                Ok(v) => panic!("expected HTTP 502 error, got {v:?}"),
+                Err(e) => e.to_string(),
+            };
         assert!(tok_err.contains("POST /tokenize returned HTTP 502:"));
         assert!(tok_err.contains("tokenize backend failed"));
         assert!(!tok_err.contains(secret));

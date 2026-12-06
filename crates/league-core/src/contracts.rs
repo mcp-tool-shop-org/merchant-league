@@ -136,9 +136,9 @@ pub fn audit_wash_freeze(
     }
 
     wash_round_trip_min_units > 0
-        && flows
-            .values()
-            .any(|&(sent, recv)| sent >= wash_round_trip_min_units && recv >= wash_round_trip_min_units)
+        && flows.values().any(|&(sent, recv)| {
+            sent >= wash_round_trip_min_units && recv >= wash_round_trip_min_units
+        })
 }
 
 #[cfg(test)]

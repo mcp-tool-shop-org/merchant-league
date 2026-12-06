@@ -1486,7 +1486,8 @@ fn adjust_market_field(
             2 => fields.pledge_target_kind = step_idx(fields.pledge_target_kind, 3),
             3 => {
                 if delta >= 0 {
-                    fields.office_turn = fields.office_turn.saturating_add(4).clamp(4, HARD_TURN_CAP);
+                    fields.office_turn =
+                        fields.office_turn.saturating_add(4).clamp(4, HARD_TURN_CAP);
                 } else {
                     fields.office_turn = fields.office_turn.saturating_sub(4).max(4);
                 }

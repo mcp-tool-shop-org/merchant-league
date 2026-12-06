@@ -5945,7 +5945,10 @@ fn llama_server_tools_and_schema_commit_end_to_end_across_off_control_on() {
         (2_usize, "preview_turn_orders", false),
         (3_usize, "preview_turn_orders", true),
     ] {
-        let req: Value = must_ok(serde_json::from_str(&tpl_bodies[idx]), "parse preflight tpl");
+        let req: Value = must_ok(
+            serde_json::from_str(&tpl_bodies[idx]),
+            "parse preflight tpl",
+        );
         assert!(req.get("response_format").is_none());
         assert_eq!(req["tools"][0]["function"]["name"], json!(expected_tool));
         let msgs = must_some(req["messages"].as_array(), "preflight messages");
@@ -6106,10 +6109,7 @@ fn startup_apply_template_tool_and_tool_call_id_preflight_fails_fast() {
     let play_tpl_bodies = must_ok(play_reject_tx.tpl_bodies.lock(), "lock play tpl_bodies");
     assert_eq!(play_tpl_bodies.len(), 2);
     let multi_req: Value = must_ok(serde_json::from_str(&play_tpl_bodies[1]), "parse multi_req");
-    assert_eq!(
-        multi_req["messages"][3]["tool_call_id"],
-        json!("call00001")
-    );
+    assert_eq!(multi_req["messages"][3]["tool_call_id"], json!("call00001"));
     drop(play_tpl_bodies);
 
     // 3. `branch --arms off,control,on`: fails fast at startup BEFORE running `off` or writing `--out`.
@@ -6140,7 +6140,9 @@ fn startup_apply_template_tool_and_tool_call_id_preflight_fails_fast() {
         None,
     ) {
         Err(e) => e,
-        Ok(_) => panic!("branch must fail fast before running Off when /apply-template rejects tools"),
+        Ok(_) => {
+            panic!("branch must fail fast before running Off when /apply-template rejects tools")
+        }
     };
     assert_eq!(branch_err.code(), "PROMPT_TEMPLATE_FAILED");
     assert_eq!(branch_reject_tx.chat_calls.load(Ordering::SeqCst), 0);

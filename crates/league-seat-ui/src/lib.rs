@@ -4587,7 +4587,11 @@ mod tests {
             .state;
         }
         let check_view = render_turn_screen(&obs_t32, &st_t32, PassKind::SubPassA, None, vp);
-        assert!(check_view.plain_text().contains("cannot extend beyond Turn 32"));
+        assert!(
+            check_view
+                .plain_text()
+                .contains("cannot extend beyond Turn 32")
+        );
         let check_step = handle_seat_key(
             &obs_t32,
             st_t32.clone(),

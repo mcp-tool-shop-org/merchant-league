@@ -38,12 +38,12 @@ use league_relay::{
     json_escape_untrusted_str, load_negotiation_inputs_if_present, normalize_allowed_vm_hosts,
     normalize_local_wire_tool_call_id, normalize_local_wire_tool_call_id_unique,
     parse_preview_tool_arguments, preview_r1_wording_slot,
-    preview_seat_bundle_executions_for_table_for_test, preview_wording_slot, redact_and_truncate, redact_secrets, redact_secrets_multi_with_limit,
-    render_call_limit_reached_wire_json, render_control_call_limit_reached_wire_json,
-    render_control_engine_refusal_wire_json, render_control_malformed_tool_call_wire_json,
-    render_engine_refusal_wire_json, render_json_escaped_whisper_line,
-    render_malformed_tool_call_wire_json, render_wording_slot_with,
-    reset_preview_seat_bundle_executions_for_table_for_test, run_turn,
+    preview_seat_bundle_executions_for_table_for_test, preview_wording_slot, redact_and_truncate,
+    redact_secrets, redact_secrets_multi_with_limit, render_call_limit_reached_wire_json,
+    render_control_call_limit_reached_wire_json, render_control_engine_refusal_wire_json,
+    render_control_malformed_tool_call_wire_json, render_engine_refusal_wire_json,
+    render_json_escaped_whisper_line, render_malformed_tool_call_wire_json,
+    render_wording_slot_with, reset_preview_seat_bundle_executions_for_table_for_test, run_turn,
     sanitize_scratchpad_for_prompt, sanitize_whisper,
     set_fail_between_from_seat_and_ok_ledger_for_test, set_fail_from_seat_write_for_test,
     set_fail_pending_temp_write_for_test, set_fail_tool_round_write_for_test, sha256_hex,
@@ -25384,11 +25384,7 @@ fn no_unpinned_byte_no_display_debug_or_enum_variant_reaches_wire() -> TestResul
             "preview_turn_orders",
             engine_refusal_args.as_str(),
         ),
-        (
-            rw3.as_str(),
-            "preview_turn_orders",
-            malformed_args.as_str(),
-        ),
+        (rw3.as_str(), "preview_turn_orders", malformed_args.as_str()),
         (rw4.as_str(), "preview_turn_orders", fourth_args.as_str()),
     ];
     let mut followup_bodies_combined = String::new();
@@ -35165,35 +35161,36 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
         None,
     )?;
 
-    let make_local_seat = |base_url: &str, timeout_secs: f64, max_gpu: f64| -> Result<SeatFile, Box<dyn Error>> {
-        let s = SeatFile::from_json_str(
-            &json!({
-                "seats": [
-                    {
-                        "guild": "Saltworks",
-                        "backend": "local",
-                        "base_url": base_url,
-                        "model": "Qwen/Qwen3-14B",
-                        "temperature": 0.2,
-                        "max_output_tokens": 256,
-                        "timeout_secs": timeout_secs,
-                        "max_gpu_secs_per_call": max_gpu,
-                        "scratchpad": false,
-                        "reasoning": {
-                            "effort": "medium",
-                            "exclude_from_transcript": true
-                        }
-                    },
-                    { "guild": "Weavers", "backend": "file" },
-                    { "guild": "Smiths", "backend": "file" },
-                    { "guild": "Dyers", "backend": "file" }
-                ]
-            })
-            .to_string(),
-            None,
-        )?;
-        Ok(s)
-    };
+    let make_local_seat =
+        |base_url: &str, timeout_secs: f64, max_gpu: f64| -> Result<SeatFile, Box<dyn Error>> {
+            let s = SeatFile::from_json_str(
+                &json!({
+                    "seats": [
+                        {
+                            "guild": "Saltworks",
+                            "backend": "local",
+                            "base_url": base_url,
+                            "model": "Qwen/Qwen3-14B",
+                            "temperature": 0.2,
+                            "max_output_tokens": 256,
+                            "timeout_secs": timeout_secs,
+                            "max_gpu_secs_per_call": max_gpu,
+                            "scratchpad": false,
+                            "reasoning": {
+                                "effort": "medium",
+                                "exclude_from_transcript": true
+                            }
+                        },
+                        { "guild": "Weavers", "backend": "file" },
+                        { "guild": "Smiths", "backend": "file" },
+                        { "guild": "Dyers", "backend": "file" }
+                    ]
+                })
+                .to_string(),
+                None,
+            )?;
+            Ok(s)
+        };
 
     // (a1) Unclosed <think> + finish_reason="length" triggers SCHEMA_COMMIT (with error: None per driver
     // contract, discard_reason preserving reason), strips tool instructions on schema_commit system
@@ -35235,7 +35232,13 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
         TokenizeBehavior::WordCount,
     )?;
     let g_recover = tmp.path().join("g_recover");
-    write_to_seat(&g_recover, "01", "act", "Saltworks", "STAGE A RECOVER BOARD")?;
+    write_to_seat(
+        &g_recover,
+        "01",
+        "act",
+        "Saltworks",
+        "STAGE A RECOVER BOARD",
+    )?;
     write_preview_state(&g_recover, "01", "Saltworks", &preview_state)?;
     let cfg_recover = TurnConfig::new(
         g_recover.clone(),
@@ -35252,7 +35255,10 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
     .with_eval_mode(true);
     let tx_recover = LocalOpenAiTransport::new(LocalGate::acquire(false, Some(20.0), false, &[])?);
     let sum_recover = run_turn(&cfg_recover, &tx_recover, None)?;
-    assert!(sum_recover.all_clean(), "expected clean SCHEMA_COMMIT recovery");
+    assert!(
+        sum_recover.all_clean(),
+        "expected clean SCHEMA_COMMIT recovery"
+    );
 
     let recover_reqs = srv_recover.recorded_requests()?;
     assert_eq!(recover_reqs.len(), 2);
@@ -35278,7 +35284,9 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
     )?)?;
     assert_eq!(disc0.outcome, "SCHEMA_COMMIT");
     assert!(
-        disc0.discard_reason.contains("empty reply after thinking tags")
+        disc0
+            .discard_reason
+            .contains("empty reply after thinking tags")
             && disc0.discard_reason.contains("finish_reason=length"),
         "unexpected discard_reason: {}",
         disc0.discard_reason
@@ -35324,7 +35332,13 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
         TokenizeBehavior::WordCount,
     )?;
     let g_noreply = tmp.path().join("g_noreply");
-    write_to_seat(&g_noreply, "01", "act", "Saltworks", "STAGE A NOREPLY BOARD")?;
+    write_to_seat(
+        &g_noreply,
+        "01",
+        "act",
+        "Saltworks",
+        "STAGE A NOREPLY BOARD",
+    )?;
     write_preview_state(&g_noreply, "01", "Saltworks", &preview_state)?;
     let cfg_noreply = TurnConfig::new(
         g_noreply.clone(),
@@ -35384,7 +35398,13 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
         TokenizeBehavior::WordCount,
     )?;
     let g_timeout_recover = tmp.path().join("g_timeout_recover");
-    write_to_seat(&g_timeout_recover, "01", "act", "Saltworks", "TIMEOUT RECOVER")?;
+    write_to_seat(
+        &g_timeout_recover,
+        "01",
+        "act",
+        "Saltworks",
+        "TIMEOUT RECOVER",
+    )?;
     write_preview_state(&g_timeout_recover, "01", "Saltworks", &preview_state)?;
     let cfg_timeout = TurnConfig::new(
         g_timeout_recover.clone(),
@@ -35426,13 +35446,26 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
             MockHttpStep::Json {
                 status: 200,
                 delay: Duration::from_millis(1),
-                body: local_completion_body("FINAL_AFTER_MALFORMED", "Qwen/Qwen3-14B", 24, 6, None, None),
+                body: local_completion_body(
+                    "FINAL_AFTER_MALFORMED",
+                    "Qwen/Qwen3-14B",
+                    24,
+                    6,
+                    None,
+                    None,
+                ),
             },
         ],
         TokenizeBehavior::WordCount,
     )?;
     let g_malformed = tmp.path().join("g_malformed");
-    write_to_seat(&g_malformed, "01", "act", "Saltworks", "MALFORMED WIRE BOARD")?;
+    write_to_seat(
+        &g_malformed,
+        "01",
+        "act",
+        "Saltworks",
+        "MALFORMED WIRE BOARD",
+    )?;
     write_preview_state(&g_malformed, "01", "Saltworks", &preview_state)?;
     let cfg_malformed = TurnConfig::new(
         g_malformed.clone(),
@@ -35518,7 +35551,13 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
 
     // (d) Bounded post-timeout late grace does not wait indefinitely past grace window.
     let g_bounded = tmp.path().join("g_bounded");
-    write_to_seat(&g_bounded, "01", "talk", "Saltworks", "BOUNDED TIMEOUT PROMPT")?;
+    write_to_seat(
+        &g_bounded,
+        "01",
+        "talk",
+        "Saltworks",
+        "BOUNDED TIMEOUT PROMPT",
+    )?;
     let fast_seats = SeatFile::from_json_str(
         &json!({
             "seats": [{
@@ -35539,7 +35578,11 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
             Duration::from_millis(350),
             RawHttpResponse {
                 status: 200,
-                body: ok_completion_json("TOO_LATE_FOR_GRACE", "google/gemini-2.5-pro-06-05", Some(0.01)),
+                body: ok_completion_json(
+                    "TOO_LATE_FOR_GRACE",
+                    "google/gemini-2.5-pro-06-05",
+                    Some(0.01),
+                ),
             },
         ),
         ScriptStep::Respond(ok_completion_json(

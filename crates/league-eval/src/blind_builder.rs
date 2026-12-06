@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 use crate::driver::write_bytes_atomic;
 use crate::error::EvalError;
 use crate::records::{
-    BranchArmOutcome, BranchManifest, CommunicationMode, EvalArm, EvalDecisionRecord,
-    EvalManifest, EvalSetupFile,
+    BranchArmOutcome, BranchManifest, CommunicationMode, EvalArm, EvalDecisionRecord, EvalManifest,
+    EvalSetupFile,
 };
 use crate::reply::parse_eval_act_reply_for_communication;
 use crate::talk_extract::{
@@ -220,8 +220,9 @@ fn scan_run_dir_recursive(
 
         let leaf_manifest_path = dir.join("manifest.json");
         let leaf_manifest = if leaf_manifest_path.is_file() {
-            let man_raw = fs::read_to_string(&leaf_manifest_path)
-                .map_err(|e| EvalError::Io(format!("read {}: {e}", leaf_manifest_path.display())))?;
+            let man_raw = fs::read_to_string(&leaf_manifest_path).map_err(|e| {
+                EvalError::Io(format!("read {}: {e}", leaf_manifest_path.display()))
+            })?;
             let parsed: EvalManifest = serde_json::from_str(&man_raw).map_err(|e| {
                 EvalError::Io(format!("parse {}: {e}", leaf_manifest_path.display()))
             })?;
@@ -529,7 +530,13 @@ pub fn run_build_blind_inputs(
                 dir.display()
             )));
         }
-        scan_run_dir_recursive(dir, None, &mut source_games, &mut observed_comms, &mut discovered)?;
+        scan_run_dir_recursive(
+            dir,
+            None,
+            &mut source_games,
+            &mut observed_comms,
+            &mut discovered,
+        )?;
     }
     if discovered.is_empty() {
         return Err(EvalError::MissingSourceSetup(
@@ -591,8 +598,10 @@ pub fn run_build_blind_inputs(
         .next()
         .unwrap_or(CommunicationMode::Talk);
 
-    let valid_discovered: Vec<DiscoveredOutcome> =
-        discovered.into_iter().filter(|item| !item.is_voided).collect();
+    let valid_discovered: Vec<DiscoveredOutcome> = discovered
+        .into_iter()
+        .filter(|item| !item.is_voided)
+        .collect();
     if valid_discovered.is_empty() {
         return Err(EvalError::ModelSeatRegentIntervention(
             "all discovered branch outcomes were voided by model-seat Regent intervention; no valid blind scoring inputs remain".to_owned(),

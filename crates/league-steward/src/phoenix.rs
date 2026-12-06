@@ -350,7 +350,9 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
                 materialized.turn_span_ripple_secs,
                 state.spec.drand_schedule,
             )
-            .map_err(|_| StewardError::PhoenixRehydrationFailed("charter expiry overflow".into()))?;
+            .map_err(|_| {
+                StewardError::PhoenixRehydrationFailed("charter expiry overflow".into())
+            })?;
             cred_create_legs.push(credential_create_json(
                 steward_account.address(),
                 acc.address(),
@@ -949,7 +951,8 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
         for (pos, engine_cid) in cid_positions {
             let new_cid = extract_created_ledger_index(&verified.inners[pos].meta, "Check")?;
             remapped_check_ids.insert(engine_cid, new_cid);
-            remapped_check_create_hashes.insert(engine_cid, verified.inners[pos].inner_hash.clone());
+            remapped_check_create_hashes
+                .insert(engine_cid, verified.inners[pos].inner_hash.clone());
         }
     }
 
@@ -1238,7 +1241,9 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
                 materialized.turn_span_ripple_secs,
                 state.spec.drand_schedule,
             )
-            .map_err(|_| StewardError::PhoenixRehydrationFailed("charter expiry overflow".into()))?;
+            .map_err(|_| {
+                StewardError::PhoenixRehydrationFailed("charter expiry overflow".into())
+            })?;
             cred_create_legs.push(credential_create_json(
                 steward_account.address(),
                 acc.address(),
@@ -1723,7 +1728,8 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
         for (pos, engine_cid) in cid_positions {
             let new_cid = extract_created_ledger_index(&verified.inners[pos].meta, "Check")?;
             remapped_check_ids.insert(engine_cid, new_cid);
-            remapped_check_create_hashes.insert(engine_cid, verified.inners[pos].inner_hash.clone());
+            remapped_check_create_hashes
+                .insert(engine_cid, verified.inners[pos].inner_hash.clone());
         }
     }
 

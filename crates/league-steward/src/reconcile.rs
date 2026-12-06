@@ -3235,8 +3235,8 @@ mod tests {
         };
         must(store.upsert_tx_intent(&intent), "upsert empty batch intent");
 
-        let rpc = ScriptedRpc(RefCell::new(|_url: &str, method: &str, _params: &Value| {
-            match method {
+        let rpc = ScriptedRpc(RefCell::new(
+            |_url: &str, method: &str, _params: &Value| match method {
                 "server_info" => Ok(testnet_info(110, "100-110")),
                 "ledger" => Ok(json!({
                     "result": {
@@ -3245,8 +3245,8 @@ mod tests {
                     }
                 })),
                 other => Err(format!("unexpected rpc {other}")),
-            }
-        }));
+            },
+        ));
         let client = must(
             Testnet::with_transport(rpc, "https://s.altnet", "https://faucet"),
             "testnet client",

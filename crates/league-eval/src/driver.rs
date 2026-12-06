@@ -2098,9 +2098,7 @@ fn probe_local_tool_template(
     redaction_keys: &[ApiKey],
 ) -> Result<(), EvalError> {
     let tool_def = match (arm, communication) {
-        (EvalArm::Control, CommunicationMode::Talk) => {
-            build_control_turn_orders_tool_definition()
-        }
+        (EvalArm::Control, CommunicationMode::Talk) => build_control_turn_orders_tool_definition(),
         (EvalArm::Control, CommunicationMode::Silent) => {
             build_silent_control_turn_orders_tool_definition()
         }
@@ -2115,16 +2113,16 @@ fn probe_local_tool_template(
     })?;
     let tpl_url = derive_apply_template_url_for_local(local)?;
 
-    let (local_effort, local_budget, local_kwargs, local_include_reasoning) =
-        match &local.reasoning {
-            Some(r) => (
-                r.effort.map(ReasoningEffort::as_str),
-                r.budget_tokens,
-                r.chat_template_kwargs.as_ref(),
-                Some(!r.exclude_from_transcript),
-            ),
-            None => (None, None, None, None),
-        };
+    let (local_effort, local_budget, local_kwargs, local_include_reasoning) = match &local.reasoning
+    {
+        Some(r) => (
+            r.effort.map(ReasoningEffort::as_str),
+            r.budget_tokens,
+            r.chat_template_kwargs.as_ref(),
+            Some(!r.exclude_from_transcript),
+        ),
+        None => (None, None, None, None),
+    };
     let (thinking_token_budget, reasoning_budget_tokens) = match local_budget_key {
         LocalReasoningBudgetKey::ThinkingTokenBudget => (local_budget, None),
         LocalReasoningBudgetKey::ReasoningBudgetTokens => (None, local_budget),

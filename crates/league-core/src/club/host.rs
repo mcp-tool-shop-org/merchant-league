@@ -1384,7 +1384,8 @@ fn validate_club_seal_replay_consistency(seal: &ClubSealPayload) -> Result<(), E
             }
         }
         TurnPhase::TalkAndMarket | TurnPhase::Commit | TurnPhase::Reveal => {
-            if logged_len >= usize::from(HARD_TURN_CAP) || usize::from(engine_turn) != logged_len + 1
+            if logged_len >= usize::from(HARD_TURN_CAP)
+                || usize::from(engine_turn) != logged_len + 1
             {
                 return Err(EngineError::InvalidConfig(format!(
                     "INVALID_SEAL_TURN_COUNT: active phase {engine_phase:?} at turn {engine_turn} expects {} logged_turns, got {logged_len}",
@@ -1438,8 +1439,12 @@ fn validate_club_seal_replay_consistency(seal: &ClubSealPayload) -> Result<(), E
                 logged.turn
             )));
         }
-        let extracted_beacon =
-            verify_and_extract_eval_vrf_beacon(eval_pk, table_id, Turn(expected_turn), logged_proof)?;
+        let extracted_beacon = verify_and_extract_eval_vrf_beacon(
+            eval_pk,
+            table_id,
+            Turn(expected_turn),
+            logged_proof,
+        )?;
         if extracted_beacon != logged.turn_beacon {
             return Err(EngineError::InvalidConfig(format!(
                 "INVALID_SEAL_TURN_BEACON: logged turn {} beacon does not match VRF proof",
@@ -2096,9 +2101,15 @@ mod tests {
             ),
             "host setup",
         );
-        must_ok_host(host.commit_and_reveal_all(&BTreeMap::new()), "commit turn 1");
+        must_ok_host(
+            host.commit_and_reveal_all(&BTreeMap::new()),
+            "commit turn 1",
+        );
         let _ = must_ok_host(host.sweep_turn(), "sweep turn 1");
-        must_ok_host(host.commit_and_reveal_all(&BTreeMap::new()), "commit turn 2");
+        must_ok_host(
+            host.commit_and_reveal_all(&BTreeMap::new()),
+            "commit turn 2",
+        );
         let _ = must_ok_host(host.sweep_turn(), "sweep turn 2");
         let (_, seal_bytes) = must_ok_host(host.to_save_and_seal_bytes(), "save_seal");
         let base_seal: ClubSealPayload = must_ok_host(serde_json::from_slice(&seal_bytes), "parse");
