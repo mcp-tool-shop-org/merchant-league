@@ -50,7 +50,9 @@ pub use driver::{
     run_play_with_transport, run_play_with_transport_and_git_sha, seat_keeps_notes,
     validate_eval_seats_file, validate_eval_seats_for_communication,
 };
-pub use error::{EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR, EXIT_USER_ERROR, EvalError};
+pub use error::{
+    EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR, EXIT_TURN_LOCKED, EXIT_USER_ERROR, EvalError,
+};
 pub use freeze_gate::{
     CountDistribution, DESCRIPTIVE_ONLY_INFERENTIAL_STATUS, FreezeOptions, JoinOptions, JoinReport,
     JoinedDecisionRow, JoinedDecisionsFile, PerArmSummaryFile, PerArmSummaryRow,

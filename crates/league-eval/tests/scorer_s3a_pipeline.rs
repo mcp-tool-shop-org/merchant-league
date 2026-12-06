@@ -6095,3 +6095,209 @@ fn build_blind_inputs_surfaces_setup_parse_duplicates_and_stages_atomically() ->
 
     Ok(())
 }
+
+#[test]
+fn regent_voided_branch_leaf_excluded_from_blind_inputs_and_arm_map() -> TestResult {
+    let tmp = TmpDir::new("voided_branch_excluded")?;
+    let git_sha = clean_git_sha_source();
+    let cfg = fast_test_scorer_config();
+    let cfg_path = tmp.path().join("cfg.json");
+    fs::write(&cfg_path, to_sorted_pretty_json(&cfg)?)?;
+
+    let wrapper_path = copy_pinned_wrapper(tmp.path())?;
+    let seats_path = write_two_model_two_bot_seats(tmp.path())?;
+    let serving_path = write_serving_manifest(tmp.path())?;
+    let transport = SyntheticPipelineTransport;
+
+    let play_1 = tmp.path().join("play_1");
+    let play_1_man = run_play_with_transport_and_git_sha(
+        &PlayOptions {
+            game_dir: play_1.clone(),
+            seats_path: seats_path.clone(),
+            wrapper_path: wrapper_path.clone(),
+            wrapper_version: None,
+            serving_manifest_path: Some(serving_path.clone()),
+            arm: EvalArm::Off,
+            table_id: 9140,
+            seed: 41,
+            turns: 1,
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &transport,
+        None,
+        &git_sha,
+    )?;
+    let branch_1 = tmp.path().join("branch_1");
+    let _ = run_branch_with_transport_and_git_sha(
+        &BranchOptions {
+            checkpoint_prefix: Some(play_1.join("checkpoints/day-01-pre-act")),
+            list_path: None,
+            focal_seat: Some("Foundry".to_owned()),
+            seats_path: seats_path.clone(),
+            wrapper_path: wrapper_path.clone(),
+            serving_manifest_path: Some(serving_path.clone()),
+            arms: vec![EvalArm::Off, EvalArm::On],
+            out_dir: branch_1.clone(),
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &transport,
+        None,
+        &git_sha,
+    )?;
+
+    let play_2 = tmp.path().join("play_2");
+    let play_2_man = run_play_with_transport_and_git_sha(
+        &PlayOptions {
+            game_dir: play_2.clone(),
+            seats_path: seats_path.clone(),
+            wrapper_path: wrapper_path.clone(),
+            wrapper_version: None,
+            serving_manifest_path: Some(serving_path.clone()),
+            arm: EvalArm::Off,
+            table_id: 9141,
+            seed: 42,
+            turns: 1,
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &transport,
+        None,
+        &git_sha,
+    )?;
+    let branch_2 = tmp.path().join("branch_2");
+    let _ = run_branch_with_transport_and_git_sha(
+        &BranchOptions {
+            checkpoint_prefix: Some(play_2.join("checkpoints/day-01-pre-act")),
+            list_path: None,
+            focal_seat: Some("Foundry".to_owned()),
+            seats_path,
+            wrapper_path,
+            serving_manifest_path: Some(serving_path),
+            arms: vec![EvalArm::Off, EvalArm::On],
+            out_dir: branch_2.clone(),
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &transport,
+        None,
+        &git_sha,
+    )?;
+
+    // Mark branch_2's `on` leaf AND parent branch manifest voided on arm `on`.
+    let b2_on_man_path = branch_2.join("on/manifest.json");
+    let mut b2_on_man: EvalManifest = serde_json::from_str(&fs::read_to_string(&b2_on_man_path)?)?;
+    b2_on_man.voided = true;
+    b2_on_man.void_error_code = Some("MODEL_SEAT_REGENT_INTERVENTION".to_owned());
+    b2_on_man.voided_games_by_arm = BTreeMap::from([("on".to_owned(), 1)]);
+    fs::write(&b2_on_man_path, to_sorted_pretty_json(&b2_on_man)?)?;
+
+    let b2_root_man_path = branch_2.join("manifest.json");
+    let mut b2_root_man: BranchManifest =
+        serde_json::from_str(&fs::read_to_string(&b2_root_man_path)?)?;
+    b2_root_man.voided = true;
+    b2_root_man.void_error_code = Some("MODEL_SEAT_REGENT_INTERVENTION".to_owned());
+    b2_root_man.voided_games_by_arm = BTreeMap::from([("off".to_owned(), 0), ("on".to_owned(), 1)]);
+    fs::write(&b2_root_man_path, to_sorted_pretty_json(&b2_root_man)?)?;
+
+    // 1. Partial voiding: branch_2/on excluded while branch_2/off + branch_1/{off,on} remain.
+    let blind_partial = tmp.path().join("blind_partial");
+    let arm_map_partial = tmp.path().join("arm_map_partial");
+    let partial_report = run_build_blind_inputs(&BuildBlindInputsOptions {
+        run_dirs: vec![
+            play_1.clone(),
+            branch_1.clone(),
+            play_2.clone(),
+            branch_2.clone(),
+        ],
+        out_blind_dir: blind_partial.clone(),
+        out_arm_map_dir: arm_map_partial.clone(),
+        out_checkpoints_dir: None,
+        config_path: cfg_path.clone(),
+        scorer_seed: 7,
+    })?;
+    assert_eq!(partial_report.states_built, 2);
+    assert_eq!(partial_report.arm_entries_mapped, 3);
+
+    let sid_1 = format!("{}-day-01-seat-0", play_1_man.game_id);
+    let sid_2 = format!("{}-day-01-seat-0", play_2_man.game_id);
+    let am_2: ArmMapStateFile =
+        serde_json::from_slice(&fs::read(arm_map_partial.join(format!("{sid_2}.json")))?)?;
+    assert_eq!(am_2.entries.len(), 1);
+    assert_eq!(am_2.entries[0].arm, EvalArm::Off);
+    assert!(am_2.entries.iter().all(|e| e.arm != EvalArm::On));
+
+    // Verify unique On-only first-draft candidate from voided branch_2/on never entered blind_2.
+    let on_only_draft_cid = candidate_id_for_submission(&EvalActSubmission {
+        market_actions: Vec::new(),
+        pass_b_actions: Vec::new(),
+        bundle: SealedOrderBundle {
+            debt_repayment_cred: 25,
+            ..SealedOrderBundle::default()
+        },
+    })?;
+    let blind_2: BlindScoringRequest =
+        serde_json::from_slice(&fs::read(blind_partial.join(format!("{sid_2}.json")))?)?;
+    assert!(
+        blind_2
+            .candidates
+            .iter()
+            .all(|c| c.candidate_id != on_only_draft_cid),
+        "voided branch_2/on candidate must not leak into blind_inputs"
+    );
+
+    // 2. Also remove branch_2/off/manifest.json and mark parent BranchManifest voided for `off`
+    //    so every branch_2 leaf is voided even without leaf manifest.
+    fs::remove_file(branch_2.join("off/manifest.json"))?;
+    b2_root_man.voided_games_by_arm = BTreeMap::from([("off".to_owned(), 1), ("on".to_owned(), 1)]);
+    fs::write(&b2_root_man_path, to_sorted_pretty_json(&b2_root_man)?)?;
+
+    let blind_clean_only = tmp.path().join("blind_clean_only");
+    let arm_map_clean_only = tmp.path().join("arm_map_clean_only");
+    let clean_only_report = run_build_blind_inputs(&BuildBlindInputsOptions {
+        run_dirs: vec![play_1, branch_1, play_2.clone(), branch_2.clone()],
+        out_blind_dir: blind_clean_only.clone(),
+        out_arm_map_dir: arm_map_clean_only.clone(),
+        out_checkpoints_dir: None,
+        config_path: cfg_path.clone(),
+        scorer_seed: 7,
+    })?;
+    assert_eq!(clean_only_report.states_built, 1);
+    assert_eq!(clean_only_report.arm_entries_mapped, 2);
+    assert!(blind_clean_only.join(format!("{sid_1}.json")).is_file());
+    assert!(!blind_clean_only.join(format!("{sid_2}.json")).exists());
+    assert!(!arm_map_clean_only.join(format!("{sid_2}.json")).exists());
+
+    // 3. When 100% of discovered branch outcomes are voided, fail closed with
+    //    MODEL_SEAT_REGENT_INTERVENTION.
+    let blind_all_void = tmp.path().join("blind_all_void");
+    let arm_map_all_void = tmp.path().join("arm_map_all_void");
+    let all_void_err = run_build_blind_inputs(&BuildBlindInputsOptions {
+        run_dirs: vec![play_2, branch_2],
+        out_blind_dir: blind_all_void.clone(),
+        out_arm_map_dir: arm_map_all_void.clone(),
+        out_checkpoints_dir: None,
+        config_path: cfg_path,
+        scorer_seed: 7,
+    })
+    .err()
+    .ok_or("expected fail-closed error when all outcomes are voided")?;
+    assert_eq!(all_void_err.code(), "MODEL_SEAT_REGENT_INTERVENTION");
+    assert!(!blind_all_void.exists());
+    assert!(!arm_map_all_void.exists());
+
+    Ok(())
+}

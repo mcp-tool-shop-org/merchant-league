@@ -252,24 +252,27 @@ pub struct PerArmSummaryRow {
     pub n_decisions: usize,
     /// Decisions on states passing the arm-blind pre-screen (`excluded_by_prescreen == false`).
     pub n_non_prescreened: usize,
-    /// Decisions having a defined non-`null` `score_norm`.
+    /// Non-prescreened decisions having a defined non-`null` `score_norm` (`!degenerate_flat_set`).
     pub n_scored_norm: usize,
-    /// Decisions carrying a `first_draft_candidate_id`.
+    /// Decisions carrying a `first_draft_candidate_id` across all `n_decisions`.
     pub n_with_first_draft: usize,
-    /// Mean `ev_total_equity` across all `n_decisions` (`None` when `0`).
+    /// Mean `ev_total_equity` across `n_non_prescreened` decisions (`None` when `0`, matching `report.rs`).
     pub mean_ev_total_equity: Option<f64>,
-    /// Mean `score_norm` across `n_scored_norm` (`None` when `0`).
+    /// Mean `score_norm` across `n_scored_norm` non-prescreened decisions (`None` when `0`, matching `report.rs`).
     pub mean_score_norm: Option<f64>,
-    /// Mean `regret_equity` across all `n_decisions` (`None` when `0`).
+    /// Mean `regret_equity` across `n_non_prescreened` decisions (`None` when `0`, matching `report.rs`).
     pub mean_regret_equity: Option<f64>,
-    /// Mean arm-independent percentile sensitivity across scored entries (`None` when `0`).
+    /// Mean arm-independent percentile sensitivity across scored non-prescreened entries (`None` when `0`, matching `report.rs`).
     pub mean_sensitivity_indep_percentile: Option<f64>,
     /// Descriptive talk message count totals and per-state distributions for this arm (`§7.1`).
     #[serde(default)]
     pub talk_counts: PerArmTalkCountsSummary,
-    /// Descriptive §7.2 per-arm mechanism summary (`inferential_status: "descriptive_only"`).
+    /// Descriptive §7.2 per-arm mechanism summary across all `n_decisions` (`inferential_status: "descriptive_only"`).
     #[serde(default)]
     pub mechanisms: PerArmMechanismSummary,
+    /// Descriptive §7.2 per-arm mechanism summary restricted to non-prescreened decisions (`!excluded_by_prescreen`, `report.rs` parity).
+    #[serde(default)]
+    pub non_prescreened_mechanisms: PerArmMechanismSummary,
 }
 
 /// Joined descriptive summary output written to `<out>/per_arm_summary.json`.
@@ -1204,12 +1207,18 @@ pub fn run_join(opts: &JoinOptions) -> Result<JoinReport, EvalError> {
     let mut arm_summaries = Vec::with_capacity(by_arm.len());
     for (arm, arm_rows) in by_arm {
         let n_decisions = arm_rows.len();
-        let n_non_prescreened = arm_rows.iter().filter(|r| !r.excluded_by_prescreen).count();
-        let norm_vals: Vec<f64> = arm_rows
+        let non_prescreened_rows: Vec<&JoinedDecisionRow> = arm_rows
             .iter()
+            .copied()
+            .filter(|r| !r.excluded_by_prescreen)
+            .collect();
+        let n_non_prescreened = non_prescreened_rows.len();
+        let norm_vals: Vec<f64> = non_prescreened_rows
+            .iter()
+            .filter(|r| !r.degenerate_flat_set)
             .filter_map(|r| r.committed_score_norm)
             .collect();
-        let pct_vals: Vec<f64> = arm_rows
+        let pct_vals: Vec<f64> = non_prescreened_rows
             .iter()
             .filter_map(|r| r.committed_sensitivity_indep_percentile)
             .collect();
@@ -1217,12 +1226,19 @@ pub fn run_join(opts: &JoinOptions) -> Result<JoinReport, EvalError> {
             .iter()
             .filter(|r| r.first_draft_candidate_id.is_some())
             .count();
-        let sum_ev: f64 = arm_rows.iter().map(|r| r.committed_ev_total_equity).sum();
-        let sum_regret: f64 = arm_rows.iter().map(|r| r.committed_regret_equity).sum();
+        let sum_ev: f64 = non_prescreened_rows
+            .iter()
+            .map(|r| r.committed_ev_total_equity)
+            .sum();
+        let sum_regret: f64 = non_prescreened_rows
+            .iter()
+            .map(|r| r.committed_regret_equity)
+            .sum();
         let sum_norm: f64 = norm_vals.iter().sum();
         let sum_pct: f64 = pct_vals.iter().sum();
         let talk_counts = summarize_arm_talk_counts(&arm_rows);
         let mechanisms = summarize_arm_mechanisms(&arm_rows);
+        let non_prescreened_mechanisms = summarize_arm_mechanisms(&non_prescreened_rows);
 
         arm_summaries.push(PerArmSummaryRow {
             communication: join_comm,
@@ -1231,13 +1247,16 @@ pub fn run_join(opts: &JoinOptions) -> Result<JoinReport, EvalError> {
             n_non_prescreened,
             n_scored_norm: norm_vals.len(),
             n_with_first_draft,
-            mean_ev_total_equity: (n_decisions > 0).then(|| sum_ev / (n_decisions as f64)),
+            mean_ev_total_equity: (n_non_prescreened > 0)
+                .then(|| sum_ev / (n_non_prescreened as f64)),
             mean_score_norm: (!norm_vals.is_empty()).then(|| sum_norm / (norm_vals.len() as f64)),
-            mean_regret_equity: (n_decisions > 0).then(|| sum_regret / (n_decisions as f64)),
+            mean_regret_equity: (n_non_prescreened > 0)
+                .then(|| sum_regret / (n_non_prescreened as f64)),
             mean_sensitivity_indep_percentile: (!pct_vals.is_empty())
                 .then(|| sum_pct / (pct_vals.len() as f64)),
             talk_counts,
             mechanisms,
+            non_prescreened_mechanisms,
         });
     }
 

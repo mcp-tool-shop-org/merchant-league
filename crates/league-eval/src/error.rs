@@ -6,7 +6,9 @@ use league_core::{EngineError, StructuredError, ToStructuredError, scrub_secret_
 use league_relay::RelayError;
 use league_scorer::ScorerError;
 
-pub use league_relay::{EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR, EXIT_USER_ERROR};
+pub use league_relay::{
+    EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR, EXIT_TURN_LOCKED, EXIT_USER_ERROR,
+};
 
 /// Domain errors returned by `league-eval` setup, parsing, turn execution, branching, and selection.
 #[derive(Debug, Clone)]
@@ -56,9 +58,9 @@ pub enum EvalError {
     PromptTemplateMismatch(String),
     /// Local server `/tokenize` endpoint failed, was absent, or returned an invalid token array (`exit 2`).
     PromptTokenizeFailed(String),
-    /// Local `/tokenize` scratchpad token count failed or returned a non-`b11433` shape (`exit 2`).
+    /// Local `/tokenize` scratchpad token count failed or returned a non-`llama-server` shape (`exit 2`).
     ScratchpadTokenizeFailed(String),
-    /// Configured `reasoning.budget_tokens` cannot be enforced by `llama.cpp` `b11433` (`exit 1`).
+    /// Configured `reasoning.budget_tokens` cannot be enforced by `llama.cpp` (`exit 1`).
     UnenforceableReasoningBudget(String),
     /// Server `--reasoning-budget-message` is set, which injects prompt text before the model (`exit 1`).
     ReasoningBudgetMessageForbidden(String),
@@ -221,7 +223,7 @@ impl EvalError {
         }
     }
 
-    /// Unified CLI exit code (`0 / 1 / 2 / 3`, `SHIP_GATE.md` `:27`).
+    /// Unified CLI exit code (`0 / 1 / 2 / 3 / 4`, `SHIP_GATE.md` `:27`).
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         match self {

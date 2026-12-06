@@ -18,7 +18,9 @@
 # checked joined. "pay out" is caught even in "pay out of your purse"; game
 # copy says "pay from".
 #
-# Third-party licence files under crates/ are skipped, because their text
+# Third-party licence files under crates/ (and vendored crates under repo-root
+# vendor/, such as vendor/xrpl-rust/LICENSE and vendor/xrpl-rust/LICENSE-rippled,
+# which also live outside player-facing roots) are skipped, because their text
 # must stay verbatim (ISC asks that its notice appear unchanged in every
 # copy) and they are not player-facing. Only these exact names are skipped:
 # LICENSE, LICENSE.md, LICENSE.txt, LICENSE-MIT, LICENSE-APACHE,
@@ -79,33 +81,93 @@ disclaimer="\b(no|not|never|without)(${sep}+for)?${sep}+real${sep}*money\b"
 # The files: the crates, the docs, the site's source (site/src: the landing
 # page and the handbook), the README and SECURITY.md, less the licence files
 # and the recorded play.
-licence='^crates/(.*/)?(LICENSE|LICENSE\.md|LICENSE\.txt|LICENSE-MIT|LICENSE-APACHE|LICENSE-xrpl\.js|LICENSE-rippled)$'
+licence='^(crates|vendor)/(.*/)?(LICENSE|LICENSE\.md|LICENSE\.txt|LICENSE-MIT|LICENSE-APACHE|LICENSE-xrpl\.js|LICENSE-rippled)$'
 recorded='^docs/paper-test/game-[0-9]{2}/(log|metrics)\.md$'
-all=$( { find crates docs site/src -type f 2>/dev/null; [ -f README.md ] && echo README.md; [ -f SECURITY.md ] && echo SECURITY.md; } | sort)
-skip=$( {
-  printf '%s\n' "$all" | grep -E "$licence" | grep -viE '\.rs$' || true
-  printf '%s\n' "$all" | grep -E "$recorded" || true
-} | grep -v '^$' || true)
-files=$(printf '%s\n' "$all" | grep -vxF -e "$skip" -e '' || true)
-[ -z "$skip" ] && files=$all
+
+tmp_dir=$(mktemp -d)
+trap 'rm -rf "$tmp_dir"' EXIT
+
+roots=()
+for d in crates docs site/src; do
+  [ -d "$d" ] && roots+=("$d")
+done
+if [ "${#roots[@]}" -eq 0 ]; then
+  echo "[check-copy] FAIL: no target directories (crates/, docs/, site/src/) found." >&2
+  exit 1
+fi
+
+{
+  find "${roots[@]}" -type f -print0
+  [ -f README.md ] && printf '%s\0' README.md
+  [ -f SECURITY.md ] && printf '%s\0' SECURITY.md
+} > "$tmp_dir/all.nul"
+
+: > "$tmp_dir/files.nul"
+while IFS= read -r -d '' f; do
+  [ -z "$f" ] && continue
+  if [[ "$f" =~ $licence ]] && [[ ! "$f" =~ \.[rR][sS]$ ]]; then
+    continue
+  fi
+  if [[ "$f" =~ $recorded ]]; then
+    continue
+  fi
+  printf '%s\0' "$f" >> "$tmp_dir/files.nul"
+done < "$tmp_dir/all.nul"
+
+if [ ! -s "$tmp_dir/files.nul" ]; then
+  echo "[check-copy] FAIL: no candidate files matched for scanning." >&2
+  exit 1
+fi
+
 # Text files only.
-text=$(printf '%s\n' "$files" | xargs -d '\n' grep -lI '' 2>/dev/null || true)
+xargs -0 bash -c '
+  rc=0
+  out=$(grep -lI -- "" "$@") || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    exit 2
+  fi
+  if [ -n "$out" ]; then
+    while IFS= read -r match; do
+      [ -n "$match" ] && printf "%s\0" "$match"
+    done <<< "$out"
+  fi
+' _ < "$tmp_dir/files.nul" > "$tmp_dir/text.nul"
 
-candidates=$(
-  {
-    # Each line, then each pair of adjacent lines joined with a space.
-    printf '%s\n' "$text" | xargs -d '\n' grep -nHiE "$pattern" 2>/dev/null || true
-    printf '%s\n' "$text" | xargs -d '\n' awk 'FNR > 1 { print FILENAME ":" FNR - 1 ":" prev " " $0 } { prev = $0 }' 2>/dev/null \
-      | grep -iE "$pattern" || true
-  }
+if [ ! -s "$tmp_dir/text.nul" ]; then
+  echo "[check-copy] FAIL: zero readable text files found." >&2
+  exit 1
+fi
+
+{
+  # Each line, then each pair of adjacent lines joined with a space.
+  xargs -0 bash -c '
+    pat=$1; shift
+    rc=0
+    grep -nHiE -e "$pat" -- "$@" || rc=$?
+    [ "$rc" -le 1 ]
+  ' _ "$pattern" < "$tmp_dir/text.nul"
+  xargs -0 awk 'FNR > 1 { print FILENAME ":" FNR - 1 ":" prev " " $0 } { prev = $0 }' < "$tmp_dir/text.nul" \
+    | {
+      rc=0
+      grep -iE -e "$pattern" || rc=$?
+      [ "$rc" -le 1 ]
+    }
+} > "$tmp_dir/candidates.txt"
+
+hits=$(
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    # Drop the disclaimers, then see whether anything banned is left.
+    rest=$(printf '%s\n' "$line" | sed -E "s/$disclaimer//Ig") || exit $?
+    rc=0
+    printf '%s\n' "$rest" | grep -qiE -e "$pattern" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      printf '%s\n' "$line"
+    elif [ "$rc" -gt 1 ]; then
+      exit "$rc"
+    fi
+  done < "$tmp_dir/candidates.txt" | sort -u
 )
-
-hits=$(printf '%s\n' "$candidates" | while IFS= read -r line; do
-  [ -z "$line" ] && continue
-  # Drop the disclaimers, then see whether anything banned is left.
-  rest=$(printf '%s' "$line" | sed -E "s/$disclaimer//Ig")
-  if printf '%s' "$rest" | grep -qiE "$pattern"; then printf '%s\n' "$line"; fi
-done | sort -u)
 
 if [ -n "$hits" ]; then
   echo "[check-copy] FAIL: real-money language in player-facing text. Use game words instead."
