@@ -299,6 +299,7 @@ where
     beacon_provider: B,
     drand_settlement_mode: DrandSettlementMode,
     whisper_coord: WhisperRelayCoordinator,
+    pending_whisper_pairs: BTreeSet<(u8, u8)>,
     whisper_schedule: WhisperTickSchedule,
     delivered_whispers: BTreeMap<u8, Vec<DeliveredWhisper>>,
     whisper_history: Vec<TranscriptRawEntry>,
@@ -387,6 +388,7 @@ where
             beacon_provider,
             drand_settlement_mode: DrandSettlementMode::Auto,
             whisper_coord,
+            pending_whisper_pairs: BTreeSet::new(),
             whisper_schedule,
             delivered_whispers: BTreeMap::new(),
             whisper_history: Vec::new(),
@@ -576,6 +578,7 @@ where
         )
         .map_err(|e| StewardError::Storage(format!("restore whisper coordinator failed: {e}")))?;
 
+        let mut pending_whisper_pairs = BTreeSet::new();
         for raw_env in &queued_active_turn {
             whisper_coord
                 .ingest_raw_envelope_value(raw_env)
@@ -585,6 +588,17 @@ where
                         drop_rec.reason
                     ))
                 })?;
+            if let Some(s) = raw_env
+                .get("sender_seat")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u8::try_from(n).ok())
+                && let Some(r) = raw_env
+                    .get("recipient_seat")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u8::try_from(n).ok())
+            {
+                pending_whisper_pairs.insert((s, r));
+            }
         }
 
         let stored_bundles = store.list_turn_bundles(clock_state.turn)?;
@@ -685,6 +699,7 @@ where
                 last_validated_close_time_unix = next_open_unix;
                 whisper_schedule = WhisperTickSchedule::for_preset(config.preset, next_open_unix);
                 let _ = whisper_coord.advance_window(next_turn, 1);
+                pending_whisper_pairs.clear();
             }
             store.save_table_clock_state(&clock_state)?;
         }
@@ -724,6 +739,7 @@ where
             beacon_provider,
             drand_settlement_mode: DrandSettlementMode::Auto,
             whisper_coord,
+            pending_whisper_pairs,
             whisper_schedule,
             delivered_whispers,
             whisper_history,
@@ -1023,6 +1039,13 @@ where
     /// turn transitions so daemon telemetry logs can emit them cleanly.
     pub(crate) fn take_wal_warnings(&mut self) -> Vec<serde_json::Value> {
         std::mem::take(&mut self.pending_wal_warnings)
+    }
+
+    fn push_wal_warning(&mut self, warning: serde_json::Value) {
+        if self.pending_wal_warnings.len() >= 64 {
+            self.pending_wal_warnings.remove(0);
+        }
+        self.pending_wal_warnings.push(warning);
     }
 
     /// Unauthenticated public readiness payload for `GET /v1/healthz` (zero secrets or private state).
@@ -1516,9 +1539,29 @@ where
         {
             return Err((401, format!("sender seat {sender} has not joined")));
         }
-        self.whisper_coord
-            .ingest_raw_envelope_value(raw)
-            .map_err(|drop_rec| (422, format!("whisper dropped: {:?}", drop_rec.reason)))?;
+
+        let recipient_opt = raw
+            .get("recipient_seat")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u8::try_from(n).ok());
+        let dup_pair = sender_opt
+            .zip(recipient_opt)
+            .is_some_and(|pair| self.pending_whisper_pairs.contains(&pair));
+        let (active_turn, active_sub_round) = self.whisper_coord.active_window();
+        let snap = self.whisper_coord.to_snapshot();
+        let mut probe = WhisperRelayCoordinator::from_snapshot(
+            self.whisper_coord.config().clone(),
+            active_turn,
+            active_sub_round,
+            &snap,
+        )
+        .map_err(|e| (500, format!("whisper probe init failed: {e}")))?;
+        if dup_pair || probe.ingest_raw_envelope_value(raw).is_err() {
+            self.whisper_coord
+                .ingest_raw_envelope_value(raw)
+                .map_err(|drop_rec| (422, format!("whisper dropped: {:?}", drop_rec.reason)))?;
+            return Err((422, "whisper dropped: DuplicateSubRoundPair".to_owned()));
+        }
 
         if let Some(ref store) = self.store {
             let turn = raw
@@ -1527,10 +1570,7 @@ where
                 .and_then(|n| u8::try_from(n).ok())
                 .unwrap_or_else(|| self.steward.turn());
             let sender_seat = sender_opt.unwrap_or(0);
-            let recipient_seat = raw
-                .get("recipient_seat")
-                .and_then(|v| v.as_u64())
-                .and_then(|n| u8::try_from(n).ok());
+            let recipient_seat = recipient_opt;
             let envelope_seq = raw
                 .get("envelope_seq")
                 .and_then(|v| v.as_u64())
@@ -1552,6 +1592,13 @@ where
                     payload_json,
                 })
                 .map_err(|e| (500, format!("failed persisting queued whisper: {e}")))?;
+        }
+
+        self.whisper_coord
+            .ingest_raw_envelope_value(raw)
+            .map_err(|drop_rec| (422, format!("whisper dropped: {:?}", drop_rec.reason)))?;
+        if let Some(pair) = sender_opt.zip(recipient_opt) {
+            self.pending_whisper_pairs.insert(pair);
         }
         Ok(())
     }
@@ -1739,28 +1786,31 @@ where
             }
         }
         let next_tick = released_tick.saturating_add(1);
-        self.whisper_schedule.next_whisper_tick = next_tick;
-        self.clock_state.next_whisper_tick = next_tick;
-        self.clock_state.last_validated_ledger_index = self
+        let next_ledger = self
             .clock_state
             .last_validated_ledger_index
             .max(ledger_index);
-        if let Some(hash) = ledger_hash
-            && !hash.is_empty()
-        {
-            self.clock_state.last_validated_ledger_hash = hash.to_owned();
-        }
 
         if let Some(ref store) = self.store {
             let _ = store.deliver_queued_whispers_and_advance_tick(
                 turn,
                 released_tick,
                 next_tick,
-                self.clock_state.last_validated_ledger_index,
+                next_ledger,
                 ledger_hash,
                 &payload_overrides,
             )?;
         }
+
+        self.whisper_schedule.next_whisper_tick = next_tick;
+        self.clock_state.next_whisper_tick = next_tick;
+        self.clock_state.last_validated_ledger_index = next_ledger;
+        if let Some(hash) = ledger_hash
+            && !hash.is_empty()
+        {
+            self.clock_state.last_validated_ledger_hash = hash.to_owned();
+        }
+        self.pending_whisper_pairs.clear();
 
         self.whisper_coord
             .advance_window(turn, next_tick)
@@ -2198,9 +2248,13 @@ where
                 let _ = self.release_current_whisper_tick_with_ledger(
                     self.clock_state.last_validated_ledger_index,
                     None,
-                );
+                )?;
             } else {
-                let _ = self.whisper_coord.release_sub_round();
+                let _ = self
+                    .whisper_coord
+                    .release_sub_round()
+                    .map_err(|e| StewardError::Protocol(format!("whisper tick failed: {e}")))?;
+                self.pending_whisper_pairs.clear();
             }
 
             self.clock_state.phase = TableClockPhase::Settling;
@@ -2404,6 +2458,7 @@ where
             self.whisper_schedule =
                 WhisperTickSchedule::for_preset(self.config.preset, next_open_unix);
             let _ = self.whisper_coord.advance_window(next_turn, 1);
+            self.pending_whisper_pairs.clear();
             self.pin_archivist_and_flush()?;
             let wal_warning = if let Some(ref store) = self.store {
                 store.save_table_clock_state(&self.clock_state)?;
@@ -2784,8 +2839,20 @@ where
             if let Err(resp) = coord.verify_read_auth(seat, &raw_pq, read_auth, received_unix_ts) {
                 return resp;
             }
-            if clock_degraded_err.is_none() {
-                let _ = coord.check_clock_and_maybe_advance();
+            if clock_degraded_err.is_none()
+                && let Err(err) = coord.check_clock_and_maybe_advance()
+            {
+                let next_count = coord.poll_consecutive_errors.saturating_add(1);
+                let scrubbed = scrub_secret_text(&err.to_string());
+                coord.set_poll_error_status(next_count, Some(scrubbed.clone()));
+                coord.push_wal_warning(serde_json::json!({
+                    "event": "clock_advance_failed",
+                    "table_id": coord.steward().table_id().0,
+                    "turn": coord.steward().turn(),
+                    "route": "GET /v1/state",
+                    "seat": seat,
+                    "error": scrubbed,
+                }));
             }
             match coord.snapshot_for_seat(seat) {
                 Ok(snap) => HttpDispatchResponse::json_ok(
@@ -7513,6 +7580,211 @@ mod tests {
             dispatch_steward_request(&mut coord, &Method::POST, &uri_mkt, &none_auth, &mkt2_bytes);
         assert_eq!(mkt_resp.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(mkt_resp.retry_after, Some("1"));
+
+        drop(coord);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whisper_submit_store_rejection_preserves_coordinator_and_state_surfaces_clock_error() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let table_id = TableId(9812);
+        let dir = std::env::temp_dir().join(format!(
+            "ml_whisper_rollback_clock_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 17, deal),
+            "bootstrap",
+        );
+        let fail_beacon = Arc::new(AtomicBool::new(true));
+        let fail_beacon_cb = Arc::clone(&fail_beacon);
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                move |round| {
+                    if fail_beacon_cb.load(Ordering::Relaxed) {
+                        return Err(StewardError::DrandRelayFailed(
+                            "simulated outage sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ".to_owned(),
+                        ));
+                    }
+                    vendored_quicknet_sig(round)
+                },
+                store,
+            ),
+            "with_store",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(
+                LocalKeyStore::open(&dir.join(format!("s{seat}"))),
+                "open ks",
+            );
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        // 1. Secret-bearing whisper rejected by SQLite must NOT consume sequence 1 or buffer into whisper_coord.
+        let bad_env = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "leak sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r".to_owned(),
+            }),
+            "sign bad whisper",
+        );
+        let bad_val = must(serde_json::to_value(&bad_env), "bad val");
+        let err = match coord.handle_whisper_submit(&bad_val) {
+            Err(e) => e,
+            Ok(()) => panic!("secret whisper must fail store persistence"),
+        };
+        assert_eq!(err.0, 500);
+        assert_eq!(coord.whisper_coord.pending_count(), 0);
+
+        let clean_env = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "clean whisper after failed persist".to_owned(),
+            }),
+            "sign clean whisper",
+        );
+        let clean_val = must(serde_json::to_value(&clean_env), "clean val");
+        must(
+            coord
+                .handle_whisper_submit(&clean_val)
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "same seq 1 accepted after store error",
+        );
+        assert_eq!(coord.whisper_coord.pending_count(), 1);
+
+        // 2. Stage all 4 bundles without settling, then hit GET /v1/state/0 while beacon fails:
+        // HTTP dispatch stays 200 OK while surfacing degraded health and WAL warning.
+        for (seat, ks) in stores.iter_mut().enumerate() {
+            let seat_u8 = u8::try_from(seat).unwrap_or(0);
+            let bundle = SealedOrderBundle::default();
+            let payload = must(
+                remote_turn_bundle_signing_bytes(table_id, 1, seat_u8, &bundle),
+                "bundle payload",
+            );
+            let sig = must(
+                ks.sign_domain_bytes(table_id, seat_u8, REMOTE_TURN_BUNDLE_DOMAIN_TAG, &payload),
+                "bundle sig",
+            );
+            let _ = must(
+                coord
+                    .accept_turn_bundle_without_settling(&SignedTurnSubmissionRequest {
+                        table_id,
+                        turn: 1,
+                        seat: seat_u8,
+                        bundle,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "accept bundle",
+            );
+        }
+        let ts = 1_796_000_000_i64;
+        coord.set_read_auth_clock(Some(ts));
+        let hdrs = must(
+            league_relay::sign_http_read_auth(
+                &mut stores[0],
+                table_id,
+                0,
+                "/v1/state/0",
+                ts,
+                [0x42; 16],
+            ),
+            "read auth",
+        );
+        let auth = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders {
+            table: Some(hdrs.table),
+            seat: Some(hdrs.seat),
+            timestamp: Some(hdrs.timestamp),
+            nonce: Some(hdrs.nonce),
+            signature: Some(hdrs.signature),
+        });
+        let uri_state: Uri = "/v1/state/0".parse().unwrap_or_else(|e| panic!("uri: {e}"));
+        let resp = dispatch_steward_request(&mut coord, &Method::GET, &uri_state, &auth, b"");
+        assert_eq!(resp.status, StatusCode::OK);
+        let health = coord.health_status();
+        assert!(health.degraded);
+        assert!(health.consecutive_poll_errors >= 1);
+        assert!(
+            health
+                .last_poll_error
+                .as_deref()
+                .is_some_and(|e| !e.contains("sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ"))
+        );
+        let warnings = coord.take_wal_warnings();
+        assert!(warnings.iter().any(|w| w["event"] == "clock_advance_failed"));
 
         drop(coord);
         let _ = std::fs::remove_dir_all(&dir);

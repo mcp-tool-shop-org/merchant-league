@@ -35,9 +35,9 @@ use crate::codec::{
     configure_steward_authority, delete_credential, issue_and_accept_credential,
     open_authorized_trust_line, payment_iou_json, publish_oracle_prices, reply_transaction_result,
     set_permissioned_domain, split_batch_chunks, submit_check_cancel, submit_check_cash,
-    submit_check_create, submit_delegate_set, submit_escrow_cancel, submit_escrow_create,
-    submit_escrow_finish, submit_escrow_finish_with_hash, submit_single_clawback,
-    submit_single_payment,
+    submit_check_create_with_hash, submit_delegate_set, submit_escrow_cancel,
+    submit_escrow_create, submit_escrow_finish, submit_escrow_finish_with_hash,
+    submit_single_clawback, submit_single_payment,
 };
 use crate::error::StewardError;
 use crate::firewall::{MemoFirewall, VerifiedCommitIngress, encode_commit_memos_json};
@@ -266,6 +266,7 @@ struct NativeEscrowRecord {
     condition_hex: String,
     finish_after_ripple: Option<u64>,
     cancel_after_ripple: u64,
+    create_tx_hash: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -274,6 +275,7 @@ struct NativeCheckRecord {
     payee_seat: u8,
     amount_milli: Units,
     check_id: String,
+    create_tx_hash: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -304,6 +306,7 @@ pub struct GameTableSteward<'a, C: StewardLedgerClient> {
     authority_flags: u32,
     table_domain_id: String,
     cartel_domain_ids: BTreeMap<u8, String>,
+    cartel_member_credentials: BTreeMap<u8, BTreeSet<u8>>,
     last_credit_tiers: Vec<CreditTier>,
     last_identities: Vec<SeatIdentity>,
     last_charter_holders: BTreeMap<league_core::CharterRole, u8>,
@@ -781,6 +784,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             authority_flags,
             table_domain_id,
             cartel_domain_ids: BTreeMap::new(),
+            cartel_member_credentials: BTreeMap::new(),
             last_credit_tiers,
             last_identities,
             last_charter_holders: BTreeMap::new(),
@@ -955,6 +959,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                         condition_hex: v.condition_hex,
                         finish_after_ripple: v.finish_after_ripple,
                         cancel_after_ripple: v.cancel_after_ripple,
+                        create_tx_hash: v.create_tx_hash,
                     },
                 )
             })
@@ -970,6 +975,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                         payee_seat: v.payee_seat,
                         amount_milli: v.amount_milli,
                         check_id: v.xrpl_check_id,
+                        create_tx_hash: v.create_tx_hash,
                     },
                 )
             })
@@ -1041,6 +1047,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             authority_flags: mat.authority_flags,
             table_domain_id: mat.table_domain_id,
             cartel_domain_ids: mat.cartel_domain_ids,
+            cartel_member_credentials: mat.cartel_member_credentials,
             last_credit_tiers: mat.last_credit_tiers,
             last_identities: mat.last_identities,
             last_charter_holders,
@@ -1127,6 +1134,8 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             &mut self.reserve_pool,
         )?;
         let remapped_commit_create_hashes = exec.remapped_commit_create_hashes;
+        let remapped_escrow_create_hashes = exec.remapped_escrow_create_hashes;
+        let remapped_check_create_hashes = exec.remapped_check_create_hashes;
         let outcome = exec.outcome;
 
         self.engine = mat.engine;
@@ -1134,6 +1143,13 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         self.seat_tickets = exec.seat_tickets;
         self.table_domain_id = outcome.new_table_domain_id.clone();
         self.cartel_domain_ids = outcome.remapped_cartel_domains.clone();
+        self.cartel_member_credentials = self
+            .engine
+            .state()
+            .domains
+            .iter()
+            .map(|d| (d.domain_id, d.members.clone()))
+            .collect();
         self.last_credit_tiers = mat.last_credit_tiers;
         self.last_identities = mat.last_identities;
         self.last_observed_ledger = outcome.rehydrated_ledger;
@@ -1168,6 +1184,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     condition_hex: esc.condition_hex,
                     finish_after_ripple,
                     cancel_after_ripple,
+                    create_tx_hash: remapped_escrow_create_hashes.get(&eid).cloned(),
                 },
             );
         }
@@ -1187,6 +1204,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     payee_seat: chk.payee_seat,
                     amount_milli: chk.amount_milli,
                     check_id: new_cid,
+                    create_tx_hash: remapped_check_create_hashes.get(&cid).cloned(),
                 },
             );
         }
@@ -1248,6 +1266,8 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             remapped_escrow_sequences: outcome.remapped_escrow_sequences.clone(),
             remapped_check_ids: outcome.remapped_check_ids.clone(),
             remapped_commit_sequences: outcome.remapped_commit_sequences.clone(),
+            remapped_escrow_create_hashes,
+            remapped_check_create_hashes,
             new_window,
             wave_batches_verified: outcome.total_batches_verified,
             wave_inner_legs_verified: outcome.total_inner_legs_verified,
@@ -1655,16 +1675,29 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         let next_escrow_id = self.engine.state().next_escrow_id;
         let next_check_id = self.engine.state().next_check_id;
 
+        let prev_engine = self.engine.clone();
+        let prev_actions_len = self.turn_market_actions.len();
+        let prev_rejected_count = self.turn_rejected_count;
+        let prev_native_escrows = self.native_escrows.clone();
+        let prev_custody_escrows = self.custody_escrows.clone();
+        let prev_native_checks = self.native_checks.clone();
+        let prev_batches_verified = self.total_batches_verified;
+        let prev_inner_legs_verified = self.total_inner_legs_verified;
+
         self.turn_market_actions.push(action.clone());
         if let Err(err) = self.engine.apply_market_action(action.clone()) {
             self.turn_rejected_count += 1;
             let is_cancel_lock = matches!(err, EngineError::CancelLocked);
-            self.archivist
-                .append(ArchivistEvent::MarketActionRejected {
-                    turn,
-                    action,
-                    post_lock_cancel_refused: is_cancel_lock,
-                })?;
+            if let Err(arch_err) = self.archivist.append(ArchivistEvent::MarketActionRejected {
+                turn,
+                action,
+                post_lock_cancel_refused: is_cancel_lock,
+            }) {
+                self.engine = prev_engine;
+                self.turn_market_actions.truncate(prev_actions_len);
+                self.turn_rejected_count = prev_rejected_count;
+                return Err(arch_err);
+            }
             if is_cancel_lock {
                 self.total_post_lock_cancel_refusals += 1;
                 let logical_close = self.map_ripple_to_table_unix(ripple_close);
@@ -1677,6 +1710,46 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             return Err(StewardError::Engine(err));
         }
 
+        if let Err(err) = self.execute_accepted_market_action_xrpl(
+            turn,
+            ripple_close,
+            next_escrow_id,
+            next_check_id,
+            pre_seat.as_ref(),
+            offer_before.as_ref(),
+            escrow_before.as_ref(),
+            was_locked,
+            action,
+        ) {
+            self.engine = prev_engine;
+            self.turn_market_actions.truncate(prev_actions_len);
+            self.turn_rejected_count = prev_rejected_count;
+            self.native_escrows = prev_native_escrows;
+            self.custody_escrows = prev_custody_escrows;
+            self.native_checks = prev_native_checks;
+            self.total_batches_verified = prev_batches_verified;
+            self.total_inner_legs_verified = prev_inner_legs_verified;
+            return Err(err);
+        }
+        if let Err(err @ StewardError::LedgerRewind { .. }) = self.observe_validated_header() {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_accepted_market_action_xrpl(
+        &mut self,
+        turn: u8,
+        ripple_close: u64,
+        next_escrow_id: u64,
+        next_check_id: u64,
+        pre_seat: Option<&league_core::SeatState>,
+        offer_before: Option<&league_core::CredOffer>,
+        escrow_before: Option<&league_core::TokenEscrowVault>,
+        was_locked: bool,
+        action: MarketAction,
+    ) -> Result<(), StewardError> {
         let mut opened_native_escrow = None;
         let mut closed_native_escrow_id = None;
         let mut opened_native_check = None;
@@ -1687,14 +1760,14 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         match action.clone() {
             MarketAction::PostOffer { seat, .. } => {
                 if let Some(before) = pre_seat {
-                    self.mirror_seat_free_delta_after_action(seat, &before)?;
+                    self.mirror_seat_free_delta_after_action(seat, before)?;
                 }
             }
             MarketAction::CancelOffer { seat, .. } => {
                 debug_assert!(!was_locked);
                 let _ = offer_before;
                 if let Some(before) = pre_seat {
-                    self.mirror_seat_free_delta_after_action(seat, &before)?;
+                    self.mirror_seat_free_delta_after_action(seat, before)?;
                 }
             }
             MarketAction::TownImport { seat, good, amount } => {
@@ -1768,19 +1841,28 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                                 StewardError::Protocol("FinishAfter overflow".into())
                             })?);
                     }
-                    self.seat_tickets[usize::from(seat)].ensure_headroom(
+                    let s_idx = usize::from(seat);
+                    self.seat_tickets[s_idx].ensure_headroom(
                         self.client,
-                        &self.seat_accounts[usize::from(seat)],
+                        &self.seat_accounts[s_idx],
                         TICKET_REPLENISH_THRESHOLD,
                         INITIAL_TICKET_COUNT,
                     )?;
-                    let ticket = self.seat_tickets[usize::from(seat)].pop();
-                    let (xrpl_seq, _, _) = submit_escrow_create(
+                    let ticket = self.seat_tickets[s_idx].pop();
+                    let (xrpl_seq, create_tx_hash, _) = match submit_escrow_create(
                         self.client,
-                        &self.seat_accounts[usize::from(seat)],
+                        &self.seat_accounts[s_idx],
                         fields,
                         ticket,
-                    )?;
+                    ) {
+                        Ok(res) => res,
+                        Err(err) => {
+                            let seat_addr = self.seat_accounts[s_idx].address();
+                            let _ = self.seat_tickets[s_idx]
+                                .refresh_from_ledger(self.client, seat_addr);
+                            return Err(err);
+                        }
+                    };
                     self.native_escrows.insert(
                         next_escrow_id,
                         NativeEscrowRecord {
@@ -1790,6 +1872,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                             condition_hex: cond_hex.clone(),
                             finish_after_ripple,
                             cancel_after_ripple,
+                            create_tx_hash: Some(create_tx_hash.clone()),
                         },
                     );
                     opened_native_escrow = Some(MirroredNativeEscrow {
@@ -1803,16 +1886,17 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                         cancel_after_turn: escrow.cancel_after_turn,
                         finish_after_ripple,
                         cancel_after_ripple,
+                        create_tx_hash: Some(create_tx_hash),
                     });
                 } else {
                     self.custody_escrows.insert(next_escrow_id);
                     if let Some(before) = pre_seat {
-                        self.mirror_seat_free_delta_after_action(seat, &before)?;
+                        self.mirror_seat_free_delta_after_action(seat, before)?;
                     }
                 }
             }
             MarketAction::CancelExpiredEscrow { seat, escrow_id } => {
-                if let Some(rec) = self.native_escrows.remove(&escrow_id) {
+                if let Some(rec) = self.native_escrows.get(&escrow_id).cloned() {
                     let (_, now_close) = self.client.validated_close_time()?;
                     if now_close <= rec.cancel_after_ripple {
                         let _ = self
@@ -1826,18 +1910,22 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                         rec.xrpl_sequence,
                         None,
                     )?;
-                    if res != "tesSUCCESS" {
+                    if res != "tesSUCCESS"
+                        && !(res == "tecNO_TARGET"
+                            && self.verify_native_escrow_absent_after_create(&rec)?)
+                    {
                         return Err(StewardError::StandAlone(StandAloneError::TxFailed {
                             tx_type: "EscrowCancel".to_string(),
                             result: res,
                         }));
                     }
+                    self.native_escrows.remove(&escrow_id);
                     closed_native_escrow_id = Some(escrow_id);
                 } else {
                     let _ = escrow_before;
                     self.custody_escrows.remove(&escrow_id);
                     if let Some(before) = pre_seat {
-                        self.mirror_seat_free_delta_after_action(seat, &before)?;
+                        self.mirror_seat_free_delta_after_action(seat, before)?;
                     }
                 }
             }
@@ -1852,7 +1940,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                             .saturating_mul(120),
                 )
                 .map_err(|_| StewardError::Protocol("Check expiration overflow".into()))?;
-                let check_id = submit_check_create(
+                let (check_id, create_tx_hash) = submit_check_create_with_hash(
                     self.client,
                     &self.seat_accounts[usize::from(seat)],
                     &dest_addr,
@@ -1868,6 +1956,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                         payee_seat: check.payee,
                         amount_milli: check.send_max,
                         check_id: check_id.clone(),
+                        create_tx_hash: Some(create_tx_hash.clone()),
                     },
                 );
                 opened_native_check = Some(MirroredNativeCheck {
@@ -1879,27 +1968,32 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     due_turn: check.due_turn,
                     expiration_turn: check.expiration_turn,
                     xrpl_check_id: check_id,
+                    create_tx_hash: Some(create_tx_hash),
                 });
             }
             MarketAction::CancelCheck { seat, check_id } => {
-                if let Some(rec) = self.native_checks.remove(&check_id) {
+                if let Some(rec) = self.native_checks.get(&check_id).cloned() {
                     let res = submit_check_cancel(
                         self.client,
                         &self.seat_accounts[usize::from(seat)],
                         &rec.check_id,
                     )?;
-                    if res != "tesSUCCESS" {
+                    if res != "tesSUCCESS"
+                        && !((res == "tecNO_TARGET" || res == "tecNO_ENTRY")
+                            && self.verify_native_check_absent_after_create(&rec)?)
+                    {
                         return Err(StewardError::StandAlone(StandAloneError::TxFailed {
                             tx_type: "CheckCancel".to_string(),
                             result: res,
                         }));
                     }
+                    self.native_checks.remove(&check_id);
                     closed_native_check_id = Some(check_id);
                 }
             }
             MarketAction::FlagWashFreeze { inspector, .. } => {
                 if let Some(before) = pre_seat {
-                    self.mirror_seat_free_delta_after_action(inspector, &before)?;
+                    self.mirror_seat_free_delta_after_action(inspector, before)?;
                 }
             }
             MarketAction::RecordIntentPledge { .. } | MarketAction::StandForOffice { .. } => {}
@@ -1916,7 +2010,6 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                 batches_verified_delta,
                 inner_legs_verified_delta,
             })?;
-        let _ = self.observe_validated_header()?;
         Ok(())
     }
 
@@ -2200,6 +2293,219 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         }
         Err(StewardError::Protocol(
             "account_objects escrow pagination exceeded 64 pages".into(),
+        ))
+    }
+
+    fn verify_native_escrow_absent_after_create(
+        &self,
+        rec: &NativeEscrowRecord,
+    ) -> Result<bool, StewardError> {
+        let Some(ref create_tx_hash) = rec.create_tx_hash else {
+            return Ok(false);
+        };
+        let owner_acc = self
+            .seat_accounts
+            .get(usize::from(rec.owner_seat))
+            .ok_or(StewardError::Engine(EngineError::InvalidSeat(rec.owner_seat)))?;
+        let dest_addr = self
+            .seat_accounts
+            .get(usize::from(rec.dest_seat))
+            .map(StandAloneAccount::address);
+
+        let tx_reply = match self.client.lookup_tx(create_tx_hash) {
+            Ok(reply) => reply,
+            Err(StewardError::StandAlone(StandAloneError::Rpc { ref error, .. }))
+            | Err(StewardError::Ledger(LedgerError::Rpc { ref error, .. }))
+                if error == "txnNotFound" =>
+            {
+                return Ok(false);
+            }
+            Err(err) => return Err(err),
+        };
+        if tx_reply.get("validated").and_then(Value::as_bool) != Some(true) {
+            return Ok(false);
+        }
+        let create_result = tx_reply
+            .get("meta")
+            .and_then(|m| m.get("TransactionResult"))
+            .and_then(Value::as_str);
+        if create_result != Some("tesSUCCESS") {
+            return Ok(false);
+        }
+        let tx_obj = tx_reply
+            .get("tx_json")
+            .or_else(|| tx_reply.get("tx"))
+            .unwrap_or(&tx_reply);
+        if tx_obj.get("TransactionType").and_then(Value::as_str) != Some("EscrowCreate") {
+            return Ok(false);
+        }
+        if tx_obj.get("Account").and_then(Value::as_str) != Some(owner_acc.address()) {
+            return Ok(false);
+        }
+        if !tx_obj
+            .get("Condition")
+            .and_then(Value::as_str)
+            .is_some_and(|cond| cond.eq_ignore_ascii_case(&rec.condition_hex))
+        {
+            return Ok(false);
+        }
+        let created_seq = tx_obj
+            .get("TicketSequence")
+            .and_then(Value::as_u64)
+            .filter(|&seq| seq > 0)
+            .or_else(|| tx_obj.get("Sequence").and_then(Value::as_u64));
+        if created_seq != Some(u64::from(rec.xrpl_sequence)) {
+            return Ok(false);
+        }
+
+        let mut marker: Option<Value> = None;
+        for _ in 0..64 {
+            let mut req = json!({
+                "account": owner_acc.address(),
+                "type": "escrow",
+                "ledger_index": "validated",
+                "limit": 400
+            });
+            if let Some(m) = marker.take()
+                && let Some(obj) = req.as_object_mut()
+            {
+                obj.insert("marker".to_string(), m);
+            }
+            let reply = self.client.rpc_call("account_objects", req)?;
+            let Some(objs) = reply.get("account_objects").and_then(Value::as_array) else {
+                return Err(StewardError::Protocol(
+                    "account_objects reply missing account_objects array".into(),
+                ));
+            };
+            for obj in objs {
+                let entry_type = obj
+                    .get("LedgerEntryType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Escrow");
+                if entry_type != "Escrow" {
+                    continue;
+                }
+                let matches_prev_tx = obj
+                    .get("PreviousTxnID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|h| h.eq_ignore_ascii_case(create_tx_hash));
+                let matches_seq = obj.get("OfferSequence").and_then(Value::as_u64)
+                    == Some(u64::from(rec.xrpl_sequence));
+                let matches_fallback = obj.get("PreviousTxnID").is_none()
+                    && obj.get("OfferSequence").is_none()
+                    && obj
+                        .get("Condition")
+                        .and_then(Value::as_str)
+                        .is_some_and(|cond| cond.eq_ignore_ascii_case(&rec.condition_hex))
+                    && obj.get("Destination").and_then(Value::as_str) == dest_addr;
+                if matches_prev_tx || matches_seq || matches_fallback {
+                    return Ok(false);
+                }
+            }
+            match reply.get("marker").filter(|v| !v.is_null()) {
+                Some(next) => marker = Some(next.clone()),
+                None => return Ok(true),
+            }
+        }
+        Err(StewardError::Protocol(
+            "account_objects escrow pagination exceeded 64 pages".into(),
+        ))
+    }
+
+    fn verify_native_check_absent_after_create(
+        &self,
+        rec: &NativeCheckRecord,
+    ) -> Result<bool, StewardError> {
+        let Some(ref create_tx_hash) = rec.create_tx_hash else {
+            return Ok(false);
+        };
+        let drawer_acc = self
+            .seat_accounts
+            .get(usize::from(rec.drawer_seat))
+            .ok_or(StewardError::Engine(EngineError::InvalidSeat(
+                rec.drawer_seat,
+            )))?;
+
+        let tx_reply = match self.client.lookup_tx(create_tx_hash) {
+            Ok(reply) => reply,
+            Err(StewardError::StandAlone(StandAloneError::Rpc { ref error, .. }))
+            | Err(StewardError::Ledger(LedgerError::Rpc { ref error, .. }))
+                if error == "txnNotFound" =>
+            {
+                return Ok(false);
+            }
+            Err(err) => return Err(err),
+        };
+        if tx_reply.get("validated").and_then(Value::as_bool) != Some(true) {
+            return Ok(false);
+        }
+        let meta = tx_reply.get("meta").unwrap_or(&Value::Null);
+        let create_result = meta.get("TransactionResult").and_then(Value::as_str);
+        if create_result != Some("tesSUCCESS") {
+            return Ok(false);
+        }
+        let tx_obj = tx_reply
+            .get("tx_json")
+            .or_else(|| tx_reply.get("tx"))
+            .unwrap_or(&tx_reply);
+        if tx_obj.get("TransactionType").and_then(Value::as_str) != Some("CheckCreate") {
+            return Ok(false);
+        }
+        if tx_obj.get("Account").and_then(Value::as_str) != Some(drawer_acc.address()) {
+            return Ok(false);
+        }
+        if !crate::codec::extract_created_ledger_index(meta, "Check")
+            .is_ok_and(|created| created.eq_ignore_ascii_case(&rec.check_id))
+        {
+            return Ok(false);
+        }
+
+        let mut marker: Option<Value> = None;
+        for _ in 0..64 {
+            let mut req = json!({
+                "account": drawer_acc.address(),
+                "type": "check",
+                "ledger_index": "validated",
+                "limit": 400
+            });
+            if let Some(m) = marker.take()
+                && let Some(obj) = req.as_object_mut()
+            {
+                obj.insert("marker".to_string(), m);
+            }
+            let reply = self.client.rpc_call("account_objects", req)?;
+            let Some(objs) = reply.get("account_objects").and_then(Value::as_array) else {
+                return Err(StewardError::Protocol(
+                    "account_objects reply missing account_objects array".into(),
+                ));
+            };
+            for obj in objs {
+                let entry_type = obj
+                    .get("LedgerEntryType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Check");
+                if entry_type != "Check" {
+                    continue;
+                }
+                let matches_index = obj
+                    .get("index")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(&rec.check_id));
+                let matches_prev_tx = obj
+                    .get("PreviousTxnID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|h| h.eq_ignore_ascii_case(create_tx_hash));
+                if matches_index || matches_prev_tx {
+                    return Ok(false);
+                }
+            }
+            match reply.get("marker").filter(|v| !v.is_null()) {
+                Some(next) => marker = Some(next.clone()),
+                None => return Ok(true),
+            }
+        }
+        Err(StewardError::Protocol(
+            "account_objects check pagination exceeded 64 pages".into(),
         ))
     }
 
@@ -2785,6 +3091,20 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         let turn_beacon = derive_drand_beacon(drand_signature)?;
         let prev_engine = self.engine.clone();
         let prev_digests_len = self.live_state_digests.len();
+        let prev_native_escrows = self.native_escrows.clone();
+        let prev_custody_escrows = self.custody_escrows.clone();
+        let prev_native_checks = self.native_checks.clone();
+        let prev_credit_tiers = self.last_credit_tiers.clone();
+        let prev_identities = self.last_identities.clone();
+        let prev_charter_holders = self.last_charter_holders.clone();
+        let prev_cartel_domain_ids = self.cartel_domain_ids.clone();
+        let prev_cartel_member_credentials = self.cartel_member_credentials.clone();
+        let prev_oracle_update_time = self.last_oracle_update_time;
+        let prev_batches_verified = self.total_batches_verified;
+        let prev_inner_legs_verified = self.total_inner_legs_verified;
+        let prev_window = self.window;
+        let prev_last_observed_ledger = self.last_observed_ledger;
+
         let receipt = if let Some(anchor_proof) = anchor {
             self.engine.sweep_turn_with_anchored_drand(
                 anchor_proof,
@@ -2797,57 +3117,94 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         };
         self.live_state_digests.push(receipt.post_state_digest);
 
-        let (batch_hashes, batch_inner_legs_verified, oracle_tx_hashes) =
-            match self.sweep_xrpl_steps_and_parity(&receipt, &preimage_by_escrow, turn_beacon) {
-                Ok(res) => res,
-                Err(err) => {
-                    // Preserve retryability in `TurnPhase::Reveal` if any XRPL sweep step fails transiently.
-                    self.engine = prev_engine;
-                    self.live_state_digests.truncate(prev_digests_len);
-                    return Err(err);
-                }
-            };
-        let batch_count = batch_hashes.len();
-        self.total_batches_verified += batch_count;
-        self.total_inner_legs_verified += batch_inner_legs_verified;
+        match self.sweep_turn_xrpl_and_commit(
+            turn,
+            anchor,
+            drand_round,
+            drand_signature,
+            commit_deadline_unix,
+            turn_beacon,
+            &receipt,
+            &preimage_by_escrow,
+        ) {
+            Ok(summary) => Ok(summary),
+            Err(err) => {
+                // Restore full Steward mirror state alongside TurnEngine so TurnPhase::Reveal remains cleanly retryable.
+                self.engine = prev_engine;
+                self.live_state_digests.truncate(prev_digests_len);
+                self.native_escrows = prev_native_escrows;
+                self.custody_escrows = prev_custody_escrows;
+                self.native_checks = prev_native_checks;
+                self.last_credit_tiers = prev_credit_tiers;
+                self.last_identities = prev_identities;
+                self.last_charter_holders = prev_charter_holders;
+                self.cartel_domain_ids = prev_cartel_domain_ids;
+                self.cartel_member_credentials = prev_cartel_member_credentials;
+                self.last_oracle_update_time = prev_oracle_update_time;
+                self.total_batches_verified = prev_batches_verified;
+                self.total_inner_legs_verified = prev_inner_legs_verified;
+                self.window = prev_window;
+                self.last_observed_ledger = prev_last_observed_ledger;
+                Err(err)
+            }
+        }
+    }
 
-        // 7. Record LoggedTurn for offline `replay_season` verification (`#51` + Card 4a.2 `L_anchor`).
-        let public_receipt = public_sweep_receipt_from_turn_engine_receipt(&receipt);
+    #[allow(clippy::too_many_arguments)]
+    fn sweep_turn_xrpl_and_commit(
+        &mut self,
+        turn: u8,
+        anchor: Option<&DrandLedgerAnchorProof>,
+        drand_round: u64,
+        drand_signature: &[u8],
+        commit_deadline_unix: u64,
+        turn_beacon: [u8; 32],
+        receipt: &league_core::SweepReceipt,
+        preimage_by_escrow: &BTreeMap<u64, [u8; 32]>,
+    ) -> Result<TurnSettlementSummary, StewardError> {
+        let (batch_hashes, batch_inner_legs_verified, oracle_tx_hashes) =
+            self.sweep_xrpl_steps_and_parity(receipt, preimage_by_escrow, turn_beacon)?;
+        let batch_count = batch_hashes.len();
+
+        let (settled_ledger_index, new_ripple_close) = self.client.validated_close_time()?;
+        if ledger_went_backwards(self.last_observed_ledger, settled_ledger_index) {
+            return Err(StewardError::LedgerRewind {
+                previous_ledger: self.last_observed_ledger,
+                observed_ledger: settled_ledger_index,
+            });
+        }
+        let next_window = if self.engine.state().phase == TurnPhase::TalkAndMarket {
+            let schedule = self.engine.state().spec.drand_schedule.ok_or_else(|| {
+                StewardError::Protocol("missing drand_schedule on active Game engine".into())
+            })?;
+            Some(build_turn_window(
+                self.engine.state().turn,
+                new_ripple_close,
+                self.turn_span_ripple_secs,
+                self.engine.state().spec.cancel_lock_bps,
+                schedule,
+            )?)
+        } else {
+            None
+        };
+
+        let public_receipt = public_sweep_receipt_from_turn_engine_receipt(receipt);
         let cancel_lock_engaged = self.turn_cancel_lock_at.is_some();
         let rejected_market_actions = self.turn_rejected_count;
         let cloned_anchor = anchor.cloned();
-        self.logged_turns.push(LoggedTurn {
+        let next_logged_turn = LoggedTurn {
             turn,
-            market_actions: std::mem::take(&mut self.turn_market_actions),
-            cancel_lock_at: self.turn_cancel_lock_at.take(),
+            market_actions: self.turn_market_actions.clone(),
+            cancel_lock_at: self.turn_cancel_lock_at,
             commit_deadline_unix: Some(commit_deadline_unix),
-            commitments: std::mem::take(&mut self.turn_commitments),
-            reveals: std::mem::take(&mut self.turn_reveals),
+            commitments: self.turn_commitments.clone(),
+            reveals: self.turn_reveals.clone(),
             turn_beacon,
             drand_round: Some(drand_round),
             drand_signature: Some(drand_signature.to_vec()),
             drand_anchor: cloned_anchor.clone(),
             eval_vrf_proof: None,
             drawn_shocks: receipt.newly_drawn_shocks.clone(),
-        });
-        self.turn_rejected_count = 0;
-
-        let (settled_ledger_index, new_ripple_close) = self.observe_validated_header()?;
-        let next_window = if self.engine.state().phase == TurnPhase::TalkAndMarket {
-            let schedule = self.engine.state().spec.drand_schedule.ok_or_else(|| {
-                StewardError::Protocol("missing drand_schedule on active Game engine".into())
-            })?;
-            let win = build_turn_window(
-                self.engine.state().turn,
-                new_ripple_close,
-                self.turn_span_ripple_secs,
-                self.engine.state().spec.cancel_lock_bps,
-                schedule,
-            )?;
-            self.window = win;
-            Some(win)
-        } else {
-            None
         };
 
         let awarded_charters: Vec<MirroredCharter> = receipt
@@ -2872,10 +3229,24 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             settled_ledger_index,
             next_window,
             cartel_domain_ids: self.cartel_domain_ids.clone(),
+            cartel_member_credentials: self.cartel_member_credentials.clone(),
             awarded_charters,
             batch_count,
             batch_inner_legs_verified,
         })?;
+
+        self.last_observed_ledger = self.last_observed_ledger.max(settled_ledger_index);
+        if let Some(win) = next_window {
+            self.window = win;
+        }
+        self.total_batches_verified += batch_count;
+        self.total_inner_legs_verified += batch_inner_legs_verified;
+        self.logged_turns.push(next_logged_turn);
+        self.turn_market_actions.clear();
+        self.turn_cancel_lock_at = None;
+        self.turn_commitments.clear();
+        self.turn_reveals.clear();
+        self.turn_rejected_count = 0;
 
         Ok(TurnSettlementSummary {
             turn,
@@ -2922,7 +3293,10 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     "500",
                     None,
                 )?;
-                if res != "tesSUCCESS" {
+                if res != "tesSUCCESS"
+                    && !(res == "tecNO_TARGET"
+                        && self.verify_native_escrow_absent_after_create(&rec)?)
+                {
                     return Err(StewardError::StandAlone(StandAloneError::TxFailed {
                         tx_type: "EscrowFinish(vault)".to_string(),
                         result: res,
@@ -2948,7 +3322,10 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     rec.xrpl_sequence,
                     None,
                 )?;
-                if res != "tesSUCCESS" {
+                if res != "tesSUCCESS"
+                    && !(res == "tecNO_TARGET"
+                        && self.verify_native_escrow_absent_after_create(&rec)?)
+                {
                     return Err(StewardError::StandAlone(StandAloneError::TxFailed {
                         tx_type: "EscrowCancel(vault)".to_string(),
                         result: res,
@@ -2963,6 +3340,12 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         // 2. Execute Step-3 native CheckCash on `xrpld` (recording cashes and bounces).
         for &cid in &receipt.checks_cashed {
             if let Some(rec) = self.native_checks.get(&cid).cloned() {
+                if rec.create_tx_hash.is_some()
+                    && self.verify_native_check_absent_after_create(&rec)?
+                {
+                    self.native_checks.remove(&cid);
+                    continue;
+                }
                 let drawer_bal = self
                     .read_seat_balances_milli(rec.drawer_seat)?
                     .get(&self.cred_currency)
@@ -2988,7 +3371,10 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     &self.cred_currency,
                     rec.amount_milli,
                 )?;
-                if res != "tesSUCCESS" {
+                if res != "tesSUCCESS"
+                    && !((res == "tecNO_TARGET" || res == "tecNO_ENTRY")
+                        && self.verify_native_check_absent_after_create(&rec)?)
+                {
                     return Err(StewardError::StandAlone(StandAloneError::TxFailed {
                         tx_type: "CheckCash".to_string(),
                         result: res,
@@ -2999,6 +3385,12 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         }
         for &cid in &receipt.checks_bounced {
             if let Some(rec) = self.native_checks.get(&cid).cloned() {
+                if rec.create_tx_hash.is_some()
+                    && self.verify_native_check_absent_after_create(&rec)?
+                {
+                    self.native_checks.remove(&cid);
+                    continue;
+                }
                 let drawer_bal = self
                     .read_seat_balances_milli(rec.drawer_seat)?
                     .get(&self.cred_currency)
@@ -3484,23 +3876,21 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         &mut self,
         receipt: &league_core::SweepReceipt,
     ) -> Result<(), StewardError> {
-        let state = self.engine.state();
+        let state = self.engine.state().clone();
         let n = usize::from(state.spec.seat_count);
 
         for s_idx in 0..n {
             let new_tier = state.seats[s_idx].credit_tier;
             if new_tier != self.last_credit_tiers[s_idx] {
                 let old_cred = credit_tier_credential(self.last_credit_tiers[s_idx]);
-                delete_credential(
+                delete_credential_if_present(
                     self.client,
                     &self.steward_account,
                     self.seat_accounts[s_idx].address(),
                     old_cred,
                 )?;
-                issue_and_accept_credential(
-                    self.client,
-                    &self.steward_account,
-                    &self.seat_accounts[s_idx],
+                self.ensure_credential_issued_and_accepted(
+                    s_idx,
                     credit_tier_credential(new_tier),
                     None,
                     None,
@@ -3510,16 +3900,14 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
 
             let new_id = state.seats[s_idx].identity;
             if new_id != self.last_identities[s_idx] {
-                delete_credential(
+                delete_credential_if_present(
                     self.client,
                     &self.steward_account,
                     self.seat_accounts[s_idx].address(),
                     seat_identity_credential(self.last_identities[s_idx]),
                 )?;
-                issue_and_accept_credential(
-                    self.client,
-                    &self.steward_account,
-                    &self.seat_accounts[s_idx],
+                self.ensure_credential_issued_and_accepted(
+                    s_idx,
                     seat_identity_credential(new_id),
                     None,
                     None,
@@ -3530,10 +3918,21 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
 
         for &(role, winner) in &receipt.charters_awarded {
             let w_idx = usize::from(winner);
-            if let Some(acc) = self.seat_accounts.get(w_idx) {
+            if w_idx < self.seat_accounts.len() {
                 let (_, now_close) = self.client.validated_close_time()?;
-                let exp = u32::try_from(now_close + 3_600)
-                    .map_err(|_| StewardError::Protocol("charter expiry overflow".into()))?;
+                let expires_turn = state
+                    .charters
+                    .iter()
+                    .find(|c| c.role == role && c.holder == winner)
+                    .map_or_else(|| receipt.turn.saturating_add(6), |c| c.expires_at_turn);
+                let remaining_turns =
+                    u64::from(expires_turn.saturating_sub(receipt.turn).max(1));
+                let exp = charter_credential_expiration_ripple(
+                    now_close,
+                    remaining_turns,
+                    self.turn_span_ripple_secs,
+                    state.spec.drand_schedule,
+                )?;
                 let cred_name = match role {
                     league_core::CharterRole::ClearinghouseBroker => "CHARTER_BROKER",
                     league_core::CharterRole::CustomsInspector => "CHARTER_INSPECTOR",
@@ -3551,10 +3950,8 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                 }
                 let uri_hex =
                     hex::encode_upper(format!("turn:{}:seat:{winner}", receipt.turn).as_bytes());
-                issue_and_accept_credential(
-                    self.client,
-                    &self.steward_account,
-                    acc,
+                self.ensure_credential_issued_and_accepted(
+                    w_idx,
                     cred_name,
                     Some(exp),
                     Some(&uri_hex),
@@ -3566,31 +3963,68 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         for domain in &state.domains {
             let label = format!("CARTEL_{}", domain.domain_id);
             let existing = self.cartel_domain_ids.get(&domain.domain_id).cloned();
+            let tracked = self
+                .cartel_member_credentials
+                .get(&domain.domain_id)
+                .cloned()
+                .unwrap_or_default();
             if existing.is_none() {
                 for &member in &domain.members {
-                    if let Some(acc) = self.seat_accounts.get(usize::from(member)) {
-                        issue_and_accept_credential(
+                    let m_idx = usize::from(member);
+                    if m_idx < self.seat_accounts.len() {
+                        self.ensure_credential_issued_and_accepted(m_idx, &label, None, None)?;
+                    }
+                }
+                let dom_id = match self.find_cartel_domain_on_ledger(&label)? {
+                    Some(id) => id,
+                    None => set_permissioned_domain(
+                        self.client,
+                        &self.steward_account,
+                        None,
+                        &[label.as_str()],
+                    )?,
+                };
+                self.cartel_domain_ids.insert(domain.domain_id, dom_id);
+            } else {
+                let mut to_revoke: BTreeSet<u8> =
+                    tracked.difference(&domain.members).copied().collect();
+                for &evicted in &receipt.cartel_evictions {
+                    if !domain.members.contains(&evicted) {
+                        to_revoke.insert(evicted);
+                    }
+                }
+                for seat in to_revoke {
+                    if let Some(acc) = self.seat_accounts.get(usize::from(seat)) {
+                        delete_credential_if_present(
                             self.client,
                             &self.steward_account,
-                            acc,
+                            acc.address(),
                             &label,
-                            None,
-                            None,
                         )?;
                     }
                 }
-                let dom_id = set_permissioned_domain(
-                    self.client,
-                    &self.steward_account,
-                    None,
-                    &[label.as_str()],
-                )?;
-                self.cartel_domain_ids.insert(domain.domain_id, dom_id);
-            } else {
-                for &evicted in &receipt.cartel_evictions {
-                    if !domain.members.contains(&evicted)
-                        && let Some(acc) = self.seat_accounts.get(usize::from(evicted))
-                    {
+                for &admitted in domain.members.difference(&tracked) {
+                    let a_idx = usize::from(admitted);
+                    if a_idx < self.seat_accounts.len() {
+                        self.ensure_credential_issued_and_accepted(a_idx, &label, None, None)?;
+                    }
+                }
+            }
+            self.cartel_member_credentials
+                .insert(domain.domain_id, domain.members.clone());
+        }
+        let live_domain_ids: BTreeSet<u8> = state.domains.iter().map(|d| d.domain_id).collect();
+        let stale_domains: Vec<u8> = self
+            .cartel_member_credentials
+            .keys()
+            .copied()
+            .filter(|id| !live_domain_ids.contains(id))
+            .collect();
+        for dom_id in stale_domains {
+            let label = format!("CARTEL_{dom_id}");
+            if let Some(prev_members) = self.cartel_member_credentials.remove(&dom_id) {
+                for seat in prev_members {
+                    if let Some(acc) = self.seat_accounts.get(usize::from(seat)) {
                         delete_credential_if_present(
                             self.client,
                             &self.steward_account,
@@ -3602,6 +4036,173 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             }
         }
         Ok(())
+    }
+
+    fn ensure_credential_issued_and_accepted(
+        &self,
+        seat_idx: usize,
+        credential_type_ascii: &str,
+        expiration_ripple_secs: Option<u32>,
+        uri_hex: Option<&str>,
+    ) -> Result<(), StewardError> {
+        let subject_acc = &self.seat_accounts[seat_idx];
+        match issue_and_accept_credential(
+            self.client,
+            &self.steward_account,
+            subject_acc,
+            credential_type_ascii,
+            expiration_ripple_secs,
+            uri_hex,
+        ) {
+            Ok(()) => Ok(()),
+            Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
+                if result == "tecDUPLICATE" =>
+            {
+                let Some(accepted_flag) =
+                    self.inspect_credential_on_ledger(subject_acc.address(), credential_type_ascii)?
+                else {
+                    return Err(StewardError::StandAlone(StandAloneError::TxFailed {
+                        tx_type: "CredentialCreate".to_string(),
+                        result: "tecDUPLICATE".to_string(),
+                    }));
+                };
+                if accepted_flag == Some(false) {
+                    let cred_hex = hex::encode_upper(credential_type_ascii.as_bytes());
+                    let accept_tx = json!({
+                        "TransactionType": "CredentialAccept",
+                        "Account": subject_acc.address(),
+                        "Issuer": self.steward_account.address(),
+                        "CredentialType": cred_hex
+                    });
+                    match self
+                        .client
+                        .submit_raw_signed_tx(subject_acc, accept_tx, None, None, false)
+                    {
+                        Ok((_, reply)) => {
+                            let res = reply_transaction_result(&reply);
+                            if res != "tesSUCCESS" && res != "tecDUPLICATE" {
+                                return Err(StewardError::StandAlone(StandAloneError::TxFailed {
+                                    tx_type: "CredentialAccept".to_string(),
+                                    result: res,
+                                }));
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn inspect_credential_on_ledger(
+        &self,
+        subject_address: &str,
+        credential_type_ascii: &str,
+    ) -> Result<Option<Option<bool>>, StewardError> {
+        const LSF_ACCEPTED: u64 = 0x0001_0000;
+        let expected_hex = hex::encode_upper(credential_type_ascii.as_bytes());
+        let mut marker: Option<Value> = None;
+        for _ in 0..64 {
+            let mut req = json!({
+                "account": subject_address,
+                "type": "credential",
+                "ledger_index": "validated",
+                "limit": 400
+            });
+            if let Some(m) = marker.take()
+                && let Some(obj) = req.as_object_mut()
+            {
+                obj.insert("marker".to_string(), m);
+            }
+            let reply = self.client.rpc_call("account_objects", req)?;
+            let Some(objs) = reply.get("account_objects").and_then(Value::as_array) else {
+                return Err(StewardError::Protocol(
+                    "account_objects reply missing account_objects array".into(),
+                ));
+            };
+            for obj in objs {
+                if obj.get("LedgerEntryType").and_then(Value::as_str) != Some("Credential") {
+                    continue;
+                }
+                let matches_issuer = obj.get("Issuer").and_then(Value::as_str)
+                    == Some(self.steward_account.address());
+                let matches_type = obj
+                    .get("CredentialType")
+                    .and_then(Value::as_str)
+                    .is_some_and(|ct| ct.eq_ignore_ascii_case(&expected_hex));
+                if matches_issuer && matches_type {
+                    let accepted = obj
+                        .get("Flags")
+                        .and_then(Value::as_u64)
+                        .map(|f| (f & LSF_ACCEPTED) != 0);
+                    return Ok(Some(accepted));
+                }
+            }
+            match reply.get("marker").filter(|v| !v.is_null()) {
+                Some(next) => marker = Some(next.clone()),
+                None => return Ok(None),
+            }
+        }
+        Err(StewardError::Protocol(
+            "account_objects credential pagination exceeded 64 pages".into(),
+        ))
+    }
+
+    fn find_cartel_domain_on_ledger(&self, label: &str) -> Result<Option<String>, StewardError> {
+        let expected_hex = hex::encode_upper(label.as_bytes());
+        let mut marker: Option<Value> = None;
+        for _ in 0..64 {
+            let mut req = json!({
+                "account": self.steward_account.address(),
+                "type": "permissioned_domain",
+                "ledger_index": "validated",
+                "limit": 400
+            });
+            if let Some(m) = marker.take()
+                && let Some(obj) = req.as_object_mut()
+            {
+                obj.insert("marker".to_string(), m);
+            }
+            let reply = self.client.rpc_call("account_objects", req)?;
+            let Some(objs) = reply.get("account_objects").and_then(Value::as_array) else {
+                return Err(StewardError::Protocol(
+                    "account_objects reply missing account_objects array".into(),
+                ));
+            };
+            for obj in objs {
+                if obj.get("LedgerEntryType").and_then(Value::as_str) != Some("PermissionedDomain")
+                {
+                    continue;
+                }
+                let Some(accepted) = obj.get("AcceptedCredentials").and_then(Value::as_array)
+                else {
+                    continue;
+                };
+                let matches = accepted.iter().any(|entry| {
+                    let cred = entry.get("Credential").unwrap_or(entry);
+                    cred.get("Issuer").and_then(Value::as_str)
+                        == Some(self.steward_account.address())
+                        && cred
+                            .get("CredentialType")
+                            .and_then(Value::as_str)
+                            .is_some_and(|ct| ct.eq_ignore_ascii_case(&expected_hex))
+                });
+                if matches
+                    && let Some(idx) = obj.get("index").and_then(Value::as_str)
+                {
+                    return Ok(Some(idx.to_string()));
+                }
+            }
+            match reply.get("marker").filter(|v| !v.is_null()) {
+                Some(next) => marker = Some(next.clone()),
+                None => return Ok(None),
+            }
+        }
+        Err(StewardError::Protocol(
+            "account_objects permissioned_domain pagination exceeded 64 pages".into(),
+        ))
     }
 
     fn publish_turn_oracle_update(
@@ -4108,6 +4709,24 @@ fn seat_identity_credential(identity: SeatIdentity) -> &'static str {
     }
 }
 
+pub(crate) fn charter_credential_expiration_ripple(
+    base_ripple_close: u64,
+    remaining_turns: u64,
+    turn_span_ripple_secs: u64,
+    drand_schedule: Option<DrandSchedule>,
+) -> Result<u32, StewardError> {
+    let per_turn_secs = turn_span_ripple_secs
+        .max(drand_schedule.map_or(0, |s| s.turn_period_secs))
+        .max(1);
+    let total_secs = remaining_turns
+        .max(1)
+        .checked_mul(per_turn_secs)
+        .and_then(|s| s.checked_add(3_600))
+        .and_then(|s| base_ripple_close.checked_add(s))
+        .ok_or_else(|| StewardError::Protocol("charter expiry overflow".into()))?;
+    u32::try_from(total_secs).map_err(|_| StewardError::Protocol("charter expiry overflow".into()))
+}
+
 fn delete_credential_if_present<C: StewardLedgerClient>(
     client: &C,
     issuer: &StandAloneAccount,
@@ -4207,12 +4826,18 @@ pub(crate) mod tests {
         // (holder, issuer, currency) -> milli
         lines: BTreeMap<(String, String, String), Units>,
         escrows: BTreeMap<(String, u32), (String, String, Units, String)>, // (owner, seq) -> (dest, currency, amt, cond)
+        escrow_prev_txs: BTreeMap<(String, u32), String>,
         checks: BTreeMap<String, (String, String, String, Units)>, // check_id -> (drawer, dest, currency, max)
+        check_prev_txs: BTreeMap<String, String>,
         txs: BTreeMap<String, Value>,
         credentials: BTreeSet<(String, String, String)>,
+        credential_expirations: BTreeMap<(String, String, String), Option<u32>>,
+        permissioned_domains: BTreeMap<String, (String, Value)>,
         obj_seq: u64,
         enable_consensus_headers: bool,
         strict_escrow_finish_target: bool,
+        strict_escrow_cancel_target: bool,
+        strict_check_cash_target: bool,
         strict_credential_delete_missing: bool,
         fail_credential_delete_result: Option<String>,
         fail_credential_delete_transport: bool,
@@ -4283,6 +4908,42 @@ pub(crate) mod tests {
             self.state.borrow_mut().strict_escrow_finish_target = strict;
         }
 
+        pub(crate) fn set_strict_escrow_cancel_target(&self, strict: bool) {
+            self.state.borrow_mut().strict_escrow_cancel_target = strict;
+        }
+
+        pub(crate) fn set_strict_check_cash_target(&self, strict: bool) {
+            self.state.borrow_mut().strict_check_cash_target = strict;
+        }
+
+        pub(crate) fn has_credential(
+            &self,
+            issuer: &str,
+            subject: &str,
+            cred_type_ascii: &str,
+        ) -> bool {
+            let ct = hex::encode_upper(cred_type_ascii.as_bytes());
+            self.state
+                .borrow()
+                .credentials
+                .contains(&(issuer.to_owned(), subject.to_owned(), ct))
+        }
+
+        pub(crate) fn credential_expiration(
+            &self,
+            issuer: &str,
+            subject: &str,
+            cred_type_ascii: &str,
+        ) -> Option<u32> {
+            let ct = hex::encode_upper(cred_type_ascii.as_bytes());
+            self.state
+                .borrow()
+                .credential_expirations
+                .get(&(issuer.to_owned(), subject.to_owned(), ct))
+                .copied()
+                .flatten()
+        }
+
         pub(crate) fn set_strict_credential_delete_missing(&self, strict: bool) {
             self.state.borrow_mut().strict_credential_delete_missing = strict;
         }
@@ -4306,6 +4967,8 @@ pub(crate) mod tests {
             st.rewind_next = false;
             st.force_batch_inner_fail = false;
             st.strict_escrow_finish_target = false;
+            st.strict_escrow_cancel_target = false;
+            st.strict_check_cash_target = false;
             st.strict_credential_delete_missing = false;
             st.fail_credential_delete_result = None;
             st.fail_credential_delete_transport = false;
@@ -4320,9 +4983,13 @@ pub(crate) mod tests {
             st.pending_open_txs.clear();
             st.lines.clear();
             st.escrows.clear();
+            st.escrow_prev_txs.clear();
             st.checks.clear();
+            st.check_prev_txs.clear();
             st.txs.clear();
             st.credentials.clear();
+            st.credential_expirations.clear();
+            st.permissioned_domains.clear();
             st.obj_seq = 0;
         }
 
@@ -4337,6 +5004,8 @@ pub(crate) mod tests {
             st.rewind_next = false;
             st.force_batch_inner_fail = false;
             st.strict_escrow_finish_target = false;
+            st.strict_escrow_cancel_target = false;
+            st.strict_check_cash_target = false;
             st.strict_credential_delete_missing = false;
             st.fail_credential_delete_result = None;
             st.fail_credential_delete_transport = false;
@@ -4352,9 +5021,13 @@ pub(crate) mod tests {
             st.pending_open_txs.clear();
             st.lines.clear();
             st.escrows.clear();
+            st.escrow_prev_txs.clear();
             st.checks.clear();
+            st.check_prev_txs.clear();
             st.txs.clear();
             st.credentials.clear();
+            st.credential_expirations.clear();
+            st.permissioned_domains.clear();
             st.obj_seq = 0;
         }
 
@@ -4555,6 +5228,8 @@ pub(crate) mod tests {
                             (dest, "XRP".to_string(), 1, cond),
                         );
                     }
+                    st.escrow_prev_txs
+                        .insert((account.clone(), effective_seq), tx_hash.to_string());
                 }
                 "EscrowFinish" => {
                     let owner = tx_json
@@ -4566,7 +5241,10 @@ pub(crate) mod tests {
                         .get("OfferSequence")
                         .and_then(Value::as_u64)
                         .unwrap_or(0) as u32;
-                    if let Some((dest, cur, val, issuer)) = st.escrows.remove(&(owner, offer_seq)) {
+                    if let Some((dest, cur, val, issuer)) =
+                        st.escrows.remove(&(owner.clone(), offer_seq))
+                    {
+                        st.escrow_prev_txs.remove(&(owner, offer_seq));
                         if cur != "XRP" {
                             let prev = st
                                 .lines
@@ -4592,14 +5270,19 @@ pub(crate) mod tests {
                         .unwrap_or(0) as u32;
                     if let Some((_, cur, val, issuer)) =
                         st.escrows.remove(&(owner.clone(), offer_seq))
-                        && cur != "XRP"
                     {
-                        let prev = st
-                            .lines
-                            .get(&(owner.clone(), issuer.clone(), cur.clone()))
-                            .copied()
-                            .unwrap_or(0);
-                        st.lines.insert((owner, issuer, cur), prev + val);
+                        st.escrow_prev_txs.remove(&(owner.clone(), offer_seq));
+                        if cur != "XRP" {
+                            let prev = st
+                                .lines
+                                .get(&(owner.clone(), issuer.clone(), cur.clone()))
+                                .copied()
+                                .unwrap_or(0);
+                            st.lines.insert((owner, issuer, cur), prev + val);
+                        }
+                    } else if st.strict_escrow_cancel_target {
+                        result_code = "tecNO_TARGET".to_string();
+                        meta = json!({ "TransactionResult": "tecNO_TARGET" });
                     }
                 }
                 "CheckCreate" => {
@@ -4624,6 +5307,7 @@ pub(crate) mod tests {
                         .to_string();
                     st.checks
                         .insert(cid.clone(), (account.clone(), dest, cur, max_val));
+                    st.check_prev_txs.insert(cid.clone(), tx_hash.to_string());
                     meta = json!({
                         "TransactionResult": "tesSUCCESS",
                         "AffectedNodes": [{
@@ -4641,6 +5325,7 @@ pub(crate) mod tests {
                         .unwrap_or_default()
                         .to_string();
                     if let Some((drawer, dest, cur, _)) = st.checks.remove(&cid) {
+                        st.check_prev_txs.remove(&cid);
                         let issuer = tx_json
                             .get("Amount")
                             .and_then(|a| a.get("issuer"))
@@ -4671,6 +5356,9 @@ pub(crate) mod tests {
                                 .unwrap_or(0);
                             st.lines.insert((dest, issuer, cur), dst_prev + val);
                         }
+                    } else if st.strict_check_cash_target {
+                        result_code = "tecNO_ENTRY".to_string();
+                        meta = json!({ "TransactionResult": "tecNO_ENTRY" });
                     }
                 }
                 "CheckCancel" => {
@@ -4678,7 +5366,12 @@ pub(crate) mod tests {
                         .get("CheckID")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    st.checks.remove(cid);
+                    let removed = st.checks.remove(cid).is_some();
+                    st.check_prev_txs.remove(cid);
+                    if !removed && st.strict_check_cash_target {
+                        result_code = "tecNO_ENTRY".to_string();
+                        meta = json!({ "TransactionResult": "tecNO_ENTRY" });
+                    }
                 }
                 "CredentialCreate" => {
                     let subj = tx_json
@@ -4691,9 +5384,16 @@ pub(crate) mod tests {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    if !st.credentials.insert((account.clone(), subj, ct)) {
+                    let exp = tx_json
+                        .get("Expiration")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok());
+                    let key = (account.clone(), subj, ct);
+                    if !st.credentials.insert(key.clone()) {
                         result_code = "tecDUPLICATE".to_string();
                         meta = json!({ "TransactionResult": "tecDUPLICATE" });
+                    } else {
+                        st.credential_expirations.insert(key, exp);
                     }
                 }
                 "CredentialDelete" => {
@@ -4712,18 +5412,32 @@ pub(crate) mod tests {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    let removed = st.credentials.remove(&(issuer, subj, ct));
+                    let key = (issuer, subj, ct);
                     if let Some(forced) = st.fail_credential_delete_result.clone() {
                         result_code = forced.clone();
                         meta = json!({ "TransactionResult": forced });
-                    } else if !removed && st.strict_credential_delete_missing {
-                        result_code = "tecNO_ENTRY".to_string();
-                        meta = json!({ "TransactionResult": "tecNO_ENTRY" });
+                    } else {
+                        let removed = st.credentials.remove(&key);
+                        st.credential_expirations.remove(&key);
+                        if !removed && st.strict_credential_delete_missing {
+                            result_code = "tecNO_ENTRY".to_string();
+                            meta = json!({ "TransactionResult": "tecNO_ENTRY" });
+                        }
                     }
                 }
                 "PermissionedDomainSet" => {
-                    st.obj_seq += 1;
-                    let did = format!("{:064X}", st.obj_seq);
+                    let did = if let Some(existing_did) =
+                        tx_json.get("DomainID").and_then(Value::as_str)
+                    {
+                        existing_did.to_string()
+                    } else {
+                        st.obj_seq += 1;
+                        format!("{:064X}", st.obj_seq)
+                    };
+                    if let Some(accepted) = tx_json.get("AcceptedCredentials") {
+                        st.permissioned_domains
+                            .insert(did.clone(), (account.clone(), accepted.clone()));
+                    }
                     meta = json!({
                         "TransactionResult": "tesSUCCESS",
                         "AffectedNodes": [{
@@ -5109,10 +5823,59 @@ pub(crate) mod tests {
                                     "Destination": dest,
                                     "OfferSequence": seq,
                                 });
+                                if let Some(prev_tx) =
+                                    st.escrow_prev_txs.get(&(owner.clone(), *seq))
+                                {
+                                    entry["PreviousTxnID"] = Value::String(prev_tx.clone());
+                                }
                                 if cur == "XRP" && !cond_or_issuer.is_empty() {
                                     entry["Condition"] = Value::String(cond_or_issuer.clone());
                                 }
                                 objs.push(entry);
+                            }
+                        }
+                    }
+                    if obj_type == Some("check") {
+                        for (cid, (drawer, dest, _cur, _max_val)) in &st.checks {
+                            if drawer == acct {
+                                let mut entry = json!({
+                                    "LedgerEntryType": "Check",
+                                    "Account": drawer,
+                                    "Destination": dest,
+                                    "index": cid,
+                                });
+                                if let Some(prev_tx) = st.check_prev_txs.get(cid) {
+                                    entry["PreviousTxnID"] = Value::String(prev_tx.clone());
+                                }
+                                objs.push(entry);
+                            }
+                        }
+                    }
+                    if obj_type == Some("credential") {
+                        for key @ (issuer, subj, ct) in &st.credentials {
+                            if subj == acct {
+                                let mut entry = json!({
+                                    "LedgerEntryType": "Credential",
+                                    "Issuer": issuer,
+                                    "Subject": subj,
+                                    "CredentialType": ct,
+                                });
+                                if let Some(Some(exp)) = st.credential_expirations.get(key) {
+                                    entry["Expiration"] = Value::from(*exp);
+                                }
+                                objs.push(entry);
+                            }
+                        }
+                    }
+                    if obj_type == Some("permissioned_domain") {
+                        for (did, (owner, accepted)) in &st.permissioned_domains {
+                            if owner == acct {
+                                objs.push(json!({
+                                    "LedgerEntryType": "PermissionedDomain",
+                                    "Owner": owner,
+                                    "index": did,
+                                    "AcceptedCredentials": accepted,
+                                }));
                             }
                         }
                     }
@@ -7465,6 +8228,7 @@ pub(crate) mod tests {
                 xrpl_check_id: "AA".repeat(32),
                 due_turn: 8,
                 expiration_turn: 12,
+                create_tx_hash: None,
             },
         );
         edge_mat
@@ -7817,6 +8581,428 @@ pub(crate) mod tests {
             Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
                 if result == "tecNO_ENTRY"
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn charter_credential_expiration_tracks_season_mode_turn_span_and_phoenix()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ledger_client::{TestnetFundingConfig, TestnetLedgerClient};
+        use crate::testnet_submit::SubmitPolicy;
+        use league_ledger::client::Testnet;
+        use std::time::Duration;
+
+        let schedule = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 43_200,
+        };
+        let exp_from_period =
+            charter_credential_expiration_ripple(815_000_000, 6, 400, Some(schedule))?;
+        assert_eq!(exp_from_period, 815_000_000 + 6 * 43_200 + 3_600);
+
+        let treasury = StandAloneAccount::generate_ed25519()?;
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        let testnet = Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet")?;
+        let client = TestnetLedgerClient::with_config(
+            &testnet,
+            treasury.clone_ed25519()?,
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 3,
+                max_attempts: 1,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 10,
+                ..TestnetFundingConfig::default()
+            },
+        );
+        let short_schedule = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let table_id = TableId(7419);
+        let (mut spec, deal) =
+            TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 33, short_schedule)?;
+        for seat in &mut spec.seats {
+            seat.initial_cred = 1_000 * UNIT_SCALE;
+        }
+        let mut steward = GameTableSteward::bootstrap_with_ripple_turn_span_and_keyring(
+            &client, spec, 33, deal, 43_200, None,
+        )?;
+        for turn in 1..=6_u8 {
+            steward.advance_to_commit()?;
+            let mut commits = Vec::new();
+            let mut reveals = Vec::new();
+            for s in 0..4_u8 {
+                let mut bundle = SealedOrderBundle::default();
+                if turn == 6 && s == 0 {
+                    bundle.charter_bids.push(CharterBidOrder {
+                        role: CharterRole::ClearinghouseBroker,
+                        bid_cred: UNIT_SCALE,
+                    });
+                }
+                let reveal = OrderReveal {
+                    bundle,
+                    salt: RevealSalt([s.wrapping_add(turn).wrapping_mul(5).max(1); 32]),
+                };
+                let ch = compute_order_commitment(table_id, Turn(turn), Seat(s), &reveal)?;
+                commits.push((s, ch, [s.wrapping_add(turn).wrapping_add(7).max(1); 32]));
+                reveals.push((s, reveal));
+            }
+            let _ = steward.submit_seat_commits_wave(&commits)?;
+            steward.advance_to_reveal()?;
+            steward.submit_seat_reveals_wave(reveals)?;
+            let round = steward.current_window().expected_drand_round;
+            let _ = steward.sweep_turn(round, &quicknet_sig_for_round(round))?;
+        }
+
+        let steward_addr = steward.steward_account().address().to_owned();
+        let seat0_addr = steward
+            .seat_account(0)
+            .ok_or("missing seat 0")?
+            .address()
+            .to_owned();
+        let live_exp = node
+            .credential_expiration(&steward_addr, &seat0_addr, "CHARTER_BROKER")
+            .ok_or("missing live CHARTER_BROKER expiration")?;
+        assert!(
+            u64::from(live_exp) >= 815_000_000 + 6 * 43_200 + 3_600,
+            "expected SeasonMode 6-turn charter expiration >= 262_800s ahead, got {live_exp}"
+        );
+
+        node.wipe_to_fresh_testnet(treasury.address());
+        let rehydrated = steward.rehydrate_if_wiped()?;
+        assert!(rehydrated.is_some());
+        let phoenix_exp = node
+            .credential_expiration(&steward_addr, &seat0_addr, "CHARTER_BROKER")
+            .ok_or("missing post-Phoenix CHARTER_BROKER expiration")?;
+        assert!(
+            u64::from(phoenix_exp) >= 815_000_000 + 6 * 43_200 + 3_600,
+            "expected post-Phoenix SeasonMode 6-turn charter expiration, got {phoenix_exp}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cartel_chair_admissions_and_revocations_sync_on_ledger_credentials()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ledger_client::{TestnetFundingConfig, TestnetLedgerClient};
+        use crate::testnet_submit::SubmitPolicy;
+        use league_ledger::client::Testnet;
+        use std::time::Duration;
+
+        let treasury = StandAloneAccount::generate_ed25519()?;
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        let testnet = Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet")?;
+        let client = TestnetLedgerClient::with_config(
+            &testnet,
+            treasury.clone_ed25519()?,
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 3,
+                max_attempts: 1,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 10,
+                ..TestnetFundingConfig::default()
+            },
+        );
+        let schedule = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let table_id = TableId(7420);
+        let (mut spec, deal) =
+            TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 37, schedule)?;
+        for seat in &mut spec.seats {
+            seat.initial_cred = 500 * UNIT_SCALE;
+        }
+        let mut steward = GameTableSteward::bootstrap(&client, spec, 37, deal)?;
+        let steward_addr = steward.steward_account().address().to_owned();
+        let seat_addrs: Vec<String> = (0..4_u8)
+            .map(|s| {
+                steward
+                    .seat_account(s)
+                    .ok_or("missing seat account")
+                    .map(|acc| acc.address().to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        for turn in 1..=8_u8 {
+            if turn == 4 {
+                steward.submit_market_action(MarketAction::StandForOffice {
+                    seat: 0,
+                    platform: CouncilPlatform {
+                        proposed_tariffs_bps: Vec::new(),
+                        cartel_admissions: vec![(1, 0), (1, 1)],
+                        cartel_revocations: Vec::new(),
+                    },
+                })?;
+            } else if turn == 8 {
+                steward.submit_market_action(MarketAction::StandForOffice {
+                    seat: 0,
+                    platform: CouncilPlatform {
+                        proposed_tariffs_bps: Vec::new(),
+                        cartel_admissions: vec![(1, 2)],
+                        cartel_revocations: vec![(1, 1)],
+                    },
+                })?;
+            }
+
+            steward.advance_to_commit()?;
+            let mut commits = Vec::new();
+            let mut reveals = Vec::new();
+            for s in 0..4_u8 {
+                let mut bundle = SealedOrderBundle::default();
+                if turn == 4 || turn == 8 {
+                    bundle.council_vote = Some(CouncilVoteBallot {
+                        trade_minister: 3,
+                        cartel_chair: 0,
+                    });
+                }
+                let reveal = OrderReveal {
+                    bundle,
+                    salt: RevealSalt([s.wrapping_add(turn).wrapping_mul(11).max(1); 32]),
+                };
+                let ch = compute_order_commitment(table_id, Turn(turn), Seat(s), &reveal)?;
+                commits.push((s, ch, [s.wrapping_add(turn).wrapping_add(13).max(1); 32]));
+                reveals.push((s, reveal));
+            }
+            let _ = steward.submit_seat_commits_wave(&commits)?;
+            steward.advance_to_reveal()?;
+            steward.submit_seat_reveals_wave(reveals)?;
+            let round = steward.current_window().expected_drand_round;
+            let summary = steward.sweep_turn(round, &quicknet_sig_for_round(round))?;
+            if turn == 4 {
+                assert!(node.has_credential(&steward_addr, &seat_addrs[0], "CARTEL_1"));
+                assert!(node.has_credential(&steward_addr, &seat_addrs[1], "CARTEL_1"));
+                assert!(!node.has_credential(&steward_addr, &seat_addrs[2], "CARTEL_1"));
+            } else if turn == 8 {
+                assert!(summary.public_receipt.cartel_evictions.is_empty());
+                assert!(node.has_credential(&steward_addr, &seat_addrs[0], "CARTEL_1"));
+                assert!(!node.has_credential(&steward_addr, &seat_addrs[1], "CARTEL_1"));
+                assert!(node.has_credential(&steward_addr, &seat_addrs[2], "CARTEL_1"));
+            }
+        }
+
+        // Disconnect + reconnect preserves `cartel_member_credentials` via `TurnSwept` replay,
+        // and Phoenix re-creates active Domain 1 credentials for `{0, 2}` only.
+        let disconnected = steward.into_disconnected();
+        let mut reconnected = disconnected.reconnect(&client)?;
+        assert_eq!(
+            reconnected.cartel_member_credentials.get(&1),
+            Some(&BTreeSet::from([0_u8, 2_u8]))
+        );
+        node.wipe_to_fresh_testnet(treasury.address());
+        let _ = reconnected.rehydrate_if_wiped()?;
+        assert!(node.has_credential(&steward_addr, &seat_addrs[0], "CARTEL_1"));
+        assert!(!node.has_credential(&steward_addr, &seat_addrs[1], "CARTEL_1"));
+        assert!(node.has_credential(&steward_addr, &seat_addrs[2], "CARTEL_1"));
+        Ok(())
+    }
+
+    #[test]
+    fn submit_market_action_and_sweep_turn_roll_back_on_xrpl_failures_and_retry_idempotently()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ledger_client::{TestnetFundingConfig, TestnetLedgerClient};
+        use crate::testnet_submit::SubmitPolicy;
+        use league_ledger::client::Testnet;
+        use std::time::Duration;
+
+        let treasury = StandAloneAccount::generate_ed25519()?;
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        let testnet = Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet")?;
+        let client = TestnetLedgerClient::with_config(
+            &testnet,
+            treasury,
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 3,
+                max_attempts: 1,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 10,
+                ..TestnetFundingConfig::default()
+            },
+        );
+        let schedule = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let table_id = TableId(7421);
+        let (mut spec, deal) =
+            TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 41, schedule)?;
+        for seat in &mut spec.seats {
+            seat.initial_cred = 100 * UNIT_SCALE;
+        }
+        let mut steward = GameTableSteward::bootstrap(&client, spec, 41, deal)?;
+
+        // Turn 1: Create Check #1 (cashable on Turn 2), Check #2 (bounces on Turn 2), and Vault Escrow #1.
+        steward.submit_market_action(MarketAction::CreateCheck {
+            seat: 0,
+            check: CheckProposal {
+                payee: 1,
+                asset: AssetId::Cred,
+                send_max: 5 * UNIT_SCALE,
+                deliver_min: 5 * UNIT_SCALE,
+                due_turn: 2,
+                expiration_turn: 6,
+            },
+        })?;
+        let snapshot_digest = steward.engine().state_digest()?;
+        let snapshot_actions = steward.turn_market_actions.len();
+
+        // Inject transient RPC failure on CheckCancel and PostOffer: engine & steward mirrors MUST roll back.
+        node.set_fail_after_submits(0, 1);
+        let cancel_err = steward.submit_market_action(MarketAction::CancelCheck {
+            seat: 0,
+            check_id: 1,
+        });
+        assert!(cancel_err.is_err());
+        assert_eq!(steward.engine().state_digest()?, snapshot_digest);
+        assert_eq!(steward.turn_market_actions.len(), snapshot_actions);
+        assert!(steward.native_checks.contains_key(&1));
+
+        node.set_fail_after_submits(0, 1);
+        let offer_err = steward.submit_market_action(MarketAction::PostOffer {
+            seat: 1,
+            order: OfferProposal {
+                side: OfferSide::Buy,
+                good: AssetId::Raw(0),
+                amount: UNIT_SCALE,
+                price_per_unit_cred: 2 * UNIT_SCALE,
+                domain_id: None,
+                is_hybrid: false,
+            },
+        });
+        assert!(offer_err.is_err());
+        assert_eq!(steward.engine().state_digest()?, snapshot_digest);
+        assert_eq!(steward.turn_market_actions.len(), snapshot_actions);
+
+        steward.submit_market_action(MarketAction::CreateCheck {
+            seat: 0,
+            check: CheckProposal {
+                payee: 1,
+                asset: AssetId::Cred,
+                send_max: 200 * UNIT_SCALE,
+                deliver_min: 200 * UNIT_SCALE,
+                due_turn: 2,
+                expiration_turn: 6,
+            },
+        })?;
+        let escrow_secret = [0x5Au8; 32];
+        let escrow_cond = compute_preimage_condition(&PreimageSecret(escrow_secret))?;
+        steward.submit_market_action(MarketAction::CreateEscrow {
+            seat: 2,
+            escrow: EscrowProposal {
+                destination: 3,
+                asset: AssetId::Cred,
+                amount: 5 * UNIT_SCALE,
+                finish_after_turn: None,
+                cancel_after_turn: 6,
+                condition_hash: Some(escrow_cond),
+                bond: None,
+            },
+        })?;
+        assert!(
+            steward
+                .native_escrows
+                .get(&1)
+                .and_then(|e| e.create_tx_hash.as_ref())
+                .is_some()
+        );
+        assert!(
+            steward
+                .native_checks
+                .get(&1)
+                .and_then(|c| c.create_tx_hash.as_ref())
+                .is_some()
+        );
+
+        // Complete Turn 1 normally.
+        steward.advance_to_commit()?;
+        let mut c1 = Vec::new();
+        let mut r1 = Vec::new();
+        for s in 0..4_u8 {
+            let rev = OrderReveal {
+                bundle: SealedOrderBundle::default(),
+                salt: RevealSalt([s.wrapping_add(1).wrapping_mul(17); 32]),
+            };
+            let ch = compute_order_commitment(table_id, Turn(1), Seat(s), &rev)?;
+            c1.push((s, ch, [s.wrapping_add(19); 32]));
+            r1.push((s, rev));
+        }
+        let _ = steward.submit_seat_commits_wave(&c1)?;
+        steward.advance_to_reveal()?;
+        steward.submit_seat_reveals_wave(r1)?;
+        let round1 = steward.current_window().expected_drand_round;
+        let _ = steward.sweep_turn(round1, &quicknet_sig_for_round(round1))?;
+
+        // Turn 2: Unlock Escrow #1 + present Checks #1 (cashed) and #2 (bounced -> seat 0 tier Aaa -> Bbb).
+        steward.advance_to_commit()?;
+        let mut c2 = Vec::new();
+        let mut r2 = Vec::new();
+        for s in 0..4_u8 {
+            let mut bundle = SealedOrderBundle::default();
+            if s == 1 {
+                bundle.check_cashes = vec![1, 2];
+            } else if s == 3 {
+                bundle.escrow_finishes = vec![EscrowFinishUnlock {
+                    escrow_id: 1,
+                    preimage: Some(PreimageSecret(escrow_secret)),
+                }];
+            }
+            let rev = OrderReveal {
+                bundle,
+                salt: RevealSalt([s.wrapping_add(2).wrapping_mul(23); 32]),
+            };
+            let ch = compute_order_commitment(table_id, Turn(2), Seat(s), &rev)?;
+            c2.push((s, ch, [s.wrapping_add(29); 32]));
+            r2.push((s, rev));
+        }
+        let _ = steward.submit_seat_commits_wave(&c2)?;
+        steward.advance_to_reveal()?;
+        steward.submit_seat_reveals_wave(r2)?;
+
+        // Fail mid-sweep at `CredentialDelete` AFTER EscrowFinish(#1) and CheckCash(#1) executed on-ledger.
+        node.set_strict_escrow_finish_target(true);
+        node.set_strict_check_cash_target(true);
+        node.set_fail_credential_delete_result(Some("tecINTERNAL".to_owned()));
+        let round2 = steward.current_window().expected_drand_round;
+        let sweep_err = steward.sweep_turn(round2, &quicknet_sig_for_round(round2));
+        assert!(matches!(
+            sweep_err,
+            Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
+                if result == "tecINTERNAL"
+        ));
+
+        // Full mirror state MUST be rolled back cleanly to pre-sweep Turn 2 Reveal.
+        assert_eq!(steward.turn(), 2);
+        assert_eq!(steward.phase(), TurnPhase::Reveal);
+        assert!(steward.native_escrows.contains_key(&1));
+        assert!(steward.native_checks.contains_key(&1));
+        assert_eq!(steward.last_credit_tiers[0], CreditTier::Aaa);
+        assert_eq!(steward.logged_turns.len(), 1);
+        assert_eq!(steward.live_state_digests.len(), 1);
+
+        // Clear fault and retry: already-consumed Escrow(#1) & Check(#1) recover idempotently via
+        // validated create_tx_hash + account_objects absence, reaching 0-divergence parity!
+        node.set_fail_credential_delete_result(None);
+        let summary2 = steward.sweep_turn(round2, &quicknet_sig_for_round(round2))?;
+        assert_eq!(summary2.turn, 2);
+        assert!(summary2.public_receipt.escrows_finished.contains(&1));
+        assert!(summary2.public_receipt.checks_cashed.contains(&1));
+        assert!(summary2.public_receipt.checks_bounced.contains(&2));
+        assert!(steward.native_escrows.is_empty());
+        assert!(steward.native_checks.is_empty());
+        assert_eq!(steward.last_credit_tiers[0], CreditTier::Bbb);
+        steward.assert_account_lines_parity()?;
         Ok(())
     }
 }

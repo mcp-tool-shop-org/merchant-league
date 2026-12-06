@@ -1386,6 +1386,21 @@ impl TurnEngine {
                 "sweep_turn requires Reveal phase".to_owned(),
             ));
         }
+        let saved = self.clone();
+        match self.sweep_turn_detailed_with_mode_inner(turn_beacon, sweep_mode) {
+            Ok(out) => Ok(out),
+            Err(err) => {
+                *self = saved;
+                Err(err)
+            }
+        }
+    }
+
+    fn sweep_turn_detailed_with_mode_inner(
+        &mut self,
+        turn_beacon: [u8; 32],
+        sweep_mode: SweepMode,
+    ) -> Result<(SweepReceipt, SweepSeatDetails), EngineError> {
         let turn = self.state.turn;
         let n = self.state.seats.len();
         self.state.last_turn_beacon = turn_beacon;
@@ -1408,7 +1423,7 @@ impl TurnEngine {
         // Step 2: Settle EscrowFinish reveals, co-signed DualEscrows, Batch swaps, Contract deliveries,
         // Steward bond & expiry checks, voluntary auto-debt repayments, and Tier-2 converters.
         let mut broken_promises = Vec::new();
-        let mut escrows_finished = self.step2a_finish_preimage_escrows(turn, &active_bundles);
+        let mut escrows_finished = self.step2a_finish_preimage_escrows(turn, &active_bundles)?;
         self.step2_open_dual_escrows(turn, &active_bundles);
         let (atomic_swaps_settled, settled_swaps) =
             self.step2_settle_atomic_swaps(turn, &active_bundles)?;
@@ -1418,9 +1433,9 @@ impl TurnEngine {
             &active_bundles,
             &mut escrows_finished,
             &mut escrows_cancelled_or_forfeited,
-        );
+        )?;
         let (bond_finished, bond_cancelled) =
-            self.step2b_evaluate_bonds_and_expired_escrows(turn, &mut broken_promises);
+            self.step2b_evaluate_bonds_and_expired_escrows(turn, &mut broken_promises)?;
         escrows_finished.extend(bond_finished);
         escrows_cancelled_or_forfeited.extend(bond_cancelled);
         let (cred_debt_repaid, repaid_by_seat) =
@@ -1435,8 +1450,8 @@ impl TurnEngine {
         // Step 3: Clear maturing Track-2 CheckCash requests, apply Check bounce downgrades,
         // and settle FlagWashFreeze challenger bonds against previous-turn fills.
         let (mut checks_cashed, mut checks_bounced, mut cartel_evictions) =
-            self.step3_clear_checks(turn, &active_bundles);
-        let wash_freeze_settlements = self.step3_settle_wash_freezes(turn);
+            self.step3_clear_checks(turn, &active_bundles)?;
+        let wash_freeze_settlements = self.step3_settle_wash_freezes(turn)?;
 
         // Step 4: Burn Tier-3 Syndicate Projects (+ Works CRED stipend), evaluate C1a idle-seat
         // Regent takeover (after converters, deliveries, batch fills, and works deliveries are all
@@ -1463,7 +1478,7 @@ impl TurnEngine {
             &mut cartel_evictions,
             &mut regent_acted_seats,
             &mut converted_to_ai,
-        );
+        )?;
         self.step4b_mint_raw_yields(turn);
 
         // Step 5: Accrue auto-debt interest & collect chiral upkeep (issuing shortfall auto-debt).
@@ -1762,6 +1777,34 @@ impl TurnEngine {
         Ok(())
     }
 
+    fn check_credit_balance(
+        &self,
+        seat: u8,
+        asset: AssetId,
+        credit: Units,
+    ) -> Result<(), EngineError> {
+        let s = self
+            .state
+            .seats
+            .get(usize::from(seat))
+            .ok_or(EngineError::InvalidSeat(seat))?;
+        let current = match asset {
+            AssetId::Cred => s.cred,
+            AssetId::Raw(g) => *s
+                .raw
+                .get(usize::from(g))
+                .ok_or(EngineError::InvalidSeat(g))?,
+            AssetId::Refined(m) => *s
+                .refined
+                .get(usize::from(m))
+                .ok_or(EngineError::InvalidSeat(m))?,
+        };
+        if current.checked_add(credit).is_none() {
+            return Err(EngineError::InvalidOrder("balance overflow".to_owned()));
+        }
+        Ok(())
+    }
+
     fn outbound_delivered_by_seat(&self) -> Vec<i128> {
         let mut out = vec![0_i128; self.state.seats.len()];
         for (&(from, _, _), &amt) in &self.state.delivery_ledger {
@@ -1927,22 +1970,59 @@ impl TurnEngine {
         if buy.maker == sell.maker {
             return false;
         }
-        let buy_broker =
-            buy.is_hybrid && self.has_active_charter(buy.maker, CharterRole::ClearinghouseBroker);
-        let sell_broker =
-            sell.is_hybrid && self.has_active_charter(sell.maker, CharterRole::ClearinghouseBroker);
-        match (buy.domain_id, sell.domain_id) {
-            (None, None) => true,
-            (Some(bd), Some(sd)) if bd == sd => self
-                .state
+        let buy_prime = self
+            .state
+            .seats
+            .get(usize::from(buy.maker))
+            .is_some_and(|s| s.credit_tier.may_access_prime_cartel());
+        let sell_prime = self
+            .state
+            .seats
+            .get(usize::from(sell.maker))
+            .is_some_and(|s| s.credit_tier.may_access_prime_cartel());
+        let buy_broker = buy_prime
+            && buy.is_hybrid
+            && self.has_active_charter(buy.maker, CharterRole::ClearinghouseBroker);
+        let sell_broker = sell_prime
+            && sell.is_hybrid
+            && self.has_active_charter(sell.maker, CharterRole::ClearinghouseBroker);
+        let domain_accepts_offer = |d_id: u8, maker: u8, is_prime: bool, is_broker: bool| {
+            is_prime
+                && self
+                    .state
+                    .domains
+                    .iter()
+                    .find(|d| d.domain_id == d_id)
+                    .is_some_and(|d| d.members.contains(&maker) || is_broker)
+        };
+        let is_domain_member = |d_id: u8, seat: u8| {
+            self.state
                 .domains
                 .iter()
-                .find(|d| d.domain_id == bd)
-                .is_some_and(|d| {
-                    (d.members.contains(&buy.maker) || buy_broker)
-                        && (d.members.contains(&sell.maker) || sell_broker)
-                }),
-            (None, Some(_)) | (Some(_), None) | (Some(_), Some(_)) => buy_broker || sell_broker,
+                .find(|d| d.domain_id == d_id)
+                .is_some_and(|d| d.members.contains(&seat))
+        };
+        match (buy.domain_id, sell.domain_id) {
+            (None, None) => true,
+            (Some(bd), Some(sd)) if bd == sd => {
+                domain_accepts_offer(bd, buy.maker, buy_prime, buy_broker)
+                    && domain_accepts_offer(sd, sell.maker, sell_prime, sell_broker)
+            }
+            (None, Some(sd)) => {
+                domain_accepts_offer(sd, sell.maker, sell_prime, sell_broker)
+                    && (buy_broker || sell_broker)
+            }
+            (Some(bd), None) => {
+                domain_accepts_offer(bd, buy.maker, buy_prime, buy_broker)
+                    && (buy_broker || sell_broker)
+            }
+            (Some(bd), Some(sd)) => {
+                domain_accepts_offer(bd, buy.maker, buy_prime, buy_broker)
+                    && domain_accepts_offer(sd, sell.maker, sell_prime, sell_broker)
+                    && ((buy_broker && is_domain_member(sd, buy.maker))
+                        || (sell_broker && is_domain_member(bd, sell.maker))
+                        || (buy_broker && sell_broker))
+            }
         }
     }
 
@@ -2091,34 +2171,53 @@ impl TurnEngine {
                 for fill in fills {
                     let clearing_price = raw_mid.clamp(fill.sell_limit, fill.buy_limit);
                     let computed_cred = checked_mul_units_parity(fill.fill_units, clearing_price)?;
-                    let (trade_cred, buyer_refund) = {
-                        let Some(buy_entry) = self.state.offers.get_mut(&fill.buy_id) else {
-                            continue;
-                        };
-                        buy_entry.remaining_units -= fill.fill_units;
-                        let new_req_lock = if buy_entry.remaining_units <= 0 {
-                            0
-                        } else {
-                            checked_ceil_units_parity(
-                                buy_entry.remaining_units,
-                                buy_entry.price_per_unit_cred,
-                            )?
-                        };
-                        let unlocked = buy_entry.locked_cred.saturating_sub(new_req_lock);
-                        let paid = computed_cred.min(unlocked).max(
-                            if fill.fill_units > 0 && clearing_price > 0 && unlocked > 0 {
-                                1
-                            } else {
+                    let Some((new_req_lock, trade_cred, buyer_refund)) = (match self
+                        .state
+                        .offers
+                        .get(&fill.buy_id)
+                    {
+                        Some(buy_entry) => {
+                            let new_rem = buy_entry.remaining_units - fill.fill_units;
+                            let new_req_lock = if new_rem <= 0 {
                                 0
-                            },
-                        );
-                        let refund = unlocked.saturating_sub(paid);
+                            } else {
+                                checked_ceil_units_parity(new_rem, buy_entry.price_per_unit_cred)?
+                            };
+                            let unlocked = buy_entry.locked_cred.saturating_sub(new_req_lock);
+                            let paid = computed_cred.min(unlocked).max(
+                                if fill.fill_units > 0 && clearing_price > 0 && unlocked > 0 {
+                                    1
+                                } else {
+                                    0
+                                },
+                            );
+                            let refund = unlocked.saturating_sub(paid);
+                            Some((new_req_lock, paid, refund))
+                        }
+                        None => None,
+                    }) else {
+                        continue;
+                    };
+                    let tariff_bps = self.effective_asset_tariff_bps(
+                        good,
+                        fill.tariff_dom,
+                        fill.sell_maker,
+                        fill.buy_maker,
+                    );
+                    let net_commodity = fill.fill_units - ceil_bps_fee(fill.fill_units, tariff_bps);
+                    self.check_credit_balance(fill.sell_maker, AssetId::Cred, trade_cred)?;
+                    if buyer_refund > 0 {
+                        self.check_credit_balance(fill.buy_maker, AssetId::Cred, buyer_refund)?;
+                    }
+                    self.check_credit_balance(fill.buy_maker, good, net_commodity)?;
+
+                    if let Some(buy_entry) = self.state.offers.get_mut(&fill.buy_id) {
+                        buy_entry.remaining_units -= fill.fill_units;
                         buy_entry.locked_cred = new_req_lock;
                         if buy_entry.remaining_units <= 0 {
                             self.state.offers.remove(&fill.buy_id);
                         }
-                        (paid, refund)
-                    };
+                    }
                     if let Some(sell_entry) = self.state.offers.get_mut(&fill.sell_id) {
                         sell_entry.remaining_units -= fill.fill_units;
                         if sell_entry.remaining_units <= 0 {
@@ -2130,13 +2229,6 @@ impl TurnEngine {
                     if buyer_refund > 0 {
                         self.adjust_free_balance(fill.buy_maker, AssetId::Cred, buyer_refund)?;
                     }
-                    let tariff_bps = self.effective_asset_tariff_bps(
-                        good,
-                        fill.tariff_dom,
-                        fill.sell_maker,
-                        fill.buy_maker,
-                    );
-                    let net_commodity = fill.fill_units - ceil_bps_fee(fill.fill_units, tariff_bps);
                     self.adjust_free_balance(fill.buy_maker, good, net_commodity)?;
                     self.record_delivery(fill.sell_maker, fill.buy_maker, good, net_commodity);
                     if fill.fill_units > 0 {
@@ -2163,19 +2255,20 @@ impl TurnEngine {
 
     fn handle_cancel_offer(&mut self, seat: u8, offer_id: u64) -> Result<(), EngineError> {
         self.ensure_seat(seat)?;
-        let Some(offer) = self.state.offers.remove(&offer_id) else {
+        let Some(offer) = self.state.offers.get(&offer_id).cloned() else {
             return Err(EngineError::UnknownObject(format!("offer {offer_id}")));
         };
         if offer.maker != seat {
-            self.state.offers.insert(offer_id, offer);
             return Err(EngineError::Unauthorized(format!(
                 "seat {seat} does not own offer {offer_id}"
             )));
         }
         match offer.side {
-            OfferSide::Buy => self.adjust_free_balance(seat, AssetId::Cred, offer.locked_cred),
-            OfferSide::Sell => self.adjust_free_balance(seat, offer.good, offer.remaining_units),
+            OfferSide::Buy => self.adjust_free_balance(seat, AssetId::Cred, offer.locked_cred)?,
+            OfferSide::Sell => self.adjust_free_balance(seat, offer.good, offer.remaining_units)?,
         }
+        self.state.offers.remove(&offer_id);
+        Ok(())
     }
 
     fn handle_create_escrow(
@@ -2295,10 +2388,10 @@ impl TurnEngine {
                 "escrow {escrow_id} has not reached cancel_after_turn"
             )));
         }
+        self.adjust_free_balance(escrow.sender, AssetId::Cred, escrow.amount_cred)?;
         if let Some(slot) = self.state.escrows.get_mut(&escrow_id) {
             slot.status = EscrowStatus::Cancelled;
         }
-        self.adjust_free_balance(escrow.sender, AssetId::Cred, escrow.amount_cred)?;
         if escrow.amount_cred > 0 {
             self.state.fill_log.push(FillRecord {
                 turn: self.state.turn,
@@ -2406,7 +2499,7 @@ impl TurnEngine {
         &mut self,
         turn: u8,
         bundles: &[SealedOrderBundle],
-    ) -> Vec<u64> {
+    ) -> Result<Vec<u64>, EngineError> {
         let mut finished = Vec::new();
 
         // Collect all EscrowFinish unlocks deterministically by (escrow_id, unlock_seat).
@@ -2440,10 +2533,10 @@ impl TurnEngine {
             if !cond_ok {
                 continue;
             }
+            self.adjust_free_balance(vault.destination, AssetId::Cred, vault.amount_cred)?;
             if let Some(slot) = self.state.escrows.get_mut(&escrow_id) {
                 slot.status = EscrowStatus::Finished;
             }
-            let _ = self.adjust_free_balance(vault.destination, AssetId::Cred, vault.amount_cred);
             self.state.fill_log.push(FillRecord {
                 turn,
                 kind: FillKind::EscrowFinished,
@@ -2466,7 +2559,7 @@ impl TurnEngine {
                 }
             }
         }
-        finished
+        Ok(finished)
     }
 
     fn dual_parties_share_domain(&self, dom_id: u8, a: u8, b: u8) -> bool {
@@ -2568,7 +2661,7 @@ impl TurnEngine {
         bundles: &[SealedOrderBundle],
         finished: &mut Vec<u64>,
         cancelled: &mut Vec<u64>,
-    ) {
+    ) -> Result<(), EngineError> {
         let mut orders: Vec<(u8, ContractDeliveryOrder)> = Vec::new();
         for (s_idx, bundle) in bundles.iter().enumerate() {
             let seller = s_idx as u8;
@@ -2618,15 +2711,17 @@ impl TurnEngine {
                 }
                 let buyer_top_up = dual.payment_cred.saturating_sub(dual.buyer_bond_cred);
                 if self.free_balance(dual.buyer, AssetId::Cred) >= buyer_top_up {
-                    let _ = self.adjust_free_balance(seller, cd.good, -cd.gross_amount);
-                    let _ = self.adjust_free_balance(cd.counterparty, cd.good, net_units);
+                    let seller_payout = dual
+                        .payment_cred
+                        .checked_add(dual.seller_bond_cred)
+                        .ok_or_else(|| EngineError::InvalidOrder("balance overflow".to_owned()))?;
+                    self.check_credit_balance(cd.counterparty, cd.good, net_units)?;
+                    self.check_credit_balance(dual.seller, AssetId::Cred, seller_payout)?;
+                    self.adjust_free_balance(seller, cd.good, -cd.gross_amount)?;
+                    self.adjust_free_balance(cd.counterparty, cd.good, net_units)?;
+                    self.adjust_free_balance(dual.buyer, AssetId::Cred, -buyer_top_up)?;
+                    self.adjust_free_balance(dual.seller, AssetId::Cred, seller_payout)?;
                     self.record_delivery(seller, cd.counterparty, cd.good, net_units);
-                    let _ = self.adjust_free_balance(dual.buyer, AssetId::Cred, -buyer_top_up);
-                    let _ = self.adjust_free_balance(
-                        dual.seller,
-                        AssetId::Cred,
-                        dual.payment_cred.saturating_add(dual.seller_bond_cred),
-                    );
                     if let Some(slot) = self.state.dual_escrows.get_mut(&eid) {
                         slot.status = EscrowStatus::Finished;
                     }
@@ -2654,12 +2749,13 @@ impl TurnEngine {
                         dual.seller,
                         dual.buyer_bond_cred,
                         dual.seller_bond_cred,
-                    );
+                    )?;
                     cancelled.push(eid);
                 }
             } else {
-                let _ = self.adjust_free_balance(seller, cd.good, -cd.gross_amount);
-                let _ = self.adjust_free_balance(cd.counterparty, cd.good, net_units);
+                self.check_credit_balance(cd.counterparty, cd.good, net_units)?;
+                self.adjust_free_balance(seller, cd.good, -cd.gross_amount)?;
+                self.adjust_free_balance(cd.counterparty, cd.good, net_units)?;
                 self.record_delivery(seller, cd.counterparty, cd.good, net_units);
                 self.state.fill_log.push(FillRecord {
                     turn,
@@ -2674,6 +2770,7 @@ impl TurnEngine {
                 });
             }
         }
+        Ok(())
     }
 
     fn settle_dual_escrow_default(
@@ -2684,12 +2781,11 @@ impl TurnEngine {
         counterparty: u8,
         forfeited_bond: Units,
         refunded_bond: Units,
-    ) {
-        let _ = self.adjust_free_balance(
-            counterparty,
-            AssetId::Cred,
-            refunded_bond.saturating_add(forfeited_bond),
-        );
+    ) -> Result<(), EngineError> {
+        let payout = refunded_bond
+            .checked_add(forfeited_bond)
+            .ok_or_else(|| EngineError::InvalidOrder("balance overflow".to_owned()))?;
+        self.adjust_free_balance(counterparty, AssetId::Cred, payout)?;
         if let Some(slot) = self.state.dual_escrows.get_mut(&eid) {
             slot.status = EscrowStatus::Cancelled;
         }
@@ -2720,13 +2816,14 @@ impl TurnEngine {
                 unit_price_cred: None,
             });
         }
+        Ok(())
     }
 
     fn step2b_evaluate_bonds_and_expired_escrows(
         &mut self,
         turn: u8,
         broken_promises: &mut Vec<BrokenPromiseRecord>,
-    ) -> (Vec<u64>, Vec<u64>) {
+    ) -> Result<(Vec<u64>, Vec<u64>), EngineError> {
         let mut finished = Vec::new();
         let mut cancelled = Vec::new();
 
@@ -2751,14 +2848,14 @@ impl TurnEngine {
                     BondSettlementMode::SellerPerformanceBond => {
                         if bond.deadline_turn <= turn {
                             if delta_delivered >= bond.required_units {
-                                if let Some(slot) = self.state.escrows.get_mut(&escrow_id) {
-                                    slot.status = EscrowStatus::Finished;
-                                }
-                                let _ = self.adjust_free_balance(
+                                self.adjust_free_balance(
                                     vault.sender,
                                     AssetId::Cred,
                                     vault.amount_cred,
-                                );
+                                )?;
+                                if let Some(slot) = self.state.escrows.get_mut(&escrow_id) {
+                                    slot.status = EscrowStatus::Finished;
+                                }
                                 self.state.fill_log.push(FillRecord {
                                     turn,
                                     kind: FillKind::EscrowFinished,
@@ -2772,14 +2869,14 @@ impl TurnEngine {
                                 });
                                 finished.push(escrow_id);
                             } else {
-                                if let Some(slot) = self.state.escrows.get_mut(&escrow_id) {
-                                    slot.status = EscrowStatus::Cancelled;
-                                }
-                                let _ = self.adjust_free_balance(
+                                self.adjust_free_balance(
                                     vault.destination,
                                     AssetId::Cred,
                                     vault.amount_cred,
-                                );
+                                )?;
+                                if let Some(slot) = self.state.escrows.get_mut(&escrow_id) {
+                                    slot.status = EscrowStatus::Cancelled;
+                                }
                                 let ob = &mut self.state.seats[usize::from(bond.obligor)];
                                 ob.bond_breaches += 1;
                                 ob.honor_penalties =
@@ -2802,14 +2899,14 @@ impl TurnEngine {
                     }
                     BondSettlementMode::BuyerDvpPayment => {
                         if delta_delivered >= bond.required_units && turn <= bond.deadline_turn {
-                            if let Some(slot) = self.state.escrows.get_mut(&escrow_id) {
-                                slot.status = EscrowStatus::Finished;
-                            }
-                            let _ = self.adjust_free_balance(
+                            self.adjust_free_balance(
                                 vault.destination,
                                 AssetId::Cred,
                                 vault.amount_cred,
-                            );
+                            )?;
+                            if let Some(slot) = self.state.escrows.get_mut(&escrow_id) {
+                                slot.status = EscrowStatus::Finished;
+                            }
                             self.state.fill_log.push(FillRecord {
                                 turn,
                                 kind: FillKind::EscrowFinished,
@@ -2823,14 +2920,14 @@ impl TurnEngine {
                             });
                             finished.push(escrow_id);
                         } else if bond.deadline_turn <= turn {
-                            if let Some(slot) = self.state.escrows.get_mut(&escrow_id) {
-                                slot.status = EscrowStatus::Cancelled;
-                            }
-                            let _ = self.adjust_free_balance(
+                            self.adjust_free_balance(
                                 vault.sender,
                                 AssetId::Cred,
                                 vault.amount_cred,
-                            );
+                            )?;
+                            if let Some(slot) = self.state.escrows.get_mut(&escrow_id) {
+                                slot.status = EscrowStatus::Cancelled;
+                            }
                             let ob = &mut self.state.seats[usize::from(bond.obligor)];
                             ob.bond_breaches += 1;
                             ob.honor_penalties =
@@ -2852,9 +2949,8 @@ impl TurnEngine {
                     }
                 }
             }
-            if vault.cancel_after_turn <= turn
-                && self.refund_expired_escrow(escrow_id, turn, None).is_ok()
-            {
+            if vault.cancel_after_turn <= turn {
+                self.refund_expired_escrow(escrow_id, turn, None)?;
                 cancelled.push(escrow_id);
                 let expired_pledges: Vec<IntentPledge> = self
                     .state
@@ -2897,12 +2993,13 @@ impl TurnEngine {
             if delta >= dual.required_units && turn <= dual.deadline_turn {
                 let buyer_top_up = dual.payment_cred.saturating_sub(dual.buyer_bond_cred);
                 if self.free_balance(dual.buyer, AssetId::Cred) >= buyer_top_up {
-                    let _ = self.adjust_free_balance(dual.buyer, AssetId::Cred, -buyer_top_up);
-                    let _ = self.adjust_free_balance(
-                        dual.seller,
-                        AssetId::Cred,
-                        dual.payment_cred.saturating_add(dual.seller_bond_cred),
-                    );
+                    let seller_payout = dual
+                        .payment_cred
+                        .checked_add(dual.seller_bond_cred)
+                        .ok_or_else(|| EngineError::InvalidOrder("balance overflow".to_owned()))?;
+                    self.check_credit_balance(dual.seller, AssetId::Cred, seller_payout)?;
+                    self.adjust_free_balance(dual.buyer, AssetId::Cred, -buyer_top_up)?;
+                    self.adjust_free_balance(dual.seller, AssetId::Cred, seller_payout)?;
                     if let Some(slot) = self.state.dual_escrows.get_mut(&eid) {
                         slot.status = EscrowStatus::Finished;
                     }
@@ -2926,7 +3023,7 @@ impl TurnEngine {
                         dual.seller,
                         dual.buyer_bond_cred,
                         dual.seller_bond_cred,
-                    );
+                    )?;
                     cancelled.push(eid);
                 }
             } else if dual.deadline_turn <= turn {
@@ -2937,11 +3034,11 @@ impl TurnEngine {
                     dual.buyer,
                     dual.seller_bond_cred,
                     dual.buyer_bond_cred,
-                );
+                )?;
                 cancelled.push(eid);
             }
         }
-        (finished, cancelled)
+        Ok((finished, cancelled))
     }
 
     fn step2_settle_atomic_swaps(
@@ -3212,7 +3309,7 @@ impl TurnEngine {
         &mut self,
         turn: u8,
         bundles: &[SealedOrderBundle],
-    ) -> (Vec<u64>, Vec<u64>, Vec<u8>) {
+    ) -> Result<(Vec<u64>, Vec<u64>, Vec<u8>), EngineError> {
         let mut check_ids = BTreeSet::new();
         for (s_idx, b) in bundles.iter().enumerate() {
             let presenter = s_idx as u8;
@@ -3248,8 +3345,11 @@ impl TurnEngine {
                 let tariff_bps =
                     self.effective_asset_tariff_bps(check.asset, None, check.drawer, check.payee);
                 let net = gross - ceil_bps_fee(gross, tariff_bps);
-                let _ = self.adjust_free_balance(check.drawer, check.asset, -gross);
-                let _ = self.adjust_free_balance(check.payee, check.asset, net);
+                if check.drawer != check.payee {
+                    self.check_credit_balance(check.payee, check.asset, net)?;
+                }
+                self.adjust_free_balance(check.drawer, check.asset, -gross)?;
+                self.adjust_free_balance(check.payee, check.asset, net)?;
                 self.record_delivery(check.drawer, check.payee, check.asset, net);
                 if let Some(slot) = self.state.checks.get_mut(&check_id) {
                     slot.status = CheckStatus::Cashed(net);
@@ -3288,22 +3388,24 @@ impl TurnEngine {
                 check.status = CheckStatus::Cancelled;
             }
         }
-        (cashed, bounced, evictions)
+        Ok((cashed, bounced, evictions))
     }
 
-    fn step3_settle_wash_freezes(&mut self, turn: u8) -> Vec<WashFreezeSettlement> {
+    fn step3_settle_wash_freezes(
+        &mut self,
+        turn: u8,
+    ) -> Result<Vec<WashFreezeSettlement>, EngineError> {
         let mut remaining = Vec::new();
         let mut due = Vec::new();
-        for wf in std::mem::take(&mut self.state.pending_wash_freezes) {
+        for wf in &self.state.pending_wash_freezes {
             if wf.turn == turn {
-                due.push(wf);
+                due.push(wf.clone());
             } else {
-                remaining.push(wf);
+                remaining.push(wf.clone());
             }
         }
-        self.state.pending_wash_freezes = remaining;
         if due.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
 
         let prev_turn_fills: Vec<FillRecord> = if turn >= 2 {
@@ -3327,12 +3429,18 @@ impl TurnEngine {
                 self.state.spec.wash_round_trip_min_units,
             );
             if confirmed {
-                let _ = self.adjust_free_balance(wf.inspector, AssetId::Cred, wf.bond_cred);
                 let target_free = self.free_balance(wf.target_seat, AssetId::Cred).max(0);
                 let bounty = self.state.spec.wash_freeze_bounty_cred.min(target_free);
-                if bounty > 0 {
-                    let _ = self.adjust_free_balance(wf.target_seat, AssetId::Cred, -bounty);
-                    let _ = self.adjust_free_balance(wf.inspector, AssetId::Cred, bounty);
+                if bounty > 0 && wf.inspector != wf.target_seat {
+                    let inspector_credit = wf
+                        .bond_cred
+                        .checked_add(bounty)
+                        .ok_or_else(|| EngineError::InvalidOrder("balance overflow".to_owned()))?;
+                    self.check_credit_balance(wf.inspector, AssetId::Cred, inspector_credit)?;
+                    self.adjust_free_balance(wf.target_seat, AssetId::Cred, -bounty)?;
+                    self.adjust_free_balance(wf.inspector, AssetId::Cred, inspector_credit)?;
+                } else {
+                    self.adjust_free_balance(wf.inspector, AssetId::Cred, wf.bond_cred)?;
                 }
                 settlements.push(WashFreezeSettlement {
                     turn,
@@ -3348,7 +3456,7 @@ impl TurnEngine {
                 // seat as damages; nothing returns to the Inspector.
                 let damages = wf.bond_cred;
                 if damages > 0 {
-                    let _ = self.adjust_free_balance(wf.target_seat, AssetId::Cred, damages);
+                    self.adjust_free_balance(wf.target_seat, AssetId::Cred, damages)?;
                 }
                 settlements.push(WashFreezeSettlement {
                     turn,
@@ -3361,7 +3469,8 @@ impl TurnEngine {
                 });
             }
         }
-        settlements
+        self.state.pending_wash_freezes = remaining;
+        Ok(settlements)
     }
 
     fn evict_seat_from_all_cartels(&mut self, seat: u8) -> bool {
@@ -3523,11 +3632,11 @@ impl TurnEngine {
         cartel_evictions: &mut Vec<u8>,
         regent_acted_seats: &mut Vec<u8>,
         converted_to_ai: &mut Vec<u8>,
-    ) {
+    ) -> Result<(), EngineError> {
         // Turn 1 starts with CRED only (`types.rs:495`) before raw yields are minted at Step 4b,
         // so seats cannot yet hold foreign converter inputs (`A-2`).
         if turn < 2 {
-            return;
+            return Ok(());
         }
         let post_outbound_delivered = self.outbound_delivered_by_seat();
         let n = self.state.seats.len();
@@ -3586,7 +3695,7 @@ impl TurnEngine {
         }
         if any_regent_checks {
             let (r_cashed, r_bounced, r_evicted) =
-                self.step3_clear_checks(turn, &regent_check_bundles);
+                self.step3_clear_checks(turn, &regent_check_bundles)?;
             checks_cashed.extend(r_cashed);
             checks_bounced.extend(r_bounced);
             for ev in r_evicted {
@@ -3597,6 +3706,7 @@ impl TurnEngine {
         }
         regent_acted_seats.sort_unstable();
         converted_to_ai.sort_unstable();
+        Ok(())
     }
 
     fn step4b_mint_raw_yields(&mut self, turn: u8) {
@@ -4518,5 +4628,177 @@ mod tests {
         assert_eq!(previews[0][0].executed_batches, 1);
         assert_eq!(clamped, 1);
         assert_eq!(engine.state.seats[0].refined[0], 1_500);
+    }
+
+    #[test]
+    fn broker_pair_matching_enforces_prime_tier_and_cross_domain_membership() {
+        let Ok(spec) = TableSpec::standard_chiral_ring(TableId(84), 4, 3) else {
+            panic!("spec");
+        };
+        let Ok(mut engine) = TurnEngine::new(spec) else {
+            panic!("engine");
+        };
+        engine.state.turn = 8;
+        engine.state.domains = vec![
+            CartelDomain {
+                domain_id: 0,
+                members: [1].into_iter().collect(),
+            },
+            CartelDomain {
+                domain_id: 1,
+                members: [2].into_iter().collect(),
+            },
+        ];
+        engine.state.charters.push(ActiveCharter {
+            role: CharterRole::ClearinghouseBroker,
+            holder: 0,
+            expires_at_turn: 12,
+        });
+        let sell_dom0 = CredOffer {
+            offer_id: 1,
+            maker: 1,
+            side: OfferSide::Sell,
+            good: AssetId::Raw(0),
+            remaining_units: UNIT_SCALE,
+            price_per_unit_cred: 1_000,
+            locked_cred: 0,
+            domain_id: Some(0),
+            is_hybrid: false,
+            created_turn: 8,
+        };
+        let buy_public_hybrid_seat0 = CredOffer {
+            offer_id: 2,
+            maker: 0,
+            side: OfferSide::Buy,
+            good: AssetId::Raw(0),
+            remaining_units: UNIT_SCALE,
+            price_per_unit_cred: 1_000,
+            locked_cred: 1_000,
+            domain_id: None,
+            is_hybrid: true,
+            created_turn: 8,
+        };
+        // Prime Tier Aaa broker public hybrid crosses Domain 0 offer cleanly.
+        assert!(engine.offers_pair_compatible(&buy_public_hybrid_seat0, &sell_dom0));
+
+        // Tier D broker public hybrid must NOT cross Domain 0 offer, while still crossing open book.
+        engine.state.seats[0].credit_tier = CreditTier::D;
+        assert!(!engine.offers_pair_compatible(&buy_public_hybrid_seat0, &sell_dom0));
+        let open_sell = CredOffer {
+            domain_id: None,
+            ..sell_dom0.clone()
+        };
+        assert!(engine.offers_pair_compatible(&buy_public_hybrid_seat0, &open_sell));
+
+        // Restore Tier Aaa: distinct-domain (Some(1), Some(0)) requires counterparty domain membership.
+        engine.state.seats[0].credit_tier = CreditTier::Aaa;
+        let buy_dom1_hybrid = CredOffer {
+            domain_id: Some(1),
+            is_hybrid: true,
+            ..buy_public_hybrid_seat0.clone()
+        };
+        assert!(!engine.offers_pair_compatible(&buy_dom1_hybrid, &sell_dom0));
+        engine.state.domains[0].members.insert(0);
+        assert!(engine.offers_pair_compatible(&buy_dom1_hybrid, &sell_dom0));
+    }
+
+    #[test]
+    fn settlement_steps_reject_balance_overflow_before_mutating_state() {
+        let Ok(spec) = TableSpec::standard_chiral_ring(TableId(85), 4, 5) else {
+            panic!("spec");
+        };
+        let Ok(base) = TurnEngine::new(spec) else {
+            panic!("engine");
+        };
+
+        // 1. step2a_finish_preimage_escrows overflow leaves escrow Locked.
+        let mut eng = base.clone();
+        eng.state.seats[1].cred = i64::MAX - 100;
+        eng.state.escrows.insert(
+            1,
+            TokenEscrowVault {
+                escrow_id: 1,
+                sender: 0,
+                destination: 1,
+                amount_cred: 500,
+                finish_after_turn: Some(1),
+                cancel_after_turn: 3,
+                condition_hash: None,
+                bond: None,
+                status: EscrowStatus::Locked,
+            },
+        );
+        let mut bundles = vec![SealedOrderBundle::default(); 4];
+        bundles[0].escrow_finishes.push(EscrowFinishUnlock {
+            escrow_id: 1,
+            preimage: None,
+        });
+        assert!(matches!(
+            eng.step2a_finish_preimage_escrows(1, &bundles),
+            Err(EngineError::InvalidOrder(ref m)) if m.contains("balance overflow")
+        ));
+        assert_eq!(eng.state.escrows[&1].status, EscrowStatus::Locked);
+
+        // 2. step2_settle_contract_deliveries overflow leaves seller raw untouched.
+        let mut eng = base.clone();
+        eng.state.seats[0].raw[0] = 500;
+        eng.state.seats[1].raw[0] = i64::MAX - 10;
+        let mut bundles = vec![SealedOrderBundle::default(); 4];
+        bundles[0].contract_deliveries.push(ContractDeliveryOrder {
+            counterparty: 1,
+            good: AssetId::Raw(0),
+            gross_amount: 100,
+            domain_id: None,
+            dual_escrow_id: None,
+        });
+        assert!(matches!(
+            eng.step2_settle_contract_deliveries(1, &bundles, &mut Vec::new(), &mut Vec::new()),
+            Err(EngineError::InvalidOrder(ref m)) if m.contains("balance overflow")
+        ));
+        assert_eq!(eng.state.seats[0].raw[0], 500);
+
+        // 3. step3_clear_checks overflow keeps drawer balance and Open check intact.
+        let mut eng = base.clone();
+        eng.state.seats[0].cred = 1_000;
+        eng.state.seats[1].cred = i64::MAX - 100;
+        eng.state.checks.insert(
+            1,
+            CreditCheck {
+                check_id: 1,
+                drawer: 0,
+                payee: 1,
+                asset: AssetId::Cred,
+                send_max: 500,
+                deliver_min: 100,
+                due_turn: 1,
+                expiration_turn: 5,
+                status: CheckStatus::Open,
+            },
+        );
+        let mut bundles = vec![SealedOrderBundle::default(); 4];
+        bundles[1].check_cashes.push(1);
+        assert!(matches!(
+            eng.step3_clear_checks(1, &bundles),
+            Err(EngineError::InvalidOrder(ref m)) if m.contains("balance overflow")
+        ));
+        assert_eq!(eng.state.seats[0].cred, 1_000);
+        assert_eq!(eng.state.checks[&1].status, CheckStatus::Open);
+
+        // 4. step3_settle_wash_freezes overflow checks bond + bounty atomically without debiting target.
+        let mut eng = base;
+        eng.state.seats[0].cred = i64::MAX - 500;
+        eng.state.seats[1].cred = 1_000;
+        eng.state.pending_wash_freezes.push(PendingWashFreeze {
+            turn: 1,
+            inspector: 0,
+            target_seat: 1,
+            bond_cred: 600,
+        });
+        assert!(matches!(
+            eng.step3_settle_wash_freezes(1),
+            Err(EngineError::InvalidOrder(ref m)) if m.contains("balance overflow")
+        ));
+        assert_eq!(eng.state.seats[1].cred, 1_000);
+        assert_eq!(eng.state.pending_wash_freezes.len(), 1);
     }
 }

@@ -103,6 +103,9 @@ pub fn is_token_stopper_at(bytes: &[u8], idx: usize) -> bool {
 
 fn match_already_redacted<'a>(rest: &str, marker: &'a str) -> Option<&'a str> {
     for candidate in [marker, REDACTED_PLACEHOLDER, RELAY_REDACTED_MARKER] {
+        if candidate.is_empty() {
+            continue;
+        }
         if let Some(after) = rest.strip_prefix(candidate)
             && is_token_stopper_at(after.as_bytes(), 0)
         {
@@ -129,9 +132,15 @@ pub fn looks_like_xrpl_family_seed(slice: &[u8]) -> bool {
 
 /// Redacts bearer tokens (`Bearer <token>` / `Bearer\t<token>`), prefixed API keys (`sk-or-`,
 /// `sk-proj-`, `sk-ant-`), known secret env-var assignments (case-insensitive), and XRPL family
-/// seeds using `marker` as the replacement placeholder.
+/// seeds using `marker` as the replacement placeholder (falling back to [`REDACTED_PLACEHOLDER`]
+/// if `marker` is empty).
 #[must_use]
 pub fn scrub_secret_text_with_marker(input: &str, marker: &str) -> String {
+    let marker = if marker.is_empty() {
+        REDACTED_PLACEHOLDER
+    } else {
+        marker
+    };
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
@@ -644,6 +653,27 @@ mod tests {
         assert_eq!(
             format!("{clean:?}"),
             "StructuredError { code: \"CLEAN_CODE\", message: \"normal text\", hint: \"normal hint\", cause: Some(\"plain cause\"), retryable: true }"
+        );
+    }
+
+    #[test]
+    fn empty_marker_falls_back_to_default_placeholder_and_terminates_at_stoppers() {
+        assert_eq!(scrub_secret_text_with_marker("Bearer ", ""), "Bearer ");
+        assert_eq!(scrub_secret_text_with_marker("Bearer , ", ""), "Bearer , ");
+        assert_eq!(
+            scrub_secret_text_with_marker("OPENROUTER_API_KEY=", ""),
+            "OPENROUTER_API_KEY="
+        );
+        assert_eq!(
+            scrub_secret_text_with_marker("XRPL_SEED= ; next", ""),
+            "XRPL_SEED= ; next"
+        );
+        assert_eq!(
+            scrub_secret_text_with_marker(
+                "Bearer tok_secret OPENROUTER_API_KEY=env_secret sk-or-v1-abc sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r",
+                ""
+            ),
+            "Bearer [REDACTED] OPENROUTER_API_KEY=[REDACTED] [REDACTED] [REDACTED]"
         );
     }
 }

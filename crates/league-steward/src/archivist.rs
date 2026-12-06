@@ -44,6 +44,9 @@ pub struct MirroredNativeEscrow {
     pub finish_after_ripple: Option<u64>,
     /// Current-node Ripple-epoch `CancelAfter`.
     pub cancel_after_ripple: u64,
+    /// Validated `EscrowCreate` transaction hash on the active node, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_tx_hash: Option<String>,
 }
 
 /// Mirrored live native `CheckCreate` object tracked for Phoenix remapping.
@@ -65,6 +68,9 @@ pub struct MirroredNativeCheck {
     pub expiration_turn: u8,
     /// Current-node 64-hex `CheckID` ledger index.
     pub xrpl_check_id: String,
+    /// Validated `CheckCreate` transaction hash on the active node, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_tx_hash: Option<String>,
 }
 
 /// Mirrored mid-turn 1-drop `PREIMAGE-SHA-256` Phase-2 commit escrow.
@@ -230,6 +236,9 @@ pub enum ArchivistEvent {
         next_window: Option<StewardTurnWindow>,
         /// Active cartel `PermissionedDomain` map (`domain_id -> 64-hex DomainID`).
         cartel_domain_ids: BTreeMap<u8, String>,
+        /// Per-domain active `CARTEL_<domain_id>` credentialed seat sets after Sweep.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        cartel_member_credentials: BTreeMap<u8, BTreeSet<u8>>,
         /// Newly awarded charters on this turn (Turn `6k`).
         awarded_charters: Vec<MirroredCharter>,
         /// Verified `BatchV1_1` outer envelopes submitted during Sweep.
@@ -261,6 +270,12 @@ pub enum ArchivistEvent {
         remapped_check_ids: BTreeMap<u64, String>,
         /// Remapped mid-turn commit escrow sequences (`seat -> new_xrpl_sequence`).
         remapped_commit_sequences: BTreeMap<u8, u32>,
+        /// Optional remapped native `EscrowCreate` transaction hashes on the new node.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        remapped_escrow_create_hashes: BTreeMap<u64, String>,
+        /// Optional remapped native `CheckCreate` transaction hashes on the new node.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        remapped_check_create_hashes: BTreeMap<u64, String>,
         /// Updated [`StewardTurnWindow`] anchored on the fresh ledger's `close_time`.
         new_window: StewardTurnWindow,
         /// Total `BatchV1_1` outer batches verified across Waves 1–3.
@@ -306,6 +321,8 @@ pub struct MaterializedArchivistState {
     pub table_domain_id: String,
     /// Active cartel `PermissionedDomain` IDs (`domain_id -> 64-hex`).
     pub cartel_domain_ids: BTreeMap<u8, String>,
+    /// Per-domain active `CARTEL_<domain_id>` credentialed seat sets (`domain_id -> {seat}`).
+    pub cartel_member_credentials: BTreeMap<u8, BTreeSet<u8>>,
     /// Active Syndicate Charters (`expires_turn > current_turn`).
     pub active_charters: Vec<MirroredCharter>,
     /// Last synchronized `CreditTier` per seat.
@@ -495,6 +512,7 @@ impl ArchivistMirror {
             authority_flags: *authority_flags,
             table_domain_id: table_domain_id.clone(),
             cartel_domain_ids: BTreeMap::new(),
+            cartel_member_credentials: BTreeMap::new(),
             active_charters: Vec::new(),
             last_observed_ledger: *initial_ledger_index,
             turn_span_ripple_secs: *turn_span_ripple_secs,
@@ -640,6 +658,7 @@ fn apply_event(
             settled_ledger_index,
             next_window,
             cartel_domain_ids,
+            cartel_member_credentials,
             awarded_charters,
             batch_count,
             batch_inner_legs_verified,
@@ -680,6 +699,17 @@ fn apply_event(
             st.last_credit_tiers = state_now.seats.iter().map(|s| s.credit_tier).collect();
             st.last_identities = state_now.seats.iter().map(|s| s.identity).collect();
             st.cartel_domain_ids = cartel_domain_ids.clone();
+            st.cartel_member_credentials = if cartel_member_credentials.is_empty()
+                && !state_now.domains.is_empty()
+            {
+                state_now
+                    .domains
+                    .iter()
+                    .map(|d| (d.domain_id, d.members.clone()))
+                    .collect()
+            } else {
+                cartel_member_credentials.clone()
+            };
             st.active_charters
                 .retain(|ch| ch.expires_turn > state_now.turn);
             for ch in awarded_charters {
@@ -718,6 +748,8 @@ fn apply_event(
             remapped_escrow_sequences,
             remapped_check_ids,
             remapped_commit_sequences,
+            remapped_escrow_create_hashes,
+            remapped_check_create_hashes,
             new_window,
             wave_batches_verified,
             wave_inner_legs_verified,
@@ -725,15 +757,24 @@ fn apply_event(
         } => {
             st.table_domain_id = new_table_domain_id.clone();
             st.cartel_domain_ids = remapped_cartel_domains.clone();
-            for (eid, new_seq) in remapped_escrow_sequences {
-                if let Some(esc) = st.native_escrows.get_mut(eid) {
+            st.cartel_member_credentials = st
+                .engine
+                .state()
+                .domains
+                .iter()
+                .map(|d| (d.domain_id, d.members.clone()))
+                .collect();
+            for (eid, esc) in st.native_escrows.iter_mut() {
+                if let Some(new_seq) = remapped_escrow_sequences.get(eid) {
                     esc.xrpl_sequence = *new_seq;
                 }
+                esc.create_tx_hash = remapped_escrow_create_hashes.get(eid).cloned();
             }
-            for (cid, new_check_id) in remapped_check_ids {
-                if let Some(chk) = st.native_checks.get_mut(cid) {
+            for (cid, chk) in st.native_checks.iter_mut() {
+                if let Some(new_check_id) = remapped_check_ids.get(cid) {
                     chk.xrpl_check_id = new_check_id.clone();
                 }
+                chk.create_tx_hash = remapped_check_create_hashes.get(cid).cloned();
             }
             for (seat, new_seq) in remapped_commit_sequences {
                 if let Some(ce) = st.active_commit_escrows.get_mut(seat) {
@@ -1062,6 +1103,7 @@ mod tests {
                 due_turn: 2,
                 expiration_turn: 5,
                 xrpl_check_id: "11".repeat(32),
+                create_tx_hash: None,
             }),
             closed_native_check_id: None,
             batches_verified_delta: 0,
@@ -1113,6 +1155,8 @@ mod tests {
             remapped_escrow_sequences: BTreeMap::from([(99_u64, 42_u32)]),
             remapped_check_ids: BTreeMap::from([(99_u64, "DD".repeat(32))]),
             remapped_commit_sequences: BTreeMap::from([(0_u8, 43_u32)]),
+            remapped_escrow_create_hashes: BTreeMap::new(),
+            remapped_check_create_hashes: BTreeMap::new(),
             new_window: sample_window(1),
             wave_batches_verified: 4,
             wave_inner_legs_verified: 16,

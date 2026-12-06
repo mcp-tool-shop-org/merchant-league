@@ -83,6 +83,8 @@ pub(crate) struct PhoenixExecutionResult {
     pub(crate) steward_tickets: TicketPool,
     pub(crate) seat_tickets: Vec<TicketPool>,
     pub(crate) remapped_commit_create_hashes: BTreeMap<u8, String>,
+    pub(crate) remapped_escrow_create_hashes: BTreeMap<u64, String>,
+    pub(crate) remapped_check_create_hashes: BTreeMap<u64, String>,
 }
 
 /// Execute the 3-wave `BatchV1_1` + `TicketCreate` Phoenix State Rehydrator over any
@@ -341,12 +343,14 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
             && let Some(acc) = seat_accounts.get(usize::from(ch.holder))
         {
             let name = charter_role_credential(ch.role);
-            let exp = u32::try_from(
-                boot_ripple_close + u64::from(ch.expires_turn - current_turn).saturating_mul(600),
+            let remaining_turns = u64::from(ch.expires_turn.saturating_sub(current_turn).max(1));
+            let exp = crate::steward::charter_credential_expiration_ripple(
+                boot_ripple_close,
+                remaining_turns,
+                materialized.turn_span_ripple_secs,
+                state.spec.drand_schedule,
             )
-            .map_err(|_| {
-                StewardError::PhoenixRehydrationFailed("charter expiry overflow".into())
-            })?;
+            .map_err(|_| StewardError::PhoenixRehydrationFailed("charter expiry overflow".into()))?;
             cred_create_legs.push(credential_create_json(
                 steward_account.address(),
                 acc.address(),
@@ -926,21 +930,26 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
     }
 
     let mut remapped_escrow_sequences = BTreeMap::<u64, u32>::new();
+    let mut remapped_escrow_create_hashes = BTreeMap::<u64, String>::new();
     for (batch_idx, escrow_ids) in remapped_escrow_batches {
         let qb = &wave3_batches[batch_idx];
+        let verified = &verified_wave3_batches[batch_idx];
         for (pos, eid) in escrow_ids.into_iter().enumerate() {
             // Leg 0 is Steward CRED mint; legs 1.. are EscrowCreate in order.
             let seq = qb.inner_effective_seqs[pos + 1];
             remapped_escrow_sequences.insert(eid, seq);
+            remapped_escrow_create_hashes.insert(eid, verified.inners[pos + 1].inner_hash.clone());
         }
     }
 
     let mut remapped_check_ids = BTreeMap::<u64, String>::new();
+    let mut remapped_check_create_hashes = BTreeMap::<u64, String>::new();
     for (batch_idx, cid_positions) in remapped_check_batch_positions {
         let verified = &verified_wave3_batches[batch_idx];
         for (pos, engine_cid) in cid_positions {
             let new_cid = extract_created_ledger_index(&verified.inners[pos].meta, "Check")?;
             remapped_check_ids.insert(engine_cid, new_cid);
+            remapped_check_create_hashes.insert(engine_cid, verified.inners[pos].inner_hash.clone());
         }
     }
 
@@ -981,6 +990,8 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
         steward_tickets,
         seat_tickets,
         remapped_commit_create_hashes,
+        remapped_escrow_create_hashes,
+        remapped_check_create_hashes,
     })
 }
 
@@ -1220,12 +1231,14 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
             && let Some(acc) = seat_accounts.get(usize::from(ch.holder))
         {
             let name = charter_role_credential(ch.role);
-            let exp = u32::try_from(
-                boot_ripple_close + u64::from(ch.expires_turn - current_turn).saturating_mul(600),
+            let remaining_turns = u64::from(ch.expires_turn.saturating_sub(current_turn).max(1));
+            let exp = crate::steward::charter_credential_expiration_ripple(
+                boot_ripple_close,
+                remaining_turns,
+                materialized.turn_span_ripple_secs,
+                state.spec.drand_schedule,
             )
-            .map_err(|_| {
-                StewardError::PhoenixRehydrationFailed("charter expiry overflow".into())
-            })?;
+            .map_err(|_| StewardError::PhoenixRehydrationFailed("charter expiry overflow".into()))?;
             cred_create_legs.push(credential_create_json(
                 steward_account.address(),
                 acc.address(),
@@ -1679,6 +1692,7 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
     }
 
     let mut remapped_escrow_sequences = BTreeMap::<u64, u32>::new();
+    let mut remapped_escrow_create_hashes = BTreeMap::<u64, String>::new();
     for (batch_idx, escrow_ids) in remapped_escrow_batches {
         let verified = &verified_3b[batch_idx];
         for (pos, eid) in escrow_ids.into_iter().enumerate() {
@@ -1698,15 +1712,18 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
                     )
                 })?;
             remapped_escrow_sequences.insert(eid, seq);
+            remapped_escrow_create_hashes.insert(eid, verified.inners[pos + 1].inner_hash.clone());
         }
     }
 
     let mut remapped_check_ids = BTreeMap::<u64, String>::new();
+    let mut remapped_check_create_hashes = BTreeMap::<u64, String>::new();
     for (batch_idx, cid_positions) in remapped_check_batch_positions {
         let verified = &verified_3b[batch_idx];
         for (pos, engine_cid) in cid_positions {
             let new_cid = extract_created_ledger_index(&verified.inners[pos].meta, "Check")?;
             remapped_check_ids.insert(engine_cid, new_cid);
+            remapped_check_create_hashes.insert(engine_cid, verified.inners[pos].inner_hash.clone());
         }
     }
 
@@ -1743,6 +1760,8 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
         steward_tickets,
         seat_tickets,
         remapped_commit_create_hashes,
+        remapped_escrow_create_hashes,
+        remapped_check_create_hashes,
     })
 }
 
@@ -2120,6 +2139,7 @@ mod tests {
             authority_flags: 0,
             table_domain_id: "00".repeat(32),
             cartel_domain_ids: BTreeMap::new(),
+            cartel_member_credentials: BTreeMap::new(),
             active_charters: vec![
                 MirroredCharter {
                     role: CharterRole::CustomsInspector,
@@ -2391,6 +2411,7 @@ mod tests {
                     cancel_after_turn: 4,
                     finish_after_ripple: Some(200),
                     cancel_after_ripple: 400,
+                    create_tx_hash: None,
                 },
             );
         }
