@@ -1026,7 +1026,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         let last_charter_holders = mat
             .active_charters
             .iter()
-            .filter(|ch| ch.expires_turn > current_turn)
+            .filter(|ch| ch.expires_turn >= current_turn)
             .map(|ch| (ch.role, ch.holder))
             .collect();
         let mut steward = Self {
@@ -1159,7 +1159,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         self.last_charter_holders = mat
             .active_charters
             .iter()
-            .filter(|ch| ch.expires_turn > current_turn)
+            .filter(|ch| ch.expires_turn >= current_turn)
             .map(|ch| (ch.role, ch.holder))
             .collect();
         self.native_escrows.clear();
@@ -5327,8 +5327,7 @@ pub(crate) mod tests {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string();
-                    if let Some((drawer, dest, cur, _)) = st.checks.remove(&cid) {
-                        st.check_prev_txs.remove(&cid);
+                    if let Some((drawer, dest, cur, _)) = st.checks.get(&cid).cloned() {
                         let issuer = tx_json
                             .get("Amount")
                             .and_then(|a| a.get("issuer"))
@@ -5350,6 +5349,8 @@ pub(crate) mod tests {
                             result_code = "tecPATH_PARTIAL".to_string();
                             meta = json!({ "TransactionResult": "tecPATH_PARTIAL" });
                         } else {
+                            st.checks.remove(&cid);
+                            st.check_prev_txs.remove(&cid);
                             st.lines
                                 .insert((drawer, issuer.clone(), cur.clone()), have - val);
                             let dst_prev = st
@@ -8979,11 +8980,14 @@ pub(crate) mod tests {
         node.set_fail_credential_delete_result(Some("tecINTERNAL".to_owned()));
         let round2 = steward.current_window().expected_drand_round;
         let sweep_err = steward.sweep_turn(round2, &quicknet_sig_for_round(round2));
-        assert!(matches!(
-            sweep_err,
-            Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
-                if result == "tecINTERNAL"
-        ));
+        assert!(
+            matches!(
+                sweep_err,
+                Err(StewardError::StandAlone(StandAloneError::TxFailed { ref result, .. }))
+                    if result == "tecINTERNAL"
+            ),
+            "unexpected sweep_err: {sweep_err:?}"
+        );
 
         // Full mirror state MUST be rolled back cleanly to pre-sweep Turn 2 Reveal.
         assert_eq!(steward.turn(), 2);

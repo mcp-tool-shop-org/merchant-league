@@ -590,7 +590,10 @@ impl TestnetSubmitter {
                 .unwrap_or("unknown")
                 .to_string();
 
-            if preliminary.starts_with("tes") || preliminary == "terQUEUED" {
+            if preliminary.starts_with("tes")
+                || preliminary.starts_with("tec")
+                || preliminary == "terQUEUED"
+            {
                 record.state = SubmissionState::Pending {
                     preliminary: preliminary.clone(),
                 };
@@ -1162,7 +1165,10 @@ impl TestnetSubmitter {
                 .unwrap_or("unknown")
                 .to_string();
 
-            if preliminary.starts_with("tes") || preliminary == "terQUEUED" {
+            if preliminary.starts_with("tes")
+                || preliminary.starts_with("tec")
+                || preliminary == "terQUEUED"
+            {
                 record.state = SubmissionState::Pending {
                     preliminary: preliminary.clone(),
                 };

@@ -2784,10 +2784,10 @@ impl TurnEngine {
         forfeited_bond: Units,
         refunded_bond: Units,
     ) -> Result<(), EngineError> {
-        let payout = refunded_bond
+        let bond_award = refunded_bond
             .checked_add(forfeited_bond)
             .ok_or_else(|| EngineError::InvalidOrder("balance overflow".to_owned()))?;
-        self.adjust_free_balance(counterparty, AssetId::Cred, payout)?;
+        self.adjust_free_balance(counterparty, AssetId::Cred, bond_award)?;
         if let Some(slot) = self.state.dual_escrows.get_mut(&eid) {
             slot.status = EscrowStatus::Cancelled;
         }
@@ -4788,16 +4788,28 @@ mod tests {
 
         // 4. step3_settle_wash_freezes overflow checks bond + bounty atomically without debiting target.
         let mut eng = base;
+        eng.state.turn = 2;
         eng.state.seats[0].cred = i64::MAX - 500;
         eng.state.seats[1].cred = 1_000;
-        eng.state.pending_wash_freezes.push(PendingWashFreeze {
+        eng.state.fill_log.push(FillRecord {
             turn: 1,
+            kind: FillKind::BatchFill,
+            good: Some(AssetId::Raw(0)),
+            from: Some(1),
+            to: 2,
+            units: UNIT_SCALE,
+            net_units: UNIT_SCALE,
+            cred_amount: 50_000,
+            unit_price_cred: Some(50_000),
+        });
+        eng.state.pending_wash_freezes.push(PendingWashFreeze {
+            turn: 2,
             inspector: 0,
             target_seat: 1,
             bond_cred: 600,
         });
         assert!(matches!(
-            eng.step3_settle_wash_freezes(1),
+            eng.step3_settle_wash_freezes(2),
             Err(EngineError::InvalidOrder(ref m)) if m.contains("balance overflow")
         ));
         assert_eq!(eng.state.seats[1].cred, 1_000);

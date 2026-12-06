@@ -1547,15 +1547,7 @@ where
         let dup_pair = sender_opt
             .zip(recipient_opt)
             .is_some_and(|pair| self.pending_whisper_pairs.contains(&pair));
-        let (active_turn, active_sub_round) = self.whisper_coord.active_window();
-        let snap = self.whisper_coord.to_snapshot();
-        let mut probe = WhisperRelayCoordinator::from_snapshot(
-            self.whisper_coord.config().clone(),
-            active_turn,
-            active_sub_round,
-            &snap,
-        )
-        .map_err(|e| (500, format!("whisper probe init failed: {e}")))?;
+        let mut probe = self.whisper_coord.clone();
         if dup_pair || probe.ingest_raw_envelope_value(raw).is_err() {
             self.whisper_coord
                 .ingest_raw_envelope_value(raw)

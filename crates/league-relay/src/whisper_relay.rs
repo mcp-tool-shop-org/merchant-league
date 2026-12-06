@@ -303,6 +303,7 @@ pub struct WhisperRelayStateSnapshot {
 
 /// Stateful off-ledger whisper relay coordinator enforcing Ed25519 signatures, monotonic
 /// `envelope_seq`, closed 5-variant [`IntentHeader`] parsing, and tick-barrier batching.
+#[derive(Clone)]
 pub struct WhisperRelayCoordinator {
     config: WhisperTableConfig,
     active_turn: u8,

@@ -2028,7 +2028,7 @@ fn opt_digest_summary(digest: Option<&str>) -> String {
     }
 }
 
-const PREFLIGHT_SYNTHETIC_TOOL_CALL_ID: &str = "call00001";
+const PREFLIGHT_RAW_TOOL_CALL_ID: &str = "call_preflight_1";
 
 #[derive(Serialize)]
 struct PreflightToolCallFunction<'a> {
@@ -2177,8 +2177,14 @@ fn probe_local_tool_template(
         )));
     }
 
+    let probe_tool_call_id = if league_relay::model_requires_9char_alnum_tool_call_id(&local.model)
+    {
+        league_relay::normalize_local_wire_tool_call_id(PREFLIGHT_RAW_TOOL_CALL_ID)
+    } else {
+        PREFLIGHT_RAW_TOOL_CALL_ID.to_owned()
+    };
     let synthetic_calls = [PreflightToolCall {
-        id: PREFLIGHT_SYNTHETIC_TOOL_CALL_ID,
+        id: &probe_tool_call_id,
         kind: "function",
         function: PreflightToolCallFunction {
             name: tool_name,
@@ -2208,7 +2214,7 @@ fn probe_local_tool_template(
             role: "tool",
             content: Some("{\"status\":\"ok\"}"),
             tool_calls: None,
-            tool_call_id: Some(PREFLIGHT_SYNTHETIC_TOOL_CALL_ID),
+            tool_call_id: Some(&probe_tool_call_id),
         },
     ];
     let multi_req = PreflightApplyTemplateRequest {
@@ -2235,7 +2241,7 @@ fn probe_local_tool_template(
             );
             EvalError::PromptTemplateFailed(format!(
                 "PROMPT_TEMPLATE_FAILED: startup multi-turn tool-call/tool-result preflight rejected tool_call_id '{}' for seat '{guild}' arm '{}' ({}): {safe}",
-                PREFLIGHT_SYNTHETIC_TOOL_CALL_ID,
+                probe_tool_call_id,
                 arm.as_str(),
                 communication.as_str()
             ))

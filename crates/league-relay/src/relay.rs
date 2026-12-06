@@ -6187,6 +6187,25 @@ fn hash_to_base62_9(input: &[u8]) -> String {
     buf.into_iter().map(|b| b as char).collect()
 }
 
+/// Return `true` when a `BackendKind::Local` model identifier belongs to a Mistral-family
+/// Jinja chat template that enforces `^[A-Za-z0-9]{9}$` on echoed `tool_call_id`s.
+#[must_use]
+pub fn model_requires_9char_alnum_tool_call_id(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    [
+        "mistral",
+        "ministral",
+        "mixtral",
+        "codestral",
+        "devstral",
+        "pixtral",
+        "mathstral",
+        "nemo",
+    ]
+    .iter()
+    .any(|tok| lower.contains(tok))
+}
+
 /// Canonicalize an upstream server `tool_call_id` for `BackendKind::Local` wire requests.
 ///
 /// IDs that already satisfy `[A-Za-z0-9]{9}` are returned unchanged; any other ID is mapped
@@ -6890,18 +6909,13 @@ fn run_single_automated_seat(
                 )
             });
 
-            let call_result = if chat_timeout.is_zero() {
-                raw_reply_gate::CallTransportResult::timed_out()
-            } else {
-                raw_reply_gate::call_with_wall_timeout(
-                    transport,
-                    seat.endpoint_url,
-                    &request_body,
-                    chat_timeout,
-                    &all_keys,
-                )
-                .0
-            };
+            let (call_result, _) = raw_reply_gate::call_with_wall_timeout(
+                transport,
+                seat.endpoint_url,
+                &request_body,
+                chat_timeout,
+                &all_keys,
+            );
             let elapsed = round_started.elapsed();
             let latency_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
             let wall_secs = elapsed.as_secs_f64();
@@ -7726,7 +7740,9 @@ fn run_single_automated_seat(
                             };
                             (true, Some(tool_body))
                         };
-                        let wire_id = if seat.backend_kind == BackendKind::Local {
+                        let wire_id = if seat.backend_kind == BackendKind::Local
+                            && model_requires_9char_alnum_tool_call_id(seat.model)
+                        {
                             normalize_local_wire_tool_call_id_unique(
                                 &call.id,
                                 &mut used_local_wire_tool_call_ids,
@@ -8262,12 +8278,6 @@ mod raw_reply_gate {
 
     pub(super) struct CallTransportResult(CallTransportInner);
 
-    impl CallTransportResult {
-        pub(super) fn timed_out() -> Self {
-            Self(CallTransportInner::TimedOut)
-        }
-    }
-
     pub(super) fn call_with_wall_timeout(
         transport: &dyn Transport,
         url: &str,
@@ -8275,6 +8285,12 @@ mod raw_reply_gate {
         timeout: Duration,
         redaction_keys: &[ApiKey],
     ) -> (CallTransportResult, Duration) {
+        if timeout.is_zero() {
+            return (
+                CallTransportResult(CallTransportInner::TimedOut),
+                Duration::ZERO,
+            );
+        }
         let start = Instant::now();
         let (tx, rx) = mpsc::channel();
         // `run_turn` takes non-`'static` `&dyn Transport` under `#![forbid(unsafe_code)]`, so
@@ -11476,8 +11492,7 @@ mod stage_a_tests {
                 "schema": {
                     "type": "object",
                     "required": ["choice", "score", "code", "tags", "meta"],
-                    "minProperties": 5,
-                    "maxProperties": 6,
+                    "additionalProperties": false,
                     "properties": {
                         "choice": {
                             "oneOf": [
@@ -11510,6 +11525,8 @@ mod stage_a_tests {
                         },
                         "meta": {
                             "type": "object",
+                            "minProperties": 2,
+                            "maxProperties": 2,
                             "properties": { "kind": { "enum": ["a", "b"] } },
                             "if": { "properties": { "kind": { "const": "a" } } },
                             "then": { "required": ["x"] },
@@ -11556,6 +11573,7 @@ mod stage_a_tests {
             r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",5,6],"meta":{"kind":"a","x":1}}"#,
             r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","y":"wrong"}}"#,
             r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1,"extra":true}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a"}}"#,
             r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1},"opt":null,"e1":1}"#,
         ] {
             assert!(

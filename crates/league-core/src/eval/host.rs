@@ -2454,7 +2454,7 @@ mod tests {
             Err(e) => e,
             Ok(outcome) => panic!("expected failure without salts, got {outcome:?}"),
         };
-        assert!(matches!(err, EngineError::InvalidConfig(_)));
+        assert!(matches!(err, EngineError::InvalidSeat(0)));
         assert_eq!(host.phase(), TurnPhase::TalkAndMarket);
         assert!(!host.cancel_locked());
         assert_eq!(host.observe_seat(Seat(0))?.seats[0], seat0_before);

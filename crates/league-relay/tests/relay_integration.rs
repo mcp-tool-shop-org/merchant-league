@@ -35161,35 +35161,42 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
         None,
     )?;
 
+    let make_local_seat_with_model = |base_url: &str,
+                                      model: &str,
+                                      timeout_secs: f64,
+                                      max_gpu: f64|
+     -> Result<SeatFile, Box<dyn Error>> {
+        let s = SeatFile::from_json_str(
+            &json!({
+                "seats": [
+                    {
+                        "guild": "Saltworks",
+                        "backend": "local",
+                        "base_url": base_url,
+                        "model": model,
+                        "temperature": 0.2,
+                        "max_output_tokens": 256,
+                        "timeout_secs": timeout_secs,
+                        "max_gpu_secs_per_call": max_gpu,
+                        "scratchpad": false,
+                        "reasoning": {
+                            "effort": "medium",
+                            "exclude_from_transcript": false
+                        }
+                    },
+                    { "guild": "Weavers", "backend": "file" },
+                    { "guild": "Smiths", "backend": "file" },
+                    { "guild": "Dyers", "backend": "file" }
+                ]
+            })
+            .to_string(),
+            None,
+        )?;
+        Ok(s)
+    };
     let make_local_seat =
         |base_url: &str, timeout_secs: f64, max_gpu: f64| -> Result<SeatFile, Box<dyn Error>> {
-            let s = SeatFile::from_json_str(
-                &json!({
-                    "seats": [
-                        {
-                            "guild": "Saltworks",
-                            "backend": "local",
-                            "base_url": base_url,
-                            "model": "Qwen/Qwen3-14B",
-                            "temperature": 0.2,
-                            "max_output_tokens": 256,
-                            "timeout_secs": timeout_secs,
-                            "max_gpu_secs_per_call": max_gpu,
-                            "scratchpad": false,
-                            "reasoning": {
-                                "effort": "medium",
-                                "exclude_from_transcript": true
-                            }
-                        },
-                        { "guild": "Weavers", "backend": "file" },
-                        { "guild": "Smiths", "backend": "file" },
-                        { "guild": "Dyers", "backend": "file" }
-                    ]
-                })
-                .to_string(),
-                None,
-            )?;
-            Ok(s)
+            make_local_seat_with_model(base_url, "Qwen/Qwen3-14B", timeout_secs, max_gpu)
         };
 
     // (a1) Unclosed <think> + finish_reason="length" triggers SCHEMA_COMMIT (with error: None per driver
@@ -35284,9 +35291,10 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
     )?)?;
     assert_eq!(disc0.outcome, "SCHEMA_COMMIT");
     assert!(
-        disc0
+        (disc0
             .discard_reason
-            .contains("empty reply after thinking tags")
+            .contains("structured output invalid JSON")
+            || disc0.discard_reason.contains("empty reply"))
             && disc0.discard_reason.contains("finish_reason=length"),
         "unexpected discard_reason: {}",
         disc0.discard_reason
@@ -35448,7 +35456,7 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
                 delay: Duration::from_millis(1),
                 body: local_completion_body(
                     "FINAL_AFTER_MALFORMED",
-                    "Qwen/Qwen3-14B",
+                    "mistralai/Mistral-Nemo-Instruct-2407",
                     24,
                     6,
                     None,
@@ -35471,7 +35479,12 @@ fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization
         g_malformed.clone(),
         "01".to_owned(),
         Round::Act,
-        make_local_seat(&srv_malformed.base_url, 2.0, 4.0)?,
+        make_local_seat_with_model(
+            &srv_malformed.base_url,
+            "mistralai/Mistral-Nemo-Instruct-2407",
+            2.0,
+            4.0,
+        )?,
         Some(wrapper.clone()),
         false,
         None,

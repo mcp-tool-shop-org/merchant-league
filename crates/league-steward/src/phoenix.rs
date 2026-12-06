@@ -339,11 +339,15 @@ pub(crate) fn execute_three_wave_phoenix<C: StewardLedgerClient>(
         }
     }
     for ch in &materialized.active_charters {
-        if ch.expires_turn > current_turn
+        if ch.expires_turn >= current_turn
             && let Some(acc) = seat_accounts.get(usize::from(ch.holder))
         {
             let name = charter_role_credential(ch.role);
-            let remaining_turns = u64::from(ch.expires_turn.saturating_sub(current_turn).max(1));
+            let remaining_turns = u64::from(
+                ch.expires_turn
+                    .saturating_sub(current_turn)
+                    .saturating_add(1),
+            );
             let exp = crate::steward::charter_credential_expiration_ripple(
                 boot_ripple_close,
                 remaining_turns,
@@ -1230,11 +1234,15 @@ fn execute_three_wave_phoenix_testnet<C: StewardLedgerClient>(
         }
     }
     for ch in &materialized.active_charters {
-        if ch.expires_turn > current_turn
+        if ch.expires_turn >= current_turn
             && let Some(acc) = seat_accounts.get(usize::from(ch.holder))
         {
             let name = charter_role_credential(ch.role);
-            let remaining_turns = u64::from(ch.expires_turn.saturating_sub(current_turn).max(1));
+            let remaining_turns = u64::from(
+                ch.expires_turn
+                    .saturating_sub(current_turn)
+                    .saturating_add(1),
+            );
             let exp = crate::steward::charter_credential_expiration_ripple(
                 boot_ripple_close,
                 remaining_turns,

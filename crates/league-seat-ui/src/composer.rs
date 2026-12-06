@@ -960,13 +960,16 @@ fn handle_bundle_tab_key(
                 section,
                 state.selection.bundle_field_idx,
                 -1,
-                n,
-                obs.turn,
-                obs.spec
-                    .seats
-                    .get(usize::from(obs.seat))
-                    .map_or(1, |c| c.converters.len()),
-                obs.spec.projects.len(),
+                BundleFieldContext {
+                    seat_count: n,
+                    turn: obs.turn,
+                    recipe_count: obs
+                        .spec
+                        .seats
+                        .get(usize::from(obs.seat))
+                        .map_or(1, |c| c.converters.len()),
+                    project_count: obs.spec.projects.len(),
+                },
             );
             None
         }
@@ -979,13 +982,16 @@ fn handle_bundle_tab_key(
                 section,
                 state.selection.bundle_field_idx,
                 1,
-                n,
-                obs.turn,
-                obs.spec
-                    .seats
-                    .get(usize::from(obs.seat))
-                    .map_or(1, |c| c.converters.len()),
-                obs.spec.projects.len(),
+                BundleFieldContext {
+                    seat_count: n,
+                    turn: obs.turn,
+                    recipe_count: obs
+                        .spec
+                        .seats
+                        .get(usize::from(obs.seat))
+                        .map_or(1, |c| c.converters.len()),
+                    project_count: obs.spec.projects.len(),
+                },
             );
             None
         }
@@ -1528,17 +1534,27 @@ fn adjust_bps(val: u16, delta: i8) -> u16 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct BundleFieldContext {
+    seat_count: u8,
+    turn: u8,
+    recipe_count: usize,
+    project_count: usize,
+}
+
 fn adjust_bundle_field(
     fields: &mut BundleComposerFields,
     section: BundleSection,
     field_idx: usize,
     delta: i8,
-    seat_count: u8,
-    turn: u8,
-    recipe_count: usize,
-    project_count: usize,
+    ctx: BundleFieldContext,
 ) {
+    let BundleFieldContext {
+        seat_count,
+        turn,
+        recipe_count,
+        project_count,
+    } = ctx;
     let n = seat_count.max(1);
     let step_idx = |curr: u8, modulo: u8| -> u8 {
         let m = modulo.max(1);

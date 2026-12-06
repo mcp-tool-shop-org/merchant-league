@@ -1,6 +1,6 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-06 from commit bc59d60 by Atlas 1.28.0.
+Mapped at 2026-12-06 from commit fb0954c by Atlas 1.28.0.
 
 ## What this is
 
@@ -8,14 +8,9 @@ Merchant League: a slow-turn trading game for 2 to 6 players, played only on the
 
 20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-12-05 (1bcf321)
+## What changed since 2026-12-06 (bc59d60)
 
-- CI now also runs crates/league-core/src/contracts.rs and crates/league-relay/src/wording.rs.
-- vendor/xrpl-rust/LICENSE is now read by scripts/test-guards.sh.
-- vendor/xrpl-rust/LICENSE-rippled is now read by scripts/test-guards.sh.
-- In crates/league-eval/src/cli.rs, `main_entry` gained a step, `validate_eval_seats_for_communication`, before `load_with_key`.
-- In crates/league-eval/src/cli.rs, `main_entry` lost a step, `validate_eval_seats_file`.
-- 63 files changed content, across 17 parts.
+Nothing structural changed since 2026-12-06; 13 files changed content.
 
 ## What comes in
 
@@ -79,11 +74,11 @@ CI writes only to site/audit-report.json, which is not tracked.
 
 ## What tends to change together
 
-- **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 10 of 10 commits, inside the league-eval part.
-- **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/lib.rs** changed together in 8 of 8 commits, inside the league-seat-ui part.
 - **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/render.rs** changed together in 8 of 8 commits, inside the league-seat-ui part.
-- **crates/league-seat-ui/src/lib.rs** and **crates/league-seat-ui/src/render.rs** changed together in 8 of 8 commits, inside the league-seat-ui part.
 - **crates/league-scorer/src/cli.rs** and **crates/league-scorer/src/error.rs** changed together in 5 of 5 commits, inside the league-scorer part.
+- **crates/league-scorer/src/cli.rs** and **crates/league-scorer/src/lib.rs** changed together in 5 of 5 commits, inside the league-scorer part.
+- **crates/league-scorer/src/cli.rs** and **crates/league-scorer/src/rollout.rs** changed together in 5 of 5 commits, inside the league-scorer part.
+- **crates/league-scorer/src/error.rs** and **crates/league-scorer/src/lib.rs** changed together in 5 of 5 commits, inside the league-scorer part.
 
 Confidence is low: fewer than 25 source files reach 10 revisions in the window.
 
