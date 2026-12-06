@@ -6878,6 +6878,7 @@ fn run_single_automated_seat(
                     Err(detail) => {
                         return finish_eval_prompt_prep_error(
                             ledger,
+                            calls_path,
                             config,
                             guild,
                             seat,
@@ -6895,7 +6896,14 @@ fn run_single_automated_seat(
                 None
             };
 
-            let chat_timeout = seat.timeout.saturating_sub(round_started.elapsed());
+            let pre_call_elapsed = round_started.elapsed();
+            let chat_timeout = seat.timeout.saturating_sub(pre_call_elapsed);
+            let late_grace = compute_late_grace(
+                seat.cost_unit,
+                chat_timeout,
+                pre_call_elapsed,
+                seat.max_per_call_spend,
+            );
             diag_log(diag_sink, LogLevel::Debug, || {
                 format!(
                     "transport=dispatch seat={guild} backend={} endpoint={} attempt={attempt} trigger={trigger} timeout_ms={} reservation_id={reservation_id}",
@@ -6909,14 +6917,17 @@ fn run_single_automated_seat(
                 )
             });
 
-            let (call_result, _) = raw_reply_gate::call_with_wall_timeout(
+            let (call_result, _, pre_grace_elapsed) = raw_reply_gate::call_with_wall_timeout(
                 transport,
                 seat.endpoint_url,
                 &request_body,
                 chat_timeout,
+                late_grace,
                 &all_keys,
             );
             let elapsed = round_started.elapsed();
+            let pre_grace_wall_secs =
+                pre_grace_elapsed.map(|d| pre_call_elapsed.saturating_add(d).as_secs_f64());
             let latency_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
             let wall_secs = elapsed.as_secs_f64();
             let exclude_thinking = seat.reasoning.map(|r| r.exclude_from_transcript);
@@ -7493,6 +7504,13 @@ fn run_single_automated_seat(
                         wall_secs,
                         seat.max_per_call_spend,
                     );
+                    let record_over_estimate = should_record_over_estimate_for_delivery_failure(
+                        seat.cost_unit,
+                        is_late_reply,
+                        over_estimate,
+                        pre_grace_wall_secs,
+                        seat.max_per_call_spend,
+                    );
                     let is_schema_commit_transition = local_tools_suppressed_response_format
                         && !schema_commit_mode
                         && !is_late_reply
@@ -7612,7 +7630,7 @@ fn run_single_automated_seat(
                             &reservation_id,
                             seat.max_per_call_spend,
                             &entry,
-                            over_estimate,
+                            record_over_estimate,
                             redaction_key,
                         ) {
                             return SeatOutcome::SeatError {
@@ -7989,6 +8007,44 @@ fn run_single_automated_seat(
     }
 }
 
+fn compute_late_grace(
+    cost_unit: CostUnit,
+    chat_timeout: Duration,
+    pre_call_elapsed: Duration,
+    max_per_call_spend: f64,
+) -> Duration {
+    match cost_unit {
+        CostUnit::Credits => {
+            Duration::from_millis(250).max(chat_timeout.min(Duration::from_millis(500)))
+        }
+        CostUnit::GpuSeconds => {
+            let max_spend =
+                Duration::try_from_secs_f64(max_per_call_spend).unwrap_or(Duration::MAX);
+            let remaining_gpu_margin =
+                max_spend.saturating_sub(pre_call_elapsed.saturating_add(chat_timeout));
+            (chat_timeout / 10)
+                .min(remaining_gpu_margin / 2)
+                .min(Duration::from_millis(25))
+        }
+    }
+}
+
+fn should_record_over_estimate_for_delivery_failure(
+    cost_unit: CostUnit,
+    is_late_reply: bool,
+    over_estimate: bool,
+    pre_grace_wall_secs: Option<f64>,
+    max_per_call_spend: f64,
+) -> bool {
+    if !over_estimate {
+        return false;
+    }
+    let late_grace_only_overrun = cost_unit == CostUnit::GpuSeconds
+        && is_late_reply
+        && pre_grace_wall_secs.is_some_and(|w| w <= max_per_call_spend + CAP_EPSILON);
+    !late_grace_only_overrun
+}
+
 fn compute_call_accounting(
     cost_unit: CostUnit,
     usage_cost: Option<f64>,
@@ -8210,6 +8266,7 @@ fn prepare_eval_local_prompt_telemetry(
 #[allow(clippy::too_many_arguments)]
 fn finish_eval_prompt_prep_error(
     ledger: &Mutex<CallLedger<'_>>,
+    calls_path: &Path,
     config: &TurnConfig,
     guild: &str,
     seat: &AutomatedSeatView<'_>,
@@ -8246,16 +8303,29 @@ fn finish_eval_prompt_prep_error(
     entry.cost = valid_cost;
     entry.charged_credits = charged_credits;
     entry.reservation_id = Some(reservation_id.to_owned());
-    let mut guard = ledger.lock().unwrap_or_else(|p| p.into_inner());
-    if let Err(e) = guard.finish_call_and_record(
-        reservation_id,
-        seat.max_per_call_spend,
-        &entry,
-        over_estimate,
-        redaction_key,
-    ) {
-        return SeatOutcome::SeatError {
-            detail: e.to_string(),
+    {
+        let mut guard = ledger.lock().unwrap_or_else(|p| p.into_inner());
+        if let Err(e) = guard.finish_call_and_record(
+            reservation_id,
+            seat.max_per_call_spend,
+            &entry,
+            over_estimate,
+            redaction_key,
+        ) {
+            return SeatOutcome::SeatError {
+                detail: e.to_string(),
+            };
+        }
+        if let Some(lock_err) = &guard.lock_compromised {
+            return SeatOutcome::SeatError {
+                detail: lock_err.to_string(),
+            };
+        }
+    }
+    if over_estimate {
+        return SeatOutcome::CostOverEstimateRefused {
+            calls_path: calls_path.to_path_buf(),
+            request_body_sha256: request_body_sha256.to_owned(),
         };
     }
     SeatOutcome::SeatError { detail }
@@ -8283,20 +8353,22 @@ mod raw_reply_gate {
         url: &str,
         body: &str,
         timeout: Duration,
+        late_grace: Duration,
         redaction_keys: &[ApiKey],
-    ) -> (CallTransportResult, Duration) {
+    ) -> (CallTransportResult, Duration, Option<Duration>) {
         if timeout.is_zero() {
             return (
                 CallTransportResult(CallTransportInner::TimedOut),
                 Duration::ZERO,
+                Some(Duration::ZERO),
             );
         }
         let start = Instant::now();
         let (tx, rx) = mpsc::channel();
         // `run_turn` takes non-`'static` `&dyn Transport` under `#![forbid(unsafe_code)]`, so
-        // `std::thread::scope` bounds the worker borrow while `rx.recv_timeout(late_grace)`
-        // ensures the receiver waits at most a bounded late-capture window instead of blocking
-        // unconditionally on `rx.recv()`.
+        // `std::thread::scope` bounds the worker borrow while cooperative HTTP timeouts in
+        // `LocalOpenAiTransport` and bounded `late_grace` prevent timed-out local calls from
+        // overrunning `max_gpu_secs_per_call`.
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 let res = match catch_unwind(AssertUnwindSafe(|| {
@@ -8320,17 +8392,27 @@ mod raw_reply_gate {
                 let _ = tx.send(res);
             });
 
-            let late_grace =
-                Duration::from_millis(250).max(timeout.min(Duration::from_millis(500)));
-            let outcome = match rx.recv_timeout(timeout) {
-                Ok(res) => CallTransportInner::OnTime(res),
-                Err(mpsc::RecvTimeoutError::Timeout) => match rx.recv_timeout(late_grace) {
-                    Ok(Ok(late_resp)) => CallTransportInner::Late(late_resp),
-                    _ => CallTransportInner::TimedOut,
-                },
-                Err(mpsc::RecvTimeoutError::Disconnected) => CallTransportInner::TimedOut,
+            let (outcome, pre_grace_elapsed) = match rx.recv_timeout(timeout) {
+                Ok(res) => (CallTransportInner::OnTime(res), None),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let pre_grace = start.elapsed();
+                    let inner = if late_grace.is_zero() {
+                        CallTransportInner::TimedOut
+                    } else {
+                        match rx.recv_timeout(late_grace) {
+                            Ok(Ok(late_resp)) => CallTransportInner::Late(late_resp),
+                            _ => CallTransportInner::TimedOut,
+                        }
+                    };
+                    (inner, Some(pre_grace))
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => (CallTransportInner::TimedOut, None),
             };
-            (CallTransportResult(outcome), start.elapsed())
+            (
+                CallTransportResult(outcome),
+                start.elapsed(),
+                pre_grace_elapsed,
+            )
         })
     }
 
@@ -11616,5 +11698,87 @@ mod stage_a_tests {
         ));
         assert!(is_local_schema_commit_eligible("timeout"));
         assert!(!is_local_schema_commit_eligible("empty reply"));
+    }
+
+    #[test]
+    fn gpu_late_grace_bounds_and_late_discarded_over_estimate_predicate() {
+        use super::{compute_late_grace, should_record_over_estimate_for_delivery_failure};
+        use crate::seats::CostUnit;
+        use std::time::Duration;
+
+        assert_eq!(
+            compute_late_grace(
+                CostUnit::Credits,
+                Duration::from_millis(30),
+                Duration::ZERO,
+                0.01
+            ),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            compute_late_grace(
+                CostUnit::Credits,
+                Duration::from_millis(400),
+                Duration::ZERO,
+                0.01
+            ),
+            Duration::from_millis(400)
+        );
+        assert_eq!(
+            compute_late_grace(
+                CostUnit::GpuSeconds,
+                Duration::from_millis(150),
+                Duration::from_millis(100),
+                0.30
+            ),
+            Duration::from_millis(15)
+        );
+        assert_eq!(
+            compute_late_grace(
+                CostUnit::GpuSeconds,
+                Duration::from_millis(2000),
+                Duration::ZERO,
+                4.0
+            ),
+            Duration::from_millis(25)
+        );
+        assert_eq!(
+            compute_late_grace(
+                CostUnit::GpuSeconds,
+                Duration::from_millis(30),
+                Duration::ZERO,
+                0.08
+            ),
+            Duration::from_millis(3)
+        );
+
+        assert!(!should_record_over_estimate_for_delivery_failure(
+            CostUnit::GpuSeconds,
+            true,
+            true,
+            Some(0.26),
+            0.30,
+        ));
+        assert!(should_record_over_estimate_for_delivery_failure(
+            CostUnit::GpuSeconds,
+            true,
+            true,
+            Some(0.32),
+            0.30,
+        ));
+        assert!(should_record_over_estimate_for_delivery_failure(
+            CostUnit::GpuSeconds,
+            false,
+            true,
+            Some(0.26),
+            0.30,
+        ));
+        assert!(should_record_over_estimate_for_delivery_failure(
+            CostUnit::Credits,
+            true,
+            true,
+            Some(0.05),
+            0.01,
+        ));
     }
 }
