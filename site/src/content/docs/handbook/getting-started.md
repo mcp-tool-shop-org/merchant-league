@@ -41,7 +41,7 @@ It runs, in order:
 6. the Testnet-only tripwire (`scripts/check-testnet-only.sh`)
 7. the copy tripwire, which fails on text that frames the game as a source of income (`scripts/check-copy.sh`)
 8. the guards' own controls (`scripts/test-guards.sh`), which plant every banned pattern and check each guard still catches it
-9. the site: `npm ci`, `npm audit` and the build of the landing page and this handbook, when `npm` is installed
+9. the site: `npm ci`, the audit-allowlist unit test (`node --test ../scripts/check-audit-allowlist.test.mjs`), `npm audit --audit-level=high` checked against `.github/audit-allowlist.json` (`node ../scripts/check-audit-allowlist.mjs`), and the build of the landing page and this handbook, when `npm` is installed
 10. the held Club Mode container build and offline smoke gate (`scripts/smoke-container.sh`), on Linux when `docker` and POSIX `python3` (`pty`/`fcntl`/`termios`) are available
 
 CI also runs two checks that `verify.sh` leaves out: the stand-alone `xrpld` harness and the Atlas map check (`npx @dogfood-lab/atlas check`), which confirms the committed map in `atlas/` matches the code.

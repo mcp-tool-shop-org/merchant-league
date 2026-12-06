@@ -95,7 +95,7 @@ sudo systemctl enable --now league-steward-backup.timer
 
 ## 4. Health checks, SQLite WAL status & crash reconciliation
 
-- **Public readiness probe (`GET /v1/healthz`):** `curl -fsS "https://<your-domain>/v1/healthz"` (or `league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}"`) returns secret-free JSON (`status`, `network_id`, `table_id`, `turn`, `phase`, `completed`, `seats_joined`, `seat_count`) and stays responsive even while background XRPL settlement retries transient network errors.
+- **Public readiness probe (`GET /v1/healthz`):** `curl -fsS "https://<your-domain>/v1/healthz"` (or `league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}"`) returns secret-free JSON (`status`, `network_id`, `table_id`, `turn`, `phase`, `completed`, `seats_joined`, `seat_count`, `degraded`, `consecutive_poll_errors`, and optional `last_poll_error`) and stays responsive even while background XRPL settlement retries transient network errors.
 - **Offline SQLite WAL inspection:** `sudo -u merchant-league /usr/local/bin/league-steward status --data-dir /var/lib/merchant-league` prints persisted table metadata, `tx_intents`, and `wal_warnings`.
 - **5-step ledger reconciliation (`reconcile`):** If `serve` halts fail-closed on an interrupted in-flight transaction (`NeedsAction`), inspect the live SQLite + XRPL state read-only first, then apply idempotent resubmission / Step-5 turn completion once verified:
   ```bash

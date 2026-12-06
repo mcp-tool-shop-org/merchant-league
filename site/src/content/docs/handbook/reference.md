@@ -30,21 +30,23 @@ The terminal host runs both offline hot-seat **Club Mode** seasons (zero network
 
 ```text
 league-tui [options]
-league-tui --join <URL> --seat <0..=5> --save-dir <DIR> [--preset <season|live-club>] [--allow-loopback-http] [--export-transcript[=<FILE>]] [options]
+league-tui --join <URL> --seat <0..=5> [--save-dir <DIR>] [--preset <season|live-club>] [--allow-loopback-http] [--export-transcript[=<FILE>]] [options]
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `--save-dir <DIR>` | Directory for Club Mode saves (`club-<id>.save.json`, `.seal`, `.replay.json`) or remote `--join` `.league/` Ed25519 keystore and resume state (on Windows, place inside a user-owned folder) |
+| `--save-dir <DIR>` | Directory for Club Mode saves (`club-<id>.save.json`, `.seal`, `.replay.json`) or remote `--join` `.league/` Ed25519 keystore and resume state (defaults to `.`; on Windows, place inside a user-owned folder) |
 | `--resume <PATH>` | Resume from a `club-<id>.save.json` file or directory containing one (in-season resumes always open behind a Curtain; post-season resumes open on the public Session Standby reveal view or Completed End-of-Season tabs) |
 | `--join <URL>` | Join a remote HTTPS (or plain loopback HTTP `127.0.0.1` / `[::1]`; `http://localhost` requires `--allow-loopback-http`) Game Mode Steward table as a human seat (`SEAT_HUMAN`) with Ed25519 read auth, Diplomatic Desk, and `[Verified on XRPL Ledger #...]` drawer |
 | `--allow-loopback-http` | Permit `http://localhost` in addition to literal `127.0.0.1` / `[::1]` for local Game Mode testing |
-| `--seat <0..=5>` | Seat index to claim when using `--join` or whisper relay integration |
+| `--seat <0..=5>` | Seat index to claim (required with `--join` or `--script`, or for whisper relay integration) |
 | `--preset <season\|live-club>` | Turn-pace preset for remote `--join` (`season` = 12h turns, `live-club` = 10m turns) |
 | `--export-transcript[=<FILE>]` | Opt-in PII-scrubbed transcript export at season close (off by default) |
 | `--whisper-relay <URL>` | Loopback off-ledger whisper relay URL (optional standalone wiring) |
-| `--table-id <N>` | Explicit table ID for local whisper/proof wiring |
+| `--table-id <N>` | Explicit table ID (`>= 1`, for `--script` runs or local whisper/proof wiring) |
 | `--ledger-proof <FILE>` | Local verified ledger proof metadata file for drawer display |
+| `--script <FILE>` | Run non-interactive scripted turn harness from a JSON file |
+| `--frames-out <FILE>` | Write rendered frames JSON/text output (requires `--script`) |
 | `--turn-clock <180..=300>` | Override whole-turn clock budget in seconds (`75%` Sub-Pass A / `25%` Sub-Pass B across `H` humans; `210` default) |
 | `--untimed` | Disable timed turn auto-locks (overrides Lobby and `.seal` clock settings; conflicts with `--turn-clock`) |
 | `--pins` | Enable 4-digit table-local Curtain PINs entered interactively behind the Curtain (passing `--pin` on CLI fails with `PIN_CLI_FORBIDDEN`) |
@@ -55,7 +57,7 @@ league-tui --join <URL> --seat <0..=5> --save-dir <DIR> [--preset <season|live-c
 | `-q`, `--silent` | Shorthand for `--log-level silent` |
 | `-v`, `--verbose` | Shorthand for `--log-level verbose` (turn/pass state transitions and resumed metadata after terminal restore) |
 | `--debug` | Shorthand for `--log-level debug` (Curtain/drain events and scrubbed panic backtraces after terminal restore) |
-| `--log-file <PATH>` | Append scrubbed diagnostic lines directly to `<PATH>` |
+| `--log-file <PATH>` | Mirror scrubbed diagnostic lines directly to `<PATH>` (`0600` permissions) |
 | `-h`, `--help` | Print usage, CLI override precedence, and exit codes (succeeds without a TTY) |
 | `-V`, `--version` | Print `league-tui` version (succeeds without a TTY) |
 
@@ -83,17 +85,19 @@ The relay ran the paper playtests and automated Game/Eval AI seats: it sends one
 ```text
 league-relay turn --game-dir <dir> --day <DD> --round <talk|act> --seats <file> [options]
 league-relay prebook-check --seats <file> --wrapper <path> [--response-schema <path>] [options]
-league-relay whisper-tick --table-keys <file> --envelopes <file> --out-dir <dir> --table-id <id> --turn <N> --sub-round <K> [options]
+league-relay whisper-tick --table-keys <file> --envelopes <file> --out-dir <dir> --table-id <id> --turn <N> --sub-round <K> [--state-file <file>] [--game-dir <dir> --day <DD> --batna-file <file>] [options]
 league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--allow-loopback-http] [--export-transcript[=<file>]] [--export-replay[=<file>]] [options]
 ```
 
 - **`turn`** runs one round of one day for every seat in the seats file.
 - **`prebook-check`** runs a whole turn offline, against canned responses in a fresh temporary folder, so a setup can be checked before any paid call.
-- **`whisper-tick`** validates Ed25519-signed whispers for `--table-id` / `--turn` / `--sub-round` and emits a discrete tick-barrier release batch into `--out-dir`.
+- **`whisper-tick`** validates Ed25519-signed whispers for `--table-id` / `--turn` / `--sub-round` and emits a discrete tick-barrier release batch into `--out-dir` (`--game-dir`, `--day`, and `--batna-file` are optional and must be supplied together when auditing BATNA context).
 - **`--join`** joins a remote HTTPS (or plain loopback HTTP `127.0.0.1` / `[::1]`; `http://localhost` requires `--allow-loopback-http`) Game Mode Steward table as a disclosed `SEAT_AI_SYNDICATE` seat using `.league/` Ed25519 keys under `--save-dir`, with Ed25519 signed reads, bounded transient RPC retry/backoff, SSRF-safe DNS pinning, opt-in scrubbed transcript export (`--export-transcript`, off by default), and opt-in verified replay export (`--export-replay[=<file>]`).
 
 | Option | Meaning |
 | --- | --- |
+| `--game-dir <dir>` | Game directory containing `to-seat/` and `relay/` artifacts (required for `turn`; optional in `whisper-tick` when paired with `--day` and `--batna-file`) |
+| `--day <DD>` | Two-digit market day identifier (required for `turn`; optional in `whisper-tick` when paired with `--game-dir` and `--batna-file`) |
 | `--allow-loopback-http` | Permit `http://localhost` in addition to literal `127.0.0.1` / `[::1]` when using `--join` for local testing |
 | `--wrapper <path>` | The system wrapper sent as the system message; required on a seat's first turn |
 | `--memory-mode <mode>` | What a seat remembers: `snapshot` (the default), `emc` or `full` |
@@ -105,7 +109,10 @@ league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset
 | `--cap-gpu-secs <n>` | The total GPU-seconds cap for local, OpenAI-compatible seats |
 | `--allow-vm-host <host>` | One more local server address a local seat may use |
 | `--mock-dir <dir>` | Run against canned responses in `<dir>/responses.json` |
-| `--preview-tool <off\|control\|on>` | Select act-round drafting or what-if preview tool (`off` default; `control` locks wording arm `v2_control_2026_11_22_r2` and exposes `draft_turn_orders`, checking bundle structure, market eligibility, and refused actions while discarding projection/simulation outcomes and returning the fixed `control_fixed_reply` on clean pass; `on` locks wording arm `v2_preview_2026_11_20_r2`, while `v2_preview_2026_11_17_r1` stays sealed, and exposes own-orders `preview_turn_orders`. Both `control` and `on` probe `relay/seats/` writability at startup, require `to-seat/day-DD-act-<Guild>.preview-state.json` with `seat` equal to the `0`-based index in `seats.json`, keep every chat-completions HTTP reply body as received — `/tokenize` replies are not kept — in `relay/seats/<Guild>.day-DD-<round>.http-reply-round-<n>-attempt-<a>.json` linked by `http_reply_sha256`, credential-redacted only with game values kept as written by the model, while raw files hold `body_sha256` and join by `reservation_id`: a fresh `"RESERVED"` line starts with `null`, and on the next run orphan migration scans regular `*.http-reply-round-*` files in that seat's `relay/seats/` directory and links the matching file's SHA-256 when `1` matches, keeps `null` when `0` match, or keeps `null` with one `[normal]` diagnostic naming `reservation_id` and match count when `>=2` match — including non-200, late, non-JSON, provider-error, and thinking-only / token-exhausted replies even though no answer was delivered — and credential-redacted (keeping game values as written) `tool-round-<n>.json` and `discarded-round-<n>-attempt-<a>.json` sidecars linked by `reply_sha256` are built from it without ever replaying raw or sidecar files to any model or showing them to seats; refuses odd `tool_calls` via `MALFORMED_TOOL_CALL` on `act` while not executing `tool_calls` when `off` or `talk`. A game folder holds sealed game values in `relay/seats/` and `.seal`, so it must not be committed or published) |
+| `--preview-tool <off\|control\|on>` | Select act-round drafting or what-if preview tool (`off` default; `control` locks wording arm `v2_control_2026_11_22_r2` and exposes `draft_turn_orders`, checking bundle structure, market eligibility, and refused actions while discarding projection/simulation outcomes and returning the fixed `control_fixed_reply` on clean pass; `on` locks wording arm `v2_preview_2026_11_20_r2`, while `v2_preview_2026_11_17_r1` stays sealed, and exposes own-orders `preview_turn_orders`. Both `control` and `on` probe `relay/seats/` writability at startup, require `to-seat/day-DD-act-<Guild>.preview-state.json` with `seat` equal to the `0`-based index in `seats.json`, keep every chat-completions HTTP reply body as received — `/tokenize` replies are not kept — in `relay/seats/<Guild>.day-DD-<round>.http-reply-round-<n>-attempt-<a>.json` linked by `http_reply_sha256`, credential-redacted only with game values kept as written by the model, while raw files hold `body_sha256` and join by `reservation_id`: a fresh `"RESERVED"` line starts with `null`, and on the next run orphan migration scans regular `*.http-reply-round-*` files in that seat's `relay/seats/` directory and links the matching file's SHA-256 when `1` matches, keeps `null` when `0` match, or keeps `null` with one `[normal]` diagnostic naming `reservation_id` and match count when `>=2` match — including non-200, late, non-JSON, provider-error, and thinking-only / token-exhausted replies even though no answer was delivered — and credential-redacted (keeping game values as written) `tool-round-<n>.json` and `discarded-round-<n>-attempt-<a>.json` sidecars linked by `reply_sha256` are built from it without ever replaying raw or sidecar files to any model or showing them to seats; refuses odd `tool_calls` via `MALFORMED_TOOL_CALL` on `act` while not executing `tool_calls` when `off` or `talk`. In `v0.5.1` on `BackendKind::Local` (`llama-server`) seats, `response_format` is omitted on the wire during tool-carrying rounds (and restored after `MAX_PREVIEW_TOOL_CALLS_PER_TURN = 3` in eval mode or on finalization); stopping tools early with non-JSON or schema-invalid text — excluding `act` replies carrying non-empty `messages` (`ACT_REPLY_HAS_MESSAGES`) — logs an intermediate `SCHEMA_COMMIT` entry (`error: None`) and triggers one `trigger="schema_commit"` finalization round with `tools` omitted and `response_format` restored; and malformed/truncated non-object `tool_calls[].function.arguments` are preserved verbatim in `tool-round-<n>.json` (returning `MALFORMED_TOOL_CALL` in the tool response) while `"{}"` is echoed on the wire to prevent `llama.cpp` Jinja HTTP 500 errors. A game folder holds sealed game values in `relay/seats/` and `.seal`, so it must not be committed or published) |
+| `--communication <talk>` | Communication mode for Play runs (only `'talk'` is permitted; `'silent'` is reserved for `league-eval`) |
+| `--state-file <file>` | Optional watermark state snapshot JSON (`whisper-tick`) |
+| `--batna-file <file>` | BATNA context JSON when auditing with `--game-dir` and `--day` (`whisper-tick`) |
 | `--error-format <text\|json>` | Error encoding on `stderr`: `text` (default) or compact `StructuredError` JSON |
 | `--log-level <level>` | Diagnostic verbosity: `silent`, `normal` (default), `verbose`, or `debug` (or `LEAGUE_LOG_LEVEL`) |
 | `-q`, `--silent` | Shorthand for `--log-level silent` |
@@ -119,12 +126,13 @@ league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset
 | --- | --- |
 | 0 | Done; every seat's turn was clean (`--help` and passing `prebook-check` also exit `0`) |
 | 1 | User or configuration error (bad arguments or `LEAGUE_LOG_LEVEL`, bad seats file, refused key placement, live/local gate refusal, missing `--wrapper` on turn 1, incompatible setup, or missing/malformed/wrong-day/wrong-seat `.preview-state.json` [`PREVIEW_STATE_*`] with `--preview-tool control` or `on` on `act`) |
-| 2 | Runtime error (`TURN_LOCKED`, `UNRECORDED_CHARGE`, `TOOL_ROUND_STORE_WRITE_FAILED`, file I/O or missing `--game-dir`, corrupt log/setup, failed `prebook-check`, or a `turn` with `0` clean seats) |
+| 2 | Runtime error (`UNRECORDED_CHARGE`, `TOOL_ROUND_STORE_WRITE_FAILED`, file I/O or missing `--game-dir`, corrupt log/setup, failed `prebook-check`, or a `turn` with `0` clean seats) |
 | 3 | Partial success (`turn` recorded cleanly on disk with at least `1` clean seat and at least `1` failed seat) |
+| 4 | Retryable lock contention (`TURN_LOCKED`: a concurrent `league-relay turn` holds `relay/turn.lock`, or the lock was deleted/replaced mid-turn; retryable) |
 
 An uncaught panic on the main thread exits with Rust's standard code `101` (with secrets redacted on `stderr`, and a stack backtrace emitted only under `--debug`).
 
-**Breaking change (`B7`):** Exit `4` is retired, `TurnLocked` and `UnrecordedCharge` now return `2`, `RelayError::Io` / `CorruptLog` return `2`, `3` now means partial success, and default `--error-format text` `stderr` output changed from `error: <msg>` to `error: [CODE] <msg>; hint: <hint>`. Scripts that matched exit `3` to catch unrecorded spend or scraped `error: <msg>` text must check exit `2` and pass `--error-format json` (`code == "UNRECORDED_CHARGE"`).
+**Breaking change (`B7`):** `UnrecordedCharge` and `RelayError::Io` / `CorruptLog` return `2`, `3` now means partial success, `TurnLocked` returns exit code `4` (`EXIT_TURN_LOCKED`, `retryable`) so automation can distinguish lock contention from runtime errors (`2`), and default `--error-format text` `stderr` output changed from `error: <msg>` to `error: [CODE] <msg>; hint: <hint>`. Scripts that matched exit `3` to catch unrecorded spend or scraped `error: <msg>` text must check exit `2` and pass `--error-format json` (`code == "UNRECORDED_CHARGE"`).
 
 ## `league-steward`
 
@@ -143,22 +151,24 @@ league-steward --version | -V
 
 | Option (`serve`, CLI overrides `STEWARD_*` env) | Meaning |
 | --- | --- |
-| `--bind-host <addr>` | Loopback bind address only (`127.0.0.1` default, `STEWARD_BIND_HOST`; refuses non-loopback fail-closed) |
-| `--port <u16>` | Loopback HTTP port (`8470` default, `STEWARD_PORT`) |
+| `--bind-host <addr>` | Loopback bind address only (`127.0.0.1`, `localhost`, or `::1`; `127.0.0.1` default, `STEWARD_BIND_HOST`; refuses non-loopback fail-closed) |
+| `--port <u16>` | Loopback HTTP port (`0` allocates an ephemeral port; `8470` default, `STEWARD_PORT`) |
 | `--backend <testnet\|standalone>` | Target XRPL backend (`testnet` default, `STEWARD_BACKEND`) |
 | `--rpc-url <url>` | Loopback stand-alone `xrpld` HTTP URL (`standalone` backend only, `STEWARD_RPC_URL`) |
 | `--table-id <u64>` | Table identifier `>= 1` (`1` default, `STEWARD_TABLE_ID`) |
 | `--seats <4..=6>` | Total seat count (`4` default, `STEWARD_SEATS`) |
-| `--human-seats <csv>` | Comma-separated human seat indices (`0,1` default, `STEWARD_HUMAN_SEATS`) |
+| `--human-seats <csv>` | Comma-separated human seat indices in `0..<seats>`; pass `""` for all-AI seats (`0,1` default, `STEWARD_HUMAN_SEATS`) |
 | `--preset <season\|live-club>` | Turn-pace preset (`season` default, `STEWARD_PRESET`) |
 | `--clock-scale <u32>` | Display clock scale `>= 1` (`1` default, `STEWARD_CLOCK_SCALE`) |
 | `--layout-seed <u64>` | Chiral ring layout seed (`1` default, `STEWARD_LAYOUT_SEED`) |
 | `--data-dir <path>` | Durable SQLite WAL + Archivist directory (`/var/lib/merchant-league` default, `STEWARD_DATA_DIR`) |
 | `--keyring-file <path>` | Table XRPL keyring strictly outside `--data-dir` and git repos (`/etc/merchant-league/keyring.json` default, `STEWARD_KEYRING_FILE`) |
-| `--treasury-file <path>` | Testnet Master Treasury seed strictly outside `--data-dir` and git repos (`/etc/merchant-league/treasury.json` default, `STEWARD_TREASURY_FILE`) |
+| `--treasury-file <path>` | Testnet Master Treasury seed strictly outside `--data-dir` and git repos (`/etc/merchant-league/treasury.json` default for `serve`/`cleanup`/`reconcile`, `STEWARD_TREASURY_FILE`) |
 | `--auto-prewarm-xrp <u64>` | Minimum Master Treasury Testnet XRP on bootstrap (`400` default, `0` disables auto-faucet top-up, `STEWARD_AUTO_PREWARM_XRP`) |
 | `--max-turns <u8>` | Optional clean exit once turn exceeds `N` (`STEWARD_MAX_TURNS`) |
 | `--stop-file <path>` | Optional sentinel file triggering graceful drain and `PRAGMA wal_checkpoint(TRUNCATE)` (`STEWARD_STOP_FILE`) |
+
+**`preflight` options:** Omitting `--treasury-file` and `STEWARD_TREASURY_FILE` on `league-steward preflight` skips treasury checks instead of defaulting to `/etc/merchant-league/treasury.json`. Passing `--prewarm-xrp <u64>` sets an optional Testnet faucet pre-warm target in XRP `>= 50` (and requires `--treasury-file` or `STEWARD_TREASURY_FILE`).
 
 ### `league-steward` exit codes
 
