@@ -75,13 +75,13 @@ pub struct ModelManifestInput {
     /// Optional 64-hex SHA-256 of the active chat template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_template_sha256: Option<String>,
-    /// Recorded thinking start tag emitted by the active chat template (`b11433`
-    /// `common/sampling.cpp:315`, `common/chat.cpp:1357-1364`; operator data, not proof the
+    /// Recorded thinking start tag emitted by the active chat template (`llama.cpp`
+    /// `common/sampling.cpp`, `common/chat.cpp`; operator data, not proof the
     /// server binds the reasoning budget).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_start_tag: Option<String>,
-    /// Recorded thinking end tags emitted by the active chat template (`b11433`
-    /// `tools/server/server-common.cpp:1461`, `common/chat.cpp:1357-1364`, `common/sampling.cpp:315`;
+    /// Recorded thinking end tags emitted by the active chat template (`llama.cpp`
+    /// `tools/server/server-common.cpp`, `common/chat.cpp`, `common/sampling.cpp`;
     /// operator data, not proof the server binds the reasoning budget).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_end_tags: Option<Vec<String>>,
@@ -210,19 +210,19 @@ pub struct ServerSettingsRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads: Option<u32>,
     /// Whether Jinja chat templating is enabled (`true` required for reasoning budget enforcement,
-    /// `llama.cpp` `b11433` `tools/server/server-context.cpp:1596`).
+    /// `llama.cpp` `tools/server/server-context.cpp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jinja: Option<bool>,
     /// Server reasoning mode flag (`--reasoning`, for example `"on"`, `"off"`, or `"auto"`;
-    /// `llama.cpp` `b11433` `tools/server/server-context.cpp:1594-1597`).
+    /// `llama.cpp` `tools/server/server-context.cpp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_mode: Option<String>,
-    /// Server default reasoning budget (`--reasoning-budget`, `llama.cpp` `b11433`
-    /// `tools/server/server-common.cpp:1458`).
+    /// Server default reasoning budget (`--reasoning-budget`, `llama.cpp`
+    /// `tools/server/server-common.cpp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_reasoning_budget: Option<i32>,
-    /// Server reasoning-budget injected message (`--reasoning-budget-message`, `llama.cpp` `b11433`
-    /// `tools/server/server-common.cpp:1465`; Evaluation Mode refuses any non-empty setting).
+    /// Server reasoning-budget injected message (`--reasoning-budget-message`, `llama.cpp`
+    /// `tools/server/server-common.cpp`; Evaluation Mode refuses any non-empty setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_budget_message: Option<String>,
     /// Provenance of server execution settings.
@@ -313,7 +313,7 @@ pub struct EffectiveSamplingRecord {
 pub struct ServingManifestInput {
     /// Serving backend engine kind (`llama_server` or `vllm`).
     pub engine: EngineKind,
-    /// Server version string (for example `"b11433"`).
+    /// Server version string (for example `"b12969"`).
     pub server_version: String,
     /// Optional server VCS build commit SHA.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1799,7 +1799,7 @@ mod tests {
 
         let parsed_input = ServingManifestInput {
             engine: EngineKind::LlamaServer,
-            server_version: "b11433".to_owned(),
+            server_version: "b12969".to_owned(),
             server_build_commit: Some("0123456789abcdef".to_owned()),
             server_info_provenance: MetadataProvenance::ServerReported,
             model: ModelManifestInput {

@@ -202,7 +202,9 @@ fn to_milli_units(amount: f64) -> Units {
 /// `amount * max_runs_per_turn` capacity (to within unavoidable integer-milli-unit rounding), so
 /// the workshop still binds cleanly at the same input consumption and output production. Every
 /// amount is clamped to at least `1` milli-unit to satisfy `TableSpec::validate`.
-fn converter_spec_to_recipe_unit_preserving(c: &crate::schema::ConverterSpec) -> ConverterRecipe {
+pub(crate) fn converter_spec_to_recipe_unit_preserving(
+    c: &crate::schema::ConverterSpec,
+) -> ConverterRecipe {
     // Integer batch cap nearest the fractional design cap (never zero, so the recipe validates and
     // the capacity stays a binding constraint rather than being dropped entirely).
     let runs = (c.max_runs_per_turn.round() as i64).max(1);

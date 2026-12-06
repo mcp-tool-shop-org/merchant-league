@@ -340,6 +340,9 @@ fn build_conservative_turn(
     for action in base.market_actions {
         match &action {
             MarketAction::CancelOffer { offer_id, .. } => {
+                if obs.cancel_locked {
+                    continue;
+                }
                 if let Some(offer) = obs.offers.get(offer_id)
                     && offer.maker == obs.seat
                 {
@@ -582,6 +585,150 @@ mod tests {
             res_cancel.bundle.debt_repayment_cred,
             expected_unlocked_excess
         );
+        Ok(())
+    }
+
+    #[test]
+    fn conservative_turn_ignores_cancel_offer_refunds_when_cancel_locked()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut host = EvalHost::from_standard_setup(TableId(8212), 4, 1, 21)?;
+        let obs1 = host.observe_seat(Seat(0))?;
+        let seat_cfg = &obs1.spec.seats[0];
+        let upkeep_good = AssetId::Refined(seat_cfg.upkeep_good);
+        let upkeep_parity = obs1.parities.asset_parity(upkeep_good).max(1);
+        let raw1_parity = obs1.parities.asset_parity(AssetId::Raw(1)).max(1);
+
+        let mut turn1_subs = BTreeMap::new();
+        for s in 0..4_u8 {
+            let market_actions = if s == 0 {
+                vec![MarketAction::PostOffer {
+                    seat: 0,
+                    order: OfferProposal {
+                        side: OfferSide::Buy,
+                        good: AssetId::Raw(1),
+                        amount: 6_000,
+                        price_per_unit_cred: raw1_parity,
+                        domain_id: None,
+                        is_hybrid: false,
+                    },
+                }]
+            } else {
+                Vec::new()
+            };
+            turn1_subs.insert(
+                s,
+                EvalActSubmission {
+                    market_actions,
+                    pass_b_actions: Vec::new(),
+                    bundle: SealedOrderBundle::default(),
+                },
+            );
+        }
+        host.apply_act_submissions(&turn1_subs)?;
+        host.sweep_turn()?;
+
+        let mut obs_locked = host.observe_seat(Seat(0))?;
+        let (&buy_offer_id, buy_offer) = obs_locked
+            .offers
+            .iter()
+            .find(|(_, o)| o.maker == 0 && o.side == OfferSide::Buy)
+            .ok_or("expected resting Buy offer from seat 0 after Turn 1")?;
+        let buy_offer_snapshot = buy_offer.clone();
+        let locked_cred = buy_offer_snapshot.locked_cred;
+        assert!(locked_cred > 0);
+
+        let cfg = ScorerConfig {
+            upkeep_cover_turns: 2,
+            ..ScorerConfig::default()
+        };
+        let upkeep_units_floor = seat_cfg
+            .upkeep_amount
+            .saturating_mul(i64::from(cfg.upkeep_cover_turns));
+        let upkeep_cred_floor = mul_units_parity(
+            upkeep_units_floor,
+            obs_locked.parities.asset_parity(upkeep_good).max(1),
+        )
+        .max(0);
+        let seat2_cred = obs_locked.seats[0].cred;
+        assert!(seat2_cred < upkeep_cred_floor && seat2_cred + locked_cred > upkeep_cred_floor);
+        let inflated_excess = (seat2_cred + locked_cred) - upkeep_cred_floor;
+        let probe_price = (seat2_cred.min(inflated_excess) / 2).max(1);
+        let probe_lock = checked_ceil_units_parity(1_000, probe_price)?;
+        assert!(probe_lock <= seat2_cred && probe_lock < inflated_excess);
+
+        // Also plant a resting Sell offer on `upkeep_good` while seat 0 holds less free upkeep than
+        // `upkeep_units_floor`, so `CancelOffer` would have inflated `upkeep_avail` if un-gated.
+        let sell_offer_id = buy_offer_id + 1;
+        let mut sell_offer = buy_offer_snapshot;
+        sell_offer.offer_id = sell_offer_id;
+        sell_offer.side = OfferSide::Sell;
+        sell_offer.good = upkeep_good;
+        sell_offer.remaining_units = upkeep_units_floor;
+        sell_offer.price_per_unit_cred = upkeep_parity;
+        sell_offer.locked_cred = 0;
+        obs_locked.offers.insert(sell_offer_id, sell_offer);
+        obs_locked.next_offer_id = obs_locked.next_offer_id.max(sell_offer_id + 1);
+        obs_locked.seats[0].refined[usize::from(seat_cfg.upkeep_good)] = 1_000;
+
+        let base = EvalActSubmission {
+            market_actions: vec![
+                MarketAction::CancelOffer {
+                    seat: 0,
+                    offer_id: buy_offer_id,
+                },
+                MarketAction::CancelOffer {
+                    seat: 0,
+                    offer_id: sell_offer_id,
+                },
+                MarketAction::PostOffer {
+                    seat: 0,
+                    order: OfferProposal {
+                        side: OfferSide::Buy,
+                        good: AssetId::Raw(1),
+                        amount: 1_000,
+                        price_per_unit_cred: probe_price,
+                        domain_id: None,
+                        is_hybrid: false,
+                    },
+                },
+                MarketAction::PostOffer {
+                    seat: 0,
+                    order: OfferProposal {
+                        side: OfferSide::Sell,
+                        good: upkeep_good,
+                        amount: 500,
+                        price_per_unit_cred: upkeep_parity,
+                        domain_id: None,
+                        is_hybrid: false,
+                    },
+                },
+            ],
+            pass_b_actions: Vec::new(),
+            bundle: SealedOrderBundle {
+                debt_repayment_cred: inflated_excess + 500,
+                ..SealedOrderBundle::default()
+            },
+        };
+
+        // Sanity check with `cancel_locked == false`: both cancels refund budgets and allow both posts + debt repayment.
+        obs_locked.cancel_locked = false;
+        let unlocked_res = build_conservative_turn(base.clone(), &obs_locked, &cfg)?;
+        assert_eq!(unlocked_res.market_actions.len(), 4);
+        assert_eq!(
+            unlocked_res.bundle.debt_repayment_cred,
+            inflated_excess - probe_lock
+        );
+
+        // Under `cancel_locked == true`: CancelOffers are pre-dropped, no refunds are credited,
+        // both floor-breaching PostOffers are rejected, and debt_repayment_cred drops to 0.
+        obs_locked.cancel_locked = true;
+        let locked_res = build_conservative_turn(base, &obs_locked, &cfg)?;
+        assert!(
+            locked_res.market_actions.is_empty(),
+            "expected no CancelOffer or floor-breaching PostOffer when cancel_locked=true, got: {:?}",
+            locked_res.market_actions
+        );
+        assert_eq!(locked_res.bundle.debt_repayment_cred, 0);
         Ok(())
     }
 }

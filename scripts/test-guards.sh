@@ -14,7 +14,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(pwd)
 failures=0
-declare -A cases=()
+testnet_fail=0
+testnet_pass=0
+copy_fail=0
+copy_pass=0
 
 template=$(mktemp -d)
 trap 'rm -rf "$template"' EXIT
@@ -25,7 +28,12 @@ git ls-files --cached --others --exclude-standard \
 
 verdict() { # verdict <guard> <expect> <tmp> <what>
   local guard=$1 expect=$2 tmp=$3 what=$4 got=pass out
-  cases["$guard $expect"]=$(( ${cases["$guard $expect"]:-0} + 1 ))
+  case "$guard:$expect" in
+    check-testnet-only.sh:fail) testnet_fail=$((testnet_fail + 1)) ;;
+    check-testnet-only.sh:pass) testnet_pass=$((testnet_pass + 1)) ;;
+    check-copy.sh:fail) copy_fail=$((copy_fail + 1)) ;;
+    check-copy.sh:pass) copy_pass=$((copy_pass + 1)) ;;
+  esac
   out=$(cd "$tmp" && bash "scripts/$guard" 2>&1) || got=fail
   rm -rf "$tmp"
   # A failure counts only if the guard reported a finding, not if it crashed.
@@ -58,7 +66,7 @@ run_replace() { # run_replace <guard> <expect> <file> <old> <new>: replace text 
     rm -rf "$tmp"
     return
   fi
-  printf '%s\n' "${body/"$4"/"$5"}" > "$tmp/$3"
+  printf '%s\n' "${body//"$4"/"$5"}" > "$tmp/$3"
   verdict "$1" "$2" "$tmp" "$3 (replaced): $4 -> $5"
 }
 
@@ -162,10 +170,13 @@ for phrase in "Choose which goods to buy in town." "You cannot buy in Varn today
   "An IOU in USD, held for the table."; do
   run_case $c pass "$tui" "// $phrase"
 done
-# Licence files under crates/ are skipped by exact name, and nothing else is.
+# Licence files under crates/ are skipped by exact name, and nothing else is;
+# repo-root vendor/xrpl-rust/ is outside player-facing roots and also skipped.
 for lic in crates/league-ledger/tests/vectors/LICENSE-xrpl.js crates/league-tui/LICENSE \
-  crates/league-tui/LICENSE.md crates/league-tui/LICENSE.txt crates/vendor/xrpl-rust/LICENSE \
-  crates/league-tui/LICENSE-MIT crates/league-tui/LICENSE-APACHE crates/vendor/xrpl-rust/LICENSE-rippled; do
+  crates/league-tui/LICENSE.md crates/league-tui/LICENSE.txt crates/league-ledger/LICENSE \
+  crates/league-tui/LICENSE-MIT crates/league-tui/LICENSE-APACHE \
+  crates/league-ledger/LICENSE-rippled vendor/xrpl-rust/LICENSE \
+  vendor/xrpl-rust/LICENSE-rippled vendor/xrpl-rust/src/planted.rs; do
   run_case $c pass "$lic" "Cash out now."
 done
 for other in docs/LICENSE docs/LICENSE-notes.md crates/league-tui/src/LICENSE_screen.rs \
@@ -197,7 +208,8 @@ if [ "$failures" -gt 0 ]; then
   echo "[test-guards] FAIL: $failures case(s) wrong."
   exit 1
 fi
-for key in "check-testnet-only.sh fail" "check-testnet-only.sh pass" "check-copy.sh fail" "check-copy.sh pass"; do
-  echo "[test-guards] $key: ${cases[$key]:-0} cases"
-done
+echo "[test-guards] check-testnet-only.sh fail: $testnet_fail cases"
+echo "[test-guards] check-testnet-only.sh pass: $testnet_pass cases"
+echo "[test-guards] check-copy.sh fail: $copy_fail cases"
+echo "[test-guards] check-copy.sh pass: $copy_pass cases"
 echo "[test-guards] OK: every planted case got the expected verdict."

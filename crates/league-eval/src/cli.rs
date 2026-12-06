@@ -15,7 +15,7 @@ use league_relay::{
 use crate::blind_builder::{BuildBlindInputsOptions, run_build_blind_inputs};
 use crate::driver::{
     BranchOptions, NoopTransport, PlayOptions, run_branch_with_communication_and_git_sha,
-    run_play_with_communication_and_git_sha, validate_eval_seats_file,
+    run_play_with_communication_and_git_sha, validate_eval_seats_for_communication,
 };
 use crate::freeze_gate::{
     FreezeOptions, JoinOptions, run_freeze_with_communication_and_provenance, run_join,
@@ -695,6 +695,7 @@ fn cmd_play(
 
     let manifest = execute_with_transport(
         &opts.seats_path,
+        communication,
         opts.live,
         opts.cap_credits,
         opts.cap_gpu_secs,
@@ -880,6 +881,7 @@ fn cmd_branch(
 
     let outcomes = execute_with_transport(
         &opts.seats_path,
+        communication,
         opts.live,
         opts.cap_credits,
         opts.cap_gpu_secs,
@@ -1628,6 +1630,7 @@ fn parse_memory_mode(raw: &str) -> Result<MemoryMode, EvalError> {
 #[allow(clippy::too_many_arguments)]
 fn execute_with_transport<F, T>(
     seats_path: &Path,
+    communication: CommunicationMode,
     live: bool,
     cap_credits: Option<f64>,
     cap_gpu_secs: Option<f64>,
@@ -1655,7 +1658,7 @@ where
     }
 
     let seats = SeatFile::load_with_allowed_hosts(seats_path, redact_ref, allowed_vm_hosts)?;
-    validate_eval_seats_file(&seats)?;
+    validate_eval_seats_for_communication(&seats, communication)?;
 
     if let Some(dir) = mock_dir {
         let mock = MockDirTransport::load_with_key(dir, redact_ref)?;
@@ -1912,5 +1915,112 @@ mod tests {
                 "expected INVALID_USAGE for {argv:?}, got: {err_s}"
             );
         }
+    }
+
+    #[test]
+    fn silent_mode_tit_for_tat_baseline_fails_fast_before_transport_gates() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "ml_eval_cli_silent_tft_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            panic!("mkdir: {e}");
+        }
+        let seats_path = dir.join("seats.json");
+        let seats_json = r#"{
+            "seats": [
+                {
+                    "guild": "Foundry",
+                    "backend": "local",
+                    "base_url": "http://127.0.0.1:18080/v1",
+                    "model": "Qwen/Qwen3-32B",
+                    "temperature": 0.0,
+                    "max_output_tokens": 512,
+                    "timeout_secs": 5.0,
+                    "max_gpu_secs_per_call": 10.0,
+                    "scratchpad": false
+                },
+                { "guild": "Quarry", "backend": "file", "model": "tit-for-tat" },
+                { "guild": "Harbor", "backend": "file", "model": "ClubBot" },
+                { "guild": "Mint", "backend": "file", "model": "ClubBot" }
+            ]
+        }"#;
+        if let Err(e) = std::fs::write(&seats_path, seats_json) {
+            panic!("write seats: {e}");
+        }
+        let wrapper_path = dir.join("wrapper.md");
+        if let Err(e) = std::fs::write(&wrapper_path, "dummy") {
+            panic!("write wrapper: {e}");
+        }
+        let seats_s = seats_path.to_string_lossy().into_owned();
+        let wrapper_s = wrapper_path.to_string_lossy().into_owned();
+        let game_s = dir.join("game").to_string_lossy().into_owned();
+        let out_s = dir.join("branch_out").to_string_lossy().into_owned();
+        let missing_mock_s = dir.join("does_not_exist_mock").to_string_lossy().into_owned();
+        let missing_ckpt_s = dir.join("missing_ckpt_prefix").to_string_lossy().into_owned();
+
+        let cases: &[Vec<&str>] = &[
+            vec![
+                "play",
+                "--communication",
+                "silent",
+                "--game-dir",
+                &game_s,
+                "--seats",
+                &seats_s,
+                "--wrapper",
+                &wrapper_s,
+                "--arm",
+                "off",
+                "--seed",
+                "7",
+            ],
+            vec![
+                "play",
+                "--communication",
+                "silent",
+                "--game-dir",
+                &game_s,
+                "--seats",
+                &seats_s,
+                "--wrapper",
+                &wrapper_s,
+                "--arm",
+                "off",
+                "--seed",
+                "7",
+                "--mock-dir",
+                &missing_mock_s,
+            ],
+            vec![
+                "branch",
+                "--communication",
+                "silent",
+                "--checkpoint-prefix",
+                &missing_ckpt_s,
+                "--seats",
+                &seats_s,
+                "--wrapper",
+                &wrapper_s,
+                "--out",
+                &out_s,
+            ],
+        ];
+        for argv in cases {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = execute_cli(argv.iter().copied().map(OsString::from), &mut out, &mut err);
+            let err_str = String::from_utf8_lossy(&err).into_owned();
+            assert_eq!(code, 1, "expected exit 1 for {argv:?}, stderr: {err_str}");
+            assert!(
+                err_str.contains("BASELINE_REQUIRES_TALK"),
+                "expected BASELINE_REQUIRES_TALK before LocalGate/MockDir for {argv:?}, got: {err_str}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

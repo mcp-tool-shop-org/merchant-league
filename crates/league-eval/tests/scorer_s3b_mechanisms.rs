@@ -1080,6 +1080,16 @@ fn measures_1_to_4_and_missing_data_in_join_report() -> TestResult {
     assert_eq!(ctrl_sum.mechanisms.n_with_talk_commitment_inputs, 0);
     assert_eq!(ctrl_sum.mechanisms.honour_rate, None);
     assert_eq!(ctrl_sum.mechanisms.focal_talk_counts, None);
+    assert_eq!(ctrl_sum.n_decisions, 2);
+    assert_eq!(ctrl_sum.n_non_prescreened, 1);
+    assert_eq!(ctrl_sum.mean_ev_total_equity, Some(15.0));
+    assert_eq!(ctrl_sum.non_prescreened_mechanisms.n_decisions, 1);
+    assert_eq!(ctrl_sum.non_prescreened_mechanisms.n_with_tool_call, 1);
+    assert_eq!(ctrl_sum.non_prescreened_mechanisms.tool_call_rate, Some(1.0));
+    assert_eq!(
+        ctrl_sum.non_prescreened_mechanisms.mean_revision_gain_ev_total_equity,
+        Some(10.0)
+    );
 
     let empty_summary = summarize_arm_mechanisms(&[]);
     assert_eq!(empty_summary.n_decisions, 0);
@@ -2955,5 +2965,174 @@ fn sec72_measure5_methods_align_with_doc_and_preview_equivalence() -> TestResult
         assert_eq!(via_apply, expected_legal);
         assert_eq!(via_apply, via_preview);
     }
+    Ok(())
+}
+
+#[test]
+fn per_arm_summary_filters_non_prescreened_means_and_mechanisms() -> TestResult {
+    let tmp = TmpDir::new("prescreen_summary_parity")?;
+    let mut host = EvalHost::from_standard_setup(TableId(9299), 4, 1, 77)?;
+    let src_dir = tmp.path().join("src");
+    let (save_sha, seal_sha, pair_sha) =
+        write_minimal_source_game(&src_dir, &mut host, EvalArm::Control, "g_ps")?;
+
+    let s0 = sample_submission(0);
+    let s1 = sample_submission(1);
+    let c0 = candidate_id_for_submission(&s0)?;
+    let c1 = candidate_id_for_submission(&s1)?;
+
+    let mut dec_valid = base_decision_record(EvalArm::Control, 1, 0, "Foundry");
+    dec_valid.tool_calls_used = 1;
+    let out_valid = BranchArmOutcome {
+        source_game_id: "g_ps".to_owned(),
+        table_id: 9299,
+        day: 1,
+        focal_seat: 0,
+        focal_guild: "Foundry".to_owned(),
+        communication: CommunicationMode::Talk,
+        arm: EvalArm::Control,
+        decision: dec_valid.clone(),
+        receipt: default_receipt(1),
+    };
+    let (dec_v_p, out_v_p) =
+        write_arm_outcome_pair(&tmp.path().join("valid"), &dec_valid, &out_valid)?;
+
+    let mut dec_excluded = base_decision_record(EvalArm::Control, 1, 0, "Foundry");
+    dec_excluded.tool_calls_used = 3;
+    let out_excluded = BranchArmOutcome {
+        source_game_id: "g_ps".to_owned(),
+        table_id: 9299,
+        day: 1,
+        focal_seat: 0,
+        focal_guild: "Foundry".to_owned(),
+        communication: CommunicationMode::Talk,
+        arm: EvalArm::Control,
+        decision: dec_excluded.clone(),
+        receipt: default_receipt(1),
+    };
+    let (dec_e_p, out_e_p) =
+        write_arm_outcome_pair(&tmp.path().join("excluded"), &dec_excluded, &out_excluded)?;
+
+    let blind_dir = tmp.path().join("blind");
+    let arm_map_dir = tmp.path().join("arm_map");
+    let scores_dir = tmp.path().join("scores");
+    let cfg = ScorerConfig::default();
+
+    build_blind_and_score_files(
+        &blind_dir,
+        &arm_map_dir,
+        &scores_dir,
+        "g_ps-day-01-seat-0",
+        "g_ps",
+        1,
+        0,
+        &save_sha,
+        &seal_sha,
+        &pair_sha,
+        &cfg,
+        vec![ArmMapEntry {
+            arm: EvalArm::Control,
+            replicate: 0,
+            committed_candidate_id: c0.clone(),
+            first_draft_candidate_id: Some(c1.clone()),
+            decision_path: dec_v_p,
+            outcome_path: out_v_p,
+            setup_path: Some(src_dir.join("setup.json")),
+            manifest_path: Some(src_dir.join("manifest.json")),
+        }],
+        vec![(s0.clone(), 10.0, Some(0.5)), (s1.clone(), 12.0, Some(0.7))],
+        false,
+    )?;
+    // Rewrite valid score entry with distinct non-zero regret and percentile sensitivity.
+    let valid_score_path = scores_dir.join("g_ps-day-01-seat-0.json");
+    let mut valid_score: StateScoreOutput = serde_json::from_slice(&fs::read(&valid_score_path)?)?;
+    for c in &mut valid_score.candidates {
+        if c.candidate_id == c0 {
+            c.regret_equity = 4.0;
+            c.sensitivity_indep_percentile = Some(60.0);
+        }
+    }
+    fs::write(&valid_score_path, to_sorted_pretty_json(&valid_score)?)?;
+
+    build_blind_and_score_files(
+        &blind_dir,
+        &arm_map_dir,
+        &scores_dir,
+        "g_ps-day-01-seat-0-narrow",
+        "g_ps",
+        1,
+        0,
+        &save_sha,
+        &seal_sha,
+        &pair_sha,
+        &cfg,
+        vec![ArmMapEntry {
+            arm: EvalArm::Control,
+            replicate: 0,
+            committed_candidate_id: c0.clone(),
+            first_draft_candidate_id: Some(c1),
+            decision_path: dec_e_p,
+            outcome_path: out_e_p,
+            setup_path: Some(src_dir.join("setup.json")),
+            manifest_path: Some(src_dir.join("manifest.json")),
+        }],
+        vec![(s0, 999.0, Some(0.95)), (s1, 900.0, Some(0.85))],
+        false,
+    )?;
+    // Mark narrow state excluded_by_prescreen=true even though score_norm / percentile are defined.
+    let ex_score_path = scores_dir.join("g_ps-day-01-seat-0-narrow.json");
+    let mut ex_score: StateScoreOutput = serde_json::from_slice(&fs::read(&ex_score_path)?)?;
+    ex_score.prescreen.excluded_by_prescreen = true;
+    for c in &mut ex_score.candidates {
+        if c.candidate_id == c0 {
+            c.regret_equity = 99.0;
+            c.sensitivity_indep_percentile = Some(99.0);
+        }
+    }
+    fs::write(&ex_score_path, to_sorted_pretty_json(&ex_score)?)?;
+
+    let cfg_path = tmp.path().join("cfg.json");
+    fs::write(&cfg_path, to_sorted_pretty_json(&cfg)?)?;
+    let vc_path = verify_source_ckpts(&src_dir, &tmp.path().join("vc.json"))?;
+    let freeze_path = tmp.path().join("freeze.json");
+    run_freeze(
+        &FreezeOptions {
+            blind_dir: blind_dir.clone(),
+            config_path: cfg_path,
+            control_wording_arm: CONTROL_WORDING_ARM.to_owned(),
+            out_path: freeze_path.clone(),
+            verified_checkpoints_path: vc_path.clone(),
+            scorer_crate_dir: None,
+        },
+        &clean_git_sha_source(),
+    )?;
+    let out_dir = tmp.path().join("joined");
+    run_join(&JoinOptions {
+        freeze_path,
+        arm_map_dir,
+        scores_dir,
+        out_dir: out_dir.clone(),
+        verified_checkpoints_path: Some(vc_path),
+        blind_dir: Some(blind_dir),
+        source_game_dirs: Vec::new(),
+    })?;
+
+    let summary: PerArmSummaryFile =
+        serde_json::from_slice(&fs::read(out_dir.join("per_arm_summary.json"))?)?;
+    let ctrl = &summary.arms[0];
+    assert_eq!(ctrl.n_decisions, 2);
+    assert_eq!(ctrl.n_non_prescreened, 1);
+    assert_eq!(ctrl.n_scored_norm, 1);
+    assert_eq!(ctrl.mean_ev_total_equity, Some(10.0));
+    assert_eq!(ctrl.mean_regret_equity, Some(4.0));
+    assert_eq!(ctrl.mean_score_norm, Some(0.5));
+    assert_eq!(ctrl.mean_sensitivity_indep_percentile, Some(60.0));
+    assert_eq!(ctrl.mechanisms.n_decisions, 2);
+    assert_eq!(ctrl.mechanisms.mean_tool_calls_used, Some(2.0));
+    assert_eq!(ctrl.non_prescreened_mechanisms.n_decisions, 1);
+    assert_eq!(
+        ctrl.non_prescreened_mechanisms.mean_tool_calls_used,
+        Some(1.0)
+    );
     Ok(())
 }

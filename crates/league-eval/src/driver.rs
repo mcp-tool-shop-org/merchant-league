@@ -15,12 +15,15 @@ use league_core::{
     ReplayOutcome, Seat, TableId, TurnPhase, replay_eval_season,
 };
 use league_relay::{
-    ApiKey, CallLogEntry, LocalReasoningBudgetKey, MemoryMode, PreviewToolMode, RawHttpResponse,
-    ReasoningEffort, Round, SavedDiscardedReplyRecord, SavedHttpReplyRecord, SavedToolRoundRecord,
-    SeatBackend, SeatFile, SeatOutcome, SeatSpec, TranscriptEntry, Transport, TransportError,
-    TurnConfig, TurnSummary, UntrustedWhisper, build_silent_control_turn_orders_tool_definition,
+    ApiKey, CallLogEntry, LocalReasoningBudgetKey, LocalSeat, MAX_REDACTION_SCAN_BYTES, MemoryMode,
+    PreviewToolMode, RawHttpResponse, ReasoningEffort, Round, SavedDiscardedReplyRecord,
+    SavedHttpReplyRecord, SavedToolRoundRecord, SeatBackend, SeatFile, SeatOutcome, SeatSpec,
+    TranscriptEntry, Transport, TransportError, TurnConfig, TurnSummary, UntrustedWhisper,
+    build_control_turn_orders_tool_definition, build_preview_turn_orders_tool_definition,
+    build_silent_control_turn_orders_tool_definition,
     build_silent_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
-    parse_preview_tool_arguments, parse_silent_preview_tool_arguments, run_turn, sha256_hex,
+    parse_preview_tool_arguments, parse_silent_preview_tool_arguments,
+    redact_secrets_multi_with_limit, run_turn, sha256_hex,
 };
 use serde::Serialize;
 
@@ -379,6 +382,7 @@ fn count_calls_lines(calls_path: &Path) -> Result<usize, EvalError> {
 fn is_relay_schema_or_json_error(reason: &str) -> bool {
     reason.starts_with("structured output invalid JSON")
         || reason.starts_with("structured output failed schema")
+        || reason.starts_with("structured output missing required")
 }
 
 fn find_discarded_reply_sidecar(
@@ -970,14 +974,28 @@ fn map_prompt_prep_seat_error(detail: &str) -> Option<EvalError> {
     }
 }
 
+fn map_seat_error(guild: &str, detail: &str) -> EvalError {
+    if let Some(err) = map_prompt_prep_seat_error(detail) {
+        return err;
+    }
+    if detail.starts_with("TURN_LOCKED")
+        || detail.starts_with("per-game turn lock ")
+        || detail.starts_with("another league-relay turn is already running on this game directory")
+    {
+        return EvalError::Relay(league_relay::RelayError::TurnLocked {
+            lock_path: "relay/turn.lock".to_owned(),
+            holder: Some(format!("compromised: seat '{guild}': {detail}")),
+        });
+    }
+    EvalError::Io(format!("seat '{guild}' relay seat error: {detail}"))
+}
+
 fn check_turn_summary_prompt_telemetry(
     summary: &league_relay::TurnSummary,
 ) -> Result<(), EvalError> {
     for report in &summary.reports {
-        if let SeatOutcome::SeatError { detail } = &report.outcome
-            && let Some(err) = map_prompt_prep_seat_error(detail)
-        {
-            return Err(err);
+        if let SeatOutcome::SeatError { detail } = &report.outcome {
+            return Err(map_seat_error(&report.guild, detail));
         }
     }
     Ok(())
@@ -1000,10 +1018,8 @@ fn resolve_talk_model_round(
     refusal_by_arm: &mut BTreeMap<String, RefusalCodeCounts>,
     wrong_part_refusals: &mut WrongPartCounter,
 ) -> Result<EvalDecisionRecord, EvalError> {
-    if let Some(SeatOutcome::SeatError { detail }) = outcome
-        && let Some(err) = map_prompt_prep_seat_error(detail)
-    {
-        return Err(err);
+    if let Some(SeatOutcome::SeatError { detail }) = outcome {
+        return Err(map_seat_error(guild, detail));
     }
     if diag.first_failure.is_some() {
         return Ok(build_no_reply_record(
@@ -1107,6 +1123,7 @@ fn resolve_talk_model_round(
                 club_bot_baseline: None,
             })
         }
+        Some(SeatOutcome::SeatError { detail }) => return Err(map_seat_error(guild, detail)),
         _ => Ok(build_no_reply_record(
             CommunicationMode::Talk,
             game_id,
@@ -1145,10 +1162,8 @@ fn resolve_act_model_round(
     refusal_by_arm: Option<&mut BTreeMap<String, RefusalCodeCounts>>,
     wrong_part_refusals: Option<&mut WrongPartCounter>,
 ) -> Result<(EvalActSubmission, EvalDecisionRecord), EvalError> {
-    if let Some(SeatOutcome::SeatError { detail }) = outcome
-        && let Some(err) = map_prompt_prep_seat_error(detail)
-    {
-        return Err(err);
+    if let Some(SeatOutcome::SeatError { detail }) = outcome {
+        return Err(map_seat_error(guild, detail));
     }
     if diag.first_failure.is_some() {
         return Ok((
@@ -1246,6 +1261,7 @@ fn resolve_act_model_round(
             };
             Ok((parsed.submission, rec))
         }
+        Some(SeatOutcome::SeatError { detail }) => return Err(map_seat_error(guild, detail)),
         _ => Ok((
             EvalActSubmission::default(),
             build_no_reply_record(
@@ -1445,14 +1461,14 @@ fn validate_eval_reasoning_budgets(
         };
         if i32::try_from(budget).is_err() {
             return Err(EvalError::UnenforceableReasoningBudget(format!(
-                "seat '{}' reasoning.budget_tokens={budget} exceeds llama.cpp b11433 INT32_MAX limit",
+                "seat '{}' reasoning.budget_tokens={budget} exceeds llama.cpp INT32_MAX limit",
                 seat.guild
             )));
         }
         if let Some(reasoning) = &local.reasoning {
             if reasoning.effort == Some(ReasoningEffort::None) {
                 return Err(EvalError::UnenforceableReasoningBudget(format!(
-                    "seat '{}' sets reasoning.budget_tokens={budget} with reasoning.effort=\"none\", which disables thinking in b11433",
+                    "seat '{}' sets reasoning.budget_tokens={budget} with reasoning.effort=\"none\", which disables thinking in llama-server",
                     seat.guild
                 )));
             }
@@ -1463,14 +1479,14 @@ fn validate_eval_reasoning_budgets(
                 .and_then(serde_json::Value::as_bool);
             if enable_thinking != Some(true) {
                 return Err(EvalError::UnenforceableReasoningBudget(format!(
-                    "seat '{}' sets reasoning.budget_tokens={budget} without chat_template_kwargs.enable_thinking=true, so b11433 cannot guarantee thinking is enabled",
+                    "seat '{}' sets reasoning.budget_tokens={budget} without chat_template_kwargs.enable_thinking=true, so llama-server cannot guarantee thinking is enabled",
                     seat.guild
                 )));
             }
         }
         let Some(manifest) = serving_record else {
             return Err(EvalError::UnenforceableReasoningBudget(format!(
-                "seat '{}' sets reasoning.budget_tokens={budget} without a serving manifest verifying b11433 template thinking tags",
+                "seat '{}' sets reasoning.budget_tokens={budget} without a serving manifest verifying llama-server template thinking tags",
                 seat.guild
             )));
         };
@@ -1507,7 +1523,7 @@ fn validate_eval_reasoning_budgets(
         if reasoning_mode.eq_ignore_ascii_case("off") || reasoning_mode.eq_ignore_ascii_case("none")
         {
             return Err(EvalError::UnenforceableReasoningBudget(format!(
-                "seat '{}' sets reasoning.budget_tokens={budget} while server_settings.reasoning_mode disables reasoning in b11433",
+                "seat '{}' sets reasoning.budget_tokens={budget} while server_settings.reasoning_mode disables reasoning in llama-server",
                 seat.guild
             )));
         }
@@ -2012,6 +2028,279 @@ fn opt_digest_summary(digest: Option<&str>) -> String {
     }
 }
 
+const PREFLIGHT_SYNTHETIC_TOOL_CALL_ID: &str = "call00001";
+
+#[derive(Serialize)]
+struct PreflightToolCallFunction<'a> {
+    name: &'a str,
+    arguments: &'a str,
+}
+
+#[derive(Serialize)]
+struct PreflightToolCall<'a> {
+    id: &'a str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: PreflightToolCallFunction<'a>,
+}
+
+#[derive(Serialize)]
+struct PreflightChatMessage<'a> {
+    role: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<&'a [PreflightToolCall<'a>]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct PreflightApplyTemplateRequest<'a> {
+    messages: &'a [PreflightChatMessage<'a>],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_token_budget: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_budget_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<&'a BTreeMap<String, serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_reasoning: Option<bool>,
+    tools: &'a [serde_json::Value],
+}
+
+fn derive_apply_template_url_for_local(local: &LocalSeat) -> Result<String, EvalError> {
+    if let Some(origin) = local.tokenize_url.strip_suffix("/tokenize") {
+        return Ok(format!("{origin}/apply-template"));
+    }
+    if let Some(origin) = local
+        .endpoint_url
+        .strip_suffix("/v1/chat/completions")
+        .or_else(|| local.endpoint_url.strip_suffix("/chat/completions"))
+    {
+        return Ok(format!("{origin}/apply-template"));
+    }
+    Err(EvalError::PromptTemplateFailed(
+        "PROMPT_TEMPLATE_FAILED: cannot derive /apply-template URL for local seat".to_owned(),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_local_tool_template(
+    guild: &str,
+    local: &LocalSeat,
+    arm: EvalArm,
+    communication: CommunicationMode,
+    local_budget_key: LocalReasoningBudgetKey,
+    transport: &dyn Transport,
+    redaction_keys: &[ApiKey],
+) -> Result<(), EvalError> {
+    let tool_def = match (arm, communication) {
+        (EvalArm::Control, CommunicationMode::Talk) => {
+            build_control_turn_orders_tool_definition()
+        }
+        (EvalArm::Control, CommunicationMode::Silent) => {
+            build_silent_control_turn_orders_tool_definition()
+        }
+        (EvalArm::On, CommunicationMode::Talk) => build_preview_turn_orders_tool_definition(),
+        (EvalArm::On, CommunicationMode::Silent) => {
+            build_silent_preview_turn_orders_tool_definition()
+        }
+        (EvalArm::Off, _) => return Ok(()),
+    };
+    let tool_name = tool_def["function"]["name"].as_str().ok_or_else(|| {
+        EvalError::SchemaValidation("generated tool definition missing function.name".to_owned())
+    })?;
+    let tpl_url = derive_apply_template_url_for_local(local)?;
+
+    let (local_effort, local_budget, local_kwargs, local_include_reasoning) =
+        match &local.reasoning {
+            Some(r) => (
+                r.effort.map(ReasoningEffort::as_str),
+                r.budget_tokens,
+                r.chat_template_kwargs.as_ref(),
+                Some(!r.exclude_from_transcript),
+            ),
+            None => (None, None, None, None),
+        };
+    let (thinking_token_budget, reasoning_budget_tokens) = match local_budget_key {
+        LocalReasoningBudgetKey::ThinkingTokenBudget => (local_budget, None),
+        LocalReasoningBudgetKey::ReasoningBudgetTokens => (None, local_budget),
+    };
+
+    let tools_slice = std::slice::from_ref(&tool_def);
+    let init_msgs = [
+        PreflightChatMessage {
+            role: "system",
+            content: Some("Evaluation startup tool-template preflight."),
+            tool_calls: None,
+            tool_call_id: None,
+        },
+        PreflightChatMessage {
+            role: "user",
+            content: Some("Verify initial tool-enabled prompt template compilation."),
+            tool_calls: None,
+            tool_call_id: None,
+        },
+    ];
+    let init_req = PreflightApplyTemplateRequest {
+        messages: &init_msgs,
+        reasoning_effort: local_effort,
+        thinking_token_budget,
+        reasoning_budget_tokens,
+        chat_template_kwargs: local_kwargs,
+        include_reasoning: local_include_reasoning,
+        tools: tools_slice,
+    };
+    let init_body = serde_json::to_string(&init_req).map_err(|e| {
+        EvalError::SchemaValidation(format!("encode initial tool-template preflight body: {e}"))
+    })?;
+    let init_rendered = transport
+        .apply_template(&tpl_url, &init_body, local.timeout)
+        .map_err(|e| {
+            let safe = redact_secrets_multi_with_limit(
+                &e.to_string(),
+                redaction_keys,
+                MAX_REDACTION_SCAN_BYTES,
+            );
+            EvalError::PromptTemplateFailed(format!(
+                "PROMPT_TEMPLATE_FAILED: startup tool-template preflight rejected initial tools schema for seat '{guild}' arm '{}' ({}): {safe}",
+                arm.as_str(),
+                communication.as_str()
+            ))
+        })?;
+    if init_rendered.trim().is_empty() {
+        return Err(EvalError::PromptTemplateFailed(format!(
+            "PROMPT_TEMPLATE_FAILED: startup tool-template preflight returned empty prompt for seat '{guild}' arm '{}' ({})",
+            arm.as_str(),
+            communication.as_str()
+        )));
+    }
+
+    let synthetic_calls = [PreflightToolCall {
+        id: PREFLIGHT_SYNTHETIC_TOOL_CALL_ID,
+        kind: "function",
+        function: PreflightToolCallFunction {
+            name: tool_name,
+            arguments: "{\"market_actions\":[],\"bundle\":{}}",
+        },
+    }];
+    let multi_msgs = [
+        PreflightChatMessage {
+            role: "system",
+            content: Some("Evaluation startup tool-template preflight."),
+            tool_calls: None,
+            tool_call_id: None,
+        },
+        PreflightChatMessage {
+            role: "user",
+            content: Some("Verify multi-turn tool-call and tool-result template compilation."),
+            tool_calls: None,
+            tool_call_id: None,
+        },
+        PreflightChatMessage {
+            role: "assistant",
+            content: Some(""),
+            tool_calls: Some(&synthetic_calls),
+            tool_call_id: None,
+        },
+        PreflightChatMessage {
+            role: "tool",
+            content: Some("{\"status\":\"ok\"}"),
+            tool_calls: None,
+            tool_call_id: Some(PREFLIGHT_SYNTHETIC_TOOL_CALL_ID),
+        },
+    ];
+    let multi_req = PreflightApplyTemplateRequest {
+        messages: &multi_msgs,
+        reasoning_effort: local_effort,
+        thinking_token_budget,
+        reasoning_budget_tokens,
+        chat_template_kwargs: local_kwargs,
+        include_reasoning: local_include_reasoning,
+        tools: tools_slice,
+    };
+    let multi_body = serde_json::to_string(&multi_req).map_err(|e| {
+        EvalError::SchemaValidation(format!(
+            "encode multi-turn tool-template preflight body: {e}"
+        ))
+    })?;
+    let multi_rendered = transport
+        .apply_template(&tpl_url, &multi_body, local.timeout)
+        .map_err(|e| {
+            let safe = redact_secrets_multi_with_limit(
+                &e.to_string(),
+                redaction_keys,
+                MAX_REDACTION_SCAN_BYTES,
+            );
+            EvalError::PromptTemplateFailed(format!(
+                "PROMPT_TEMPLATE_FAILED: startup multi-turn tool-call/tool-result preflight rejected tool_call_id '{}' for seat '{guild}' arm '{}' ({}): {safe}",
+                PREFLIGHT_SYNTHETIC_TOOL_CALL_ID,
+                arm.as_str(),
+                communication.as_str()
+            ))
+        })?;
+    if multi_rendered.trim().is_empty() {
+        return Err(EvalError::PromptTemplateFailed(format!(
+            "PROMPT_TEMPLATE_FAILED: startup multi-turn tool-template preflight returned empty prompt for seat '{guild}' arm '{}' ({})",
+            arm.as_str(),
+            communication.as_str()
+        )));
+    }
+    Ok(())
+}
+
+fn preflight_local_tool_templates_for_seats(
+    seats: &[SeatSpec],
+    seat_indices: &BTreeSet<usize>,
+    arms: &[EvalArm],
+    communication: CommunicationMode,
+    serving_record: Option<&ServingManifestRecord>,
+    transport: &dyn Transport,
+    redaction_key: Option<&ApiKey>,
+) -> Result<(), EvalError> {
+    let redaction_keys: Vec<ApiKey> = redaction_key.cloned().into_iter().collect();
+    let local_budget_key = local_reasoning_budget_key_for_manifest(serving_record);
+    let mut seen_probes: BTreeSet<(String, String, String, &'static str)> = BTreeSet::new();
+
+    for &idx in seat_indices {
+        let Some(seat) = seats.get(idx) else {
+            continue;
+        };
+        let SeatBackend::Local(local) = &seat.backend else {
+            continue;
+        };
+        let reasoning_key = serde_json::to_string(&local.reasoning).map_err(|e| {
+            EvalError::SchemaValidation(format!("encode local reasoning config key: {e}"))
+        })?;
+        for &arm in arms {
+            if !matches!(arm, EvalArm::Control | EvalArm::On) {
+                continue;
+            }
+            if !seen_probes.insert((
+                local.tokenize_url.clone(),
+                local.endpoint_url.clone(),
+                reasoning_key.clone(),
+                arm.as_str(),
+            )) {
+                continue;
+            }
+            probe_local_tool_template(
+                &seat.guild,
+                local,
+                arm,
+                communication,
+                local_budget_key,
+                transport,
+                &redaction_keys,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Run an Evaluation Mode game cleanly using `transport` (`off` or `on`; offline `NoopTransport` or
 /// mock HTTP `Transport` in tests, real HTTP `Transport` in live runs).
 pub fn run_play_with_transport(
@@ -2088,13 +2377,10 @@ pub fn run_play_with_communication_and_git_sha(
     let eval_reply_wording_arm = eval_reply_wording_arm_for(communication);
     let relay_wording_arm = preview_mode.wording_arm().to_owned();
 
-    fs::create_dir_all(&opts.game_dir)
-        .map_err(|e| EvalError::Io(format!("create game_dir {}: {e}", opts.game_dir.display())))?;
-
     let setup_path = opts.game_dir.join("setup.json");
     let manifest_path = opts.game_dir.join("manifest.json");
 
-    let mut host = if setup_path.exists() {
+    let (mut host, needs_persist) = if setup_path.exists() {
         let raw_setup = fs::read_to_string(&setup_path)
             .map_err(|e| EvalError::Io(format!("read {}: {e}", setup_path.display())))?;
         let existing_setup: EvalSetupFile = serde_json::from_str(&raw_setup)
@@ -2176,13 +2462,12 @@ pub fn run_play_with_communication_and_git_sha(
             )));
         }
         host.set_engine_commit(&crate_git_sha)?;
-        host
+        (host, false)
     } else if dir_has_eval_save_or_seal(&opts.game_dir)? {
         let mut host =
             EvalHost::fork_duplicate_from_game_dir(&opts.game_dir, TableId(opts.table_id))?;
         host.set_engine_commit(&crate_git_sha)?;
-        persist_eval_game_state(&host, &opts.game_dir)?;
-        host
+        (host, true)
     } else {
         let bot_tie_seed = draw_os_bot_tie_seed()?;
         let mut host = EvalHost::from_standard_setup_with_model_seats(
@@ -2193,8 +2478,7 @@ pub fn run_play_with_communication_and_git_sha(
             &suppress_regent_seats,
         )?;
         host.set_engine_commit(&crate_git_sha)?;
-        persist_eval_game_state(&host, &opts.game_dir)?;
-        host
+        (host, true)
     };
 
     let (has_regents, seat_regents) = seat_regent_flags(&host, &seats_file);
@@ -2204,6 +2488,23 @@ pub fn run_play_with_communication_and_git_sha(
         &has_regents,
         &seats_file,
     )?;
+
+    let all_seat_indices: BTreeSet<usize> = (0..seats_file.seats.len()).collect();
+    preflight_local_tool_templates_for_seats(
+        &seats_file.seats,
+        &all_seat_indices,
+        &[opts.arm],
+        communication,
+        serving_record.as_ref(),
+        transport,
+        redaction_key,
+    )?;
+
+    fs::create_dir_all(&opts.game_dir)
+        .map_err(|e| EvalError::Io(format!("create game_dir {}: {e}", opts.game_dir.display())))?;
+    if needs_persist {
+        persist_eval_game_state(&host, &opts.game_dir)?;
+    }
 
     let setup_record = EvalSetupFile {
         game_id: host.game_id().to_owned(),
@@ -2875,8 +3176,10 @@ pub fn run_branch_with_communication_and_git_sha(
     validate_eval_reasoning_budgets(&seats_file, serving_record.as_ref())?;
     let serving_env_snapshot = capture_serving_env_snapshot()?;
 
-    for (prefix, _, target_out_dir) in &targets {
+    let mut focal_seat_indices = BTreeSet::new();
+    for (prefix, focal_spec, target_out_dir) in &targets {
         verify_branch_target_no_model_regent(prefix, &seats_file)?;
+        focal_seat_indices.insert(resolve_focal_seat(&seats_file, focal_spec)?);
         for &arm in &opts.arms {
             ensure_arm_dir_empty(&target_out_dir.join(arm.as_str()))?;
         }
@@ -2888,6 +3191,15 @@ pub fn run_branch_with_communication_and_git_sha(
             summary_path.display()
         )));
     }
+    preflight_local_tool_templates_for_seats(
+        &seats_file.seats,
+        &focal_seat_indices,
+        &opts.arms,
+        communication,
+        serving_record.as_ref(),
+        transport,
+        redaction_key,
+    )?;
 
     let mut all_outcomes = Vec::new();
     let mut seat_regents = BTreeMap::new();
@@ -4500,15 +4812,36 @@ mod tests {
         );
         assert!(map_prompt_prep_seat_error("OTHER: q").is_none());
 
-        let summary_ok = TurnSummary {
+        let summary_other_err = TurnSummary {
             reports: vec![league_relay::SeatReport {
                 guild: "Foundry".to_owned(),
                 outcome: SeatOutcome::SeatError {
-                    detail: "OTHER: q".to_owned(),
+                    detail: "seat worker panicked: simulated panic".to_owned(),
                 },
             }],
         };
-        assert!(check_turn_summary_prompt_telemetry(&summary_ok).is_ok());
+        let other_err = match check_turn_summary_prompt_telemetry(&summary_other_err) {
+            Err(e) => e,
+            Ok(()) => panic!("non-prompt SeatError must fail closed"),
+        };
+        assert_eq!(other_err.code(), "EVAL_IO");
+        assert_eq!(other_err.exit_code(), crate::EXIT_RUNTIME_ERROR);
+
+        let summary_lock_err = TurnSummary {
+            reports: vec![league_relay::SeatReport {
+                guild: "Foundry".to_owned(),
+                outcome: SeatOutcome::SeatError {
+                    detail: "per-game turn lock relay/turn.lock was deleted or replaced while turn was running (gone); never delete relay/turn.lock".to_owned(),
+                },
+            }],
+        };
+        let lock_err = match check_turn_summary_prompt_telemetry(&summary_lock_err) {
+            Err(e) => e,
+            Ok(()) => panic!("lock-compromised SeatError must fail closed"),
+        };
+        assert_eq!(lock_err.code(), "TURN_LOCKED");
+        assert_eq!(lock_err.exit_code(), crate::EXIT_TURN_LOCKED);
+
         let summary_err = TurnSummary {
             reports: vec![league_relay::SeatReport {
                 guild: "Foundry".to_owned(),
@@ -4524,6 +4857,166 @@ mod tests {
                 .map(EvalError::code),
             Some("PROMPT_TOKENIZE_FAILED")
         );
+    }
+
+    #[test]
+    fn missing_scratchpad_schema_error_records_reply_schema_invalid_and_seat_error_fails_closed() {
+        let missing_reason = "structured output missing required string property `notes`";
+        assert!(is_relay_schema_or_json_error(missing_reason));
+
+        let diag_missing = RoundAttemptDiagnostics {
+            attempts: 2,
+            first_failure: Some(FirstAttemptFailure {
+                reason: missing_reason.to_owned(),
+                is_schema_or_json: is_relay_schema_or_json_error(missing_reason),
+                discarded_raw_reply: Some(
+                    r#"{"messages":[],"market_actions":[],"bundle":{}}"#.to_owned(),
+                ),
+                ..FirstAttemptFailure::default()
+            }),
+            ..RoundAttemptDiagnostics::default()
+        };
+        let no_reply_outcome = SeatOutcome::NoReply {
+            calls_path: PathBuf::from("relay/calls.jsonl"),
+            request_body_sha256: "00".repeat(32),
+        };
+        let mut whispers = BTreeMap::new();
+        let mut by_seat = BTreeMap::new();
+        let mut by_arm = BTreeMap::new();
+        let mut wp = WrongPartCounter::default();
+        let talk_rec = must_ok(
+            resolve_talk_model_round(
+                "g_schema",
+                1,
+                1,
+                0,
+                "Foundry",
+                EvalArm::Off,
+                true,
+                &["Foundry".to_owned()],
+                Some(&no_reply_outcome),
+                diag_missing,
+                &mut whispers,
+                &mut by_seat,
+                &mut by_arm,
+                &mut wp,
+            ),
+            "resolve talk missing scratchpad no_reply",
+        );
+        assert!(talk_rec.no_reply);
+        assert!(talk_rec.parse_failure);
+        assert_eq!(
+            talk_rec.refusal_code.as_deref(),
+            Some("REPLY_SCHEMA_INVALID")
+        );
+        assert_eq!(by_seat["Foundry"].reply_schema_invalid, 1);
+
+        let diag_missing_act = RoundAttemptDiagnostics {
+            attempts: 2,
+            first_failure: Some(FirstAttemptFailure {
+                reason: missing_reason.to_owned(),
+                is_schema_or_json: is_relay_schema_or_json_error(missing_reason),
+                discarded_raw_reply: Some(r#"{"market_actions":[],"bundle":{}}"#.to_owned()),
+                ..FirstAttemptFailure::default()
+            }),
+            ..RoundAttemptDiagnostics::default()
+        };
+        let cost_over_outcome = SeatOutcome::CostOverEstimateRefused {
+            calls_path: PathBuf::from("relay/calls.jsonl"),
+            request_body_sha256: "11".repeat(32),
+        };
+        let (act_sub, act_rec) = must_ok(
+            resolve_act_model_round(
+                CommunicationMode::Silent,
+                "g_schema",
+                1,
+                1,
+                0,
+                "Foundry",
+                EvalArm::On,
+                true,
+                Some(&cost_over_outcome),
+                diag_missing_act,
+                BTreeMap::new(),
+                EvalActSubmission::default(),
+                Some(&mut by_seat),
+                Some(&mut by_arm),
+                Some(&mut wp),
+            ),
+            "resolve act missing scratchpad no_reply",
+        );
+        assert_eq!(act_sub, EvalActSubmission::default());
+        assert!(act_rec.no_reply);
+        assert!(act_rec.parse_failure);
+        assert_eq!(
+            act_rec.refusal_code.as_deref(),
+            Some("REPLY_SCHEMA_INVALID")
+        );
+
+        // Non-prompt SeatError must fail closed in both talk and act resolution, even if
+        // `diag.first_failure.is_some()`.
+        let diag_with_prior_fail = || RoundAttemptDiagnostics {
+            attempts: 1,
+            first_failure: Some(FirstAttemptFailure {
+                reason: "timeout".to_owned(),
+                is_schema_or_json: false,
+                ..FirstAttemptFailure::default()
+            }),
+            ..RoundAttemptDiagnostics::default()
+        };
+        let lock_seat_err = SeatOutcome::SeatError {
+            detail: "TURN_LOCKED: lock relay/turn.lock held by pid=42".to_owned(),
+        };
+        let panic_seat_err = SeatOutcome::SeatError {
+            detail: "seat worker panicked: arithmetic overflow".to_owned(),
+        };
+
+        let talk_lock_res = resolve_talk_model_round(
+            "g_err",
+            1,
+            1,
+            0,
+            "Foundry",
+            EvalArm::Off,
+            false,
+            &["Foundry".to_owned()],
+            Some(&lock_seat_err),
+            diag_with_prior_fail(),
+            &mut whispers,
+            &mut by_seat,
+            &mut by_arm,
+            &mut wp,
+        );
+        let err_tl = match talk_lock_res {
+            Err(e) => e,
+            Ok(_) => panic!("talk TurnLocked SeatError must fail closed"),
+        };
+        assert_eq!(err_tl.code(), "TURN_LOCKED");
+        assert_eq!(err_tl.exit_code(), crate::EXIT_TURN_LOCKED);
+
+        let act_panic_res = resolve_act_model_round(
+            CommunicationMode::Talk,
+            "g_err",
+            1,
+            1,
+            0,
+            "Foundry",
+            EvalArm::Control,
+            false,
+            Some(&panic_seat_err),
+            diag_with_prior_fail(),
+            BTreeMap::new(),
+            EvalActSubmission::default(),
+            None,
+            None,
+            None,
+        );
+        let err_ap = match act_panic_res {
+            Err(e) => e,
+            Ok(_) => panic!("act panic SeatError must fail closed"),
+        };
+        assert_eq!(err_ap.code(), "EVAL_IO");
+        assert_eq!(err_ap.exit_code(), crate::EXIT_RUNTIME_ERROR);
     }
 
     #[test]
