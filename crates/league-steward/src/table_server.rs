@@ -1548,10 +1548,13 @@ where
             .zip(recipient_opt)
             .is_some_and(|pair| self.pending_whisper_pairs.contains(&pair));
         let mut probe = self.whisper_coord.clone();
-        if dup_pair || probe.ingest_raw_envelope_value(raw).is_err() {
-            self.whisper_coord
-                .ingest_raw_envelope_value(raw)
-                .map_err(|drop_rec| (422, format!("whisper dropped: {:?}", drop_rec.reason)))?;
+        if let Err(drop_rec) = probe.ingest_raw_envelope_value(raw) {
+            if let Err(recorded) = self.whisper_coord.ingest_raw_envelope_value(raw) {
+                return Err((422, format!("whisper dropped: {:?}", recorded.reason)));
+            }
+            return Err((422, format!("whisper dropped: {:?}", drop_rec.reason)));
+        }
+        if dup_pair {
             return Err((422, "whisper dropped: DuplicateSubRoundPair".to_owned()));
         }
 
@@ -7781,6 +7784,193 @@ mod tests {
                 .iter()
                 .any(|w| w["event"] == "clock_advance_failed")
         );
+
+        drop(coord);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_subround_pair_does_not_mutate_whisper_coord_without_persistence() {
+        let table_id = TableId(9813);
+        let dir = std::env::temp_dir().join(format!(
+            "ml_whisper_dup_pair_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 19, deal),
+            "bootstrap",
+        );
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+                store,
+            ),
+            "with_store",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(
+                LocalKeyStore::open(&dir.join(format!("s{seat}"))),
+                "open ks",
+            );
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        // Queue valid whisper (0 -> 1, seq 1).
+        let env_01 = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "first whisper 0->1".to_owned(),
+            }),
+            "sign 0->1",
+        );
+        let val_01 = must(serde_json::to_value(&env_01), "val 0->1");
+        must(
+            coord
+                .handle_whisper_submit(&val_01)
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "submit 0->1",
+        );
+        assert_eq!(coord.whisper_coord.pending_count(), 1);
+
+        // Invalid/unsigned duplicate-pair packet still probes and records a drop on whisper_coord.
+        let mut bad_01 = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 2,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "forged sig".to_owned(),
+            }),
+            "sign bad 0->1",
+        );
+        bad_01.signature = "00".repeat(64);
+        let bad_val = must(serde_json::to_value(&bad_01), "bad val");
+        let bad_err = match coord.handle_whisper_submit(&bad_val) {
+            Err(e) => e,
+            Ok(()) => panic!("forged signature must fail"),
+        };
+        assert_eq!(bad_err.0, 422);
+        assert!(bad_err.1.contains("InvalidSignature"));
+        assert_eq!(coord.whisper_coord.current_drops().len(), 1);
+        assert_eq!(coord.whisper_coord.pending_count(), 1);
+
+        // Even if pending_whisper_pairs already contains (0, 2) while whisper_coord does not,
+        // dup_pair must fail 422 without calling whisper_coord.ingest_raw_envelope_value or
+        // consuming sequence 1 on whisper_coord.
+        coord.pending_whisper_pairs.insert((0, 2));
+        let env_02 = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 2,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "first whisper 0->2".to_owned(),
+            }),
+            "sign 0->2",
+        );
+        let val_02 = must(serde_json::to_value(&env_02), "val 0->2");
+        let dup_err = match coord.handle_whisper_submit(&val_02) {
+            Err(e) => e,
+            Ok(()) => panic!("dup_pair must fail with DuplicateSubRoundPair"),
+        };
+        assert_eq!(dup_err.0, 422);
+        assert!(dup_err.1.contains("DuplicateSubRoundPair"));
+        assert_eq!(coord.whisper_coord.pending_count(), 1);
+        assert!(
+            !coord
+                .whisper_coord
+                .snapshot()
+                .last_seq
+                .iter()
+                .any(|e| e.sender_seat == 0 && e.recipient_seat == 2)
+        );
+
+        // Once pending_whisper_pairs no longer blocks (0, 2), seq 1 is still unconsumed and accepted.
+        coord.pending_whisper_pairs.remove(&(0, 2));
+        must(
+            coord
+                .handle_whisper_submit(&val_02)
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "seq 1 still accepted after dup_pair refusal",
+        );
+        assert_eq!(coord.whisper_coord.pending_count(), 2);
 
         drop(coord);
         let _ = std::fs::remove_dir_all(&dir);

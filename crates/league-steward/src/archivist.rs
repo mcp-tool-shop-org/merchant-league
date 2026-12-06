@@ -323,7 +323,7 @@ pub struct MaterializedArchivistState {
     pub cartel_domain_ids: BTreeMap<u8, String>,
     /// Per-domain active `CARTEL_<domain_id>` credentialed seat sets (`domain_id -> {seat}`).
     pub cartel_member_credentials: BTreeMap<u8, BTreeSet<u8>>,
-    /// Active Syndicate Charters (`expires_turn > current_turn`).
+    /// Active Syndicate Charters (`expires_turn >= current_turn`).
     pub active_charters: Vec<MirroredCharter>,
     /// Last synchronized `CreditTier` per seat.
     pub last_credit_tiers: Vec<CreditTier>,
@@ -710,7 +710,7 @@ fn apply_event(
                     cartel_member_credentials.clone()
                 };
             st.active_charters
-                .retain(|ch| ch.expires_turn > state_now.turn);
+                .retain(|ch| ch.expires_turn >= state_now.turn);
             for ch in awarded_charters {
                 st.active_charters.retain(|old| old.role != ch.role);
                 st.active_charters.push(ch.clone());
