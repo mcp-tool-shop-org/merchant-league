@@ -53,7 +53,9 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Cell, Clear, Padding, Paragraph, Row, Table, Wrap,
+};
 
 /// Input dead time enforced whenever any Privacy Curtain opens or unlocks so queued or held
 /// keystrokes during hand-off or immediately after `[Enter]` do not leak into the Curtain or seat.
@@ -1031,15 +1033,13 @@ fn panel_overflow_badge(panel: &ViewPanel, content_height: usize) -> Option<Stri
     }
 }
 
-fn render_view_panel(frame: &mut Frame<'_>, area: Rect, panel: &ViewPanel) {
-    render_view_panel_with_wrap(frame, area, panel, false);
-}
-
-fn render_view_panel_with_wrap(
+fn render_view_panel_styled(
     frame: &mut Frame<'_>,
     area: Rect,
     panel: &ViewPanel,
     wrap_lines: bool,
+    border_kind: BorderType,
+    pad_horizontal: u16,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -1048,7 +1048,10 @@ fn render_view_panel_with_wrap(
         if area.width < 2 || area.height < 2 {
             return;
         }
-        let mut block = Block::default().borders(Borders::ALL);
+        let mut block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(border_kind)
+            .padding(Padding::horizontal(pad_horizontal));
         if let Some(title) = &panel.title {
             block = block.title(Span::styled(
                 strip_terminal_controls(&title.text),
@@ -1341,11 +1344,13 @@ pub(crate) fn draw_screen_view(frame: &mut Frame<'_>, view: &SeatScreenView) {
 
     if view.layout.mode == ViewLayoutMode::TooSmall || view.layout.bands.is_empty() {
         if let Some(zone) = view.zones.first() {
-            render_view_panel_with_wrap(
+            render_view_panel_styled(
                 frame,
                 full_area,
                 &zone.panel,
                 view.layout.mode == ViewLayoutMode::TooSmall,
+                BorderType::Plain,
+                0,
             );
         }
         return;
@@ -1380,7 +1385,16 @@ pub(crate) fn draw_screen_view(frame: &mut Frame<'_>, view: &SeatScreenView) {
             if spec.zone == ViewZoneId::StatusLine {
                 render_status_line(frame, zone_rect, view);
             } else if let Some(panel) = view.zone(spec.zone) {
-                render_view_panel(frame, zone_rect, panel);
+                let border_kind = if matches!(
+                    spec.zone,
+                    ViewZoneId::PublicLedger | ViewZoneId::CenterTabs | ViewZoneId::PrivateDrawer
+                ) && panel.title.as_ref().is_some_and(|t| t.style.bold)
+                {
+                    BorderType::Double
+                } else {
+                    BorderType::Plain
+                };
+                render_view_panel_styled(frame, zone_rect, panel, false, border_kind, 0);
             }
         }
     }
@@ -1399,7 +1413,7 @@ pub(crate) fn draw_screen_view(frame: &mut Frame<'_>, view: &SeatScreenView) {
             height: h,
         };
         frame.render_widget(Clear, modal_rect);
-        render_view_panel(frame, modal_rect, &modal.panel);
+        render_view_panel_styled(frame, modal_rect, &modal.panel, true, BorderType::Double, 1);
     }
 }
 
@@ -15179,5 +15193,89 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wave17_focus_double_borders_modals_and_narrow_buffers_render_unclipped() {
+        let vp_100 = ViewportSize::new(100, 30);
+        let vp_80 = ViewportSize::new(80, 24);
+        let ring = dev_ring_table(1);
+        let mut session = must_ok(
+            TuiHostSession::from_ring_table(&ring, TableId(88_980), &[0], 21),
+            "session",
+        );
+        must_ok(session.advance_bots_without_curtain(), "lift curtain");
+        session.configure_accessibility(true, false);
+
+        let mut term_100 = must_ok(Terminal::new(TestBackend::new(100, 30)), "tb 100x30");
+        let double_top_x_coords = |term: &Terminal<TestBackend>| -> Vec<u16> {
+            let buf = term.backend().buffer();
+            (0..buf.area.width)
+                .filter(|&x| buf[(x, 5)].symbol() == "╔")
+                .collect()
+        };
+
+        // Focus starts on CenterTabs (`0 < x < 70`) under --no-color with BorderType::Double.
+        must_ok(
+            term_100.draw(|f| must_ok(session.render_current_frame(f), "draw focus center")),
+            "draw focus center",
+        );
+        assert_buffer_no_color(&term_100, "focus double border center");
+        let center_x = double_top_x_coords(&term_100);
+        assert_eq!(center_x.len(), 1);
+        assert!(center_x[0] > 0 && center_x[0] < 70);
+
+        // F6 moves focus -> PrivateDrawer (`x >= 70`), then -> PublicLedger (`x == 0`).
+        must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::F(6)), vp_100),
+            "focus private",
+        );
+        must_ok(
+            term_100.draw(|f| must_ok(session.render_current_frame(f), "draw focus private")),
+            "draw focus private",
+        );
+        assert_buffer_no_color(&term_100, "focus double border private");
+        let private_x = double_top_x_coords(&term_100);
+        assert_eq!(private_x.len(), 1);
+        assert!(private_x[0] >= 70);
+
+        must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::F(6)), vp_100),
+            "focus ledger",
+        );
+        must_ok(
+            term_100.draw(|f| must_ok(session.render_current_frame(f), "draw focus ledger")),
+            "draw focus ledger",
+        );
+        assert_buffer_no_color(&term_100, "focus double border ledger");
+        assert_eq!(double_top_x_coords(&term_100), vec![0]);
+
+        // Modal overlays render BorderType::Double + horizontal padding + unclipped lines at 80x24.
+        must_ok(session.handle_key_event(key('?'), vp_80), "open help 80x24");
+        let mut term_80 = must_ok(Terminal::new(TestBackend::new(80, 24)), "tb 80x24");
+        must_ok(
+            term_80.draw(|f| must_ok(session.render_current_frame(f), "draw help top 80x24")),
+            "draw help top 80x24",
+        );
+        let help_top = screen_text(&term_80);
+        assert!(help_top.contains('╔') && help_top.contains('╗'));
+        assert!(help_top.contains('╚') && help_top.contains('╝'));
+        assert!(help_top.contains("1. TalkAndMarket (Sub-Pass A)"));
+        assert!(help_top.contains("Verified XRPL Ledger proof drawer modal"));
+
+        for _ in 0..3 {
+            must_ok(
+                session.handle_key_event(key_code(SeatKeyCode::PageDown), vp_80),
+                "scroll help 80x24",
+            );
+        }
+        must_ok(
+            term_80.draw(|f| must_ok(session.render_current_frame(f), "draw help bottom 80x24")),
+            "draw help bottom 80x24",
+        );
+        let help_bottom = screen_text(&term_80);
+        assert!(help_bottom.contains("Tab 4 whisper (w), notes (n)"));
+        assert!(help_bottom.contains("Release whisper tick"));
+        assert!(help_bottom.contains("AwaitingMandateReveal"));
     }
 }
