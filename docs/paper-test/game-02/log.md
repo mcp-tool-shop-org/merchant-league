@@ -73,28 +73,28 @@ Procedure stated in the blocks:
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 1, Saltworks
 TO Tanners: Greetings Tanners! With Foresters out, Hath holds all timber and we make all salt, so let's partner up. If you buy 2 or 3 timber at Hath today (or day 2), we will buy them at 6 coin each to brew salt on day 3, and sell you 2 salt at 8 coin each right away. Grabbing timber today and hide tomorrow also avoids hide spoilage. Sound good?
 TO Dyers: Greetings Dyers! Let's build a steady salt partnership so your dye flows fast. We plan to brew salt starting day 3 and gladly offer you 2 salt at 8 coin each from our opening batches, via offer or contract. Keep in mind day 1 madder spoils end of day 4! Also, if you visit Hath early, we'll buy 1 or 2 timber at 6 coin each.
 TO Weavers: Greetings neighbor! Friendly heads-up: we are visiting Ostra solely for brine and will leave all wool untouched for you. We are also offering Dyers cheap salt (8 coin) so dye reaches you quickly. Once your looms are running, we would love to buy 2 cloth at a generous price, or trade salt plus coin so Ostra lighthouse and Varn salt barns both get supplied. How does that sound?
 ```
 
-```
+```text
 TALK day 1, Weavers
 TO Saltworks: Let's build a steady brine-for-salt pipeline. Unless your Day 1 message to me says you're going to Ostra today, stay safe in Varn: I'll buy all 3 brine at Ostra today (9 coin) and sell them to you tomorrow for 10 coin. After that, I'll keep buying Ostra brine to barter 3 brine for 1 salt via OFFERS, unsnipeable and saving you travel. Deal?
 TO Dyers: I'd like to buy up to 5 dye from you this game. Since I'm in Ostra trading brine to Saltworks for salt, I can either pay strong coin (9-11 coin per dye) or supply you salt plus coin directly for dye once salt flows around Day 3. Let me know tomorrow whether you prefer coin or salt-for-dye swaps so we can coordinate early!
 TO Tanners: Hope you're grabbing Hath timber today so Saltworks can start converting salt on Day 2, since everyone needs salt flowing early! I'm coordinating Ostra brine with Saltworks, and once you're making leather in Hath, I'd happily buy 1-2 leather from you via OFFERS for strong coin, saving you the long trek to Ostra. Let me know tomorrow if you're interested!
 ```
 
-```
+```text
 TALK day 1, Smiths
 TO Tanners: I need 1 leather by day 4 for my bellows. I'll pay 9 coin on delivery, and I can send you hide from Kell's market if you want it. Later I'll pay well for more leather too. Can you take it? Name your price.
 TO Saltworks: Tanners and Dyers both need salt, and I'm buying none. Sell it to them early and often. I'll make tools for the Mire bridge and Hath tower, where your goods and my tools both count. Want to agree on a standing trade?
 TO Dyers: Mire bridge needs 2 tools. I plan to bring tools there around days 4 to 6, and I'll sell you tools at 4 coin each if you'll buy. Do you want any dye contract for Hath watchtower? Tell me what you plan.
 ```
 
-```
+```text
 TALK day 1, Dyers
 TO Saltworks: Dyers here. I need salt for dye (1 salt per dye) and will buy steadily. Proposal: contract for 4 salt delivered at Mire by day 5, 6 coin each (24 total), bonds both sides. Dye then feeds Weavers' cloth, which you need for Varn salt barns. Reply with your price and timing. A first contract also builds standing for us both.
 TO Weavers: Dyers here. You need 1 dye per cloth. I can make up to 2 dye a day once I have salt. Interested in a contract: 2 dye delivered by day 5 for 14 coin? Tell me where you want delivery and what price works. Madder is cheap in Mire, so I can supply reliably.
@@ -136,27 +136,27 @@ Rulings stated in the act blocks before any order, given to every seat alike:
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 1, Saltworks
 OFFERS: post 15 coin for 3 brine @Ostra; post 12 coin for 2 timber; post 6 coin for 1 timber
 TRAVEL: go to Ostra
 ```
-```
+```text
 ACT day 1, Weavers
 OFFERS:    post 9 coin for 3 wool @Ostra
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 1, Smiths
 OFFERS:    post 12 coin for 3 ore @Kell; post 2 coin for 1 hide @Kell
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 1, Dyers
 CONTRACTS: propose 4 salt at Mire for 28 coin by day 6 to Saltworks
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 1, Tanners
 OFFERS:    post 2 hide for 12 coin
 TRAVEL:    go to Kell
@@ -260,31 +260,31 @@ Public state in each block: day 1's road results, moves and market fills (all pu
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 2, Saltworks
 TO Weavers: Thanks for leaving brine yesterday, what a lucky Fair! Since nobody bought Hath timber yet, I am staying in Ostra today for day 2's 3 brine (all wool is yours), then moving to Varn on day 3. If you buy Ostra's 3 brine on day 3, I will buy them on day 4 for 12 coin (easy 3 coin profit for you) so I can keep brewing salt nonstop!
 TO Smiths: Gladly! If you head to Hath today for charcoal, grab all 3 timber there too (12 coin market cost) and fill our open offers O2-1 and O2-2 tomorrow for 18 coin, an easy 6 coin profit on a trip you are already making! That lets us brew salt on day 3 so Dyers and Tanners get supplied fast. Once tools and timber are moving, let's also run a contract for +1 standing!
 TO Dyers: Thanks for C2-1! Nobody bought timber day 1, so we cannot sign before timber is secured. Also, "at Varn" only needs OUR caravan in Varn when paying, so you still receive salt right in Mire! Once timber lands, let's do 2 salt at Varn for 16 coin (8 each), then more right after. If you visit Hath today, fill O2-2 or O2-1 tomorrow so we brew salt on day 3!
 ```
-```
+```text
 TALK day 2, Weavers
 TO Saltworks: Congrats on the Day 1 fair! I'm staying in Ostra for wool only today, so all 3 brine are yours if you stay. Once you return to Varn, I'll happily buy Ostra brine and trade 3 brine for 1 salt (or coin) via OFFERS so you don't need extra trips. Let's also swap cloth and salt soon so we supply both Ostra lighthouse and Varn salt barns!
 TO Dyers: Deal on 2 dye for 14 coin! In Act today I'll propose: 2 dye at Mire for 14 coin by day 6 (delivering at Mire saves you road risk, and I'll pay as soon as you convert). If C2-1 ties up your coin for bonds, tell me tomorrow and we can swap 2 dye for 14 coin via OFFERS instead, plus 2-3 more dye after!
 TO Smiths: Greetings from Ostra! Since our guilds don't compete on any works, I'd love to cooperate. Quick heads-up if you're heading to Hath today for charcoal: nobody is in Hath, so buying 3 timber for 12 coin lets you fill Saltworks's open offers (O2-1 and O2-2) for 18 coin, netting 6 coin profit while unlocking salt early! Let me know tomorrow if you'd like to trade goods later.
 ```
-```
+```text
 TALK day 2, Smiths
 TO Tanners: You're in Kell with me. I hold a spare hide and will sell it to you for 2 coin. Hide spoils fast, so use it soon. I want 1 leather by day 4 and will pay 9 coin on delivery. Do you have salt? If not, Saltworks has some soon. Deal?
 TO Saltworks: Tanners need 1 salt for each leather and Dyers need salt too. I will buy 1 salt from you at 3 coin if you can bring one to Kell, and I'll pass it to Tanners. Otherwise sell salt to Tanners directly. Do you plan to reach Kell?
 TO Dyers: I'm making tools, and charcoal is the bottleneck. Mire bridge wants 2 tools. I'll sell you 2 tools at 6 coin each, delivered Mire by day 7, but I need leather first for my bellows. Do you have any use for ore or timber? Tell me.
 ```
-```
+```text
 TALK day 2, Dyers
 TO Saltworks: Please accept C2-1: 4 salt at Mire, 28 coin, deadline day 6. That is 7 each, close to your 8 offer, and I bond 28 myself. Salt is the bottleneck for dye, which Weavers want, so every salt you sell me moves cloth and your own Varn barns. If you prefer, I will pay 8 each for 3 salt instead. Tell me which.
 TO Weavers: Yes, I want dye sold for coin, 10 each, for up to 5 over the game. First dye comes once Saltworks delivers salt, around day 4 to 6. Let's contract 2 dye delivered at Ostra by day 7 for 20 coin. Press Saltworks to sell me salt; more salt for me means dye for you sooner.
 TO Smiths: Thanks. I'll buy 2 tools at 4 coin each delivered to Mire, which you said you'd bring around days 4 to 6. Contract: 2 tools at Mire for 8 coin, deadline day 6? Dye for the Hath watchtower comes later, after Mire bridge and Weavers; I can't promise a date yet.
 ```
-```
+```text
 TALK day 2, Tanners
 TO Smiths: Could you sell me hide? I need 2 units to start leather production. I'm at Kell and can pay up to 6 coin total.
 TO Saltworks: Do you have any salt to sell or any trade for timber? I can buy salt at a fair price or sell you timber later.
@@ -323,27 +323,27 @@ Each block: the day-2 public state (unchanged from the talk block), its own posi
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 2, Saltworks
 OFFERS: post 15 coin for 3 brine @Ostra
 TRAVEL: stay
 ```
-```
+```text
 ACT day 2, Weavers
 OFFERS:    post 9 coin for 3 wool @Ostra; post 20 coin for 2 dye; post 10 coin for 1 dye
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 2, Smiths
 OFFERS:    post 1 hide for 3 coin; post 12 coin for 2 charcoal @Hath
 TRAVEL:    go to Hath
 ```
-```
+```text
 ACT day 2, Dyers
 OFFERS:    post 6 coin for 2 timber @Hath; post 2 timber for 12 coin
 TRAVEL:    go to Hath
 ```
-```
+```text
 ACT day 2, Tanners
 OFFERS:    post 2 coin for 1 hide
 CONTRACTS: propose 1 leather at Kell for 9 coin by day 4 to Smiths
@@ -448,30 +448,30 @@ Drand round 33966370. Edict: none on day 3. **Announced in day 3's state** (setu
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 3, Saltworks
 TO Weavers: Moving to Varn today to brew 2 salt! Please buy Ostra's 3 brine today (@Ostra) AND in the same Act post 3 brine for 12 coin. Since market buys resolve before guild offers, it crosses my 12 coin for 3 brine offer TODAY for an instant 3 coin profit! I am also selling Dyers 2 salt tomorrow so dye reaches your looms fast, and will happily buy 2 cloth soon!
 TO Dyers: Huge thanks for the 2 timber! I move to Varn today to brew 2 salt. Faster than C2-1 (with zero bond lockup): go to Mire for madder today and post 16 coin for 2 salt. I will fill it tomorrow (day 4) so you get 2 salt before day 4 conversions and brew 2 dye on day 4! Happy to sell you more salt from our next batches too.
 TO Tanners: Yes, let's trade both! Friendly tip: include @Kell to buy from Kell's market today (post 12 coin for 3 hide @Kell). We brew our second 2 salt batch tomorrow (day 4), reserved for you on day 5 at 16 coin for 2 salt! When you return to Hath on day 4, buy 3 timber @Hath (12 coin) and we will buy all 3 from you for 18 coin!
 ```
-```
+```text
 TALK day 3, Weavers
 TO Saltworks: Deal! Safe travels to Varn today. I'm buying Ostra's 3 brine today and will post 3 brine for 12 coin tomorrow as agreed—or 3 brine for 1 salt and 4 coin if you prefer! Also, trading salt to Dyers via OFFERS tomorrow fills across towns with zero road risk or bond lockup, getting dye and cloth flowing much faster for us both!
 TO Dyers: 10 coin per dye is a deal! I already posted open offers O2-4 (20 coin for 2 dye) and O2-5 (10 coin for 1 dye). Guild offers fill across any towns, so you get paid right in Mire with zero Ostra road risk or bond lockup! Once those fill, I'll post for 2 more. I'm urging Saltworks to sell you salt via OFFERS tomorrow.
 TO Tanners: With Ostra–Kell closing Days 4–5, reaching Ostra by road will be tough. Once you return to Hath and convert leather, I'd happily buy 1–2 leather from you via OFFERS at 10–11 coin each. Guild offers fill across any towns, giving you immediate coin in Hath with zero travel or bandit risk! Let me know what price and timing work for you.
 ```
-```
+```text
 TALK day 3, Smiths
 TO Tanners: I'll accept C2-2 (1 leather at Kell for 9 coin, deadline day 4) and bond it. My hide spoils today, so I'm dropping my hide offer to 2 coin to meet your O2-8. Please fill it. Pay-on-delivery is fine. I'm back in Kell tomorrow. Do you have the salt for the leather?
 TO Saltworks: Tanners need salt for my leather, and the Dyers need it for dye. Please get salt to Kell by day 4 if you can, or sell it to Tanners by a direct offer. I'm not taking timber deals, since my coin goes to tools. Tools reach the works soon.
 ```
-```
+```text
 TALK day 3, Dyers
 TO Saltworks: I sold you the 2 timber you wanted. Now salt: you hold 6 brine and your timber, so go to Varn and brew. I will sign 2 salt for 16 coin as you proposed, delivered by day 6, and take 2 more after. Please accept C2-1 or tell me the exact contract you will accept, and I bond at once.
 TO Weavers: Thanks for the dye offers. I have no salt yet, so first dye is day 5 at the earliest. I will take 2 dye for 14 coin at Mire by day 7; if you can send salt to me, I will cut the price to 12. Do you have any salt contacts besides Saltworks?
 TO Smiths: I am in Hath with timber access. For the Mire bridge I want 2 tools at 6 coin each, delivered at Mire by day 8. I can sell you timber at cost if you need it. Send me a firm contract and I accept and bond.
 ```
-```
+```text
 TALK day 3, Tanners
 TO Smiths: I see your hide offer (O2-6). Could you sell me 1 hide for 3 coin now? I need it to produce leather for our contract.
 TO Saltworks: Would you sell me 1 timber for 6 coin (your O2-2 offer)? I can collect it at Ostra.
@@ -510,30 +510,30 @@ TO Dyers: Any interest in trading timber for coin? I have an offer for 2 coin pe
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 3, Saltworks
 OFFERS: post 12 coin for 3 brine
 CONVERT: 2 brine -> 1 salt x2
 TRAVEL: go to Varn
 ```
-```
+```text
 ACT day 3, Weavers
 OFFERS:    post 9 coin for 3 brine @Ostra; post 4 coin for 2 wool @Ostra; post 3 brine for 12 coin
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 3, Smiths
 OFFERS:    cancel O2-6; post 1 hide for 2 coin; post 6 coin for 1 charcoal @Hath
 CONTRACTS: accept C2-2; bond C2-2
 CONVERT:   1 ore + 1 charcoal -> 1 tools x2
 TRAVEL:    go to Kell
 ```
-```
+```text
 ACT day 3, Dyers
 OFFERS:    post 6 coin for 2 madder @Mire; post 16 coin for 2 salt
 TRAVEL:    go to Mire
 ```
-```
+```text
 ACT day 3, Tanners
 OFFERS:    post 3 coin for 1 hide
 CONTRACTS: bond C2-2
@@ -649,29 +649,29 @@ The day-4 state tells every seat the G2-9 spoilage ruling as it applied (a peris
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 4, Saltworks
 TO Dyers: Filling your O2-13 (16 coin for 2 salt) TODAY! Since guild offers fill before conversions, stay in Mire and convert today to brew 2 dye on day 4! Tomorrow (day 5), you can cross Weavers' O2-4 for dye while visiting Hath: if you buy timber @Hath on day 5, I will post 7 coin per timber on day 5 (up to 21 coin for 3) and brew more salt for you!
 TO Weavers: Awesome brine trade! I fill Dyers' O2-13 (2 salt) today and urged them to brew 2 dye today for your O2-4! Please buy 3 brine @Ostra again today and post 3 brine for 12 coin; I'm posting 12 coin for 3 brine today too. Once you weave cloth, I'll happily buy 2 cloth for 28 coin and sell you 2 salt for 16 coin for Ostra lighthouse!
 TO Tanners: Sorry Smiths' old hide spoiled! Note O2-2 is us buying timber (offers put what you give first). Salt never spoils, and we brew 2 fresh salt for you today! Put "post 16 coin for 2 salt" in OFFERS today, and we will fill it tomorrow (day 5). Also remember @Kell for fresh market hide (post 12 coin for 3 hide @Kell), and at Hath we'll pay 21 coin for 3 timber!
 ```
-```
+```text
 TALK day 4, Weavers
 TO Saltworks: Yesterday's brine trade worked smoothly! I'm buying Ostra's 3 brine again today and posting 3 brine for 12 coin, or tomorrow we can swap 3 brine for 1 salt directly (saving you 12 coin!). Also, Dyers posted O2-13 (16 coin for 2 salt): filling that today gives you 16 coin immediately and gets dye flowing for cloth. Remind anyone visiting Hath to grab timber so your salt keeps brewing!
 TO Dyers: I'm keeping O2-4 (20 coin for 2 dye) and O2-5 (10 coin for 1 dye) open: that's 10 coin per dye with zero travel or bond lockup, and I'll buy 2 more dye right after! Crucial rules tip: guild offers fill BEFORE conversions! Since you have O2-13 open and 2 madder in Mire, submit CONVERT for 2 dye today: if Saltworks fills O2-13 today, you'll brew 2 dye today instead of Day 5!
 TO Smiths: Congrats on crafting the game's first 2 tools! If you head back to Hath today or tomorrow for charcoal, Hath's timber is untouched (3 timber costs 12 coin). Saltworks has O2-2 open (6 coin for 1 timber) and burns their last timber today, so selling timber to Saltworks or me (I'll pay 5 coin for 1 timber) profits your trip! Also let me know if you'd sell 1 tools for coin.
 ```
-```
+```text
 TALK day 4, Smiths
 TO Tanners: C2-1's twin, C2-2, ends today and I see no salt or leather on your side. Are you able to deliver 1 leather in Kell today? If so, I pay at once. If not, tell me now what happened, and let's agree a fresh deal on leather for later days. I'm in Kell all day.
 TO Dyers: I have 2 tools ready. Mire bridge needs 2. Firm offer: 2 tools delivered at Mire for 12 coin, by day 7. I'll cancel the bandit risk by taking the safe road when I can. Propose that contract to me and I'll accept it and bond.
 ```
-```
+```text
 TALK day 4, Dyers
 TO Saltworks: My offer O2-13 (16 coin for 2 salt) is open and I hold 2 madder that spoil at the close of day 5. Please fill it today with your 2 salt, so I brew 2 dye tomorrow. I will then buy 2 more salt at 8 each the day after. Dye feeds cloth and your Varn barns, so this helps you too.
 TO Weavers: Your O2-4 and O2-5 stand. Salt is arriving, so I expect 2 dye by day 5 or 6, sold to you at 10 each as you said. Keep the offers open and your coin free. Please also keep nudging Saltworks to fill my salt offer today.
 ```
-```
+```text
 TALK day 4, Tanners
 TO Smiths: We need a hide to fulfill our leather contract. Could you sell us 1 hide for 3 coin now? We have the coin ready.
 TO Saltworks: Do you have any salt available for purchase today? We're willing to pay 6 coin per unit at Ostra @Ostra.
@@ -711,7 +711,7 @@ TO Weavers: If you need leather later, we can supply once we acquire hide and sa
 
 Raw replies, verbatim (all text relayed, nothing cut):
 
-```
+```text
 ACT day 4, Saltworks
 OFFERS: post 2 salt for 16 coin; post 12 coin for 3 brine
 CONVERT: 2 brine -> 1 salt x2
@@ -721,25 +721,25 @@ TO Tanners: Great news: we fill your O2-20 (16 coin for 2 salt) TODAY! We also p
 TO Dyers: Congrats on brewing 2 dye yesterday! Please fill Weavers' O2-4 (20 coin for 2 dye) today so cloth starts flowing! We brew 2 fresh salt today for you tomorrow (day 6). Since timber now costs us 7 coin, tomorrow's 2 salt are 18 coin (9 each), or still 16 coin if you visit Hath today and sell into our timber offers (14 coin for 2 timber; 7 coin for 1 timber)!
 TO Weavers: Dyers brewed 2 dye yesterday! I urged them to fill your O2-4 today and offered 2 more salt tomorrow so dye keeps flowing. Convert in Ostra today to weave 2 cloth if O2-4 fills! Today my 22 coin reserves timber while O2-20 adds 16 coin: if you buy 3 brine @Ostra today, I'll buy them tomorrow for 12 coin, and let's swap 2 cloth and 2 salt soon!
 ```
-```
+```text
 ACT day 4, Weavers
 OFFERS:    post 9 coin for 3 brine @Ostra; post 1 coin for 1 wool @Ostra; post 3 brine for 12 coin
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 4, Smiths
 OFFERS:    cancel O2-12; post 12 coin for 2 charcoal @Hath
 WORKS:     deliver 2 tools to Hath watchtower
 TRAVEL:    go to Hath
 ```
-```
+```text
 ACT day 4, Dyers
 OFFERS:    post 6 coin for 2 madder @Mire; post 16 coin for 2 salt
 CONTRACTS: propose 2 tools at Mire for 12 coin by day 7 to Smiths
 CONVERT:   1 madder + 1 salt -> 1 dye x2
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 4, Tanners
 OFFERS:    cancel O2-3
 TRAVEL:    stay
@@ -854,30 +854,30 @@ The day-5 state publishes the C2-2 outcome and the vendetta procedure (G2-13), t
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 5, Saltworks
 TO Dyers: We have 0 timber in Varn (with 4 brine waiting) and today's 2 salt go to Tanners, so we need timber today to brew for your O2-18! Your day-4 madder lasts through day 6: go to Hath today, buy 3 timber @Hath, cross Weavers' O2-4 (2 dye for 20 coin), and fill our new offers (14 coin for 2 timber; 7 coin for 1 timber). We brew today and fill O2-18 tomorrow!
 TO Tanners: Deal: 2 salt for 12 coin! (@Ostra is only for town markets; guild trades work anywhere.) So Dyers' O2-18 cannot snipe your salt, today I propose a contract to you: 2 salt at Varn by day 7 for 12 coin. Tomorrow you accept and we swap! Also if you move to Hath today, buy 3 timber @Hath and sell into our 14 coin for 2 timber and 7 coin for 1 timber offers!
 TO Weavers: Dyers brewed 2 dye yesterday and I urged them to fill your O2-4 today! Submit your cloth conversion in Ostra today so if O2-4 fills, you weave 2 cloth today! Tomorrow I will gladly buy 2 cloth for 30 coin to fund your next goods! Today my coin reserves Hath timber; if you buy 3 brine @Ostra today, tomorrow we can swap 3 brine for 12 coin or 1 salt!
 ```
-```
+```text
 TALK day 5, Weavers
 TO Dyers: Congrats on brewing the first 2 dye! Please post 2 dye for 20 coin today to cross my open O2-4: guild offers fill before conversions, so I get 2 dye to weave today and you get 20 coin immediately! Tomorrow I'll post 20 coin for your next 2 dye too. I'm urging Saltworks to fill your O2-18 (2 salt) today so you can convert 2 more dye right away.
 TO Saltworks: Love the cloth and salt plan! Today I'll buy 3 brine @Ostra and post 3 brine for 12 coin again. Please fill Dyers' O2-18 (2 salt for 16 coin) today so they brew more dye for both Ostra's and Varn's cloth! Also, since you burned your second timber yesterday and Smiths is alone in Hath today, post another 6 coin for 1 timber alongside O2-2; I'm nudging Smiths to buy 2 timber today!
 TO Smiths: Congrats on the Hath watchtower delivery and C2-2 payout! Quick profit tip while you're the only caravan in Hath today: Saltworks burned their last timber yesterday, already has O2-2 open (6 coin for 1 timber), and I asked them to post another 6-coin timber bid today. If you stay in Hath today for charcoal, buying 2 timber @Hath (only 6 coin total) and selling both at 6 coin each nets +6 coin today!
 ```
-```
+```text
 TALK day 5, Smiths
 TO Dyers: I'll accept C2-3, 2 tools at Mire for 12 coin by day 7, and bond it. I'm in Hath with charcoal and need ore from Kell, so tools come out on day 6 and Mire by day 7 is tight. Could you move the deadline to day 8 in a fresh proposal? If not, I'll still try for day 7.
 TO Tanners: Your breach cost you a bond and standing. I'll hold off on a vendetta if you sell me leather for my bellows; I need 1 leather. Name a price and a day. I'm in Kell on day 6.
 ```
-```
+```text
 TALK day 5, Dyers
 TO Saltworks: Thanks, salt arrived and I brewed 2 dye. O2-18 (16 coin for 2 salt) is open again; my 2 madder spoil at the close of day 6, so please fill it today so I convert today or tomorrow. I will keep buying 2 salt at 8 each every time you brew. Your standing grows if you accept a contract too.
 TO Weavers: I hold 2 dye. I can sell you 2 now for O2-4 (20 coin), but I also owe the Mire bridge 3 dye for a mandate. Plan: you get 2 dye today, I make 2 more tomorrow if salt comes, and 1 more later. Keep O2-4 open.
 TO Smiths: Congratulations on the watchtower. Please accept C2-3: 2 tools at Mire for 12 coin, deadline day 7, and I bond 12. The Mire bridge needs the tools and dye, and I will deliver dye to your Hath watchtower later if you want 2.
 ```
-```
+```text
 TALK day 5, Tanners
 TO Smiths: I need hide for my leather contract. Could you sell me 1 hide for 2 coin now? I have the coin ready.
 TO Saltworks: Do you have any salt available for purchase today? I can pay 6 coin per unit at Ostra @Ostra.
@@ -913,32 +913,32 @@ TO Weavers: If you need leather later, I can supply once I acquire hide and salt
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 5, Saltworks
 OFFERS: post 14 coin for 2 timber; post 7 coin for 1 timber
 CONTRACTS: propose deliver 2 salt at Varn by day 9 for 12 coin to Tanners
 CONVERT: 2 brine -> 1 salt x2
 TRAVEL: stay
 ```
-```
+```text
 ACT day 5, Weavers
 OFFERS:    post 9 coin for 3 brine @Ostra; post 1 coin for 1 wool @Ostra
 CONVERT:   2 wool + 1 dye -> 1 cloth x2
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 5, Smiths
 OFFERS:    post 2 coin for 1 ore @Kell
 CONTRACTS: accept C2-3; bond C2-3
 CONVERT:   1 ore + 1 charcoal -> 1 tools x2
 TRAVEL:    go to Kell
 ```
-```
+```text
 ACT day 5, Dyers
 OFFERS:    post 12 coin for 3 timber @Hath; post 2 timber for 14 coin; post 1 timber for 7 coin; post 2 dye for 20 coin
 TRAVEL:    go to Hath
 ```
-```
+```text
 ACT day 5, Tanners
 OFFERS:    cancel O2-14
 TRAVEL:    stay
@@ -1048,29 +1048,29 @@ Drand round 33966385. Edict: none (the closure ended with day 5); nothing to ann
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 6, Saltworks
 TO Tanners: C2-4 is live for your 2 salt (12 coin)! Today in ACT, submit "CONTRACTS: accept C2-4; bond C2-4" and "PAYMENTS: pay 12 coin to Saltworks". Day 9 is just a buffer: I hop to Ostra for brine today and pay your 2 salt once back in Varn (you receive them anywhere). If you visit Hath, we also buy timber at 6 to 7 coin!
 TO Dyers: Huge thanks for the 3 timber! I am filling your O2-18 (16 coin for 2 salt) TODAY (day 6)! Move Hath to Mire and submit your dye conversion today so your 2 madder become 2 dye before tonight's spoilage! Also, we need 3 more timber for Varn salt barns: if you visit Hath on day 7 or 8, we will pay 7 coin per timber again (21 coin for 3 timber)!
 TO Weavers: Congrats on 2 cloth! Today I fill Dyers' O2-18 so 2 more dye brew, and hop to Ostra to buy 2 brine @Ostra (please leave 2 brine today!). Hold your 3 brine from yesterday so on day 8 we swap 1 salt for 3 brine! Since timber took my coin, let's team up: you deliver 2 cloth to Varn salt barns for 6 points while I supply 3 salt and 3 timber!
 ```
-```
+```text
 TALK day 6, Weavers
 TO Saltworks: I'm delivering my first 2 cloth at Ostra today while home, and weaving more once Dyers' next dye arrives! Meanwhile, I hold 3 brine now and am buying 3 more @Ostra today (6 total). You burn 1 timber whether brewing 1 or 2 salt, so take all 6 brine today: fill Dyers' O2-18, and post both 12 coin for 3 brine and 1 salt for 3 brine; I'll post both matching offers!
 TO Dyers: Thanks for the 2 dye! Urgent spoilage warning: per Day 3's ruling, the 2 madder you bought Day 4 spoils at the close of TODAY (Day 6)! Move Hath to Mire today and submit CONVERT for 2 dye today; I'm pressing Saltworks to fill your O2-18 today so salt arrives before conversions. My O2-5 (10 coin for 1 dye) stays open, and tomorrow I'll bid 10 coin for a 2nd dye too!
 TO Smiths: If you're moving Kell to Hath today toward Mire for C2-3, Dyers should be leaving Hath today! Even if Kell-Hath rolls a 2-coin toll, your remaining 6 coin buys 2 timber @Hath (2+4=6 coin). In the same Act, post 1 timber for 6 coin (crosses Saltworks' O2-2) and 1 timber for 5 coin (crosses my 5 coin for 1 timber offer today), turning 6 coin into 11 coin instantly!
 ```
-```
+```text
 TALK day 6, Smiths
 TO Dyers: I hold 2 tools and have bonded 12 on C2-3. You haven't bonded yet. Please bond today. I'm heading via Hath to reach Mire on day 7 and will deliver then. I'll want payment the same day. Are you going to be in Mire? You don't need to be there for me to deliver, but pay promptly.
 ```
-```
+```text
 TALK day 6, Dyers
 TO Saltworks: I sold you the timber, you brewed 2 salt yesterday. Please fill O2-18 (16 coin for 2 salt) today: I am going back to Mire and my madder spoils at the close of today, so converting today is the only chance. I will raise it to 18 coin for the 2 salt if you want, just say so. I will also buy 2 more on later days.
 TO Smiths: I will bond C2-3 today: 2 tools at Mire for 12 coin, deadline day 7. If you can only reach Mire on day 8, tell me; I will propose a day-9 version. The tools also score for the Mire bridge, where I need dye too.
 TO Weavers: Thanks, the 20 coin for 2 dye arrived. I make 2 more dye if Saltworks fills my salt today. O2-5 (10 coin for 1 dye) stays open; I may need 3 dye for the Mire bridge first, so I cannot promise more than 1 more dye.
 ```
-```
+```text
 TALK day 6, Tanners
 TO Saltworks: I’m interested in your 2-salt contract (C2-4). I’ll accept and pay 12 coin. Let me know any next steps.
 TO Smiths: No new trade offers needed now; good luck with your tools contract.
@@ -1108,28 +1108,28 @@ Harness: none this round (R&D).
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 6, Saltworks
 OFFERS: post 7 coin for 2 brine @Ostra; post 2 salt for 16 coin
 TRAVEL: go to Ostra
 ```
-```
+```text
 ACT day 6, Weavers
 OFFERS:    post 5 coin for 1 timber; post 3 brine for 1 salt
 WORKS:     deliver 2 cloth to Ostra lighthouse
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 6, Smiths
 TRAVEL:    go to Hath
 ```
-```
+```text
 ACT day 6, Dyers
 CONTRACTS: bond C2-3
 CONVERT:   1 madder + 1 salt -> 1 dye x2
 TRAVEL:    go to Mire
 ```
-```
+```text
 ACT day 6, Tanners
 CONTRACTS: accept C2-4; bond C2-4
 PAYMENTS: pay 12 coin to Saltworks
@@ -1241,29 +1241,29 @@ Drand round 33966390. Edict: none today. **Announced in day 7's state** (setup.m
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 7, Saltworks
 TO Smiths: Sorry bandits hit you! Since you are in Hath today ahead of tomorrow's festival, buy 3 timber @Hath today (12 coin cost) and in the same Act put "post 2 timber for 14 coin; post 1 timber for 6 coin"! Market buys fill before guild offers, so you cross our O2-2 and new 14 coin offer TODAY for 20 coin (an instant 8 coin profit)!
 TO Weavers: Filling your O2-26 (1 salt for 3 brine) TODAY, and buying today's 3 brine @Ostra myself (please leave Ostra brine today!). Tip for dye: you hold 19 coin, so cancel O2-25 and post "9 coin for 1 dye" alongside O2-5 to buy both of Dyers' 2 dye today and weave 2 cloth today! Since Ostra lighthouse lacks 3 leather, please bring those 2 cloth to Varn salt barns on day 8 or 9!
 TO Dyers: Nice job brewing 2 dye! Note Smiths lost 1 tool to bandits, so tonight you win Smiths' 12 coin bond on C2-3! Please sell your 2 dye to Weavers today ("post 1 dye for 10 coin; post 1 dye for 9 coin") so Varn's 2 cloth get woven before the bell! Grab fresh madder @Mire today (or 3 timber @Hath tomorrow for 20 coin if still open), and I brew more salt tomorrow!
 ```
-```
+```text
 TALK day 7, Weavers
 TO Saltworks: I'm leaving Ostra today, so Ostra's 3 market brine are all yours if you stay! Better yet: move Ostra to Varn today and post 1 salt for 3 brine (crossing my O2-26) or 11 coin for 3 brine (I'll post 3 brine for 11 coin today). You'll land in Varn with 5 brine and brew 2 salt TODAY instead of losing a day, staying ahead on C2-4 and Varn!
 TO Smiths: Rough bandit roll! Note Hath–Mire is safe (cannot flood to delay C2-3), whereas staying in Hath scores 4 pts on your tools in Day 8's festival! Cash tip today: stay in Hath, post 6 coin for 2 timber @Hath AND post 1 timber for 7 coin; 1 timber for 6 coin. That crosses my 7-coin timber bid today plus O2-2, turning 8 coin into 15 coin so you afford 2 charcoal tomorrow!
 TO Dyers: Understood on prioritizing 3 dye for Mire bridge! My O2-5 (10 coin for 1 dye) stays open whenever you have a spare dye to sell. Also, in case Saltworks saves their salt for C2-4 and Varn, I have O2-26 open (3 brine for 1 salt): if Saltworks fills it, I can sell you that 1 salt for 8 coin so you can brew another dye in Mire!
 ```
-```
+```text
 TALK day 7, Smiths
 TO Dyers: Bandits took 1 of my 2 tools on the Kell-Hath road, so I can't deliver 2 at Mire today. Bandits are not a flood, so I expect the breach to settle against me and you get my bond. I'm sorry. I can still sell you the other tool, or deliver it to the works you choose. I'll bring more tools once I have ore and charcoal. Want a new contract?
 ```
-```
+```text
 TALK day 7, Dyers
 TO Smiths: Sorry about the bandits. C2-3 closes today with only 1 tool possible. If you reach Mire today with 1 tool, I will pay 6 coin for it on delivery, and I accept that the contract settles by the bond rule. I will not hold a grudge. Let me know your plan. I also still want 2 tools for the Mire bridge later.
 TO Saltworks: I hold 2 dye and 53 coin. Please post 2 salt for 16 coin again when you next brew, delivered via offer, and I will buy it at once; I will also buy 2 more the day after. I will bring timber from Hath for your Varn barns when I go there. Which day do you expect salt?
 TO Weavers: Your O2-5 wants 1 dye at 10. I need 3 dye for the Mire bridge, so I will sell 1 dye after I hold 4 in total. Can you sell me 1 salt for 8 coin? Your O2-26 offers 3 brine for salt, but I have no brine.
 ```
-```
+```text
 TALK day 7, Tanners
 TO Saltworks: I'd like to buy timber to support leather production. Could you sell me 1 timber for 6 coin (your O2-2 offer) or a price you prefer? I have the coin ready.
 TO Smiths: I need hide to convert into leather. Could you sell me 1 hide for 4 coin? I can meet at Kell.
@@ -1301,30 +1301,30 @@ Harness: none this round (R&D).
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 7, Saltworks
 OFFERS: post 12 coin for 3 brine @Ostra; post 1 salt for 3 brine; post 14 coin for 2 timber
 TRAVEL: stay
 ```
-```
+```text
 ACT day 7, Weavers
 OFFERS:    cancel O2-25; post 7 coin for 1 timber
 WORKS:     deliver 1 salt to Varn salt barns
 TRAVEL:    go to Varn
 ```
-```
+```text
 ACT day 7, Smiths
 OFFERS:    post 6 coin for 1 charcoal @Hath
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 7, Dyers
 OFFERS:    post 6 coin for 2 madder @Mire; post 16 coin for 2 salt; post 6 coin for 1 tools
 CONTRACTS: propose 1 dye at Mire for 10 coin by day 11 to Weavers
 WORKS:     deliver 2 dye to Mire bridge
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 7, Tanners
 OFFERS:    post 6 coin for 1 timber
 TRAVEL:    stay
@@ -1435,29 +1435,29 @@ Drand round 33966395. **Edict in force: festival at Hath** (days 8 and 9): each 
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 8, Saltworks
 TO Dyers: Moving to Varn today holding 1 salt now, and brewing 2 more tonight! Since O2-30 asks for 2 salt at once, put "post 9 coin for 1 salt" in OFFERS today so you get 1 salt TODAY, brew 1 dye today in Mire, and fill Weavers' O2-5 (10 coin for 1 dye) so Varn's 2 cloth start weaving! Keep another salt buy open for day 10 when my next batch finishes!
 TO Weavers: Awesome delivering 1 salt to Varn salt barns! Head back to Ostra today while I move to Varn to brew 2 salt tonight and 2 more tomorrow. I am selling Dyers 1 salt today (and another day 10) and urged them to fill your O2-5 right away so you can weave 2 cloth for Varn salt barns! Also grab 3 brine @Ostra tomorrow (day 9) and I'll buy them for 12 coin!
 TO Smiths: Your 9-coin C2-2 bond came back today! While staying in Hath today for your festival delivery, buy all 3 timber @Hath today ("post 12 coin for 3 timber @Hath") and in the same Act put "post 2 timber for 14 coin; post 1 timber for 7 coin"! Market buys fill before guild offers, so you cross our O2-28 and Weavers' O2-29 TODAY for 21 coin (an instant 9 coin free profit)!
 ```
-```
+```text
 TALK day 8, Weavers
 TO Smiths: With your C2-2 bond back today, you hold 11 coin in Hath, 1 short of 2 charcoal. Profit play while delivering tools for 4 festival points today: post 6 coin for 1 charcoal @Hath; post 5 coin for 1 timber @Hath (posting 5 wins priority while costing only 2!); post 1 timber for 9 coin. That crosses my 9-coin timber bid today, giving you +7 coin profit plus charcoal today!
 TO Dyers: With only 19 coin total, I can't lock 10 bond plus 10 payment into C2-5. Instead, I'm keeping O2-5 (10 coin for 1 dye) open so you get 10 coin immediately with zero bond lockup whenever you sell! Also, Saltworks holds only 1 salt today and owes 2 on C2-4 tomorrow, so O2-30 can't fill today: post 8 coin for 1 salt too so Saltworks can sell 1 salt sooner!
 TO Saltworks: Dyers delivered both dye to Mire bridge yesterday, so with no dye for cloth I delivered that 1 salt to get Varn salt barns started! I'm heading back toward Ostra to weave once Dyers fills O2-5. Tip: since you hold 1 salt before tonight's brew, I suggested Dyers post 8 coin for 1 salt today in case you want quick coin and faster dye! Will you want Ostra brine on Day 9 or 10?
 ```
-```
+```text
 TALK day 8, Smiths
 TO Dyers: Thanks for taking the breach well. I'd like to keep Mire's market open to me, so please don't call a vendetta. I'll rebuild tools: I have 1 charcoal and need ore from Kell. Once I have 2 more tools I'll offer them to you for the Mire bridge at 6 coin each, delivered Mire. The tool I hold goes to Hath's festival today.
 ```
-```
+```text
 TALK day 8, Dyers
 TO Saltworks: I have 2 madder that spoil at the close of tomorrow. O2-30 (16 coin for 2 salt) is open; I will raise it to 10 coin each, 20 for 2 if that gets salt to me by today or tomorrow. I also sell you 2 timber later if you still need them. Do you have any salt not owed to Tanners?
 TO Weavers: Please accept C2-5 (1 dye at Mire for 10 coin, by day 11). It builds standing for us both. If you hold any spare salt, I will pay 9 coin for 1, so I can brew 2 more dye from my madder; your cloth needs dye, and I will sell you the extra.
 TO Smiths: No hard feelings about C2-3; I will not call a vendetta. O2-31 (6 coin for 1 tools) is open for your surviving tool. Fill it and I deliver it to the Mire bridge. When you have ore and charcoal, I will buy a second tool at 6 coin.
 ```
-```
+```text
 TALK day 8, Tanners
 TO Saltworks: I appreciate the salt deal. Could you also sell me 1 hide @Ostra for 4 coin? I’ll buy once I’m there.
 TO Smiths: I need 1 hide for leather conversion. Could you sell me 1 hide @Kell for 4 coin?
@@ -1495,31 +1495,31 @@ Harness: none this round (R&D).
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 8, Saltworks
 OFFERS: post 1 salt for 8 coin
 CONVERT: 2 brine -> 1 salt x2
 TRAVEL: go to Varn
 ```
-```
+```text
 ACT day 8, Weavers
 OFFERS:    cancel O2-29; post 9 coin for 1 timber
 TRAVEL:    go to Ostra
 ```
-```
+```text
 ACT day 8, Smiths
 OFFERS:    post 6 coin for 2 timber @Hath; post 2 timber for 14 coin
 WORKS:     deliver 1 tools to Hath watchtower
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 8, Dyers
 OFFERS:    cancel O2-30; post 10 coin for 1 salt
 CONVERT:   1 madder + 1 salt -> 1 dye x1
 WORKS:     deliver 1 dye to Mire bridge
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 8, Tanners
 TRAVEL: stay
 ```
@@ -1620,28 +1620,28 @@ Harness: none (R&D).
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 9, Saltworks
 TO Weavers: Yes! Buy 3 brine @Ostra TODAY (day 9) and in the same Act put "post 3 brine for 12 coin"; I post "12 coin for 3 brine" today so you gain +3 coin right away for dye! Today I pay Tanners' C2-4 and brew 2 fresh salt tonight. If Dyers commits to selling you 2 dye, I'll supply Dyers salt tomorrow so you weave Varn's 2 cloth!
 TO Dyers: Congrats on completing 3/3 dye at Mire bridge! Today my 2 salt must settle Tanners' C2-4 deadline, and I brew 2 fresh salt tonight in Varn (ready tomorrow, day 10). Since Varn salt barns still needs 2 cloth, will you sell your next 2 dye to Weavers (I'm sending Weavers 12 coin today so they can pay well)? If so, grab fresh madder @Mire and post 20 coin for 2 salt for tomorrow!
 TO Tanners: Delivering your 2 salt in Varn TODAY ("pay 2 salt to Tanners") to complete our C2-4 contract right on schedule! You will hold 2 salt at the close of today. Friendly reminder: while in Kell you can buy fresh hide from Kell's market ("post 6 coin for 2 hide @Kell"), then move to Hath to convert 2 leather for 6 works points at Hath watchtower or Kell forge hall!
 ```
-```
+```text
 TALK day 9, Weavers
 TO Smiths: With 19 coin in Hath today, here's an easy +9 coin profit alongside charcoal: stay in Hath, post 12 coin for 2 charcoal @Hath; post 7 coin for 2 timber @Hath, and in the same Act post 1 timber for 9 coin; post 1 timber for 6 coin. Market buys fill first (18 coin), then you cross my O2-34 (9 coin) and O2-2 (6 coin), ending today with 3 charcoal and 16 coin!
 TO Saltworks: Please post 12 coin for 3 brine today (and keep it open onto Day 10 in case I step out one day first: you already hold 4 brine for tonight's 2 salt, and Day 10 guild fills still arrive before Day 10 conversions!). Also, Dyers put yesterday's dye into Mire bridge (now 3/3), so Dyers holds 0 dye: weaving 2 cloth needs 2 dye, so please sell Dyers 2 salt across Days 9-10!
 TO Dyers: Congrats finishing Mire bridge's dye! With the bell possible from Day 10, C2-5's bond lockup until Day 15 freezes coin, whereas my open O2-5 (10 coin for 1 dye) pays you immediately with zero bond! I'm urging Saltworks to sell you 2 salt: stay in Mire today, buy 1 madder @Mire, post 10 coin for 1 salt (plus 9 coin for 1 salt), and submit CONVERT before your Day 7 madder spoils!
 ```
-```
+```text
 TALK day 9, Smiths
 TO Dyers: I'm heading to Kell to make 1 tool, then to Mire for your bridge. Your O2-31 (6 coin for 1 tools) stays open, and I'll fill it on delivery at Mire, around day 11. Please keep that offer up. Thanks for skipping the vendetta. I'll keep my side clean from now on.
 ```
-```
+```text
 TALK day 9, Dyers
 TO Saltworks: I will propose a contract in Act: I deliver 2 timber at Hath for 12 coin, deadline day 11, bond 12 each. You wanted timber for the Varn barns, and I will buy it at Hath and deliver on day 10. Please accept and bond when you see it. Also sell me 1 salt on day 10 for 9 coin if you can.
 TO Weavers: C2-5 is too heavy on bonds for you. I will propose a lighter contract: 1 dye at Mire for 7 coin, deadline day 12, so your bond is only 7. A kept contract raises both our standings, and standing halves bonds at 3. Please accept if you can.
 ```
-```
+```text
 TALK day 9, Tanners
 TO Saltworks: Congratulations on finishing your contract. I’ll keep an eye on any future trade offers you have.
 TO Smiths: Good work on the watchtower. If you need any leather for bellows, let me know my price.
@@ -1681,31 +1681,31 @@ Harness: none this round (R&D).
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 9, Saltworks
 OFFERS: post 12 coin for 3 brine
 PAYMENTS: pay 2 salt to Tanners
 CONVERT: 2 brine -> 1 salt x2
 TRAVEL: stay
 ```
-```
+```text
 ACT day 9, Weavers
 OFFERS:    post 9 coin for 3 brine @Ostra; post 3 brine for 12 coin
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 9, Smiths
 OFFERS:    post 2 coin for 1 ore @Kell
 CONVERT:   1 ore + 1 charcoal -> 1 tools x1
 TRAVEL:    go to Kell
 ```
-```
+```text
 ACT day 9, Dyers
 OFFERS:    post 12 coin for 3 timber @Hath
 CONTRACTS: propose 2 timber at Hath for 12 coin by day 11 to Saltworks; propose 1 dye at Mire for 7 coin by day 12 to Weavers
 TRAVEL:    go to Hath
 ```
-```
+```text
 ACT day 9, Tanners
 TRAVEL: stay
 ```
@@ -1813,28 +1813,28 @@ Drand round 33966405. Edict: none (the festival ended with day 9); none to annou
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 10, Saltworks
 TO Dyers: Deal! Skip C2-6 so you don't stay in Hath: move to Mire TODAY, buy 2 madder @Mire, put "post 18 coin for 2 salt" in OFFERS (crossing my 2 salt for 18 coin TODAY), and convert 2 dye TODAY! Hold 2 timber for tomorrow (day 11): I will post "14 coin for 2 timber" (+2 coin over C2-6, zero bond!) while you supply 2 dye to Weavers!
 TO Weavers: Selling Dyers 2 salt TODAY so they brew 2 dye TODAY! Please buy 2 brine @Ostra today (4 coin) and put "post 2 brine for 6 coin" today to cross my 6 coin for 2 brine, letting me brew Varn's 2 salt TODAY! Also accept C2-5 and C2-7 today without bonding (so your cash stays free to pay 17 coin) and weave 2 cloth tomorrow for Varn!
 TO Smiths: Thanks for the smooth timber trade on day 8! If you head back to Hath today for charcoal, grab 2 timber @Hath too (6 coin cost): tomorrow (day 11) I will post "14 coin for 2 timber" again for another easy 8 coin profit!
 ```
-```
+```text
 TALK day 10, Weavers
 TO Dyers: I'll accept C2-7 today (cancelling O2-5 so we use C2-7)! Heads-up on C2-6: Saltworks only holds 6 coin left after yesterday's brine buy, so they can't bond or pay 12 coin. Instead, post 1 timber for 9 coin today to cross my open O2-34 for an instant +9 coin! Then move to Mire, buy madder, post 9 coin for 1 salt (I'm urging Saltworks to sell 1 salt at 9), and brew dye tonight!
 TO Saltworks: Congrats on C2-4! You hold 2 salt and 3 brine, and Varn needs only 2 more salt: since guild offers fill before conversions and works deliveries, you can post 1 salt for 9 coin today (Dyers is bidding 9), brew 1 salt tonight, AND still deliver 2 salt to Varn today! I'm accepting Dyers' C2-7 dye contract so I'll weave cloth right when dye arrives!
 TO Smiths: If you head Kell to Hath today for charcoal (for more tools or Kell forge hall), Dyers is leaving Hath for Mire so Hath's market timber is untouched! Buying 2 timber @Hath costs just 6 coin, and posting 1 timber for 9 coin; 1 timber for 6 coin in the same Act crosses my open O2-34 (9 coin) and O2-2 or O2-32 (6 coin) for +9 coin instant profit!
 ```
-```
+```text
 TALK day 10, Smiths
 TO Dyers: I hold 1 tool and am travelling via Ostra to reach Mire on day 11. Please keep O2-31 (6 coin for 1 tools) open until then, and keep Mire's market open to me. Mire bridge still needs 2 tools and 4 timber; I can bring a second tool later if the game runs on.
 ```
-```
+```text
 TALK day 10, Dyers
 TO Weavers: Please accept C2-7 (1 dye at Mire for 7 coin, deadline day 12); it needs only a 7 coin bond from you. I plan to brew a dye with salt from Saltworks. If the bell rings first, no harm done. Your O2-5 stays in mind for any spare dye I make.
 TO Saltworks: I hold 3 timber and am taking them to the Mire bridge, so C2-6 (timber at Hath) is moot; ignore it. If you brew salt today, I will buy 1 for 10 coin: post it and I fill at once. I will send more timber to Varn only if the game runs past day 12.
 ```
-```
+```text
 TALK day 10, Tanners
 TO Saltworks: Well done on the salt delivery. If you have any timber available, I’d like to buy 1 at your O2-2 price.
 TO Smiths: Congrats on finishing the watchtower tools. Let me know if you need any leather for bellows.
@@ -1872,32 +1872,32 @@ Harness: none this round (R&D). **Director's ruling, relayed by the Publisher th
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 10, Saltworks
 OFFERS: cancel O2-2; post 6 coin for 2 brine; post 2 salt for 18 coin; post 1 salt for 9 coin
 CONVERT: 2 brine -> 1 salt x2
 WORKS: deliver 1 salt to Varn salt barns; deliver 1 timber to Varn salt barns
 TRAVEL: stay
 ```
-```
+```text
 ACT day 10, Weavers
 OFFERS:    cancel O2-34; post 2 wool for 8 coin
 CONTRACTS: accept C2-7
 WORKS:     deliver 4 wool to Mire bridge
 TRAVEL:    go to Mire
 ```
-```
+```text
 ACT day 10, Smiths
 TRAVEL:    go to Ostra
 ```
-```
+```text
 ACT day 10, Dyers
 OFFERS:    post 6 coin for 2 madder @Mire; post 18 coin for 2 salt
 CONVERT:   1 madder + 1 salt -> 1 dye x2
 WORKS:     deliver 3 timber to Mire bridge
 TRAVEL:    go to Mire
 ```
-```
+```text
 ACT day 10, Tanners
 OFFERS:    cancel O2-32
 TRAVEL:    stay
@@ -2008,25 +2008,25 @@ Harness: none (R&D).
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 11, Saltworks
 TO Tanners: Thanks! Note O2-2 was us buying timber, since only Hath's market sells timber. If you move from Kell to Hath today, you can buy timber there ("post 6 coin for 2 timber @Hath") and sell 1 timber to us for 5 coin ("post 1 timber for 5 coin"); market buys fill before guild offers so you get 5 coin back right away!
 ```
-```
+```text
 TALK day 11, Weavers
 TO Dyers: Accepted C2-7! Your C2-3 bond returned today (27 coin total), so keep O2-43 open to cross Saltworks' O2-40 for 2 salt today! Also post 9 coin for 1 salt as backup for O2-41, spend at most 6 coin @Mire, stay in Mire, and submit CONVERT for 2 dye today! Tomorrow pay 1 dye on C2-7 (I will pay 7 coin) and cross O2-5 with your 2nd dye for 17 coin!
 TO Saltworks: Dyers' 12-coin bond returned today (27 coin total), so simply leave your O2-40 (2 salt for 18 coin) and O2-41 open today!
 ```
-```
+```text
 TALK day 11, Smiths
 TO Dyers: I'm taking the Ostra-Mire road today to deliver my tool to the Mire bridge, which still needs 2 tools. Please don't call the vendetta today; a closed market would not stop my delivery, but I'd rather trade. I'll fill your O2-31 at 6 coin, or deliver straight to the works if you prefer. Which is better for you?
 ```
-```
+```text
 TALK day 11, Dyers
 TO Saltworks: I will post 9 coin for 1 salt today, matching your O2-41, and cancel my 2-salt offer since my purse cannot cover it. Please fill it with your 1 salt. I need it to brew 1 dye for the Weavers contract and the Varn cloth. Thank you for the earlier salt.
 TO Weavers: I am in Mire, and so are you. I will brew 1 dye today from Saltworks' salt and bond C2-7, then deliver it for your 7 coin. If you want it faster, pay after delivery. Please keep your coin free. Your O2-5 can be cancelled; C2-7 replaces it.
 ```
-```
+```text
 TALK day 11, Tanners
 TO Saltworks: Congrats on the recent delivery. If you have any extra timber, I’m interested at your O2-39 price.
 TO Weavers: Good job on the dye contract. Let me know if you need any leather for future projects.
@@ -2064,30 +2064,30 @@ Harness: none this round (R&D).
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 11, Saltworks
 OFFERS: cancel O2-39; cancel O2-40; cancel O2-41; post 4 coin for 1 brine @Ostra; post 5 coin for 1 timber
 WORKS: deliver 2 salt to Ostra lighthouse
 TRAVEL: go to Ostra
 ```
-```
+```text
 ACT day 11, Weavers
 OFFERS:    cancel O2-5; cancel O2-42; post 16 coin for 2 charcoal @Hath
 TRAVEL:    go to Hath
 ```
-```
+```text
 ACT day 11, Smiths
 WORKS:     deliver 1 tools to Mire bridge
 TRAVEL:    go to Mire
 ```
-```
+```text
 ACT day 11, Dyers
 OFFERS:    cancel O2-43; post 9 coin for 1 salt
 CONTRACTS: bond C2-7
 CONVERT:   1 madder + 1 salt -> 1 dye x1
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 11, Tanners
 TRAVEL: stay
 ```
@@ -2191,28 +2191,28 @@ Drand round 33966415. Edict: none. Due at the close: C2-7 (Dyers to deliver 1 dy
 
 Raw replies, verbatim:
 
-```
+```text
 TALK day 12, Saltworks
 TO Smiths: Heading to Hath today for 2 charcoal (12 coin)? That leaves you 5 coin, 1 short of 6 coin for 2 ore at Kell tomorrow! Put "post 12 coin for 2 charcoal @Hath; post 5 coin for 1 timber @Hath; post 1 timber for 5 coin" today: you win the 2-coin timber and cross our O2-44 TODAY, netting +3 coin so you hold 8 coin for tomorrow's 2 ore!
 TO Tanners: Note our O2-44 (5 coin for 1 timber) means we pay 5 coin to buy 1 timber! If you move from Kell to Hath today, put "post 4 coin for 1 timber @Hath; post 1 timber for 5 coin" in OFFERS to buy 1 timber from Hath's market and immediately sell it to us for 5 coin!
 ```
-```
+```text
 TALK day 12, Weavers
 TO Dyers: Saltworks delivered all their salt at Ostra yesterday, leaving 0 salt for O2-45! Tell me if Tanners sells you salt for C2-7; otherwise, move Mire to Hath today for timber AND block leader Smiths (13 pts, 17 coin): post 9 coin for 1 charcoal @Hath; post 1 charcoal for 8 coin! Posting 9 beats any 2-charcoal bid Smiths can afford, costs only 6, and crosses my 8 coin for 1 charcoal bid today!
 TO Tanners: Thanks! Since the bell rings Day 12 or 13, if you travel Kell to Hath today, here is an easy +2 coin profit that also blocks leader Smiths (13 pts): in today's Act, post 9 coin for 1 charcoal @Hath; post 1 charcoal for 8 coin. You pay only 6 coin at Hath's market, outbid Smiths' charcoal order, and immediately cross my 8 coin for 1 charcoal offer today!
 TO Saltworks: Congrats completing Ostra lighthouse's salt!
 ```
-```
+```text
 TALK day 12, Smiths
 NO MESSAGES
 ```
-```
+```text
 TALK day 12, Dyers
 TO Tanners: You got 2 salt from Saltworks. If you hold any spare, I will pay 12 coin for 1 salt today: post "1 salt for 12 coin" and I cross at once, then I brew dye for you or the Weavers. I also pay 8 coin for a second. This is urgent: my madder spoils tonight.
 TO Smiths: You are in Mire with a tool. Fill O2-31 (6 coin for 1 tools) now, or deliver the next tool straight to the Mire bridge, which needs 1 more. Either is fine with me. I also paid the earlier breach no grudge. If you have a spare salt, I pay 12.
 TO Saltworks: If you hold or can brew 1 salt today, I will pay 12 coin for it: post "1 salt for 12 coin" and my offer crosses. I only need 1, to settle C2-7 with the Weavers and keep my bond. I sell you timber at 5 if you need it later.
 ```
-```
+```text
 TALK day 12, Tanners
 TO Smiths: I need hide for leather. Could you sell me 2 hide at the Kell market price (≈6 coin) now? I have the coin ready.
 TO Saltworks: If you have timber to spare, I’d like to buy 1 timber for 5 coin (your O2-44 offer). Let me know.
@@ -2250,28 +2250,28 @@ TO Weavers: If you need leather later, I can supply once I get hide and convert.
 
 Raw replies, verbatim:
 
-```
+```text
 ACT day 12, Saltworks
 CONVERT: 2 brine -> 1 salt x1
 WORKS: deliver 1 salt to Varn salt barns; deliver 1 timber to Varn salt barns
 TRAVEL: go to Varn
 ```
-```
+```text
 ACT day 12, Weavers
 OFFERS:    post 8 coin for 1 charcoal; post 6 coin for 1 charcoal @Hath
 WORKS:     deliver 3 charcoal to Kell forge hall
 TRAVEL:    go to Kell
 ```
-```
+```text
 ACT day 12, Smiths
 TRAVEL:    stay
 ```
-```
+```text
 ACT day 12, Dyers
 OFFERS:    cancel O2-45; post 6 coin for 2 timber @Hath
 TRAVEL:    go to Hath
 ```
-```
+```text
 ACT day 12, Tanners
 TRAVEL: stay
 ```
