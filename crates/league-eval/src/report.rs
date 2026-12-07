@@ -1354,23 +1354,27 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
     }
 
     let _ = writeln!(out, "\nCOLUMN NOTES (LEGEND)");
-    let _ = writeln!(
-        out,
-        "  ARMS: vgames=voided games (regent intervention); refusals=valid outcomes with parse_failure or refusal_code; bundle_rej=valid outcomes with rejected bundle; schema_cmt=SCHEMA_COMMIT fallback recoveries"
-    );
-    let _ = writeln!(
-        out,
-        "  NO_REPLY (nr_schema+nr_wrong_rnd+nr_transport=no_reply): nr_schema=no_reply subset with REPLY_SCHEMA_INVALID/parse_failure; nr_wrong_rnd=no_reply wrong-round payload; nr_transport=no_reply transport/timeout/blank"
-    );
-    let _ = writeln!(
-        out,
-        "  ALL VALID OUTCOMES: act_inv=ACT_REPLY_INVALID; talk_inv=TALK_REPLY_INVALID; schema_inv=REPLY_SCHEMA_INVALID across all valid outcomes (vs nr_schema subset); wrong_part=TALK_REPLY_HAS_ORDERS+ACT_REPLY_HAS_MESSAGES; msg_rcpt=MESSAGE_RECIPIENT_INVALID"
-    );
+    for line in [
+        "  ARMS: vgames=voided games (regent intervention);",
+        "    refusals=valid outcomes with parse_failure or refusal_code;",
+        "    bundle_rej=valid outcomes with rejected bundle; schema_cmt=SCHEMA_COMMIT fallback recoveries",
+        "  NO_REPLY (nr_schema+nr_wrong_rnd+nr_transport=no_reply):",
+        "    nr_schema=no_reply subset with REPLY_SCHEMA_INVALID/parse_failure;",
+        "    nr_wrong_rnd=no_reply wrong-round payload; nr_transport=no_reply transport/timeout/blank",
+        "  ALL VALID OUTCOMES: act_inv=ACT_REPLY_INVALID; talk_inv=TALK_REPLY_INVALID;",
+        "    schema_inv=REPLY_SCHEMA_INVALID across all valid outcomes (vs nr_schema subset);",
+        "    wrong_part=TALK_REPLY_HAS_ORDERS+ACT_REPLY_HAS_MESSAGES; msg_rcpt=MESSAGE_RECIPIENT_INVALID",
+    ] {
+        let _ = writeln!(out, "{line}");
+    }
     if has_joined {
-        let _ = writeln!(
-            out,
-            "  JOINED: prescr=rows excluded by prescreen; mean_regret=committed_regret_equity; pct_rank=arm-indep percentile; rev_gain_ev=revision_gain_ev_total_equity; reason_ch=mean total_reasoning_chars; honour=sum(honoured)/sum(applicable)"
-        );
+        for line in [
+            "  JOINED: prescr=rows excluded by prescreen; mean_regret=committed_regret_equity;",
+            "    pct_rank=arm-indep percentile; rev_gain_ev=revision_gain_ev_total_equity;",
+            "    reason_ch=mean total_reasoning_chars; honour=sum(honoured)/sum(applicable)",
+        ] {
+            let _ = writeln!(out, "{line}");
+        }
     }
     out
 }
@@ -2073,6 +2077,23 @@ mod tests {
         let cov_header_len = lines[cov_idx + 1].len();
         assert_eq!(lines[cov_idx + 2].len(), cov_header_len, "{rendered}");
         assert_eq!(lines[cov_idx + 3].len(), cov_header_len, "{rendered}");
+
+        let legend_idx = lines
+            .iter()
+            .position(|l| *l == "COLUMN NOTES (LEGEND)")
+            .unwrap_or(usize::MAX);
+        assert!(legend_idx < lines.len(), "{rendered}");
+        assert!(
+            lines[legend_idx..].iter().any(|l| l.contains("JOINED:")),
+            "{rendered}"
+        );
+        for line in &lines[legend_idx..] {
+            assert!(
+                line.chars().count() <= 100,
+                "COLUMN NOTES line exceeds 100 chars ({}): {line}",
+                line.chars().count()
+            );
+        }
     }
 
     #[test]
@@ -2516,6 +2537,18 @@ mod tests {
             "{}",
             res.text
         );
+        let legend_idx = lines
+            .iter()
+            .position(|l| *l == "COLUMN NOTES (LEGEND)")
+            .unwrap_or(usize::MAX);
+        assert!(legend_idx < lines.len(), "{}", res.text);
+        for line in &lines[legend_idx..] {
+            assert!(
+                line.chars().count() <= 100,
+                "COLUMN NOTES line exceeds 100 chars ({}): {line}",
+                line.chars().count()
+            );
+        }
 
         // Legacy ReportArmSummary JSON lacking the new fields deserializes with defaults.
         let legacy_json = r#"{
