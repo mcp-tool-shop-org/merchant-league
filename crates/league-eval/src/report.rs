@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use league_core::PolicyChaChaRng;
+use league_relay::{CallLogEntry, SavedHttpReplyRecord};
 use league_scorer::to_sorted_pretty_json;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,10 +19,10 @@ use sha2::{Digest, Sha256};
 use crate::driver::write_text_atomic;
 use crate::error::EvalError;
 use crate::freeze_gate::JoinedDecisionsFile;
-use crate::mechanisms::parse_json_prose_safe;
+use crate::mechanisms::{parse_json_prose_safe, parse_json_slice_prose_safe};
 use crate::records::{
-    BranchArmOutcome, BranchManifest, BranchSummary, CommunicationMode, EvalArm, EvalManifest,
-    RefusalCodeCounts, WrongPartCounter,
+    BranchArmOutcome, BranchManifest, BranchSummary, CommunicationMode, EvalArm, EvalDecisionRecord,
+    EvalManifest, RefusalCodeCounts, WrongPartCounter,
 };
 use crate::reply::ReplyRefusalCode;
 use crate::seed_block::{SEED_BLOCK_SCHEMA_VERSION, SeedBlockManifest};
@@ -157,6 +158,20 @@ pub struct ReportPairwiseContrast {
     pub seed_diffs: Vec<SeedClusterDiff>,
 }
 
+/// Per-trigger (`turn`, `tool_followup`, `schema_commit`) round-level latency and token summary
+/// aggregated from sibling `relay/calls.jsonl` entries when present.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TriggerCallDiagnostics {
+    /// Number of logged non-reservation calls with this trigger.
+    pub n_calls: u64,
+    /// Mean measured HTTP wall-clock seconds across calls reporting `wall_secs` (`None` if none).
+    pub mean_wall_secs: Option<f64>,
+    /// Mean prompt token count across calls reporting `prompt_tokens` (`None` if none).
+    pub mean_prompt_tokens: Option<f64>,
+    /// Mean completion token count across calls reporting `completion_tokens` (`None` if none).
+    pub mean_completion_tokens: Option<f64>,
+}
+
 /// Per-arm summary counters and descriptive means inside [`EvalBranchReport`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReportArmSummary {
@@ -221,6 +236,36 @@ pub struct ReportArmSummary {
     /// Per-arm breakdown of structured reply refusal codes and whole-bundle rejections across valid outcomes.
     #[serde(default)]
     pub refusal_counts: RefusalCodeCounts,
+    /// Count of isolated per-item `market_actions[i]` parse refusals across valid outcomes for this arm.
+    #[serde(default)]
+    pub n_market_actions_parse_refused: u64,
+    /// Mean decision `wall_secs` across valid outcomes reporting `wall_secs` (`None` if none).
+    #[serde(default)]
+    pub mean_wall_secs: Option<f64>,
+    /// 95th-percentile decision `wall_secs` across valid outcomes reporting `wall_secs` (`None` if none).
+    #[serde(default)]
+    pub p95_wall_secs: Option<f64>,
+    /// Mean decision `wall_secs` across delivered valid outcomes (`no_reply == false`, `None` if none).
+    #[serde(default)]
+    pub mean_wall_secs_delivered: Option<f64>,
+    /// Mean decision `wall_secs` across no-reply valid outcomes (`no_reply == true`, `None` if none).
+    #[serde(default)]
+    pub mean_wall_secs_no_reply: Option<f64>,
+    /// Mean decision `attempts` across valid outcomes (`None` when `n_valid_outcomes == 0`).
+    #[serde(default)]
+    pub mean_attempts: Option<f64>,
+    /// Mean decision `prompt_tokens` across valid outcomes (`None` when `n_valid_outcomes == 0`).
+    #[serde(default)]
+    pub mean_prompt_tokens: Option<f64>,
+    /// Mean decision `completion_tokens` across valid outcomes (`None` when `n_valid_outcomes == 0`).
+    #[serde(default)]
+    pub mean_completion_tokens: Option<f64>,
+    /// Count of HTTP 200 non-late reply sidecars with `choices[0].finish_reason == "length"`.
+    #[serde(default)]
+    pub n_finish_reason_length: u64,
+    /// Per-trigger (`turn`, `tool_followup`, `schema_commit`) round diagnostics from sibling `relay/calls.jsonl`.
+    #[serde(default)]
+    pub round_diagnostics_by_trigger: BTreeMap<String, TriggerCallDiagnostics>,
 }
 
 /// Per-rotation `(seed, rotation_index)` coverage status cross-checked against a `SeedBlockManifest`.
@@ -825,6 +870,128 @@ fn mean_f64_slice(vals: &[f64]) -> Option<f64> {
 }
 
 #[derive(Default)]
+struct TriggerCallAccum {
+    n_calls: u64,
+    wall_sum: f64,
+    wall_count: u64,
+    prompt_sum: u128,
+    prompt_count: u64,
+    comp_sum: u128,
+    comp_count: u64,
+}
+
+fn collect_leaf_relay_round_diagnostics(
+    branch_dir: &Path,
+    dec: &EvalDecisionRecord,
+    trigger_accums: &mut BTreeMap<String, TriggerCallAccum>,
+    n_finish_reason_length: &mut u64,
+) {
+    let day_str = format!("{:02}", dec.day);
+    let relay_dir = branch_dir.join("relay");
+    if !relay_dir.is_dir() {
+        return;
+    }
+
+    let mut resv_ids: BTreeSet<String> = BTreeSet::new();
+    let calls_path = relay_dir.join("calls.jsonl");
+    if calls_path.is_file()
+        && let Ok(raw) = fs::read_to_string(&calls_path)
+    {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(entry) = parse_json_prose_safe::<CallLogEntry>(trimmed, &calls_path) else {
+                continue;
+            };
+            if entry.day != day_str
+                || entry.round != dec.round
+                || !entry.guild.eq_ignore_ascii_case(&dec.guild)
+            {
+                continue;
+            }
+            if let Some(ref rid) = entry.reservation_id {
+                resv_ids.insert(rid.clone());
+            }
+            if entry.outcome == "RESERVED" || entry.outcome == "CAP_REACHED" {
+                continue;
+            }
+            let acc = trigger_accums.entry(entry.trigger).or_default();
+            acc.n_calls = acc.n_calls.saturating_add(1);
+            if let Some(w) = entry.wall_secs.filter(|w| w.is_finite()) {
+                acc.wall_sum += w;
+                acc.wall_count = acc.wall_count.saturating_add(1);
+            }
+            if let Some(pt) = entry.prompt_tokens {
+                acc.prompt_sum = acc.prompt_sum.saturating_add(u128::from(pt));
+                acc.prompt_count = acc.prompt_count.saturating_add(1);
+            }
+            if let Some(ct) = entry.completion_tokens {
+                acc.comp_sum = acc.comp_sum.saturating_add(u128::from(ct));
+                acc.comp_count = acc.comp_count.saturating_add(1);
+            }
+        }
+    }
+
+    let seats_dir = relay_dir.join("seats");
+    if seats_dir.is_dir()
+        && let Ok(entries) = fs::read_dir(&seats_dir)
+    {
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_file() {
+                continue;
+            }
+            let name_os = entry.file_name();
+            let Some(fname) = name_os.to_str() else {
+                continue;
+            };
+            if !fname.contains(".http-reply-round-") || !fname.ends_with(".json") {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let Ok(rec) = parse_json_slice_prose_safe::<SavedHttpReplyRecord>(&bytes, &path) else {
+                continue;
+            };
+            if rec.day != day_str
+                || rec.round != dec.round
+                || !rec.guild.eq_ignore_ascii_case(&dec.guild)
+            {
+                continue;
+            }
+            if !resv_ids.is_empty() && !resv_ids.contains(&rec.reservation_id) {
+                continue;
+            }
+            if rec.status != 200 || rec.is_late {
+                continue;
+            }
+            let Ok(body_val) = parse_json_prose_safe::<serde_json::Value>(&rec.body, &path) else {
+                continue;
+            };
+            if !body_val.get("error").is_none_or(serde_json::Value::is_null) {
+                continue;
+            }
+            let is_length = body_val
+                .get("choices")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|c| c.get("finish_reason"))
+                .and_then(serde_json::Value::as_str)
+                == Some("length");
+            if is_length {
+                *n_finish_reason_length = n_finish_reason_length.saturating_add(1);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
 struct JoinedArmAccum {
     prescreened_excluded: usize,
     rev_gain_sum: f64,
@@ -1166,7 +1333,7 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
     );
 
     let _ = writeln!(out, "\nREFUSALS & NO_REPLY BREAKDOWN");
-    let refusal_rows: Vec<[String; 11]> = report
+    let refusal_rows: Vec<[String; 12]> = report
         .arms
         .iter()
         .map(|row| {
@@ -1185,6 +1352,7 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
                 row.refusal_counts.reply_schema_invalid.to_string(),
                 wrong_part.to_string(),
                 row.refusal_counts.message_recipient_invalid.to_string(),
+                row.n_market_actions_parse_refused.to_string(),
                 row.refusal_counts.refused_bundles.to_string(),
             ]
         })
@@ -1202,13 +1370,92 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
             "schema_inv",
             "wrong_part",
             "msg_rcpt",
+            "ma_inv",
             "bundle_rej",
         ],
         [
-            true, false, false, false, false, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false, false, false, false, false,
         ],
         &refusal_rows,
     );
+
+    let _ = writeln!(out, "\nLATENCY & TOKEN DIAGNOSTICS");
+    let fmt_opt = |v: Option<f64>, prec: usize| -> String {
+        v.map_or_else(|| "NA".to_owned(), |x| format!("{x:.prec$}"))
+    };
+    let latency_rows: Vec<[String; 9]> = report
+        .arms
+        .iter()
+        .map(|row| {
+            [
+                row.arm.as_str().to_owned(),
+                fmt_opt(row.mean_wall_secs, 3),
+                fmt_opt(row.p95_wall_secs, 3),
+                fmt_opt(row.mean_wall_secs_delivered, 3),
+                fmt_opt(row.mean_wall_secs_no_reply, 3),
+                fmt_opt(row.mean_attempts, 2),
+                fmt_opt(row.mean_prompt_tokens, 1),
+                fmt_opt(row.mean_completion_tokens, 1),
+                row.n_finish_reason_length.to_string(),
+            ]
+        })
+        .collect();
+    append_aligned_table(
+        &mut out,
+        [
+            "arm",
+            "wall_mean",
+            "wall_p95",
+            "wall_ok",
+            "wall_nr",
+            "attempts",
+            "prompt_tok",
+            "comp_tok",
+            "len_clip",
+        ],
+        [true, false, false, false, false, false, false, false, false],
+        &latency_rows,
+    );
+
+    let has_triggers = report
+        .arms
+        .iter()
+        .any(|row| !row.round_diagnostics_by_trigger.is_empty());
+    if has_triggers {
+        let _ = writeln!(out, "\nPER-TRIGGER CALL BREAKDOWN");
+        let mut trigger_rows: Vec<[String; 6]> = Vec::new();
+        for row in &report.arms {
+            let mut entries: Vec<(&String, &TriggerCallDiagnostics)> =
+                row.round_diagnostics_by_trigger.iter().collect();
+            entries.sort_by(|(a, _), (b, _)| {
+                let rank = |t: &str| match t {
+                    "turn" => 0_u8,
+                    "tool_followup" => 1_u8,
+                    "schema_commit" => 2_u8,
+                    _ => 3_u8,
+                };
+                rank(a.as_str())
+                    .cmp(&rank(b.as_str()))
+                    .then_with(|| a.cmp(b))
+            });
+            for (trigger, stats) in entries {
+                trigger_rows.push([
+                    row.arm.as_str().to_owned(),
+                    trigger.clone(),
+                    stats.n_calls.to_string(),
+                    fmt_opt(stats.mean_wall_secs, 3),
+                    fmt_opt(stats.mean_prompt_tokens, 1),
+                    fmt_opt(stats.mean_completion_tokens, 1),
+                ]);
+            }
+        }
+        append_aligned_table(
+            &mut out,
+            ["arm", "trigger", "calls", "wall_mean", "prompt_tok", "comp_tok"],
+            [true, true, false, false, false, false],
+            &trigger_rows,
+        );
+    }
 
     let has_joined = report.arms.iter().any(|row| {
         row.n_prescreened_excluded > 0
@@ -1363,9 +1610,18 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
         "    nr_wrong_rnd=no_reply wrong-round payload; nr_transport=no_reply transport/timeout/blank",
         "  ALL VALID OUTCOMES: act_inv=ACT_REPLY_INVALID; talk_inv=TALK_REPLY_INVALID;",
         "    schema_inv=REPLY_SCHEMA_INVALID across all valid outcomes (vs nr_schema subset);",
-        "    wrong_part=TALK_REPLY_HAS_ORDERS+ACT_REPLY_HAS_MESSAGES; msg_rcpt=MESSAGE_RECIPIENT_INVALID",
+        "    wrong_part=TALK_REPLY_HAS_ORDERS+ACT_REPLY_HAS_MESSAGES; msg_rcpt=MESSAGE_RECIPIENT_INVALID;",
+        "    ma_inv=per-item market_actions[i] parse refusals (n_market_actions_parse_refused)",
+        "  LATENCY & TOKENS: wall_mean/p95/ok/nr=decision wall_secs (all/p95/delivered/no_reply);",
+        "    prompt_tok/comp_tok=mean decision prompt/completion tokens; len_clip=finish_reason==length",
     ] {
         let _ = writeln!(out, "{line}");
+    }
+    if has_triggers {
+        let _ = writeln!(
+            out,
+            "  TRIGGERS: per-call relay/calls.jsonl means by trigger (turn, tool_followup, schema_commit)"
+        );
     }
     if has_joined {
         for line in [
@@ -1600,6 +1856,15 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
         let mut n_no_reply_wrong_round = 0_usize;
         let mut n_no_reply_transport_or_blank = 0_usize;
         let mut refusal_counts = RefusalCodeCounts::default();
+        let mut n_market_actions_parse_refused = 0_u64;
+        let mut wall_secs_all: Vec<f64> = Vec::new();
+        let mut wall_secs_delivered: Vec<f64> = Vec::new();
+        let mut wall_secs_no_reply: Vec<f64> = Vec::new();
+        let mut attempts_sum = 0_u64;
+        let mut prompt_tokens_sum = 0_u128;
+        let mut completion_tokens_sum = 0_u128;
+        let mut n_finish_reason_length = 0_u64;
+        let mut trigger_accums: BTreeMap<String, TriggerCallAccum> = BTreeMap::new();
         for leaf in valid {
             let dec = &leaf.outcome.decision;
             let parsed_code = dec
@@ -1612,6 +1877,13 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
             for _ in &dec.invalid_recipients {
                 refusal_counts.record(ReplyRefusalCode::MessageRecipientInvalid);
             }
+            let parse_refused = u64::from(dec.parse_refused_market_actions)
+                .max(u64::try_from(dec.invalid_market_actions.len()).unwrap_or(u64::MAX));
+            n_market_actions_parse_refused =
+                n_market_actions_parse_refused.saturating_add(parse_refused);
+            refusal_counts.market_actions_parse_refused = refusal_counts
+                .market_actions_parse_refused
+                .saturating_add(parse_refused);
             if dec.refused_bundle.is_some() || dec.refused_bundle_legs > 0 {
                 refusal_counts.refused_bundles += 1;
             }
@@ -1635,7 +1907,56 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
                     }
                 }
             }
+            if let Some(w) = dec.wall_secs.filter(|w| w.is_finite()) {
+                wall_secs_all.push(w);
+                if dec.no_reply {
+                    wall_secs_no_reply.push(w);
+                } else {
+                    wall_secs_delivered.push(w);
+                }
+            }
+            attempts_sum = attempts_sum.saturating_add(u64::from(dec.attempts));
+            prompt_tokens_sum = prompt_tokens_sum.saturating_add(u128::from(dec.prompt_tokens));
+            completion_tokens_sum =
+                completion_tokens_sum.saturating_add(u128::from(dec.completion_tokens));
+            collect_leaf_relay_round_diagnostics(
+                &leaf.branch_dir,
+                dec,
+                &mut trigger_accums,
+                &mut n_finish_reason_length,
+            );
         }
+        let mean_wall_secs = mean_f64_slice(&wall_secs_all);
+        let p95_wall_secs = if wall_secs_all.is_empty() {
+            None
+        } else {
+            wall_secs_all.sort_by(f64::total_cmp);
+            Some(sorted_quantile_type7(&wall_secs_all, 0.95))
+        };
+        let mean_wall_secs_delivered = mean_f64_slice(&wall_secs_delivered);
+        let mean_wall_secs_no_reply = mean_f64_slice(&wall_secs_no_reply);
+        let mean_attempts = (n_valid > 0).then(|| (attempts_sum as f64) / (n_valid as f64));
+        let mean_prompt_tokens =
+            (n_valid > 0).then(|| (prompt_tokens_sum as f64) / (n_valid as f64));
+        let mean_completion_tokens =
+            (n_valid > 0).then(|| (completion_tokens_sum as f64) / (n_valid as f64));
+        let round_diagnostics_by_trigger: BTreeMap<String, TriggerCallDiagnostics> = trigger_accums
+            .into_iter()
+            .map(|(trigger, acc)| {
+                (
+                    trigger,
+                    TriggerCallDiagnostics {
+                        n_calls: acc.n_calls,
+                        mean_wall_secs: (acc.wall_count > 0)
+                            .then(|| acc.wall_sum / (acc.wall_count as f64)),
+                        mean_prompt_tokens: (acc.prompt_count > 0)
+                            .then(|| (acc.prompt_sum as f64) / (acc.prompt_count as f64)),
+                        mean_completion_tokens: (acc.comp_count > 0)
+                            .then(|| (acc.comp_sum as f64) / (acc.comp_count as f64)),
+                    },
+                )
+            })
+            .collect();
         let mean_tool_calls_used = if n_valid > 0 {
             let sum_calls: u64 = valid
                 .iter()
@@ -1706,6 +2027,16 @@ pub fn run_report(opts: &ReportOptions) -> Result<EvalReportResult, EvalError> {
             n_no_reply_wrong_round,
             n_no_reply_transport_or_blank,
             refusal_counts,
+            n_market_actions_parse_refused,
+            mean_wall_secs,
+            p95_wall_secs,
+            mean_wall_secs_delivered,
+            mean_wall_secs_no_reply,
+            mean_attempts,
+            mean_prompt_tokens,
+            mean_completion_tokens,
+            n_finish_reason_length,
+            round_diagnostics_by_trigger,
         });
     }
 
@@ -1835,6 +2166,16 @@ mod tests {
                     n_no_reply_wrong_round: 0,
                     n_no_reply_transport_or_blank: 0,
                     refusal_counts: RefusalCodeCounts::default(),
+                    n_market_actions_parse_refused: 0,
+                    mean_wall_secs: None,
+                    p95_wall_secs: None,
+                    mean_wall_secs_delivered: None,
+                    mean_wall_secs_no_reply: None,
+                    mean_attempts: None,
+                    mean_prompt_tokens: None,
+                    mean_completion_tokens: None,
+                    n_finish_reason_length: 0,
+                    round_diagnostics_by_trigger: BTreeMap::new(),
                 },
                 ReportArmSummary {
                     arm: EvalArm::On,
@@ -1862,6 +2203,16 @@ mod tests {
                     n_no_reply_wrong_round: 0,
                     n_no_reply_transport_or_blank: 1,
                     refusal_counts: RefusalCodeCounts::default(),
+                    n_market_actions_parse_refused: 0,
+                    mean_wall_secs: None,
+                    p95_wall_secs: None,
+                    mean_wall_secs_delivered: None,
+                    mean_wall_secs_no_reply: None,
+                    mean_attempts: None,
+                    mean_prompt_tokens: None,
+                    mean_completion_tokens: None,
+                    n_finish_reason_length: 0,
+                    round_diagnostics_by_trigger: BTreeMap::new(),
                 },
             ],
             contrasts: vec![
@@ -1984,6 +2335,16 @@ mod tests {
                     n_no_reply_wrong_round: 0,
                     n_no_reply_transport_or_blank: 0,
                     refusal_counts: RefusalCodeCounts::default(),
+                    n_market_actions_parse_refused: 0,
+                    mean_wall_secs: None,
+                    p95_wall_secs: None,
+                    mean_wall_secs_delivered: None,
+                    mean_wall_secs_no_reply: None,
+                    mean_attempts: None,
+                    mean_prompt_tokens: None,
+                    mean_completion_tokens: None,
+                    n_finish_reason_length: 0,
+                    round_diagnostics_by_trigger: BTreeMap::new(),
                 },
                 ReportArmSummary {
                     arm: EvalArm::On,
@@ -2011,6 +2372,16 @@ mod tests {
                     n_no_reply_wrong_round: 0,
                     n_no_reply_transport_or_blank: 0,
                     refusal_counts: RefusalCodeCounts::default(),
+                    n_market_actions_parse_refused: 0,
+                    mean_wall_secs: None,
+                    p95_wall_secs: None,
+                    mean_wall_secs_delivered: None,
+                    mean_wall_secs_no_reply: None,
+                    mean_attempts: None,
+                    mean_prompt_tokens: None,
+                    mean_completion_tokens: None,
+                    n_finish_reason_length: 0,
+                    round_diagnostics_by_trigger: BTreeMap::new(),
                 },
             ],
             contrasts: Vec::new(),
@@ -2333,6 +2704,8 @@ mod tests {
                 schema_commit_recoveries,
                 parse_failure,
                 refused_market_actions: 0,
+                parse_refused_market_actions: 0,
+                invalid_market_actions: Vec::new(),
                 refused_bundle_legs,
                 cleared_non_empty_actions: false,
                 intermediate_bundle_sha256s: Vec::new(),
@@ -2574,6 +2947,349 @@ mod tests {
         assert_eq!(legacy_parsed.n_schema_commit_recoveries, 0);
         assert_eq!(legacy_parsed.n_no_reply_schema_invalid, 0);
         assert_eq!(legacy_parsed.refusal_counts, RefusalCodeCounts::default());
+        assert_eq!(legacy_parsed.n_market_actions_parse_refused, 0);
+        assert_eq!(legacy_parsed.mean_wall_secs, None);
+        assert_eq!(legacy_parsed.p95_wall_secs, None);
+        assert_eq!(legacy_parsed.mean_wall_secs_delivered, None);
+        assert_eq!(legacy_parsed.mean_wall_secs_no_reply, None);
+        assert_eq!(legacy_parsed.mean_attempts, None);
+        assert_eq!(legacy_parsed.mean_prompt_tokens, None);
+        assert_eq!(legacy_parsed.mean_completion_tokens, None);
+        assert_eq!(legacy_parsed.n_finish_reason_length, 0);
+        assert!(legacy_parsed.round_diagnostics_by_trigger.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_report_aggregates_per_trigger_latency_tokens_length_and_ma_parse_refused() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "ml_eval_report_latency_diag_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+
+        let mut host = match league_core::EvalHost::from_standard_setup_with_model_seats(
+            league_core::TableId(992),
+            4,
+            11,
+            12,
+            &[false, true, true, true],
+        ) {
+            Ok(h) => h,
+            Err(e) => panic!("host: {e}"),
+        };
+        if let Err(e) = host.apply_act_submissions(&BTreeMap::new()) {
+            panic!("apply empty: {e}");
+        }
+        let receipt = match host.sweep_turn() {
+            Ok(r) => r,
+            Err(e) => panic!("sweep: {e}"),
+        };
+
+        let write_leaf = |sub: &str,
+                          gid: &str,
+                          no_reply: bool,
+                          wall_secs: Option<f64>,
+                          attempts: u32,
+                          prompt_tokens: u64,
+                          completion_tokens: u64,
+                          parse_refused_ma: u32,
+                          calls_lines: &[serde_json::Value],
+                          http_replies: &[(&str, u16, bool, &str)]| {
+            let dir = root.join(sub);
+            assert!(fs::create_dir_all(dir.join("relay/seats")).is_ok());
+            let mut invalid_ma = Vec::new();
+            for i in 0..parse_refused_ma {
+                invalid_ma.push(crate::reply::InvalidMarketActionDiagnostic {
+                    action_index: i as usize,
+                    action_kind: Some("bogus".to_owned()),
+                    reason: "invalid market action".to_owned(),
+                });
+            }
+            let dec = crate::records::EvalDecisionRecord {
+                game_id: gid.to_owned(),
+                table_id: 992,
+                day: 1,
+                round: league_relay::Round::Act,
+                seat: 0,
+                guild: "Foundry".to_owned(),
+                arm: EvalArm::On,
+                communication: CommunicationMode::Talk,
+                seat_kind: "Model".to_owned(),
+                keeps_notes: false,
+                notes_present: false,
+                raw_reply: None,
+                discarded_reply_path: None,
+                discarded_reply_sha256: None,
+                attempts,
+                failed_attempts: Vec::new(),
+                prompt_tokens,
+                completion_tokens,
+                wall_secs,
+                tool_calls_used: 1,
+                schema_commit_recoveries: 0,
+                parse_failure: false,
+                refused_market_actions: 0,
+                parse_refused_market_actions: parse_refused_ma,
+                invalid_market_actions: invalid_ma,
+                refused_bundle_legs: 0,
+                cleared_non_empty_actions: false,
+                intermediate_bundle_sha256s: Vec::new(),
+                prompt_token_ids_sha256s: Vec::new(),
+                prompt_token_ids_source: None,
+                prompt_token_ids_template_check: None,
+                reply_token_ids: Vec::new(),
+                reply_top_logprobs: Vec::new(),
+                loaded_history_sha256: BTreeMap::new(),
+                refusal_code: None,
+                refusal_reason: None,
+                invalid_recipients: Vec::new(),
+                no_reply,
+                apply_report: None,
+                refused_bundle: None,
+                club_bot_baseline: None,
+            };
+            let outcome = BranchArmOutcome {
+                source_game_id: gid.to_owned(),
+                table_id: 992,
+                day: 1,
+                focal_seat: 0,
+                focal_guild: "Foundry".to_owned(),
+                arm: EvalArm::On,
+                communication: CommunicationMode::Talk,
+                decision: dec,
+                receipt: receipt.clone(),
+            };
+            let manifest = EvalManifest {
+                game_id: gid.to_owned(),
+                table_id: 992,
+                seed: 11,
+                arm: EvalArm::On,
+                communication: CommunicationMode::Talk,
+                eval_reply_wording_arm: "v2_eval_reply_2026_11_21_r1".to_owned(),
+                relay_wording_arm: "on".to_owned(),
+                wrapper_version: "v2_seat_brief_2026_11_21_r3".to_owned(),
+                wrapper_sha256: "b".repeat(64),
+                pass_b_limit: "0".to_owned(),
+                played_turns: 1,
+                crate_git_sha: "a".repeat(40),
+                wording_digests: None,
+                serving: None,
+                serving_env_snapshot: BTreeMap::new(),
+                seats: Vec::new(),
+                seat_regents: BTreeMap::new(),
+                turn_regent_audit: Vec::new(),
+                voided: false,
+                void_error_code: None,
+                voided_games_by_arm: BTreeMap::new(),
+                refusal_counts_by_seat: BTreeMap::new(),
+                refusal_counts_by_arm: BTreeMap::new(),
+                wrong_part_refusals: WrongPartCounter::default(),
+            };
+            if let (Ok(o), Ok(m)) = (
+                serde_json::to_string_pretty(&outcome),
+                serde_json::to_string_pretty(&manifest),
+            ) {
+                assert!(fs::write(dir.join("outcome.json"), o).is_ok());
+                assert!(fs::write(dir.join("manifest.json"), m).is_ok());
+            } else {
+                panic!("serialize fixture");
+            }
+            let calls_txt: String = calls_lines
+                .iter()
+                .map(|v| format!("{v}\n"))
+                .collect();
+            assert!(fs::write(dir.join("relay/calls.jsonl"), calls_txt).is_ok());
+            for (idx, (resv_id, status, is_late, finish_reason)) in http_replies.iter().enumerate() {
+                let rec = SavedHttpReplyRecord {
+                    day: "01".to_owned(),
+                    round: league_relay::Round::Act,
+                    guild: "Foundry".to_owned(),
+                    run_id: "run-1".to_owned(),
+                    reservation_id: (*resv_id).to_owned(),
+                    request_body_sha256: "req".to_owned(),
+                    round_index: idx,
+                    attempt: 1,
+                    status: *status,
+                    is_late: *is_late,
+                    body_redacted: false,
+                    redacted_secret_field_paths: Vec::new(),
+                    body_sha256: "b".repeat(64),
+                    body: serde_json::json!({
+                        "choices": [{
+                            "finish_reason": finish_reason,
+                            "message": { "role": "assistant", "content": "{}" }
+                        }]
+                    })
+                    .to_string(),
+                    prompt_token_ids_sha256: None,
+                    prompt_token_ids_count: None,
+                    prompt_token_ids_source: None,
+                    prompt_token_ids_template_check: None,
+                };
+                if let Ok(raw) = serde_json::to_string(&rec) {
+                    assert!(
+                        fs::write(
+                            dir.join(format!(
+                                "relay/seats/Foundry.day-01-act.http-reply-round-{idx}-attempt-1.json"
+                            )),
+                            raw
+                        )
+                        .is_ok()
+                    );
+                } else {
+                    panic!("serialize SavedHttpReplyRecord");
+                }
+            }
+        };
+
+        let call_row = |trigger: &str, outcome: &str, wall: Option<f64>, pt: Option<u64>, ct: Option<u64>, resv: &str| {
+            serde_json::json!({
+                "time_utc": "2026-12-06T00:00:00.000Z",
+                "day": "01",
+                "round": "act",
+                "guild": "Foundry",
+                "attempt": 1,
+                "trigger": trigger,
+                "model_requested": "m",
+                "model_returned": "m",
+                "request_body_sha256": "req",
+                "reply_sha256": null,
+                "prompt_tokens": pt,
+                "completion_tokens": ct,
+                "total_tokens": pt.zip(ct).map(|(a, b)| a + b),
+                "wall_secs": wall,
+                "cost": 0.0,
+                "latency_ms": 100,
+                "outcome": outcome,
+                "error": null,
+                "reservation_id": resv
+            })
+        };
+
+        write_leaf(
+            "g0/on",
+            "g0",
+            false,
+            Some(1.0),
+            2,
+            300,
+            100,
+            2,
+            &[
+                call_row("turn", "RESERVED", None, None, None, "r0"),
+                call_row("turn", "TOOL_CALL", Some(0.4), Some(100), Some(40), "r0"),
+                call_row("tool_followup", "OK", Some(0.6), Some(200), Some(60), "r1"),
+            ],
+            &[
+                ("r0", 200, false, "tool_calls"),
+                ("r1", 200, false, "stop"),
+            ],
+        );
+        write_leaf(
+            "g1/on",
+            "g1",
+            true,
+            Some(3.0),
+            3,
+            900,
+            500,
+            0,
+            &[
+                call_row("turn", "TOOL_CALL", Some(1.0), Some(300), Some(200), "r2"),
+                call_row("schema_commit", "NO_REPLY", Some(2.0), Some(600), Some(300), "r3"),
+            ],
+            &[
+                ("r2", 200, false, "tool_calls"),
+                ("r3", 200, false, "length"),
+                // Late / non-200 length entries must NOT be counted:
+                ("r3", 200, true, "length"),
+                ("r3", 500, false, "length"),
+            ],
+        );
+
+        let res = match run_report(&ReportOptions {
+            branch_dirs: vec![root.clone()],
+            bootstrap_samples: 50,
+            ..ReportOptions::default()
+        }) {
+            Ok(r) => r,
+            Err(e) => panic!("run_report: {e}"),
+        };
+        assert_eq!(res.report.arms.len(), 1);
+        let on = &res.report.arms[0];
+        assert_eq!(on.n_market_actions_parse_refused, 2);
+        assert_eq!(on.refusal_counts.market_actions_parse_refused, 2);
+        assert_eq!(on.mean_wall_secs, Some(2.0));
+        assert!(
+            on.p95_wall_secs.is_some_and(|v| (v - 2.9).abs() < 1e-12),
+            "unexpected p95_wall_secs: {:?}",
+            on.p95_wall_secs
+        );
+        assert_eq!(on.mean_wall_secs_delivered, Some(1.0));
+        assert_eq!(on.mean_wall_secs_no_reply, Some(3.0));
+        assert_eq!(on.mean_attempts, Some(2.5));
+        assert_eq!(on.mean_prompt_tokens, Some(600.0));
+        assert_eq!(on.mean_completion_tokens, Some(300.0));
+        assert_eq!(on.n_finish_reason_length, 1);
+
+        let turn_trig = on
+            .round_diagnostics_by_trigger
+            .get("turn")
+            .unwrap_or_else(|| panic!("missing turn trigger"));
+        assert_eq!(turn_trig.n_calls, 2);
+        assert!(
+            turn_trig
+                .mean_wall_secs
+                .is_some_and(|v| (v - 0.7).abs() < 1e-12),
+            "unexpected turn mean_wall_secs: {:?}",
+            turn_trig.mean_wall_secs
+        );
+        assert_eq!(turn_trig.mean_prompt_tokens, Some(200.0));
+        assert_eq!(turn_trig.mean_completion_tokens, Some(120.0));
+
+        let tf_trig = on
+            .round_diagnostics_by_trigger
+            .get("tool_followup")
+            .unwrap_or_else(|| panic!("missing tool_followup trigger"));
+        assert_eq!(tf_trig.n_calls, 1);
+        assert!(
+            tf_trig
+                .mean_wall_secs
+                .is_some_and(|v| (v - 0.6).abs() < 1e-12),
+            "unexpected tool_followup mean_wall_secs: {:?}",
+            tf_trig.mean_wall_secs
+        );
+
+        let sc_trig = on
+            .round_diagnostics_by_trigger
+            .get("schema_commit")
+            .unwrap_or_else(|| panic!("missing schema_commit trigger"));
+        assert_eq!(sc_trig.n_calls, 1);
+        assert_eq!(sc_trig.mean_wall_secs, Some(2.0));
+        assert_eq!(sc_trig.mean_prompt_tokens, Some(600.0));
+        assert_eq!(sc_trig.mean_completion_tokens, Some(300.0));
+
+        assert!(res.text.contains("LATENCY & TOKEN DIAGNOSTICS"), "{}", res.text);
+        assert!(res.text.contains("PER-TRIGGER CALL BREAKDOWN"), "{}", res.text);
+        assert!(res.text.contains("ma_inv"), "{}", res.text);
+        let lines: Vec<&str> = res.text.lines().collect();
+        let legend_idx = lines
+            .iter()
+            .position(|l| *l == "COLUMN NOTES (LEGEND)")
+            .unwrap_or(usize::MAX);
+        assert!(legend_idx < lines.len(), "{}", res.text);
+        for line in &lines[legend_idx..] {
+            assert!(
+                line.chars().count() <= 100,
+                "COLUMN NOTES line exceeds 100 chars ({}): {line}",
+                line.chars().count()
+            );
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

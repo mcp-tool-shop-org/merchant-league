@@ -17,14 +17,14 @@ use league_core::{
 use league_relay::{
     ApiKey, CallLogEntry, LocalReasoningBudgetKey, LocalSeat, MAX_REDACTION_SCAN_BYTES, MemoryMode,
     PreviewToolMode, RawHttpResponse, ReasoningEffort, Round, SavedDiscardedReplyRecord,
-    SavedHttpReplyRecord, SavedToolRoundRecord, SeatBackend, SeatFile, SeatOutcome, SeatSpec,
-    ToolCallIdFormat, TranscriptEntry, Transport, TransportError, TurnConfig, TurnSummary,
-    UntrustedWhisper,
-    build_control_turn_orders_tool_definition, build_preview_turn_orders_tool_definition,
-    build_silent_control_turn_orders_tool_definition,
-    build_silent_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
-    parse_preview_tool_arguments, parse_silent_preview_tool_arguments,
-    redact_secrets_multi_with_limit, run_turn, sha256_hex,
+    SavedHttpReplyRecord, SavedToolRoundRecord, SchemaProfile, SeatBackend, SeatFile, SeatOutcome,
+    SeatSpec, ToolCallIdFormat, TranscriptEntry, Transport, TransportError, TurnConfig, TurnSummary,
+    UntrustedWhisper, build_discriminated_control_turn_orders_tool_definition,
+    build_discriminated_preview_turn_orders_tool_definition,
+    build_discriminated_silent_control_turn_orders_tool_definition,
+    build_discriminated_silent_preview_turn_orders_tool_definition,
+    canonical_tool_definition_sha256, parse_preview_tool_arguments,
+    parse_silent_preview_tool_arguments, redact_secrets_multi_with_limit, run_turn, sha256_hex,
 };
 use serde::Serialize;
 
@@ -957,6 +957,8 @@ fn build_no_reply_record(
         schema_commit_recoveries: diag.schema_commit_rounds,
         parse_failure,
         refused_market_actions: 0,
+        parse_refused_market_actions: 0,
+        invalid_market_actions: Vec::new(),
         refused_bundle_legs: 0,
         cleared_non_empty_actions: false,
         intermediate_bundle_sha256s: diag.intermediate_bundle_sha256s,
@@ -1110,6 +1112,8 @@ fn resolve_talk_model_round(
                 schema_commit_recoveries: diag.schema_commit_rounds,
                 parse_failure,
                 refused_market_actions: 0,
+                parse_refused_market_actions: 0,
+                invalid_market_actions: Vec::new(),
                 refused_bundle_legs: 0,
                 cleared_non_empty_actions: false,
                 intermediate_bundle_sha256s: diag.intermediate_bundle_sha256s,
@@ -1232,6 +1236,22 @@ fn resolve_act_model_round(
                         .record(code);
                 }
             }
+            let parse_refused_market_actions =
+                u32::try_from(parsed.invalid_market_actions.len()).unwrap_or(u32::MAX);
+            if parse_refused_market_actions > 0 {
+                if let Some(by_seat) = refusal_by_seat {
+                    by_seat
+                        .entry(guild.to_owned())
+                        .or_default()
+                        .market_actions_parse_refused += u64::from(parse_refused_market_actions);
+                }
+                if let Some(by_arm) = refusal_by_arm {
+                    by_arm
+                        .entry(arm.as_str().to_owned())
+                        .or_default()
+                        .market_actions_parse_refused += u64::from(parse_refused_market_actions);
+                }
+            }
             let parse_failure = matches!(
                 parsed.refusal_code,
                 Some(ReplyRefusalCode::ReplySchemaInvalid | ReplyRefusalCode::ActReplyInvalid)
@@ -1260,6 +1280,8 @@ fn resolve_act_model_round(
                 schema_commit_recoveries: diag.schema_commit_rounds,
                 parse_failure,
                 refused_market_actions: 0,
+                parse_refused_market_actions,
+                invalid_market_actions: parsed.invalid_market_actions,
                 refused_bundle_legs: 0,
                 cleared_non_empty_actions: false,
                 intermediate_bundle_sha256s: diag.intermediate_bundle_sha256s,
@@ -1397,6 +1419,10 @@ fn recount_manifest_counters_from_decisions(
                     seat_counts.refused_bundles += 1;
                     arm_counts.refused_bundles += 1;
                 }
+                let parse_refused = u64::from(rec.parse_refused_market_actions)
+                    .max(u64::try_from(rec.invalid_market_actions.len()).unwrap_or(u64::MAX));
+                seat_counts.market_actions_parse_refused += parse_refused;
+                arm_counts.market_actions_parse_refused += parse_refused;
                 if rec.seat_kind == "Model" {
                     let wrong_part = rec
                         .refusal_code
@@ -1713,6 +1739,8 @@ fn empty_clubbot_decision(
         schema_commit_recoveries: 0,
         parse_failure: false,
         refused_market_actions: 0,
+        parse_refused_market_actions: 0,
+        invalid_market_actions: Vec::new(),
         refused_bundle_legs: 0,
         cleared_non_empty_actions: false,
         intermediate_bundle_sha256s: Vec::new(),
@@ -1771,6 +1799,8 @@ fn scripted_baseline_decision(
         schema_commit_recoveries: 0,
         parse_failure: false,
         refused_market_actions: 0,
+        parse_refused_market_actions: 0,
+        invalid_market_actions: Vec::new(),
         refused_bundle_legs: 0,
         cleared_non_empty_actions: false,
         intermediate_bundle_sha256s: Vec::new(),
@@ -1986,10 +2016,10 @@ fn silent_tool_schema_sha256(communication: CommunicationMode, arm: EvalArm) -> 
     match arm {
         EvalArm::Off => None,
         EvalArm::Control => Some(canonical_tool_definition_sha256(
-            &build_silent_control_turn_orders_tool_definition(),
+            &build_discriminated_silent_control_turn_orders_tool_definition(),
         )),
         EvalArm::On => Some(canonical_tool_definition_sha256(
-            &build_silent_preview_turn_orders_tool_definition(),
+            &build_discriminated_silent_preview_turn_orders_tool_definition(),
         )),
     }
 }
@@ -2154,13 +2184,17 @@ fn probe_local_tool_template(
     redaction_keys: &[ApiKey],
 ) -> Result<(), EvalError> {
     let tool_def = match (arm, communication) {
-        (EvalArm::Control, CommunicationMode::Talk) => build_control_turn_orders_tool_definition(),
-        (EvalArm::Control, CommunicationMode::Silent) => {
-            build_silent_control_turn_orders_tool_definition()
+        (EvalArm::Control, CommunicationMode::Talk) => {
+            build_discriminated_control_turn_orders_tool_definition()
         }
-        (EvalArm::On, CommunicationMode::Talk) => build_preview_turn_orders_tool_definition(),
+        (EvalArm::Control, CommunicationMode::Silent) => {
+            build_discriminated_silent_control_turn_orders_tool_definition()
+        }
+        (EvalArm::On, CommunicationMode::Talk) => {
+            build_discriminated_preview_turn_orders_tool_definition()
+        }
         (EvalArm::On, CommunicationMode::Silent) => {
-            build_silent_preview_turn_orders_tool_definition()
+            build_discriminated_silent_preview_turn_orders_tool_definition()
         }
         (EvalArm::Off, _) => return Ok(()),
     };
@@ -2357,6 +2391,8 @@ struct PreflightProbeKey {
     arm: &'static str,
     tool_call_id_format: &'static str,
     effective_reasoning_key: String,
+    tool_round_max_output_tokens: Option<u32>,
+    schema_commit_max_output_tokens: Option<u32>,
 }
 
 fn preflight_local_tool_templates_for_seats(
@@ -2400,6 +2436,8 @@ fn preflight_local_tool_templates_for_seats(
                 arm: arm.as_str(),
                 tool_call_id_format: local.tool_call_id_format.as_str(),
                 effective_reasoning_key: effective_reasoning_key.to_owned(),
+                tool_round_max_output_tokens: local.tool_round_max_output_tokens,
+                schema_commit_max_output_tokens: local.schema_commit_max_output_tokens,
             }) {
                 continue;
             }
@@ -2705,6 +2743,7 @@ pub fn run_play_with_communication_and_git_sha(
             .with_response_format(Some(response_format.clone()))
             .with_preview_tool(preview_mode)
             .with_eval_mode(true)
+            .with_schema_profile(SchemaProfile::Discriminated)
             .with_local_reasoning_budget_key(eval_budget_key)
             .with_allowed_vm_hosts(opts.allowed_vm_hosts.clone());
 
@@ -2856,6 +2895,7 @@ pub fn run_play_with_communication_and_git_sha(
         .with_response_format(Some(response_format.clone()))
         .with_preview_tool(preview_mode)
         .with_eval_mode(true)
+        .with_schema_profile(SchemaProfile::Discriminated)
         .with_silent_market(communication == CommunicationMode::Silent)
         .with_local_reasoning_budget_key(eval_budget_key)
         .with_allowed_vm_hosts(opts.allowed_vm_hosts.clone());
@@ -3794,6 +3834,7 @@ fn branch_one_target(
                 .with_response_format(Some(response_format.clone()))
                 .with_preview_tool(preview_mode)
                 .with_eval_mode(true)
+                .with_schema_profile(SchemaProfile::Discriminated)
                 .with_silent_market(communication == CommunicationMode::Silent)
                 .with_local_reasoning_budget_key(local_reasoning_budget_key_for_manifest(
                     serving_record,
@@ -5398,6 +5439,8 @@ mod tests {
                 model: model.to_owned(),
                 temperature: 0.0,
                 max_output_tokens: 512,
+                tool_round_max_output_tokens: None,
+                schema_commit_max_output_tokens: None,
                 timeout: Duration::from_secs(5),
                 max_gpu_secs_per_call: 10.0,
                 reasoning: None,
@@ -5529,6 +5572,8 @@ mod tests {
                     model: model.to_owned(),
                     temperature: 0.0,
                     max_output_tokens: 512,
+                    tool_round_max_output_tokens: None,
+                    schema_commit_max_output_tokens: None,
                     timeout: Duration::from_secs(5),
                     max_gpu_secs_per_call: 10.0,
                     reasoning,
@@ -5743,6 +5788,48 @@ mod tests {
                 assert!(parsed.get("custom_thinking_cap").is_none());
             }
         }
+
+        // 5. Distinct `(tool_round_max_output_tokens, schema_commit_max_output_tokens)` values
+        //    produce distinct `PreflightProbeKey` entries instead of collapsing in `seen_probes`.
+        let mut seat_cap_a = make_local_seat(
+            "Foundry",
+            "mistralai/Mistral-Nemo-Base",
+            ToolCallIdFormat::Auto,
+            None,
+        );
+        let mut seat_cap_b = make_local_seat(
+            "Quarry",
+            "mistralai/Mistral-Nemo-Base",
+            ToolCallIdFormat::Auto,
+            None,
+        );
+        if let SeatBackend::Local(ref mut local) = seat_cap_a.backend {
+            local.tool_round_max_output_tokens = Some(1024);
+        }
+        if let SeatBackend::Local(ref mut local) = seat_cap_b.backend {
+            local.tool_round_max_output_tokens = Some(2048);
+            local.schema_commit_max_output_tokens = Some(512);
+        }
+        let tx_caps = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        must_ok(
+            preflight_local_tool_templates_for_seats(
+                &[seat_cap_a, seat_cap_b],
+                &BTreeSet::from([0_usize, 1_usize]),
+                &[EvalArm::On],
+                CommunicationMode::Talk,
+                None,
+                &tx_caps,
+                None,
+            ),
+            "distinct token-cap seats must probe cleanly",
+        );
+        assert_eq!(
+            must_ok(tx_caps.seen_bodies.lock(), "lock cap bodies").len(),
+            4
+        );
     }
 
     #[test]
