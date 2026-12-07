@@ -1394,7 +1394,8 @@ pub(crate) fn draw_screen_view(frame: &mut Frame<'_>, view: &SeatScreenView) {
                 } else {
                     BorderType::Plain
                 };
-                render_view_panel_styled(frame, zone_rect, panel, false, border_kind, 0);
+                let wrap_lines = spec.zone == ViewZoneId::CenterTabs && full_area.width >= 120;
+                render_view_panel_styled(frame, zone_rect, panel, wrap_lines, border_kind, 0);
             }
         }
     }
