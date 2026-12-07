@@ -1,3 +1,22 @@
 @import "tailwindcss";
 @import "@mcptoolshop/site-theme/styles/theme.css";
 @source "../../node_modules/@mcptoolshop/site-theme";
+
+@theme {
+  --color-accent: #fbbf24;
+}
+
+/* Allow DataTable wrappers to scroll horizontally on narrow viewports */
+section > div.overflow-hidden:has(> table) {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Prevent unbroken URLs/flags in Hero preview cards from overflowing or breaking layout */
+section.rounded-3xl .grid > div {
+  min-width: 0;
+}
+
+section.rounded-3xl .grid code {
+  overflow-wrap: anywhere;
+}
