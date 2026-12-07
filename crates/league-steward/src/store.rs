@@ -638,12 +638,12 @@ impl StewardStore {
             .map_err(storage_err("read user_version"))?;
         let current_version = u32::try_from(current_version_raw).map_err(|_| {
             StewardError::Storage(format!(
-                "invalid negative steward store schema version {current_version_raw}"
+                "invalid negative steward store schema version {current_version_raw} (corrupt SQLite header; restore steward.sqlite3 from backup or verify --data-dir)"
             ))
         })?;
         if current_version > STEWARD_STORE_SCHEMA_VERSION {
             return Err(StewardError::Storage(format!(
-                "steward store schema version {current_version} exceeds supported version {STEWARD_STORE_SCHEMA_VERSION}"
+                "steward store schema version {current_version} exceeds supported version {STEWARD_STORE_SCHEMA_VERSION} (upgrade league-steward or verify --data-dir)"
             )));
         }
         if current_version < STEWARD_STORE_SCHEMA_VERSION {
@@ -1934,6 +1934,13 @@ mod tests {
         drop(raw_conn);
         let future_err = StewardStore::open(&db_path);
         assert!(matches!(future_err, Err(StewardError::Storage(_))));
+        let future_se = future_err
+            .err()
+            .unwrap_or_else(|| panic!("expected future schema err"))
+            .to_structured_error();
+        assert_eq!(future_se.code, "STEWARD_STORAGE");
+        assert!(future_se.hint.contains("upgrade league-steward"));
+        assert!(future_se.hint.contains("--data-dir"));
 
         // Negative schema_version fails closed rather than silently migrating.
         let raw_neg = must(Connection::open(&db_path), "raw open neg");
@@ -1944,6 +1951,12 @@ mod tests {
         drop(raw_neg);
         let neg_err = StewardStore::open(&db_path);
         assert!(matches!(neg_err, Err(StewardError::Storage(_))));
+        let neg_se = neg_err
+            .err()
+            .unwrap_or_else(|| panic!("expected negative schema err"))
+            .to_structured_error();
+        assert_eq!(neg_se.code, "STEWARD_STORAGE");
+        assert!(neg_se.hint.contains("restore steward.sqlite3"));
 
         if let Some(dir) = db_path.parent() {
             let _ = std::fs::remove_dir_all(dir);

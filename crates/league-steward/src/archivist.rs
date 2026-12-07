@@ -442,10 +442,7 @@ impl ArchivistMirror {
     /// Recompute the rolling SHA-256 hash chain from event `0` and reject any tampering.
     pub fn verify_hash_chain(&self) -> Result<(), StewardError> {
         if self.format_version != ARCHIVIST_MIRROR_FORMAT_VERSION {
-            return Err(StewardError::ArchivistIntegrity(format!(
-                "unsupported archivist format_version {} (supported: {ARCHIVIST_MIRROR_FORMAT_VERSION})",
-                self.format_version
-            )));
+            return Err(unsupported_archivist_format_version(self.format_version));
         }
         let mut tip = [0u8; 32];
         for (idx, event) in self.events.iter().enumerate() {
@@ -473,10 +470,7 @@ impl ArchivistMirror {
             StewardError::ArchivistIntegrity(format!("archivist deserialize failed: {err}"))
         })?;
         if mirror.format_version != ARCHIVIST_MIRROR_FORMAT_VERSION {
-            return Err(StewardError::ArchivistIntegrity(format!(
-                "unsupported archivist format_version {} (supported: {ARCHIVIST_MIRROR_FORMAT_VERSION})",
-                mirror.format_version
-            )));
+            return Err(unsupported_archivist_format_version(mirror.format_version));
         }
         mirror.verify_hash_chain()?;
         Ok(mirror)
@@ -904,6 +898,17 @@ fn compute_next_chain_tip(
     Ok(hasher.finalize().into())
 }
 
+fn unsupported_archivist_format_version(found: u32) -> StewardError {
+    let guidance = if found == 0 {
+        "inspect or restore archivist.json from a valid backup or SQLite ArchivistSnapshot"
+    } else {
+        "upgrade league-steward to a release supporting this archivist format_version"
+    };
+    StewardError::ArchivistIntegrity(format!(
+        "unsupported archivist format_version {found} (supported: {ARCHIVIST_MIRROR_FORMAT_VERSION}); {guidance}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use league_core::{
@@ -1279,6 +1284,15 @@ mod tests {
                 matches!(err, Some(StewardError::ArchivistIntegrity(ref msg)) if msg.contains("format_version")),
                 "expected format_version rejection for v{bad_ver}, got {err:?}"
             );
+            let se = err
+                .unwrap_or_else(|| panic!("expected format_version error"))
+                .to_structured_error();
+            assert_eq!(se.code, "STEWARD_ARCHIVIST_INTEGRITY");
+            if bad_ver == 0 {
+                assert!(se.hint.contains("restore"), "hint={}", se.hint);
+            } else {
+                assert!(se.hint.contains("upgrade league-steward"), "hint={}", se.hint);
+            }
         }
     }
 }
