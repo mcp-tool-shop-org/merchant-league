@@ -334,6 +334,20 @@ pub(crate) fn guild_name_for_seat(seat: u8) -> &'static str {
         .unwrap_or("Free Guild")
 }
 
+pub(crate) fn format_asset_short_tag(
+    asset: AssetId,
+    commodities: Option<&CommodityDisplayMap>,
+    plain_codes: bool,
+) -> String {
+    let full = format_asset_label(asset, commodities, plain_codes);
+    if let (Some(open), Some(close)) = (full.rfind('['), full.rfind(']'))
+        && open < close
+    {
+        return full[open..=close].to_owned();
+    }
+    full
+}
+
 pub(crate) fn format_asset_label(
     asset: AssetId,
     commodities: Option<&CommodityDisplayMap>,
@@ -950,7 +964,7 @@ fn build_header_panel(
         obs.table_id.0, obs.turn, obs.phase, obs.seat, guild, active_role_short
     );
     let title_compact = format!(
-        "League T#{} | T{} | {:?} | S{} ({}) [{}]",
+        "Merchant League #{} | T{} {:?} | S{} ({}) [{}]",
         obs.table_id.0, obs.turn, obs.phase, obs.seat, guild, active_role_short
     );
     let title_min = format!(
@@ -1391,12 +1405,17 @@ pub(crate) fn public_ledger_body_rows(
     rows
 }
 
-pub(crate) fn public_ledger_total_rows(obs: &SeatObservation, viewport: ViewportSize) -> usize {
+pub(crate) fn public_ledger_total_rows(
+    obs: &SeatObservation,
+    state: &SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
+    viewport: ViewportSize,
+) -> usize {
     obs.seats.len()
         + public_ledger_body_rows(
             obs,
-            false,
-            None,
+            state.plain_codes,
+            commodities,
             LedgerTableLayout::for_viewport(viewport),
             ledger_zone_inner_width(viewport),
         )
@@ -1946,14 +1965,6 @@ fn build_center_tabs_panel(
     }
 }
 
-pub(crate) fn center_tab_rows(
-    obs: &SeatObservation,
-    state: &SeatUiState,
-    commodities: Option<&CommodityDisplayMap>,
-) -> Vec<ViewRow> {
-    center_tab_rows_for_viewport(obs, state, commodities, ViewportSize::new(80, 24))
-}
-
 pub(crate) fn center_tab_rows_for_viewport(
     obs: &SeatObservation,
     state: &SeatUiState,
@@ -1991,17 +2002,14 @@ pub(crate) fn center_tab_prefix_len(obs: &SeatObservation, state: &SeatUiState) 
     }
 }
 
-pub(crate) fn center_tab_total_rows(obs: &SeatObservation, state: &SeatUiState) -> usize {
-    center_tab_prefix_len(obs, state) + center_tab_rows(obs, state, None).len()
-}
-
 pub(crate) fn center_tab_active_row_and_total(
     obs: &SeatObservation,
     state: &SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
     viewport: ViewportSize,
 ) -> (usize, usize) {
     let prefix = center_tab_prefix_len(obs, state);
-    let body = center_tab_rows_for_viewport(obs, state, None, viewport);
+    let body = center_tab_rows_for_viewport(obs, state, commodities, viewport);
     let active_rel = body
         .iter()
         .position(|r| r.plain_text().starts_with("> "))
@@ -2417,13 +2425,18 @@ fn build_what_if_tab_rows(
     let req = build_what_if_request(obs, state);
     let sel = state.selection.what_if_row_idx;
 
+    let compact_toggles = max_width > 0 && max_width < 60;
     push_styled_center_field_rows(
         &mut rows,
         sel == 0,
-        format!(
-            "Tie Mode: {:?} (Space/Arrows toggle, Enter/p run preview_what_if)",
-            req.tie_mode
-        ),
+        if compact_toggles {
+            format!("Tie Mode: {:?} (Space/Enter/p)", req.tie_mode)
+        } else {
+            format!(
+                "Tie Mode: {:?} (Space/Arrows toggle, Enter/p run preview_what_if)",
+                req.tie_mode
+            )
+        },
         max_width,
     );
     push_styled_center_field_rows(
@@ -2438,28 +2451,43 @@ fn build_what_if_tab_rows(
     push_styled_center_field_rows(
         &mut rows,
         sel == 2,
-        format!(
-            "Assume Counterparties Co-Sign Staged Swaps ({})",
-            state.assume_cosign_swaps
-        ),
+        if compact_toggles {
+            format!("Assume Co-Sign Swaps ({})", state.assume_cosign_swaps)
+        } else {
+            format!(
+                "Assume Counterparties Co-Sign Staged Swaps ({})",
+                state.assume_cosign_swaps
+            )
+        },
         max_width,
     );
     push_styled_center_field_rows(
         &mut rows,
         sel == 3,
-        format!(
-            "Assume Counterparties Co-Sign Staged Dual Escrows ({})",
-            state.assume_cosign_dual_escrows
-        ),
+        if compact_toggles {
+            format!(
+                "Assume Co-Sign Escrows ({})",
+                state.assume_cosign_dual_escrows
+            )
+        } else {
+            format!(
+                "Assume Counterparties Co-Sign Staged Dual Escrows ({})",
+                state.assume_cosign_dual_escrows
+            )
+        },
         max_width,
     );
     push_styled_center_field_rows(
         &mut rows,
         sel == 4,
-        format!(
-            "Assume Peer Deliveries on Open Dual Escrows ({})",
-            state.assume_peer_deliveries
-        ),
+        if compact_toggles {
+            format!("Assume Peer Deliveries ({})", state.assume_peer_deliveries)
+        } else {
+            format!(
+                "Assume Peer Deliveries on Open Dual Escrows ({})",
+                state.assume_peer_deliveries
+            )
+        },
         max_width,
     );
 
@@ -2502,13 +2530,13 @@ fn build_what_if_tab_rows(
         row_cursor += 1;
     }
 
+    append_what_if_preview_result(state, commodities, &mut rows, max_width);
     push_wrapped_plain(
         &mut rows,
         format!("Caveat: {HYPOTHETICAL_CLOSE_MARK_CAVEAT}"),
         max_width,
         "  ",
     );
-    append_what_if_preview_result(state, commodities, &mut rows, max_width);
     rows
 }
 
@@ -2771,7 +2799,7 @@ fn build_diplomatic_tab_rows(
 
     if state.whisper_inbox.messages.is_empty() {
         let empty_hint = if state.remote_mode {
-            "No delivered whispers yet. Press Enter to send; press t to refresh inbox (Steward advances ticks)."
+            "No delivered whispers yet. Press Enter to send, or press t to refresh your inbox (Steward advances ticks)."
         } else {
             "No delivered whispers yet. Press Enter to send; press t to release sub-round barrier."
         };
@@ -3040,6 +3068,21 @@ fn append_what_if_preview_result(
     )
     .chars()
     .count();
+    let compact_preview_len = format!(
+        "Preview T{} S{}: CRED {}->{}->{} ({}) | Debt {} ({}) | Eq {} ({})",
+        preview.turn,
+        preview.seat,
+        preview.pre_seat_state.cred,
+        preview.post_market_seat_state.cred,
+        preview.post_sweep_seat_state.cred,
+        format_signed_delta(cred_delta),
+        preview.post_sweep_seat_state.cred_debt,
+        format_signed_delta(debt_delta),
+        preview.post_sweep_seat_state.project_equity,
+        format_signed_delta(eq_delta),
+    )
+    .chars()
+    .count();
     if max_width == 0 || full_preview_len <= max_width {
         rows.push(ViewRow::from_spans(vec![
             ViewSpan::plain(format!(
@@ -3064,6 +3107,38 @@ fn append_what_if_preview_result(
             ),
             ViewSpan::plain(format!(
                 ", Eq {} ",
+                preview.post_sweep_seat_state.project_equity
+            )),
+            ViewSpan::styled(
+                format_signed_delta(eq_delta),
+                signed_delta_style(eq_delta, true),
+            ),
+            ViewSpan::plain(")".to_owned()),
+        ]));
+    } else if compact_preview_len <= max_width {
+        rows.push(ViewRow::from_spans(vec![
+            ViewSpan::plain(format!(
+                "Preview T{} S{}: CRED {}->{}->{} (",
+                preview.turn,
+                preview.seat,
+                preview.pre_seat_state.cred,
+                preview.post_market_seat_state.cred,
+                preview.post_sweep_seat_state.cred,
+            )),
+            ViewSpan::styled(
+                format_signed_delta(cred_delta),
+                signed_delta_style(cred_delta, true),
+            ),
+            ViewSpan::plain(format!(
+                ") | Debt {} (",
+                preview.post_sweep_seat_state.cred_debt
+            )),
+            ViewSpan::styled(
+                format_signed_delta(debt_delta),
+                signed_delta_style(debt_delta, false),
+            ),
+            ViewSpan::plain(format!(
+                ") | Eq {} (",
                 preview.post_sweep_seat_state.project_equity
             )),
             ViewSpan::styled(
@@ -3116,8 +3191,17 @@ fn append_what_if_preview_result(
             ),
         ]));
     }
-    push_wrapped_plain(
-        rows,
+    let upkeep_summary = if max_width > 0 && max_width < 88 {
+        format!(
+            "  Upkeep: req {} paid {} int {} short {} rep {} | Spoil: {}",
+            preview.upkeep.upkeep_required,
+            preview.upkeep.paid_with_refined,
+            preview.upkeep.debt_interest_accrued,
+            preview.upkeep.new_shortfall_debt,
+            preview.upkeep.debt_repaid_cred,
+            preview.spoilage.perishable_spoiled_units
+        )
+    } else {
         format!(
             "  Upkeep: req {} paid {} interest {} shortfall {} debt_repaid {} | Spoiled: {}",
             preview.upkeep.upkeep_required,
@@ -3126,20 +3210,21 @@ fn append_what_if_preview_result(
             preview.upkeep.new_shortfall_debt,
             preview.upkeep.debt_repaid_cred,
             preview.spoilage.perishable_spoiled_units
-        ),
-        max_width,
-        "    ",
-    );
+        )
+    };
+    push_wrapped_plain(rows, upkeep_summary, max_width, "    ");
     if !preview.refused_market_actions.is_empty() {
         for r in &preview.refused_market_actions {
             let safe_msg = scrub_secret_text(&r.message);
             push_wrapped_plain(
                 rows,
-                format!("  Refused Action #{}: [{}]", r.action_index, r.error_code),
+                format!(
+                    "  Refused Action #{}: [{}] — {safe_msg}",
+                    r.action_index, r.error_code
+                ),
                 max_width,
                 "    ",
             );
-            push_wrapped_plain(rows, format!("    {safe_msg}"), max_width, "    ");
         }
     }
     push_wrapped_plain(
@@ -3275,15 +3360,17 @@ fn private_drawer_rows_for_width(
         if state.notes_edit_active { "_" } else { "" }
     );
     push_chunked_plain(&mut rows, &notes_text, inner_w);
+    append_scarcity_rows_for_width(obs, state, commodities, &mut rows, inner_w);
     rows
 }
 
 pub(crate) fn private_drawer_total_rows_for_viewport(
     obs: &SeatObservation,
     state: &SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
     viewport: ViewportSize,
 ) -> usize {
-    private_drawer_rows_for_width(obs, state, None, drawer_zone_inner_width(viewport)).len()
+    private_drawer_rows_for_width(obs, state, commodities, drawer_zone_inner_width(viewport)).len()
 }
 
 fn format_mandate_kind(kind: MandateKind) -> String {
@@ -3319,7 +3406,12 @@ fn append_predicates_rows_for_width(
     );
     rows.push(ViewRow::from_plain("--- State Predicates ---".to_owned()));
     if inner_w > 0 && inner_w < 40 {
-        push_wrapped_plain(rows, format!("Upkeep ({upkeep_label}):"), inner_w, "  ");
+        let upkeep_short = format_asset_short_tag(
+            AssetId::Refined(p.upkeep.upkeep_good),
+            commodities,
+            state.plain_codes,
+        );
+        push_wrapped_plain(rows, format!("Upkeep {upkeep_short}:"), inner_w, "  ");
         push_wrapped_plain(
             rows,
             format!("  owe:{} free:{}", p.upkeep.owed_units, p.upkeep.held_units),
@@ -3364,27 +3456,28 @@ fn append_predicates_rows_for_width(
             "  ",
         );
         for rc in &p.spoilage.recipes {
-            let out_label = format_asset_label(
+            let out_short = format_asset_short_tag(
                 AssetId::Refined(rc.output_good),
                 commodities,
                 state.plain_codes,
             );
-            push_wrapped_plain(rows, format!("R#{} {out_label}", rc.recipe_idx), inner_w, "  ");
             push_wrapped_plain(
                 rows,
                 format!(
-                    "  x{}/r cap:{} cov:{}",
-                    rc.output_units_per_batch, rc.capacity_runs_left, rc.batches_covered_by_inputs
+                    "R#{} {out_short} x{} c:{} v:{}",
+                    rc.recipe_idx,
+                    rc.output_units_per_batch,
+                    rc.capacity_runs_left,
+                    rc.batches_covered_by_inputs
                 ),
                 inner_w,
                 "  ",
             );
         }
-        rows.push(ViewRow::from_plain("Season Window:".to_owned()));
         push_wrapped_plain(
             rows,
             format!(
-                "  cl:{} T:{}..{}",
+                "Win cl:{} T:{}..{}",
                 p.season_end.season_closed,
                 p.season_end.turns_until_earliest_close,
                 p.season_end.turns_until_latest_close
@@ -3402,35 +3495,6 @@ fn append_predicates_rows_for_width(
             inner_w,
             "  ",
         );
-        let any_scarcity = p.scarcity.iter().any(|g| {
-            g.own_units > 0 || g.open_book_units_offered > 0 || g.open_book_units_bid > 0
-        });
-        if any_scarcity {
-            rows.push(ViewRow::from_plain("-- Scarcity --".to_owned()));
-            for g in &p.scarcity {
-                if g.own_units > 0 || g.open_book_units_offered > 0 || g.open_book_units_bid > 0 {
-                    let g_label = format_asset_label(g.good, commodities, state.plain_codes);
-                    push_wrapped_plain(
-                        rows,
-                        format!("{g_label} @{}bps", g.open_book_tariff_bps),
-                        inner_w,
-                        "  ",
-                    );
-                    push_wrapped_plain(
-                        rows,
-                        format!(
-                            "  o:{} t:{} a:{} b:{}",
-                            g.own_units,
-                            g.table_units_held,
-                            g.open_book_units_offered,
-                            g.open_book_units_bid
-                        ),
-                        inner_w,
-                        "  ",
-                    );
-                }
-            }
-        }
         return;
     }
 
@@ -3492,6 +3556,48 @@ fn append_predicates_rows_for_width(
         inner_w,
         "  ",
     );
+}
+
+fn append_scarcity_rows_for_width(
+    obs: &SeatObservation,
+    state: &SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
+    rows: &mut Vec<ViewRow>,
+    inner_w: usize,
+) {
+    let p = &obs.baseline_predicates;
+    if inner_w > 0 && inner_w < 40 {
+        let any_scarcity = p.scarcity.iter().any(|g| {
+            g.own_units > 0 || g.open_book_units_offered > 0 || g.open_book_units_bid > 0
+        });
+        if any_scarcity {
+            rows.push(ViewRow::from_plain("-- Scarcity --".to_owned()));
+            for g in &p.scarcity {
+                if g.own_units > 0 || g.open_book_units_offered > 0 || g.open_book_units_bid > 0 {
+                    let g_label = format_asset_label(g.good, commodities, state.plain_codes);
+                    push_wrapped_plain(
+                        rows,
+                        format!("{g_label} @{}bps", g.open_book_tariff_bps),
+                        inner_w,
+                        "  ",
+                    );
+                    push_wrapped_plain(
+                        rows,
+                        format!(
+                            "  o:{} t:{} a:{} b:{}",
+                            g.own_units,
+                            g.table_units_held,
+                            g.open_book_units_offered,
+                            g.open_book_units_bid
+                        ),
+                        inner_w,
+                        "  ",
+                    );
+                }
+            }
+        }
+        return;
+    }
     for g in &p.scarcity {
         if g.own_units > 0 || g.open_book_units_offered > 0 || g.open_book_units_bid > 0 {
             push_wrapped_plain(

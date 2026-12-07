@@ -108,7 +108,7 @@ pub fn handle_seat_key(
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> SeatUiStep {
-    let intent = composer::apply_seat_key(obs, &mut state, viewport, key);
+    let intent = composer::apply_seat_key(obs, &mut state, commodities, viewport, key);
     let view = render::build_turn_screen(obs, &state, pass, commodities, viewport);
     SeatUiStep {
         view,
@@ -3582,12 +3582,12 @@ mod tests {
             }],
             last_status: None,
         });
-        let collapsed_total = render::center_tab_total_rows(&obs, &st);
+        let collapsed_total = render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1;
         st.set_resume_digest_open(true);
         let prefix = render::center_tab_prefix_len(&obs, &st);
         assert!(prefix > 5);
         assert_eq!(
-            render::center_tab_total_rows(&obs, &st),
+            render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1,
             collapsed_total + prefix
         );
 
@@ -3614,7 +3614,7 @@ mod tests {
                 key(SeatKeyCode::Char(tab_key), SeatKeyModifiers::NONE),
             )
             .state;
-            let expected_total = render::center_tab_total_rows(&obs, &st);
+            let expected_total = render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1;
             let mut last_off = 0usize;
             for _ in 0..expected_total + 5 {
                 let step = handle_seat_key(
@@ -4864,7 +4864,7 @@ mod tests {
             let hdr_txt = hdr
                 .rows
                 .iter()
-                .map(ViewRow::plain_text)
+                .map(|r| r.plain_text())
                 .collect::<Vec<_>>()
                 .join("\n");
             assert!(hdr_txt.contains("35.00% roll each Sweep"));
@@ -5031,7 +5031,7 @@ mod tests {
                 "PrivateDrawer title > 24 cols: {drawer_title}"
             );
             assert_eq!(
-                render::private_drawer_total_rows_for_viewport(&obs, &st, vp_100),
+                render::private_drawer_total_rows_for_viewport(&obs, &st, None, vp_100),
                 drawer.rows.len()
             );
             for row in &drawer.rows {

@@ -1,6 +1,6 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-07 from commit 2ea5a04 by Atlas 1.28.0.
+Mapped at 2026-12-07 from commit c558c7a by Atlas 1.28.0.
 
 ## What this is
 
@@ -8,10 +8,9 @@ Merchant League: a slow-turn trading game for 2 to 6 players, played only on the
 
 20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), Astro (2), CSS (2) and TypeScript (2). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-12-07 (73e0879)
+## What changed since 2026-12-07 (2ea5a04)
 
-- CI now also runs crates/league-scorer/src/cli.rs.
-- 38 files changed content, across 10 parts.
+Nothing structural changed since 2026-12-07; 1 file added, 1 removed and 22 changed content.
 
 ## What comes in
 
@@ -75,15 +74,13 @@ CI writes only to site/audit-report.json, which is not tracked.
 
 ## What tends to change together
 
-- **crates/league-scorer/src/cli.rs** and **crates/league-scorer/src/error.rs** changed together in 6 of 6 commits, inside the league-scorer part.
-- **crates/league-scorer/src/lib.rs** and **crates/league-scorer/src/rollout.rs** changed together in 5 of 5 commits, inside the league-scorer part.
-- **crates/league-seat-ui/src/lib.rs** and **crates/league-seat-ui/src/render.rs** changed together in 9 of 10 commits, inside the league-seat-ui part.
-- **crates/league-seat-ui/src/render.rs** and **crates/league-seat-ui/src/state.rs** changed together in 8 of 9 commits, inside the league-seat-ui part.
-- **crates/league-eval/src/freeze_gate.rs** and **crates/league-eval/tests/scorer_s3a_pipeline.rs** changed together in 5 of 6 commits, inside the league-eval part.
+- **crates/league-seat-ui/src/lib.rs** and **crates/league-seat-ui/src/render.rs** changed together in 10 of 11 commits, inside the league-seat-ui part.
+- **crates/league-relay/src/relay.rs** and **crates/league-relay/tests/relay_integration.rs** changed together in 32 of 47 commits, inside the league-relay part.
+- **crates/league-core/src/replay.rs** and **crates/league-core/tests/replay_invariants.rs** changed together in 12 of 18 commits, inside the league-core part.
+- **crates/league-core/src/lib.rs** and **crates/league-core/src/replay.rs** changed together in 11 of 17 commits, inside the league-core part.
+- **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 11 of 17 commits, inside the league-eval part.
 
-Confidence is low: fewer than 25 source files reach 10 revisions in the window.
-
-Window: 180 days; a pair counts from 3 shared commits, since 24 source files reach 10 revisions and the floor had fallen; it rises back to 10 when 25 do.
+Window: 180 days; a pair counts from 10 shared commits, since 27 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do.
 
 ## What no test touches
 
@@ -125,6 +122,5 @@ Read those in order to follow one run of league-steward end to end. This path fo
 - 3 writes and 1 read go to a temporary directory, not to this repository.
 - 4 commands are built at run time and not followed.
 - There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.
-- Statistics confidence is low: fewer than 25 source files reach 10 revisions in the window.
 
 Regenerate with `npx --yes @dogfood-lab/atlas map`.

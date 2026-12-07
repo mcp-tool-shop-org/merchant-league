@@ -2,9 +2,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use league_seat_types::{
-    AssetId, BundleDraftAction, ContractDeliveryOrder, CounterpartyAssumptions, HARD_TURN_CAP,
-    HumanWhatIfRequest, PreviewTieMode, SeatIntent, SeatKeyCode, SeatKeyEvent, SeatObservation,
-    Units, ViewportSize, WhisperDraftPayload,
+    AssetId, BundleDraftAction, CommodityDisplayMap, ContractDeliveryOrder,
+    CounterpartyAssumptions, HARD_TURN_CAP, HumanWhatIfRequest, PreviewTieMode, SeatIntent,
+    SeatKeyCode, SeatKeyEvent, SeatObservation, Units, ViewportSize, WhisperDraftPayload,
 };
 
 use crate::render::{
@@ -106,6 +106,7 @@ fn sync_public_scroll(
 pub(crate) fn apply_seat_key(
     obs: &SeatObservation,
     state: &mut SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> Option<SeatIntent> {
@@ -160,7 +161,7 @@ pub(crate) fn apply_seat_key(
         None
     };
 
-    let intent = apply_seat_key_body(obs, state, viewport, key);
+    let intent = apply_seat_key_body(obs, state, commodities, viewport, key);
 
     if let Some(prev_target) = prev_sr_target {
         let (target_row, total_rows) = crate::render::screen_reader_target_and_total(obs, state);
@@ -198,6 +199,7 @@ pub(crate) fn apply_seat_key(
 fn apply_seat_key_body(
     obs: &SeatObservation,
     state: &mut SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> Option<SeatIntent> {
@@ -257,7 +259,7 @@ fn apply_seat_key_body(
             | SeatKeyCode::Char('e')
             | SeatKeyCode::Char('n')
             | SeatKeyCode::Char('p') => None,
-            _ => dispatch_focused_zone_key(obs, state, viewport, key),
+            _ => dispatch_focused_zone_key(obs, state, commodities, viewport, key),
         };
     }
 
@@ -290,7 +292,7 @@ fn apply_seat_key_body(
         }
         SeatKeyCode::Home if state.screen_reader => {
             state.screen_reader_scroll = 0;
-            dispatch_focused_zone_key(obs, state, viewport, key)
+            dispatch_focused_zone_key(obs, state, commodities, viewport, key)
         }
         SeatKeyCode::Char('1') => {
             state.active_tab = CenterTab::MarketAndContracts;
@@ -350,7 +352,7 @@ fn apply_seat_key_body(
                 obs, state,
             )))
         }
-        _ => dispatch_focused_zone_key(obs, state, viewport, key),
+        _ => dispatch_focused_zone_key(obs, state, commodities, viewport, key),
     }
 }
 
@@ -627,12 +629,13 @@ fn handle_notes_text_key(state: &mut SeatUiState, key: SeatKeyEvent) -> Option<S
 fn dispatch_focused_zone_key(
     obs: &SeatObservation,
     state: &mut SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> Option<SeatIntent> {
     match state.selection.focus_zone {
         FocusZone::PublicLedger => {
-            let total = public_ledger_total_rows(obs, viewport);
+            let total = public_ledger_total_rows(obs, state, commodities, viewport);
             let t_len = obs.seats.len();
             let ih = ledger_inner_height(viewport);
             let max_idx = total.saturating_sub(1);
@@ -696,7 +699,7 @@ fn dispatch_focused_zone_key(
             None
         }
         FocusZone::PrivateDrawer => {
-            let total = private_drawer_total_rows_for_viewport(obs, state, viewport);
+            let total = private_drawer_total_rows_for_viewport(obs, state, commodities, viewport);
             let ih = drawer_inner_height(viewport);
             let max_idx = total.saturating_sub(1);
             match key.code {
@@ -755,10 +758,18 @@ fn dispatch_focused_zone_key(
             None
         }
         FocusZone::CenterTabs => match state.active_tab {
-            CenterTab::MarketAndContracts => handle_market_tab_key(obs, state, viewport, key),
-            CenterTab::WorkshopDealsPolitics => handle_bundle_tab_key(obs, state, viewport, key),
-            CenterTab::WhatIfSandbox => handle_what_if_tab_key(obs, state, viewport, key),
-            CenterTab::DiplomaticDesk => handle_diplomatic_tab_key(obs, state, viewport, key),
+            CenterTab::MarketAndContracts => {
+                handle_market_tab_key(obs, state, commodities, viewport, key)
+            }
+            CenterTab::WorkshopDealsPolitics => {
+                handle_bundle_tab_key(obs, state, commodities, viewport, key)
+            }
+            CenterTab::WhatIfSandbox => {
+                handle_what_if_tab_key(obs, state, commodities, viewport, key)
+            }
+            CenterTab::DiplomaticDesk => {
+                handle_diplomatic_tab_key(obs, state, commodities, viewport, key)
+            }
         },
     }
 }
@@ -766,6 +777,7 @@ fn dispatch_focused_zone_key(
 fn handle_market_tab_key(
     obs: &SeatObservation,
     state: &mut SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> Option<SeatIntent> {
@@ -794,7 +806,7 @@ fn handle_market_tab_key(
                 state.center_scroll = state.center_scroll.saturating_sub(1);
             } else {
                 state.selection.market_field_idx -= 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             }
             None
@@ -802,10 +814,10 @@ fn handle_market_tab_key(
         SeatKeyCode::Down => {
             if state.selection.market_field_idx + 1 < field_count {
                 state.selection.market_field_idx += 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             } else {
-                let (_, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 scroll_down_clamped(&mut state.center_scroll, 1, total.saturating_sub(1));
             }
             None
@@ -815,7 +827,7 @@ fn handle_market_tab_key(
             None
         }
         SeatKeyCode::PageDown => {
-            let (_, total) = center_tab_active_row_and_total(obs, state, viewport);
+            let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
             state.center_scroll = state
                 .center_scroll
                 .saturating_add(bh.max(1))
@@ -867,6 +879,7 @@ fn handle_market_tab_key(
 fn handle_bundle_tab_key(
     obs: &SeatObservation,
     state: &mut SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> Option<SeatIntent> {
@@ -897,7 +910,7 @@ fn handle_bundle_tab_key(
                 state.center_scroll = state.center_scroll.saturating_sub(1);
             } else {
                 state.selection.bundle_field_idx -= 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             }
             None
@@ -905,10 +918,10 @@ fn handle_bundle_tab_key(
         SeatKeyCode::Down => {
             if state.selection.bundle_field_idx + 1 < field_count {
                 state.selection.bundle_field_idx += 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             } else {
-                let (_, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 scroll_down_clamped(&mut state.center_scroll, 1, total.saturating_sub(1));
             }
             None
@@ -918,7 +931,7 @@ fn handle_bundle_tab_key(
             None
         }
         SeatKeyCode::PageDown => {
-            let (_, total) = center_tab_active_row_and_total(obs, state, viewport);
+            let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
             state.center_scroll = state
                 .center_scroll
                 .saturating_add(bh.max(1))
@@ -987,6 +1000,7 @@ fn handle_bundle_tab_key(
 fn handle_what_if_tab_key(
     obs: &SeatObservation,
     state: &mut SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> Option<SeatIntent> {
@@ -1006,7 +1020,7 @@ fn handle_what_if_tab_key(
                 state.center_scroll = state.center_scroll.saturating_sub(1);
             } else {
                 state.selection.what_if_row_idx -= 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             }
             None
@@ -1014,10 +1028,10 @@ fn handle_what_if_tab_key(
         SeatKeyCode::Down => {
             if state.selection.what_if_row_idx + 1 < row_total {
                 state.selection.what_if_row_idx += 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             } else {
-                let (_, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 scroll_down_clamped(&mut state.center_scroll, 1, total.saturating_sub(1));
             }
             None
@@ -1027,7 +1041,7 @@ fn handle_what_if_tab_key(
             None
         }
         SeatKeyCode::PageDown => {
-            let (_, total) = center_tab_active_row_and_total(obs, state, viewport);
+            let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
             state.center_scroll = state
                 .center_scroll
                 .saturating_add(bh.max(1))
@@ -1058,6 +1072,7 @@ fn handle_what_if_tab_key(
 fn handle_diplomatic_tab_key(
     obs: &SeatObservation,
     state: &mut SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> Option<SeatIntent> {
@@ -1094,7 +1109,7 @@ fn handle_diplomatic_tab_key(
                 state.center_scroll = state.center_scroll.saturating_sub(1);
             } else {
                 state.whisper_fields.field_idx -= 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             }
             None
@@ -1102,10 +1117,10 @@ fn handle_diplomatic_tab_key(
         SeatKeyCode::Down => {
             if state.whisper_fields.field_idx + 1 < field_count {
                 state.whisper_fields.field_idx += 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             } else {
-                let (_, total) = center_tab_active_row_and_total(obs, state, viewport);
+                let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
                 scroll_down_clamped(&mut state.center_scroll, 1, total.saturating_sub(1));
             }
             None
@@ -1115,7 +1130,7 @@ fn handle_diplomatic_tab_key(
             None
         }
         SeatKeyCode::PageDown => {
-            let (_, total) = center_tab_active_row_and_total(obs, state, viewport);
+            let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
             state.center_scroll = state
                 .center_scroll
                 .saturating_add(bh.max(1))
