@@ -19,7 +19,7 @@ export default defineConfig({
       description: 'The Merchant League handbook: the game, its design, how it is built and how to build it.',
       disable404Route: true,
       logo: {
-        src: './src/assets/logo.png',
+        src: './src/assets/logo-mark.svg',
         alt: 'Merchant League',
         href: basePath,
         replacesTitle: false,
