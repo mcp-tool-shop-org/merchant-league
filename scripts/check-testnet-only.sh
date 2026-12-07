@@ -14,6 +14,19 @@
 # scripts/test-guards.sh plants every pattern below, and near misses that
 # must pass.
 set -euo pipefail
+for arg in "$@"; do
+  case "$arg" in
+    --help|-h)
+      cat <<'EOF'
+Usage: bash scripts/check-testnet-only.sh [--help|-h]
+
+Scan the repository for plain-text XRPL Mainnet or Devnet endpoints (Testnet only).
+Exits 0 if clean, 1 if violations are found, 2 on grep error.
+EOF
+      exit 0
+      ;;
+  esac
+done
 cd "$(dirname "$0")/.."
 
 # The whole repository, except what Git and Cargo generate and the vendored

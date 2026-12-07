@@ -37,6 +37,19 @@
 # score, cards and every other file under docs/ are checked, as is the
 # README.
 set -euo pipefail
+for arg in "$@"; do
+  case "$arg" in
+    --help|-h)
+      cat <<'EOF'
+Usage: bash scripts/check-copy.sh [--help|-h]
+
+Scan crates/, docs/, site/src/, README.md, and SECURITY.md for disallowed real-currency phrasing.
+Exits 0 if clean, 1 if violations are found.
+EOF
+      exit 0
+      ;;
+  esac
+done
 cd "$(dirname "$0")/.."
 
 sep='[[:space:]_-]'

@@ -221,7 +221,7 @@ fn ensure_no_existing_save_or_seal(dir: &Path) -> Result<(), EvalError> {
     }
     if !dir.is_dir() {
         return Err(EvalError::Usage(format!(
-            "refusing to overwrite non-directory Turn-0 path {}",
+            "refusing to overwrite existing write-once non-directory Turn-0 path {}",
             dir.display()
         )));
     }
@@ -233,7 +233,7 @@ fn ensure_no_existing_save_or_seal(dir: &Path) -> Result<(), EvalError> {
             && (name.ends_with(".save.json") || name.ends_with(".seal"))
         {
             return Err(EvalError::Usage(format!(
-                "refusing to overwrite existing Turn-0 save/seal file {}",
+                "refusing to overwrite existing write-once Turn-0 save/seal file {}",
                 entry.path().display()
             )));
         }
@@ -293,7 +293,7 @@ pub fn run_seed_block_with_git_sha(
     let manifest_path = opts.out_dir.join("seed_block_manifest.json");
     if manifest_path.exists() {
         return Err(EvalError::Usage(format!(
-            "refusing to overwrite existing seed-block manifest {}",
+            "refusing to overwrite existing write-once seed-block manifest {}",
             manifest_path.display()
         )));
     }
@@ -446,7 +446,7 @@ pub fn run_seed_block_with_git_sha(
                 let seats_path = opts.out_dir.join(&game.seats_file);
                 if seats_path.exists() {
                     return Err(EvalError::Usage(format!(
-                        "refusing to overwrite existing rotated seats file {}",
+                        "refusing to overwrite existing write-once rotated seats file {}",
                         seats_path.display()
                     )));
                 }

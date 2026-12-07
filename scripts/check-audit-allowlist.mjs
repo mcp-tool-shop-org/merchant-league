@@ -40,7 +40,17 @@
  */
 import { readFileSync, existsSync } from 'node:fs';
 
-const [, , auditReportPath, allowlistPath, npmAuditExitCodeArg, lockfilePath] = process.argv;
+const args = process.argv.slice(2);
+
+if (args.includes('--help') || args.includes('-h')) {
+  console.log(
+    'Usage: node scripts/check-audit-allowlist.mjs <audit-report.json> <allowlist.json> <npmAuditExitCode> [package-lock.json]\n\n' +
+      'Validate npm audit high/critical advisories against a time-boxed allowlist (fails closed on missing or invalid input).'
+  );
+  process.exit(0);
+}
+
+const [auditReportPath, allowlistPath, npmAuditExitCodeArg, lockfilePath] = args;
 
 if (!auditReportPath || !allowlistPath || npmAuditExitCodeArg === undefined) {
   console.error(

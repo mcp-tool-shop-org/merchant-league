@@ -529,10 +529,10 @@ impl From<ScorerError> for EvalError {
 impl ToStructuredError for EvalError {
     fn to_structured_error(&self) -> StructuredError {
         match self {
-            Self::Usage(_) => StructuredError::new(
+            Self::Usage(msg) => StructuredError::new(
                 self.code(),
                 self.to_string(),
-                "pass valid flags for `play`, `branch`, `select`, `seed-block`, `build-blind-inputs`, `verify-checkpoints`, `freeze`, `join`, or `report`; run `league-eval <subcommand> --help` or `league-eval --help`",
+                usage_error_hint(msg),
                 false,
             ),
             Self::InvalidSeatCount { .. } => StructuredError::new(
@@ -568,7 +568,7 @@ impl ToStructuredError for EvalError {
             Self::PrefixCacheEnabled(_) => StructuredError::new(
                 self.code(),
                 self.to_string(),
-                "disable per-request `cache_prompt`, host-RAM `--cache-ram 0`, and idle-slot caching `--no-cache-idle-slots` (or vLLM APC)",
+                "for `llama-server`, disable prompt caching (`--no-cache-prompt`, `--cache-ram 0`, `--no-cache-idle-slots`) and set `--serving-manifest` `cache_settings.per_request_cache_prompt: false`, `cache_settings.cache_ram_mib: 0`, and `cache_settings.cache_idle_slots: false`; for vLLM, pass `--no-enable-prefix-caching` and set `cache_settings.enable_prefix_caching: false`",
                 false,
             ),
             Self::ParallelSlotsExceeded(_) => StructuredError::new(
@@ -622,7 +622,7 @@ impl ToStructuredError for EvalError {
             Self::PromptTemplateFailed(_) => StructuredError::new(
                 self.code(),
                 self.to_string(),
-                "ensure the local server exposes `POST /apply-template` and returns `{ \"prompt\": ... }`",
+                "ensure the local server exposes `POST /apply-template` returning `{ \"prompt\": ... }`, verify seat `tokenize_url` / `endpoint_url` in `seats.json` derive a valid `/apply-template` URL, and if `llama-server --jinja` rejects `tools` or `tool_call_id`, configure `\"tool_call_id_format\": \"9char_alnum\"` on that seat in `seats.json`",
                 false,
             ),
             Self::PromptTemplateMismatch(_) => StructuredError::new(
@@ -664,7 +664,7 @@ impl ToStructuredError for EvalError {
             Self::MissingReplyTelemetry(_) => StructuredError::new(
                 self.code(),
                 self.to_string(),
-                "ensure `/apply-template`, `/tokenize`, and HTTP 200 `choices[0].logprobs.content` (`id` + 5 `top_logprobs`) telemetry are present",
+                "ensure `/apply-template`, `/tokenize`, `usage.prompt_tokens`, and HTTP 200 `choices[0].logprobs.content` (`id` + 5 `top_logprobs`) telemetry are present; target `llama-server` directly (not a proxy stripping logprobs, token `id`, or `usage.prompt_tokens`) and verify logprob token-ID support",
                 false,
             ),
             Self::InvalidActionCount(_) => StructuredError::new(
@@ -847,14 +847,54 @@ impl ToStructuredError for EvalError {
             Self::Scorer(err) => err.to_structured_error(),
             Self::Engine(err) => err.to_structured_error(),
             Self::Relay(err) => err.to_structured_error(),
-            Self::Io(_) => StructuredError::new(
-                self.code(),
-                self.to_string(),
-                "check directory permissions and disk space in the game or output path",
-                false,
-            ),
+            Self::Io(msg) => {
+                StructuredError::new(self.code(), self.to_string(), io_error_hint(msg), false)
+            }
         }
     }
+}
+
+fn usage_error_hint(msg: &str) -> &'static str {
+    if msg.starts_with("refusing to overwrite ") {
+        if msg.contains("report output") {
+            return "report outputs are write-once; pass a fresh --out directory or fresh --out-json / --out-text paths";
+        }
+        return "seed-block outputs are write-once; pass a fresh --out directory rather than overwriting existing files";
+    }
+    "pass valid flags for `play`, `branch`, `select`, `seed-block`, `build-blind-inputs`, `verify-checkpoints`, `freeze`, `join`, or `report`; run `league-eval <subcommand> --help` or `league-eval --help`"
+}
+
+fn io_error_hint(msg: &str) -> &'static str {
+    if msg.contains("relay seat error") {
+        return "inspect the seat's endpoint, local server health, timeout, and `relay/calls.jsonl` or `relay/seats/` logs for the underlying worker/HTTP failure";
+    }
+    if msg.contains("replayed scoreboard diverged") {
+        return "inspect the saved game state, engine build revision, and `eval-*.replay.json` log; live finalized scoreboard did not match deterministic replay";
+    }
+    if msg.starts_with("parse ") || msg.contains("invalid manifest JSON") {
+        return "verify the referenced JSON/JSONL file exists, is complete (not truncated), and conforms to the expected schema";
+    }
+    if msg.starts_with("encode ")
+        || msg.starts_with("serialize ")
+        || msg.starts_with("failed to serialize ")
+    {
+        return "inspect the in-memory record or observation payload being serialized to JSON";
+    }
+    if msg.contains("OS CSPRNG") {
+        return "check host OS entropy (getrandom) availability or pass an explicit `--bot-tie-seed`";
+    }
+    if msg.contains("non-UTF-8") {
+        return "rename input files to valid UTF-8 paths";
+    }
+    if msg.contains("already contains existing files")
+        || msg.contains("exists and is not a directory")
+    {
+        return "pass a fresh empty output directory for the flagged path rather than reusing an existing one";
+    }
+    if msg.contains("conflicting content-addressed checkpoint bytes") {
+        return "ensure input runs export identical checkpoint bytes for matching hashes or use separate `--out-checkpoints` directories";
+    }
+    "check directory permissions and disk space in the game or output path"
 }
 
 #[cfg(test)]
@@ -1022,5 +1062,65 @@ mod tests {
         assert!(ckpt_hint.contains("manifest.json"));
         assert!(ckpt_hint.contains("branch --list"));
         assert!(ckpt_hint.contains("outcome.json"));
+
+        let cache_hint = EvalError::PrefixCacheEnabled("cache on".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(cache_hint.contains("--no-cache-prompt"));
+        assert!(cache_hint.contains("--no-enable-prefix-caching"));
+        assert!(cache_hint.contains("cache_settings."));
+
+        let tpl_hint = EvalError::PromptTemplateFailed("rejected".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(tpl_hint.contains("tool_call_id_format"));
+        assert!(tpl_hint.contains("tokenize_url"));
+
+        let tele_hint = EvalError::MissingReplyTelemetry("missing id".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(tele_hint.contains("llama-server"));
+        assert!(tele_hint.contains("usage.prompt_tokens"));
+
+        let io_parse_hint = EvalError::Io("parse setup.json: eof".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(io_parse_hint.contains("JSON"));
+        assert!(!io_parse_hint.contains("disk space"));
+
+        let io_seat_hint = EvalError::Io("seat 'Foundry' relay seat error: http 500".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(io_seat_hint.contains("relay/calls.jsonl"));
+        assert!(!io_seat_hint.contains("disk space"));
+
+        let io_replay_hint = EvalError::Io("replayed scoreboard diverged from live".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(io_replay_hint.contains("deterministic replay"));
+        assert!(!io_replay_hint.contains("disk space"));
+
+        let io_fs_hint = EvalError::Io("read setup.json: permission denied".to_owned())
+            .to_structured_error()
+            .hint;
+        assert!(io_fs_hint.contains("disk space"));
+
+        let report_dup_hint = EvalError::Usage(
+            "refusing to overwrite existing write-once report output file out/report.json"
+                .to_owned(),
+        )
+        .to_structured_error()
+        .hint;
+        assert!(report_dup_hint.contains("write-once"));
+        assert!(report_dup_hint.contains("--out-json"));
+
+        let sb_dup_hint = EvalError::Usage(
+            "refusing to overwrite existing write-once seed-block manifest out/seed_block_manifest.json"
+                .to_owned(),
+        )
+        .to_structured_error()
+        .hint;
+        assert!(sb_dup_hint.contains("write-once"));
+        assert!(sb_dup_hint.contains("--out"));
     }
 }

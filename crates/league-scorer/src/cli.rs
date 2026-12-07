@@ -44,13 +44,19 @@ CANDIDATES OPTIONS:
   --state-id <id> --config <file> --scorer-seed <u64> --out <dir> [--verified-checkpoints <file>]
 
 NOTES:
-  `--freeze <file>` strictly requires `--verified-checkpoints <file>`
-  (`MISSING_VERIFIED_CHECKPOINTS` if omitted); `--verified-checkpoints <file>` may also be
-  passed without `--freeze`.
-  `--scorer-crate-dir <dir>` hashes the given crate source tree on disk, not the running binary
-  (with `--freeze`, defaults to the build-time `crates/league-scorer` path when omitted).
+  `--freeze <file>` reads a pre-registered `scorer_freeze.json` from `league-eval freeze`
+  and strictly requires `--verified-checkpoints <file>` (`MISSING_VERIFIED_CHECKPOINTS` if
+  omitted); `--verified-checkpoints <file>` may also be passed without `--freeze`.
+  `--scorer-crate-dir <dir>` applies only with `--freeze` (needed when running off the build
+  host; defaults to the build-time `crates/league-scorer` path) and hashes the given crate
+  source tree on disk, not the running binary.
   `--error-format` defaults to `text` and accepts `text` or `json` via `--error-format <val>`
   or `--error-format=<val>`, before or after the subcommand.
+
+EXIT CODES:
+  0  Clean completion (`EXIT_OK`)
+  1  Usage, config, or validation refusal (`EXIT_USER_ERROR`)
+  2  Runtime, I/O, or checkpoint integrity failure (`EXIT_RUNTIME_ERROR`)
 ";
 
 const SCORE_HELP_TEXT: &str = "\
@@ -68,21 +74,27 @@ REQUIRED:
   --out <dir>                   Fresh output root directory (writes `<out>/scores/*.json`)
 
 OPTIONS:
-  --freeze <file>               Optional write-once `scorer_freeze.json` pre-registration gate
+  --freeze <file>               Read pre-registered `scorer_freeze.json` (from `league-eval freeze`)
   --verified-checkpoints <file> Preflight `verified_checkpoints.json` from `verify-checkpoints`
-  --scorer-crate-dir <dir>      Source directory hashed on disk (defaults to build-time path)
+  --scorer-crate-dir <dir>      With `--freeze` only: crate dir hashed on disk (needed off host)
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-scorer` version
 
 NOTES:
-  `--freeze <file>` strictly requires `--verified-checkpoints <file>`
-  (`MISSING_VERIFIED_CHECKPOINTS` if omitted); `--verified-checkpoints <file>` may also be
-  passed without `--freeze`.
-  `--scorer-crate-dir <dir>` hashes the given crate source tree on disk, not the running binary
-  (with `--freeze`, defaults to the build-time `crates/league-scorer` path when omitted).
+  `--freeze <file>` reads (never writes) `scorer_freeze.json` from `league-eval freeze` and
+  strictly requires `--verified-checkpoints <file>` (`MISSING_VERIFIED_CHECKPOINTS` if omitted);
+  `--verified-checkpoints <file>` may also be passed without `--freeze`.
+  `--scorer-crate-dir <dir>` applies only with `--freeze` (needed when running off the build
+  host; defaults to the build-time `crates/league-scorer` path) and hashes the given crate
+  source tree on disk, not the running binary.
   `--error-format` defaults to `text` and accepts `text` or `json` via `--error-format <val>`
   or `--error-format=<val>`, before or after the subcommand.
+
+EXIT CODES:
+  0  Clean completion (`EXIT_OK`)
+  1  Usage, config, or validation refusal (`EXIT_USER_ERROR`)
+  2  Runtime, I/O, or checkpoint integrity failure (`EXIT_RUNTIME_ERROR`)
 ";
 
 const CANDIDATES_HELP_TEXT: &str = "\
@@ -110,11 +122,19 @@ OPTIONS:
   --version | -V                Print `league-scorer` version
 
 NOTES:
-  Batch scoring via `score --freeze <file>` strictly requires `--verified-checkpoints <file>`
-  (`MISSING_VERIFIED_CHECKPOINTS` if omitted), while `--scorer-crate-dir <dir>` hashes the
-  given crate source tree on disk, not the running binary.
+  `candidates` writes a single `<state_id>.json` candidate request from `--save-sha256` and
+  `--seal-sha256` inside `--checkpoints` (optionally cross-checked against
+  `--verified-checkpoints <file>`).
+  Unlike `score`, `candidates` does not accept `--freeze <file>` or `--scorer-crate-dir <dir>`
+  (for `score`, `--freeze` requires `--verified-checkpoints` -> `MISSING_VERIFIED_CHECKPOINTS`
+  and hashes the crate source tree on disk, not the running binary).
   `--error-format` defaults to `text` and accepts `text` or `json` via `--error-format <val>`
   or `--error-format=<val>`, before or after the subcommand.
+
+EXIT CODES:
+  0  Clean completion (`EXIT_OK`)
+  1  Usage, config, or validation refusal (`EXIT_USER_ERROR`)
+  2  Runtime, I/O, or checkpoint integrity failure (`EXIT_RUNTIME_ERROR`)
 ";
 
 /// CLI error output mode (`--error-format text|json`).
@@ -1003,4 +1023,40 @@ fn execute_score_command(
     writeln!(stdout, "scored_states={}", requests.len())
         .map_err(|e| ScorerError::Io(format!("write stdout: {e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_texts_document_exit_codes_freeze_semantics_and_fit_within_100_columns() {
+        for (name, text) in [
+            ("HELP_TEXT", HELP_TEXT),
+            ("SCORE_HELP_TEXT", SCORE_HELP_TEXT),
+            ("CANDIDATES_HELP_TEXT", CANDIDATES_HELP_TEXT),
+        ] {
+            assert!(text.contains("EXIT CODES:"), "{name} missing EXIT CODES");
+            assert!(text.contains("EXIT_OK"), "{name} missing EXIT_OK");
+            assert!(
+                text.contains("EXIT_USER_ERROR"),
+                "{name} missing EXIT_USER_ERROR"
+            );
+            assert!(
+                text.contains("EXIT_RUNTIME_ERROR"),
+                "{name} missing EXIT_RUNTIME_ERROR"
+            );
+            for line in text.lines() {
+                assert!(
+                    line.chars().count() <= 100,
+                    "{name} line exceeds 100 cols ({}): {line}",
+                    line.chars().count()
+                );
+            }
+        }
+        assert!(SCORE_HELP_TEXT.contains("Read pre-registered `scorer_freeze.json`"));
+        assert!(SCORE_HELP_TEXT.contains("With `--freeze` only"));
+        assert!(SCORE_HELP_TEXT.contains("reads (never writes)"));
+        assert!(CANDIDATES_HELP_TEXT.contains("does not accept `--freeze <file>`"));
+    }
 }

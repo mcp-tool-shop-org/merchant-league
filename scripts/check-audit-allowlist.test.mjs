@@ -324,3 +324,16 @@ test('CI runs these tests and the gate in the Site build step, and triggers on t
   assert.ok(ci.includes('      - "scripts/**"\n'));
   assert.ok(ci.includes('      - ".github/audit-allowlist.json"\n'));
 });
+
+for (const flag of ['--help', '-h']) {
+  test(`passing ${flag} prints usage to stdout and exits 0`, () => {
+    const res = spawnSync(process.execPath, [SCRIPT, flag], {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 60_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stderr, '');
+    assert.match(res.stdout, /^Usage: node scripts\/check-audit-allowlist\.mjs/);
+  });
+}
