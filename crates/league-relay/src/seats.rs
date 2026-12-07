@@ -207,6 +207,10 @@ struct SeatEntryWire {
     scratchpad: Option<bool>,
     #[serde(default)]
     tool_call_id_format: Option<ToolCallIdFormat>,
+    #[serde(default)]
+    tool_round_max_output_tokens: Option<u32>,
+    #[serde(default)]
+    schema_commit_max_output_tokens: Option<u32>,
 }
 
 /// Validated parameters for a `local` OpenAI-compatible seat (such as vLLM on the VM).
@@ -234,6 +238,10 @@ pub struct LocalSeat {
     pub reasoning: Option<SeatReasoningConfig>,
     /// Wire `tool_call_id` normalization override (`auto` by default).
     pub tool_call_id_format: ToolCallIdFormat,
+    /// Optional `max_tokens` override applied only on active tool-bearing rounds (`local` seats only).
+    pub tool_round_max_output_tokens: Option<u32>,
+    /// Optional `max_tokens` override applied only on `SCHEMA_COMMIT` rounds (`local` seats only).
+    pub schema_commit_max_output_tokens: Option<u32>,
 }
 
 /// Validated parameters for an `openrouter` seat.
@@ -383,9 +391,11 @@ impl SeatFile {
                         || entry.max_gpu_secs_per_call.is_some()
                         || entry.reasoning.is_some()
                         || entry.tool_call_id_format.is_some()
+                        || entry.tool_round_max_output_tokens.is_some()
+                        || entry.schema_commit_max_output_tokens.is_some()
                     {
                         return Err(RelayError::SeatConfig(format!(
-                            "manual 'file' seat '{}' must not set base_url, cost estimates, reasoning, or tool_call_id_format",
+                            "manual 'file' seat '{}' must not set base_url, cost estimates, reasoning, tool_call_id_format, tool_round_max_output_tokens, or schema_commit_max_output_tokens",
                             entry.guild
                         )));
                     }
@@ -408,6 +418,18 @@ impl SeatFile {
                     if entry.tool_call_id_format.is_some() {
                         return Err(RelayError::SeatConfig(format!(
                             "openrouter seat '{}' must not set 'tool_call_id_format'",
+                            entry.guild
+                        )));
+                    }
+                    if entry.tool_round_max_output_tokens.is_some() {
+                        return Err(RelayError::SeatConfig(format!(
+                            "openrouter seat '{}' must not set 'tool_round_max_output_tokens'",
+                            entry.guild
+                        )));
+                    }
+                    if entry.schema_commit_max_output_tokens.is_some() {
+                        return Err(RelayError::SeatConfig(format!(
+                            "openrouter seat '{}' must not set 'schema_commit_max_output_tokens'",
                             entry.guild
                         )));
                     }
@@ -505,6 +527,19 @@ impl SeatFile {
                         )));
                     }
 
+                    if entry.tool_round_max_output_tokens == Some(0) {
+                        return Err(RelayError::SeatConfig(format!(
+                            "local seat '{}' requires positive 'tool_round_max_output_tokens'",
+                            entry.guild
+                        )));
+                    }
+                    if entry.schema_commit_max_output_tokens == Some(0) {
+                        return Err(RelayError::SeatConfig(format!(
+                            "local seat '{}' requires positive 'schema_commit_max_output_tokens'",
+                            entry.guild
+                        )));
+                    }
+
                     if let Some(ref r) = entry.reasoning {
                         validate_local_seat_reasoning(&entry.guild, r)?;
                     }
@@ -522,6 +557,8 @@ impl SeatFile {
                         max_gpu_secs_per_call,
                         reasoning: entry.reasoning,
                         tool_call_id_format: entry.tool_call_id_format.unwrap_or_default(),
+                        tool_round_max_output_tokens: entry.tool_round_max_output_tokens,
+                        schema_commit_max_output_tokens: entry.schema_commit_max_output_tokens,
                     })
                 }
             };
@@ -1341,6 +1378,129 @@ mod tests {
                 "expected invalid local_reasoning_budget_key '{bad_key}' to be rejected"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn local_per_round_max_output_tokens_parsing_and_validation() -> Result<(), RelayError> {
+        let default_json = serde_json::json!({
+            "seats": [{
+                "guild": "Saltworks",
+                "backend": "local",
+                "base_url": "http://127.0.0.1:8000",
+                "model": "Qwen/Qwen3-14B",
+                "temperature": 0.3,
+                "max_output_tokens": 512,
+                "timeout_secs": 5.0,
+                "max_gpu_secs_per_call": 10.0
+            }]
+        })
+        .to_string();
+        let parsed_default = SeatFile::from_json_str(&default_json, None)?;
+        let SeatBackend::Local(local_default) = &parsed_default.seats[0].backend else {
+            return Err(RelayError::SeatConfig("expected local seat".to_owned()));
+        };
+        assert_eq!(local_default.tool_round_max_output_tokens, None);
+        assert_eq!(local_default.schema_commit_max_output_tokens, None);
+
+        let override_json = serde_json::json!({
+            "seats": [{
+                "guild": "Saltworks",
+                "backend": "local",
+                "base_url": "http://127.0.0.1:8000",
+                "model": "Qwen/Qwen3-14B",
+                "temperature": 0.3,
+                "max_output_tokens": 512,
+                "tool_round_max_output_tokens": 256,
+                "schema_commit_max_output_tokens": 384,
+                "timeout_secs": 5.0,
+                "max_gpu_secs_per_call": 10.0
+            }]
+        })
+        .to_string();
+        let parsed_override = SeatFile::from_json_str(&override_json, None)?;
+        let SeatBackend::Local(local_override) = &parsed_override.seats[0].backend else {
+            return Err(RelayError::SeatConfig("expected local seat".to_owned()));
+        };
+        assert_eq!(local_override.max_output_tokens, 512);
+        assert_eq!(local_override.tool_round_max_output_tokens, Some(256));
+        assert_eq!(local_override.schema_commit_max_output_tokens, Some(384));
+
+        for bad_json in [
+            serde_json::json!({
+                "seats": [{
+                    "guild": "Saltworks",
+                    "backend": "local",
+                    "base_url": "http://127.0.0.1:8000",
+                    "model": "Qwen/Qwen3-14B",
+                    "temperature": 0.3,
+                    "max_output_tokens": 512,
+                    "tool_round_max_output_tokens": 0,
+                    "timeout_secs": 5.0,
+                    "max_gpu_secs_per_call": 10.0
+                }]
+            }),
+            serde_json::json!({
+                "seats": [{
+                    "guild": "Saltworks",
+                    "backend": "local",
+                    "base_url": "http://127.0.0.1:8000",
+                    "model": "Qwen/Qwen3-14B",
+                    "temperature": 0.3,
+                    "max_output_tokens": 512,
+                    "schema_commit_max_output_tokens": 0,
+                    "timeout_secs": 5.0,
+                    "max_gpu_secs_per_call": 10.0
+                }]
+            }),
+            serde_json::json!({
+                "seats": [{
+                    "guild": "Saltworks",
+                    "backend": "openrouter",
+                    "model": "google/gemini-2.5-pro-06-05",
+                    "temperature": 0.3,
+                    "max_output_tokens": 512,
+                    "tool_round_max_output_tokens": 256,
+                    "timeout_secs": 5.0,
+                    "max_cost_per_call": 0.05
+                }]
+            }),
+            serde_json::json!({
+                "seats": [{
+                    "guild": "Saltworks",
+                    "backend": "openrouter",
+                    "model": "google/gemini-2.5-pro-06-05",
+                    "temperature": 0.3,
+                    "max_output_tokens": 512,
+                    "schema_commit_max_output_tokens": 256,
+                    "timeout_secs": 5.0,
+                    "max_cost_per_call": 0.05
+                }]
+            }),
+            serde_json::json!({
+                "seats": [{
+                    "guild": "Saltworks",
+                    "backend": "file",
+                    "tool_round_max_output_tokens": 256
+                }]
+            }),
+            serde_json::json!({
+                "seats": [{
+                    "guild": "Saltworks",
+                    "backend": "file",
+                    "schema_commit_max_output_tokens": 256
+                }]
+            }),
+        ] {
+            let err = SeatFile::from_json_str(&bad_json.to_string(), None)
+                .err()
+                .unwrap_or_else(|| panic!("expected rejection for {bad_json}"));
+            assert!(
+                matches!(err, RelayError::SeatConfig(_)),
+                "expected SeatConfig error, got {err:?}"
+            );
+        }
+
         Ok(())
     }
 }
