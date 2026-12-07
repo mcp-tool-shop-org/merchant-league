@@ -288,7 +288,7 @@
       "confidence": "low",
       "highWater": null,
       "name": "league-steward",
-      "qualifyingSourceCommits": 21,
+      "qualifyingSourceCommits": 22,
       "rebaseline": null
     },
     {
@@ -494,8 +494,8 @@
         "path": "SHIP_GATE.md"
       },
       {
-        "commits": 112,
-        "lines": 2453,
+        "commits": 113,
+        "lines": 2459,
         "path": "atlas/README.md"
       },
       {
@@ -504,18 +504,18 @@
         "path": "atlas/boundaries.yaml"
       },
       {
-        "commits": 112,
-        "lines": 9190,
+        "commits": 113,
+        "lines": 9204,
         "path": "atlas/page.json"
       },
       {
-        "commits": 112,
-        "lines": 33715,
+        "commits": 113,
+        "lines": 33866,
         "path": "atlas/statistics.json"
       },
       {
-        "commits": 112,
-        "lines": 174487,
+        "commits": 113,
+        "lines": 175083,
         "path": "atlas/structure.json"
       },
       {
@@ -1654,8 +1654,8 @@
         "path": "crates/league-steward/src/reserve.rs"
       },
       {
-        "commits": 23,
-        "lines": 13970,
+        "commits": 25,
+        "lines": 14990,
         "path": "crates/league-steward/src/steward.rs"
       },
       {
@@ -1764,8 +1764,8 @@
         "path": "docs/design.md"
       },
       {
-        "commits": 17,
-        "lines": 241,
+        "commits": 18,
+        "lines": 243,
         "path": "docs/eval-harness.md"
       },
       {
@@ -4164,9 +4164,9 @@
     "level": "low",
     "reason": "fewer than 25 source files reach 10 revisions in the window"
   },
-  "generatedAt": "2026-12-06T23:41:01.076Z",
+  "generatedAt": "2026-12-07T00:12:52.029Z",
   "generatedFrom": {
-    "commit": "1fb887a66d40d972fad4dfd8e2c5f31357dfeca1"
+    "commit": "73e0879b507bc80bb39acb3aef2636a8cb30f16a"
   },
   "packageImports": {
     "filesWithLeftOutImports": 0,
@@ -4383,43 +4383,43 @@
     {
       "a": "atlas/README.md",
       "b": "atlas/page.json",
-      "either": 92,
-      "shared": 92,
+      "either": 93,
+      "shared": 93,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/statistics.json",
-      "either": 92,
-      "shared": 92,
+      "either": 93,
+      "shared": 93,
       "strength": 1
     },
     {
       "a": "atlas/README.md",
       "b": "atlas/structure.json",
-      "either": 92,
-      "shared": 92,
+      "either": 93,
+      "shared": 93,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/statistics.json",
-      "either": 92,
-      "shared": 92,
+      "either": 93,
+      "shared": 93,
       "strength": 1
     },
     {
       "a": "atlas/page.json",
       "b": "atlas/structure.json",
-      "either": 92,
-      "shared": 92,
+      "either": 93,
+      "shared": 93,
       "strength": 1
     },
     {
       "a": "atlas/statistics.json",
       "b": "atlas/structure.json",
-      "either": 92,
-      "shared": 92,
+      "either": 93,
+      "shared": 93,
       "strength": 1
     },
     {
@@ -4551,9 +4551,9 @@
     {
       "a": "crates/league-eval/tests/addendum_item9.rs",
       "b": "docs/eval-harness.md",
-      "either": 13,
+      "either": 14,
       "shared": 7,
-      "strength": 0.538462
+      "strength": 0.5
     },
     {
       "a": "crates/league-eval/tests/scorer_s3a_pipeline.rs",
@@ -4978,9 +4978,9 @@
     {
       "a": "crates/league-steward/src/steward.rs",
       "b": "crates/league-steward/src/table_server.rs",
-      "either": 20,
+      "either": 21,
       "shared": 11,
-      "strength": 0.55
+      "strength": 0.52381
     },
     {
       "a": "crates/league-tui/src/host.rs",
@@ -5021,16 +5021,16 @@
     "floor": "fallen",
     "floorHeld": true,
     "floorTrigger": "revision-depth",
-    "headDate": "2026-12-06T18:39:38-05:00",
+    "headDate": "2026-12-06T19:11:47-05:00",
     "inScopeFiles": 748,
     "pinnedStart": null,
     "priorFloor": "fallen",
-    "qualifyingCommits": 163,
+    "qualifyingCommits": 165,
     "qualifyingMinimum": 30,
     "revisions": 5,
     "shared": 10,
     "sharedFloorUsed": 3,
-    "since": "2026-06-09T23:39:38.000Z",
+    "since": "2026-06-10T00:11:47.000Z",
     "sourceExtensions": [
       ".js",
       ".mjs",
