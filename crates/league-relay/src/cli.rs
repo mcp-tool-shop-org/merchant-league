@@ -92,64 +92,88 @@ impl ErrorFormat {
 }
 
 /// Usage text printed for `--help`.
-pub const USAGE_TEXT: &str = "\
-Usage:
-  league-relay turn --game-dir <dir> --day <DD> --round <talk|act> --seats <file> [options]
-  league-relay prebook-check --seats <file> --wrapper <path> [--response-schema <path>] [options]
-  league-relay whisper-tick --table-keys <file> --envelopes <file> --out-dir <dir> --table-id <id> --turn <N> --sub-round <K> [options]
-  league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--allow-loopback-http] [--export-replay[=<file>]] [--export-transcript[=<file>]] [options]
-
-Options:
-  --game-dir <dir>                 Game directory containing to-seat/ and relay/ artifacts (`turn`, optional in `whisper-tick` with `--day` + `--batna-file`)
-  --day <DD>                       Two-digit market day identifier (`turn`, or paired with `--game-dir` + `--batna-file` in `whisper-tick`)
-  --round <talk|act>               Round phase (`turn`)
-  --seats <file>                   Path to seats.json config (`turn`, `prebook-check`)
-  --wrapper <path>                 System wrapper markdown sent as role='system' (required on turn 1)
-  --memory-mode <mode>             Prompt memory mode: snapshot (default), emc, or full
-  --response-schema <path>         Optional JSON Schema file sent in response_format (json_schema)
-  --scratchpad                     Require persistent scratchpad notes (requires snapshot mode + schema)
-  --no-scratchpad                  Disable persistent scratchpad notes for this run
-  --mixed-scratchpad-arm           Permit a deliberate arm mixing scratchpad and no-scratchpad seats
-  --cap-gpu-secs <n>               Cumulative GPU-seconds ceiling for local OpenAI-compatible seats
-  --allow-vm-host <host>           Additional VM-local server address permitted in local seat base_url
-  --live                           Permit live OpenRouter calls (requires OPENROUTER_API_KEY and --cap-credits)
-  --cap-credits <n>                Cumulative credit cap checked against relay/calls.jsonl before each call
-  --mock-dir <dir>                 Run against canned offline responses in <dir>/responses.json
-  --preview-tool <off|control|on>  Select act-round drafting or what-if preview tool (off default; prebook-check validates Act-round setup)
-  --communication <talk>           Communication mode for Play runs (only 'talk' is permitted; 'silent' is reserved for league-eval)
-  --table-keys <file>              Path to WhisperTableConfig JSON (`whisper-tick`)
-  --envelopes <file>               Path to signed whisper envelopes JSON array/object (`whisper-tick`)
-  --out-dir <dir>                  Output directory for released whisper-tick batches (`whisper-tick`)
-  --table-id <id>                  Non-negative table ID matching table-keys (`whisper-tick`)
-  --turn <N>                       Turn number >= 1 (`whisper-tick`)
-  --sub-round <K>                  Discrete sub-round number >= 1 (`whisper-tick`)
-  --state-file <file>              Optional watermark state snapshot JSON (`whisper-tick`)
-  --batna-file <file>              BATNA context JSON when auditing with `--game-dir` + `--day` (`whisper-tick`)
-  --join <table-url>               Join a Game Mode table (https:// or loopback http://) as a disclosed SEAT_AI_SYNDICATE seat
-  --seat <0..=5>                   Seat index to claim when joining a Game Mode table
-  --save-dir <dir>                 Local save/keystore directory for remote --join (.league/ lives inside). On Windows, `--save-dir` should sit inside a user-owned folder because `.league/` inherits its parent folder's permissions.
-  --preset <season|live-club>      Expected turn-pace preset (Season Mode 12h or Live Club 10m turns)
-  --allow-loopback-http            Permit http://localhost in addition to literal 127.0.0.1 / [::1] for local testing
-  --export-replay[=<file>]         Opt-in replay JSON export at season close (`game-<table_id>.replay.json` by default)
-  --export-transcript[=<file>]     Opt-in scrubbed conversation transcript export at season close (off by default)
-  --error-format <text|json>       Error output encoding on stderr: text (default) or json
-  --log-level <level>              Log verbosity: silent, normal (default), verbose, or debug (or LEAGUE_LOG_LEVEL)
-  -q, --silent                     Shorthand for --log-level silent
-  -v, --verbose                    Shorthand for --log-level verbose (timings and cap accounting)
-  --debug                          Shorthand for --log-level debug (redacted transport, hash, lock metadata, backtrace)
-  -h, --help                       Print this help message
-
-Seats JSON (local overrides):
-  tool_call_id_format                  Local seats only: auto|9char_alnum|verbatim (default: auto)
-  reasoning.local_reasoning_budget_key Optional [A-Za-z_][A-Za-z0-9_]* wire field override for budget_tokens
-
-Exit codes:
-  0  ok (EXIT_OK)
-  1  user or configuration error (EXIT_USER_ERROR)
-  2  runtime error (EXIT_RUNTIME_ERROR, incl. PREBOOK_CHECK_FAILED, UNRECORDED_CHARGE, zero-clean turn)
-  3  partial success (EXIT_PARTIAL_SUCCESS: turn recorded cleanly with >= 1 clean and >= 1 failed seat)
-  4  turn lock busy or invalid (EXIT_TURN_LOCKED: TURN_LOCKED)
-";
+pub const USAGE_TEXT: &str = concat!(
+    "league-relay ",
+    env!("CARGO_PKG_VERSION"),
+    " - Merchant League seat relay & whisper-tick CLI\n\n\
+Usage:\n\
+  league-relay turn --game-dir <dir> --day <DD> --round <talk|act>\n\
+      --seats <file> [options]\n\
+  league-relay prebook-check --seats <file> --wrapper <path>\n\
+      [--response-schema <path>] [options]\n\
+  league-relay whisper-tick --table-keys <file> --envelopes <file>\n\
+      --out-dir <dir> --table-id <id> --turn <N> --sub-round <K>\n\
+      [options]\n\
+  league-relay [join] --join <table-url> --seat <0..=5>\n\
+      --save-dir <dir> [--preset <season|live-club>]\n\
+      [--allow-loopback-http] [--export-replay[=<file>]]\n\
+      [--export-transcript[=<file>]] [options]\n\
+\n\
+Options:\n\
+  --game-dir <dir>                 Game directory with to-seat/ and relay/ artifacts (`turn`;\n\
+                                   optional in `whisper-tick` with `--day` + `--batna-file`)\n\
+  --day <DD>                       Two-digit market day (`turn`, or paired with `--game-dir`\n\
+                                   + `--batna-file` in `whisper-tick`)\n\
+  --round <talk|act>               Round phase (`turn`)\n\
+  --seats <file>                   Path to seats.json config (`turn`, `prebook-check`)\n\
+  --wrapper <path>                 System wrapper markdown sent as role='system' (turn 1)\n\
+  --memory-mode <mode>             Prompt memory mode: snapshot (default), emc, or full\n\
+  --response-schema <path>         Optional JSON Schema sent in response_format (json_schema)\n\
+  --scratchpad                     Require persistent scratchpad notes (snapshot + schema)\n\
+  --no-scratchpad                  Disable persistent scratchpad notes for this run\n\
+  --mixed-scratchpad-arm           Permit mixing scratchpad and no-scratchpad seats\n\
+  --cap-gpu-secs <n>               Cumulative GPU-secs cap for local OpenAI-compat seats\n\
+  --allow-vm-host <host>           Extra VM-local server address allowed in local base_url\n\
+  --live                           Permit live OpenRouter calls (OPENROUTER_API_KEY + cap)\n\
+  --cap-credits <n>                Cumulative credit cap checked in relay/calls.jsonl\n\
+  --mock-dir <dir>                 Run against canned responses in <dir>/responses.json\n\
+  --preview-tool <off|control|on>  Act-round drafting or what-if preview tool (off default;\n\
+                                   prebook-check validates Act-round setup)\n\
+  --communication <talk>           Play communication mode (only 'talk'; 'silent' is for\n\
+                                   league-eval)\n\
+  --table-keys <file>              Path to WhisperTableConfig JSON (`whisper-tick`)\n\
+  --envelopes <file>               Path to signed whisper envelopes JSON (`whisper-tick`)\n\
+  --out-dir <dir>                  Output directory for released batches (`whisper-tick`)\n\
+  --table-id <id>                  Non-negative table ID matching table-keys\n\
+  --turn <N>                       Turn number >= 1 (`whisper-tick`)\n\
+  --sub-round <K>                  Discrete sub-round number >= 1 (`whisper-tick`)\n\
+  --state-file <file>              Optional watermark state snapshot JSON (`whisper-tick`)\n\
+  --batna-file <file>              BATNA context JSON with `--game-dir` + `--day`\n\
+  --join <table-url>               Join Game Mode table (https:// or loopback http://) as\n\
+                                   a disclosed SEAT_AI_SYNDICATE seat\n\
+  --seat <0..=5>                   Seat index to claim when joining a Game Mode table\n\
+  --save-dir <dir>                 Local save/keystore dir for --join (.league/ inside).\n\
+                                   On Windows, place `--save-dir` inside a user-owned folder\n\
+                                   because `.league/` inherits its parent folder's permissions.\n\
+  --preset <season|live-club>      Expected turn-pace preset (Season 12h / Live Club 10m)\n\
+  --allow-loopback-http            Permit http://localhost alongside 127.0.0.1 / [::1]\n\
+  --export-replay[=<file>]         Opt-in replay JSON export at season close (default:\n\
+                                   `game-<table_id>.replay.json`)\n\
+  --export-transcript[=<file>]     Opt-in scrubbed transcript export at season close\n\
+                                   (off by default)\n\
+  --error-format <text|json>       Error encoding on stderr: text (default) or json\n\
+  --log-level <level>              Log verbosity: silent, normal (default), verbose, debug\n\
+                                   (or LEAGUE_LOG_LEVEL)\n\
+  -q, --silent                     Shorthand for --log-level silent\n\
+  -v, --verbose                    Shorthand for --log-level verbose (timings & caps)\n\
+  --debug                          Shorthand for --log-level debug (redacted transport,\n\
+                                   hash, lock metadata, backtrace)\n\
+  -h, --help                       Print this help message\n\
+\n\
+Seats JSON (local overrides):\n\
+  tool_call_id_format                   Local seats only: auto|9char_alnum|verbatim\n\
+                                        (default: auto)\n\
+  reasoning.local_reasoning_budget_key  Optional [A-Za-z_][A-Za-z0-9_]* wire field\n\
+                                        override for budget_tokens\n\
+\n\
+Exit codes:\n\
+  0  ok (EXIT_OK)\n\
+  1  user or configuration error (EXIT_USER_ERROR)\n\
+  2  runtime error (EXIT_RUNTIME_ERROR, incl. PREBOOK_CHECK_FAILED, UNRECORDED_CHARGE,\n\
+     zero-clean turn)\n\
+  3  partial success (EXIT_PARTIAL_SUCCESS: turn recorded with >= 1 clean & >= 1 failed)\n\
+  4  turn lock busy or invalid (EXIT_TURN_LOCKED: TURN_LOCKED)\n"
+);
 
 /// Parsed command-line request.
 #[allow(clippy::large_enum_variant)]
@@ -3263,6 +3287,17 @@ mod silent_flag_tests {
 
     #[test]
     fn usage_text_and_subcommand_errors_document_all_commands_and_whisper_tick_flags() {
+        assert!(
+            USAGE_TEXT.starts_with(concat!("league-relay ", env!("CARGO_PKG_VERSION"), " - ")),
+            "USAGE_TEXT missing version header: {USAGE_TEXT}"
+        );
+        for line in USAGE_TEXT.lines() {
+            assert!(
+                line.chars().count() <= 96,
+                "USAGE_TEXT line exceeded 96 cols ({}): {line}",
+                line.chars().count()
+            );
+        }
         for flag in [
             "--table-keys",
             "--envelopes",

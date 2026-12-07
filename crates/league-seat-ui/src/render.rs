@@ -64,6 +64,203 @@ fn fill_records_partner_delivery(f: &FillRecord) -> bool {
     }
 }
 
+fn center_zone_inner_width(viewport: ViewportSize) -> usize {
+    if viewport.width >= 100 && viewport.height >= 30 {
+        ((usize::from(viewport.width) * 44) / 100).saturating_sub(2)
+    } else {
+        usize::from(viewport.width).saturating_sub(2)
+    }
+}
+
+fn drawer_zone_inner_width(viewport: ViewportSize) -> usize {
+    if viewport.width >= 100 && viewport.height >= 30 {
+        ((usize::from(viewport.width) * 26) / 100).saturating_sub(2)
+    } else {
+        usize::from(viewport.width).saturating_sub(2)
+    }
+}
+
+fn wrap_plain_lines(text: &str, max_width: usize, cont_indent: &str) -> Vec<String> {
+    if max_width == 0 || text.chars().count() <= max_width {
+        return vec![text.to_owned()];
+    }
+    let lead_spaces = text.bytes().take_while(|&b| b == b' ').count();
+    let first_prefix = &text[..lead_spaces];
+    let rest = &text[lead_spaces..];
+    if rest.is_empty() {
+        return vec![first_prefix.chars().take(max_width).collect()];
+    }
+
+    let cont_len = cont_indent.chars().count();
+    let first_len = first_prefix.chars().count();
+    let mut out = Vec::new();
+    let mut cur = if first_len < max_width {
+        first_prefix.to_owned()
+    } else {
+        String::new()
+    };
+    let mut cur_len = if first_len < max_width { first_len } else { 0 };
+    let mut cur_has_word = false;
+
+    for word in rest.split(' ') {
+        if word.is_empty() {
+            continue;
+        }
+        let wlen = word.chars().count();
+        let sep = usize::from(cur_has_word);
+        if cur_len + sep + wlen <= max_width {
+            if cur_has_word {
+                cur.push(' ');
+                cur_len += 1;
+            }
+            cur.push_str(word);
+            cur_len += wlen;
+            cur_has_word = true;
+            continue;
+        }
+
+        if cur_has_word {
+            out.push(cur);
+            cur = if cont_len < max_width {
+                cont_indent.to_owned()
+            } else {
+                String::new()
+            };
+            cur_len = if cont_len < max_width { cont_len } else { 0 };
+            cur_has_word = false;
+        }
+
+        if cur_len + wlen <= max_width {
+            cur.push_str(word);
+            cur_len += wlen;
+            cur_has_word = true;
+        } else if wlen <= max_width {
+            cur.clear();
+            cur.push_str(word);
+            cur_len = wlen;
+            cur_has_word = true;
+        } else {
+            let word_chars: Vec<char> = word.chars().collect();
+            let mut pos = 0_usize;
+            while pos < word_chars.len() {
+                let avail = max_width.saturating_sub(cur_len).max(1);
+                let take = avail.min(word_chars.len() - pos);
+                for ch in &word_chars[pos..pos + take] {
+                    cur.push(*ch);
+                }
+                pos += take;
+                if pos < word_chars.len() {
+                    out.push(cur);
+                    cur = if cont_len < max_width {
+                        cont_indent.to_owned()
+                    } else {
+                        String::new()
+                    };
+                    cur_len = if cont_len < max_width { cont_len } else { 0 };
+                    cur_has_word = false;
+                } else {
+                    cur_len += take;
+                    cur_has_word = true;
+                }
+            }
+        }
+    }
+
+    if cur_has_word || out.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn push_wrapped_plain(
+    rows: &mut Vec<ViewRow>,
+    text: String,
+    max_width: usize,
+    cont_indent: &str,
+) {
+    for line in wrap_plain_lines(&text, max_width, cont_indent) {
+        rows.push(ViewRow::from_plain(line));
+    }
+}
+
+fn push_wrapped_styled(
+    rows: &mut Vec<ViewRow>,
+    text: String,
+    max_width: usize,
+    cont_indent: &str,
+    style: ViewStyle,
+) {
+    for line in wrap_plain_lines(&text, max_width, cont_indent) {
+        rows.push(ViewRow::from_spans(vec![ViewSpan::styled(line, style)]));
+    }
+}
+
+fn push_chunked_plain(rows: &mut Vec<ViewRow>, text: &str, max_width: usize) {
+    if max_width == 0 || text.chars().count() <= max_width {
+        rows.push(ViewRow::from_plain(text.to_owned()));
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for chunk in chars.chunks(max_width.max(1)) {
+        let line: String = chunk.iter().collect();
+        rows.push(ViewRow::from_plain(line));
+    }
+}
+
+fn push_wrapped_chips(rows: &mut Vec<ViewRow>, label: &str, chips: &[String], max_width: usize) {
+    let full = format!("{label} {}", chips.join(" | "));
+    if max_width == 0 || full.chars().count() <= max_width {
+        rows.push(ViewRow::from_plain(full));
+        return;
+    }
+    let label_len = label.chars().count();
+    let mut cur = label.to_owned();
+    let mut cur_len = label_len;
+    let mut cur_has_chip = false;
+    let mut cur_has_label = true;
+
+    for chip in chips {
+        let chip_len = chip.chars().count();
+        let sep = if cur_has_chip {
+            " | "
+        } else if cur_has_label {
+            " "
+        } else {
+            ""
+        };
+        let sep_len = sep.chars().count();
+        if cur_len + sep_len + chip_len <= max_width {
+            cur.push_str(sep);
+            cur.push_str(chip);
+            cur_len += sep_len + chip_len;
+            cur_has_chip = true;
+            cur_has_label = false;
+        } else {
+            rows.push(ViewRow::from_plain(cur));
+            if 2 + chip_len <= max_width {
+                cur = format!("  {chip}");
+                cur_len = 2 + chip_len;
+                cur_has_chip = true;
+                cur_has_label = false;
+            } else if chip_len <= max_width {
+                cur = chip.clone();
+                cur_len = chip_len;
+                cur_has_chip = true;
+                cur_has_label = false;
+            } else {
+                push_wrapped_plain(rows, format!("  {chip}"), max_width, "  ");
+                cur = "  ".to_owned();
+                cur_len = 2;
+                cur_has_chip = false;
+                cur_has_label = false;
+            }
+        }
+    }
+    if cur_has_chip || cur_has_label {
+        rows.push(ViewRow::from_plain(cur));
+    }
+}
+
 fn strip_style_colors(style: &mut ViewStyle) {
     style.fg = ViewColor::Reset;
     style.bg = ViewColor::Reset;
@@ -603,6 +800,7 @@ pub(crate) fn build_turn_screen(
                 commodities,
                 state.plain_codes,
                 state.clock_display,
+                viewport,
             ),
         },
         ViewZonePanel {
@@ -611,11 +809,11 @@ pub(crate) fn build_turn_screen(
         },
         ViewZonePanel {
             zone: ViewZoneId::CenterTabs,
-            panel: build_center_tabs_panel(obs, state, commodities),
+            panel: build_center_tabs_panel(obs, state, commodities, viewport),
         },
         ViewZonePanel {
             zone: ViewZoneId::PrivateDrawer,
-            panel: build_private_drawer_panel(obs, state, commodities),
+            panel: build_private_drawer_panel(obs, state, commodities, viewport),
         },
     ];
 
@@ -723,8 +921,10 @@ fn build_header_panel(
     commodities: Option<&CommodityDisplayMap>,
     plain_codes: bool,
     clock: TurnClockDisplay,
+    viewport: ViewportSize,
 ) -> ViewPanel {
-    let active_role = obs
+    let inner_w = usize::from(viewport.width).saturating_sub(2);
+    let active_role_full = obs
         .seats
         .get(usize::from(obs.seat))
         .map(|s| match s.identity {
@@ -732,20 +932,108 @@ fn build_header_panel(
             SeatIdentity::AiSyndicate => "ClubBot (AiSyndicate)",
         })
         .unwrap_or("Human");
+    let active_role_short = obs
+        .seats
+        .get(usize::from(obs.seat))
+        .map(|s| match s.identity {
+            SeatIdentity::Human => "Human",
+            SeatIdentity::AiSyndicate => "ClubBot",
+        })
+        .unwrap_or("Human");
+    let guild = guild_name_for_seat(obs.seat);
+    let title_full = format!(
+        "Merchant League — Table #{} | Turn {} | {:?} | Seat {} ({}) [{}]",
+        obs.table_id.0, obs.turn, obs.phase, obs.seat, guild, active_role_full
+    );
+    let title_med = format!(
+        "Merchant League — Table #{} | Turn {} | {:?} | S{} ({}) [{}]",
+        obs.table_id.0, obs.turn, obs.phase, obs.seat, guild, active_role_short
+    );
+    let title_compact = format!(
+        "League T#{} | T{} | {:?} | S{} ({}) [{}]",
+        obs.table_id.0, obs.turn, obs.phase, obs.seat, guild, active_role_short
+    );
+    let title_min = format!(
+        "ML #{} T{} {:?} S{} [{}]",
+        obs.table_id.0, obs.turn, obs.phase, obs.seat, active_role_short
+    );
+    let header_title = if title_full.chars().count() <= inner_w {
+        title_full
+    } else if title_med.chars().count() <= inner_w {
+        title_med
+    } else if title_compact.chars().count() <= inner_w {
+        title_compact
+    } else if title_min.chars().count() <= inner_w {
+        title_min
+    } else {
+        title_min.chars().take(inner_w).collect()
+    };
+
     let lock_badge = if obs.cancel_locked {
         "[CANCEL LOCKED]"
     } else {
         "[OPEN BOOK]"
     };
-    let close_badge = if obs.turn >= CLOSING_ROLL_START_TURN {
+    let clock_badge = format_clock_badge(clock);
+    let chair_label = obs
+        .cartel_chair
+        .map_or_else(|| "None".to_owned(), |c| format!("S{c}"));
+    let row1_full = format!(
+        "{} | {} | {} | TM: S{} | Chair: {}",
+        pass.label(),
+        clock_badge,
+        lock_badge,
+        obs.trade_minister,
+        chair_label
+    );
+    let pass_compact = match pass {
+        PassKind::SubPassA => "Sub-Pass A (Open)",
+        PassKind::SubPassB => "Sub-Pass B (Lock)",
+    };
+    let row1_compact = format!(
+        "{pass_compact} | {clock_badge} | {lock_badge} | TM: S{} | Chair: {chair_label}",
+        obs.trade_minister
+    );
+    let pass_tiny = match pass {
+        PassKind::SubPassA => "Pass A",
+        PassKind::SubPassB => "Pass B",
+    };
+    let lock_tiny = if obs.cancel_locked { "[LOCK]" } else { "[OPEN]" };
+    let row1_tiny = format!(
+        "{pass_tiny} | {clock_badge} | {lock_tiny} | TM:S{} C:{chair_label}",
+        obs.trade_minister
+    );
+    let row1 = if row1_full.chars().count() <= inner_w {
+        row1_full
+    } else if row1_compact.chars().count() <= inner_w {
+        row1_compact
+    } else {
+        row1_tiny
+    };
+
+    let cred_name = format_asset_label(AssetId::Cred, commodities, plain_codes);
+    let close_badge_full = if obs.turn >= CLOSING_ROLL_START_TURN {
         "Closing Window Active: 35.00% roll each Sweep (cap T32)"
     } else {
         "Season Open (Closing rolls begin Turn 24)"
     };
-    let chair_label = obs
-        .cartel_chair
-        .map_or_else(|| "None".to_owned(), |c| format!("S{c}"));
-    let shocks_line = if obs.active_shocks.is_empty() {
+    let close_badge_compact = if obs.turn >= CLOSING_ROLL_START_TURN {
+        "Closing: 35.00% roll each Sweep (cap T32)"
+    } else {
+        "Season Open (Close T24+)"
+    };
+    let row2_full = format!("Unit: {cred_name} | {close_badge_full}");
+    let row2_compact = format!("Unit: {cred_name} | {close_badge_compact}");
+    let row2_tiny = format!("{cred_name} | {close_badge_compact}");
+    let row2 = if row2_full.chars().count() <= inner_w {
+        row2_full
+    } else if row2_compact.chars().count() <= inner_w {
+        row2_compact
+    } else {
+        row2_tiny
+    };
+
+    let shocks_full = if obs.active_shocks.is_empty() {
         "Active Shocks: none".to_owned()
     } else {
         let items: Vec<String> = obs
@@ -760,7 +1048,7 @@ fn build_header_panel(
             .collect();
         format!("Active Shocks: {}", items.join("; "))
     };
-    let forecasts_line = if obs.public_forecasts.is_empty() {
+    let forecasts_full = if obs.public_forecasts.is_empty() {
         "Forecasts: none".to_owned()
     } else {
         let items: Vec<String> = obs
@@ -770,19 +1058,55 @@ fn build_header_panel(
             .collect();
         format!("Forecasts: {}", items.join("; "))
     };
-    let cred_name = format_asset_label(AssetId::Cred, commodities, plain_codes);
+    let row3_full = format!("{shocks_full} | {forecasts_full}");
+    let row3 = if row3_full.chars().count() <= inner_w {
+        row3_full
+    } else {
+        let shocks_short = if obs.active_shocks.is_empty() {
+            "Shocks: none".to_owned()
+        } else {
+            let items: Vec<String> = obs
+                .active_shocks
+                .iter()
+                .map(|s| {
+                    format!(
+                        "S{} {:?} {}bps T{}",
+                        s.target_seat, s.kind, s.magnitude_bps, s.expires_after_turn
+                    )
+                })
+                .collect();
+            format!("Shocks: {}", items.join("; "))
+        };
+        let fcst_short = if obs.public_forecasts.is_empty() {
+            "Fcst: none".to_owned()
+        } else {
+            let items: Vec<String> = obs
+                .public_forecasts
+                .iter()
+                .map(|f| format!("S{} {:?} T{}", f.target_seat, f.kind, f.realize_turn))
+                .collect();
+            format!("Fcst: {}", items.join("; "))
+        };
+        let row3_short = format!("{shocks_short} | {fcst_short}");
+        if row3_short.chars().count() <= inner_w {
+            row3_short
+        } else {
+            let summary = format!(
+                "Active Shocks: {} | Forecasts: {}",
+                obs.active_shocks.len(),
+                obs.public_forecasts.len()
+            );
+            if summary.chars().count() <= inner_w {
+                summary
+            } else {
+                summary.chars().take(inner_w).collect()
+            }
+        }
+    };
 
     ViewPanel {
         title: Some(ViewLabel::styled(
-            format!(
-                "Merchant League — Table #{} | Turn {} | {:?} | Seat {} ({}) [{}]",
-                obs.table_id.0,
-                obs.turn,
-                obs.phase,
-                obs.seat,
-                guild_name_for_seat(obs.seat),
-                active_role
-            ),
+            header_title,
             ViewStyle {
                 fg: ViewColor::Cyan,
                 bg: ViewColor::Reset,
@@ -795,16 +1119,9 @@ fn build_header_panel(
         tabs: None,
         table: None,
         rows: vec![
-            ViewRow::from_plain(format!(
-                "{} | {} | {} | TM: S{} | Chair: {}",
-                pass.label(),
-                format_clock_badge(clock),
-                lock_badge,
-                obs.trade_minister,
-                chair_label,
-            )),
-            ViewRow::from_plain(format!("Unit: {cred_name} | {close_badge}")),
-            ViewRow::from_plain(format!("{shocks_line} | {forecasts_line}")),
+            ViewRow::from_plain(row1),
+            ViewRow::from_plain(row2),
+            ViewRow::from_plain(row3),
         ],
         selected_row: None,
         scroll: None,
@@ -1021,7 +1338,14 @@ fn build_public_ledger_panel(
         .map(|s| build_seat_table_row(s, table_layout))
         .collect();
     let table_len = table_rows.len();
-    let rows = public_ledger_body_rows(obs, state.plain_codes, commodities, table_layout);
+    let max_width = ledger_zone_inner_width(viewport);
+    let rows = public_ledger_body_rows(
+        obs,
+        state.plain_codes,
+        commodities,
+        table_layout,
+        max_width,
+    );
     let total = table_len + rows.len();
     let offset = state.public_scroll.min(total.saturating_sub(1));
     let ledger_sel = state.selection.ledger_row_idx.min(total.saturating_sub(1));
@@ -1056,22 +1380,34 @@ pub(crate) fn public_ledger_body_rows(
     plain_codes: bool,
     commodities: Option<&CommodityDisplayMap>,
     table_layout: LedgerTableLayout,
+    max_width: usize,
 ) -> Vec<ViewRow> {
     let mut rows = Vec::new();
     if table_layout != LedgerTableLayout::FullStacked {
-        append_compact_standing_rows(obs, &mut rows);
+        append_compact_standing_rows(obs, &mut rows, max_width);
     }
-    append_ledger_inventory_rows(obs, plain_codes, commodities, &mut rows);
-    append_ledger_book_rows(obs, plain_codes, commodities, &mut rows);
+    append_ledger_inventory_rows(obs, plain_codes, commodities, &mut rows, max_width);
+    append_ledger_book_rows(obs, plain_codes, commodities, &mut rows, max_width);
     rows
 }
 
 pub(crate) fn public_ledger_total_rows(obs: &SeatObservation, viewport: ViewportSize) -> usize {
     obs.seats.len()
-        + public_ledger_body_rows(obs, false, None, LedgerTableLayout::for_viewport(viewport)).len()
+        + public_ledger_body_rows(
+            obs,
+            false,
+            None,
+            LedgerTableLayout::for_viewport(viewport),
+            ledger_zone_inner_width(viewport),
+        )
+        .len()
 }
 
-fn append_compact_standing_rows(obs: &SeatObservation, rows: &mut Vec<ViewRow>) {
+fn append_compact_standing_rows(
+    obs: &SeatObservation,
+    rows: &mut Vec<ViewRow>,
+    max_width: usize,
+) {
     rows.push(ViewRow::from_plain("--- Standing & Legend ---".to_owned()));
     rows.push(ViewRow::from_plain("Legend: k=1e3 M=1e6 +=rem".to_owned()));
     for s in &obs.seats {
@@ -1084,14 +1420,24 @@ fn append_compact_standing_rows(obs: &SeatObservation, rows: &mut Vec<ViewRow>) 
         } else {
             "-".to_owned()
         };
-        rows.push(ViewRow::from_plain(format!(
-            "S{} {} Eq:{} D/B/F:{}/{}/{}",
-            s.seat, role, s.project_equity, s.hard_credit_defaults, s.broken_promises, frz
-        )));
-        rows.push(ViewRow::from_plain(format!(
-            "  C:{} D:{} T:{}/{}",
-            s.cred, s.cred_debt, s.raw_tariff_bps, s.refined_tariff_bps
-        )));
+        push_wrapped_plain(
+            rows,
+            format!(
+                "S{} {} Eq:{} D/B/F:{}/{}/{}",
+                s.seat, role, s.project_equity, s.hard_credit_defaults, s.broken_promises, frz
+            ),
+            max_width,
+            "  ",
+        );
+        push_wrapped_plain(
+            rows,
+            format!(
+                "  C:{} D:{} T:{}/{}",
+                s.cred, s.cred_debt, s.raw_tariff_bps, s.refined_tariff_bps
+            ),
+            max_width,
+            "    ",
+        );
     }
 }
 
@@ -1192,6 +1538,7 @@ fn append_ledger_inventory_rows(
     plain_codes: bool,
     commodities: Option<&CommodityDisplayMap>,
     rows: &mut Vec<ViewRow>,
+    max_width: usize,
 ) {
     rows.push(ViewRow::from_plain("--- Commodity Balances ---".to_owned()));
     for s in &obs.seats {
@@ -1227,13 +1574,24 @@ fn append_ledger_inventory_rows(
         } else {
             parts.join(", ")
         };
-        rows.push(ViewRow::from_plain(format!(
-            "S{} ({}) [{}]: {}",
+        let full = format!(
+            "S{} ({}) [{regent}]: {joined}",
             s.seat,
-            guild_name_for_seat(s.seat),
-            regent,
-            joined
-        )));
+            guild_name_for_seat(s.seat)
+        );
+        if max_width == 0 || full.chars().count() <= max_width {
+            rows.push(ViewRow::from_plain(full));
+        } else if max_width < 40 {
+            push_wrapped_plain(
+                rows,
+                format!("S{} ({})", s.seat, guild_name_for_seat(s.seat)),
+                max_width,
+                "  ",
+            );
+            push_wrapped_plain(rows, format!("  [{regent}]: {joined}"), max_width, "  ");
+        } else {
+            push_wrapped_plain(rows, full, max_width, "  ");
+        }
     }
 }
 
@@ -1242,6 +1600,7 @@ fn append_ledger_book_rows(
     plain_codes: bool,
     commodities: Option<&CommodityDisplayMap>,
     rows: &mut Vec<ViewRow>,
+    max_width: usize,
 ) {
     rows.push(ViewRow::from_plain(format!(
         "--- DEX Offers ({}) ---",
@@ -1251,70 +1610,116 @@ fn append_ledger_book_rows(
         rows.push(ViewRow::from_plain("  (no resting offers)".to_owned()));
     } else {
         for offer in obs.offers.values() {
-            rows.push(ViewRow::from_plain(format_offer_line(
-                offer,
-                obs.cancel_locked,
-                plain_codes,
-                commodities,
-            )));
+            push_wrapped_plain(
+                rows,
+                format_offer_line(offer, obs.cancel_locked, plain_codes, commodities),
+                max_width,
+                "    ",
+            );
         }
     }
 
-    rows.push(ViewRow::from_plain(format!(
+    let checks_hdr = format!(
         "--- Checks ({}) | Escrows ({}) | Dual ({}) ---",
         obs.checks.len(),
         obs.escrows.len(),
         obs.dual_escrows.len()
-    )));
-    for chk in obs.checks.values() {
-        rows.push(ViewRow::from_plain(format_check_line(
-            chk,
-            plain_codes,
-            commodities,
+    );
+    if max_width == 0 || checks_hdr.chars().count() <= max_width {
+        rows.push(ViewRow::from_plain(checks_hdr));
+    } else {
+        rows.push(ViewRow::from_plain(format!(
+            "-- Chk:{} Esc:{} Dual:{} --",
+            obs.checks.len(),
+            obs.escrows.len(),
+            obs.dual_escrows.len()
         )));
+    }
+    for chk in obs.checks.values() {
+        push_wrapped_plain(
+            rows,
+            format_check_line(chk, plain_codes, commodities),
+            max_width,
+            "    ",
+        );
     }
     for esc in obs.escrows.values() {
-        rows.push(ViewRow::from_plain(format_escrow_line(
-            esc,
-            plain_codes,
-            commodities,
-        )));
+        push_wrapped_plain(
+            rows,
+            format_escrow_line(esc, plain_codes, commodities),
+            max_width,
+            "    ",
+        );
     }
     for dual in obs.dual_escrows.values() {
-        rows.push(ViewRow::from_plain(format_dual_escrow_line(
-            dual,
-            plain_codes,
-            commodities,
-        )));
+        push_wrapped_plain(
+            rows,
+            format_dual_escrow_line(dual, plain_codes, commodities),
+            max_width,
+            "    ",
+        );
     }
 
-    rows.push(ViewRow::from_plain(format!(
+    let pol_hdr = format!(
         "--- Pledges ({}) | Domains ({}) | Platforms ({}) | Charters ({}) ---",
         obs.pledges.len(),
         obs.domains.len(),
         obs.council_platforms.len(),
         obs.charters.len()
-    )));
+    );
+    if max_width == 0 || pol_hdr.chars().count() <= max_width {
+        rows.push(ViewRow::from_plain(pol_hdr));
+    } else {
+        push_wrapped_plain(
+            rows,
+            format!(
+                "-- Pledges:{} Domains:{}",
+                obs.pledges.len(),
+                obs.domains.len()
+            ),
+            max_width,
+            "  ",
+        );
+        push_wrapped_plain(
+            rows,
+            format!(
+                "   Platforms:{} Charters:{}",
+                obs.council_platforms.len(),
+                obs.charters.len()
+            ),
+            max_width,
+            "  ",
+        );
+    }
     for pledge in obs.pledges.values() {
-        rows.push(ViewRow::from_plain(format_pledge_line(
-            pledge,
-            obs.audited_pledges.contains(&pledge.pledge_id),
-        )));
+        push_wrapped_plain(
+            rows,
+            format_pledge_line(pledge, obs.audited_pledges.contains(&pledge.pledge_id)),
+            max_width,
+            "    ",
+        );
     }
     for dom in &obs.domains {
-        rows.push(ViewRow::from_plain(format!(
-            "  Domain #{} members: {:?}",
-            dom.domain_id, dom.members
-        )));
+        push_wrapped_plain(
+            rows,
+            format!("  Domain #{} members: {:?}", dom.domain_id, dom.members),
+            max_width,
+            "    ",
+        );
     }
     for (&seat, plat) in &obs.council_platforms {
-        rows.push(ViewRow::from_plain(format!(
-            "  Platform S{}: tariffs {:?} admit {:?} revoke {:?}",
-            seat, plat.proposed_tariffs_bps, plat.cartel_admissions, plat.cartel_revocations
-        )));
+        push_wrapped_plain(
+            rows,
+            format!(
+                "  Platform S{}: tariffs {:?} admit {:?} revoke {:?}",
+                seat, plat.proposed_tariffs_bps, plat.cartel_admissions, plat.cartel_revocations
+            ),
+            max_width,
+            "    ",
+        );
     }
     for ch in &obs.charters {
-        rows.push(ViewRow::from_plain(format_charter_line(ch)));
+        push_wrapped_plain(rows, format_charter_line(ch), max_width, "    ");
     }
 }
 
@@ -1458,14 +1863,28 @@ fn styled_tab_item(text: &str, enabled: bool, active: bool) -> ViewTabItem {
     }
 }
 
-fn styled_center_field_row(is_active: bool, line: String) -> ViewRow {
-    if is_active {
-        ViewRow::from_spans(vec![ViewSpan::styled(
-            format!("> {line}"),
-            ViewStyle::plain().with_fg(ViewColor::Cyan).bold(),
-        )])
+fn push_styled_center_field_rows(
+    rows: &mut Vec<ViewRow>,
+    is_active: bool,
+    line: String,
+    max_width: usize,
+) {
+    let first = if is_active {
+        format!("> {line}")
     } else {
-        ViewRow::from_plain(format!("  {line}"))
+        format!("  {line}")
+    };
+    let wrapped = wrap_plain_lines(&first, max_width, "    ");
+    let active_style = ViewStyle::plain().with_fg(ViewColor::Cyan).bold();
+    for chunk in wrapped {
+        if is_active {
+            rows.push(ViewRow::from_spans(vec![ViewSpan::styled(
+                chunk,
+                active_style,
+            )]));
+        } else {
+            rows.push(ViewRow::from_plain(chunk));
+        }
     }
 }
 
@@ -1473,6 +1892,7 @@ fn build_center_tabs_panel(
     obs: &SeatObservation,
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
+    viewport: ViewportSize,
 ) -> ViewPanel {
     let active_idx = state.active_tab.index();
     let tab_bar = ViewTabBar {
@@ -1490,10 +1910,15 @@ fn build_center_tabs_panel(
         combined.push(ViewRow::from_plain(
             "----------------------------------------".to_owned(),
         ));
-        combined.extend(center_tab_rows(obs, state, commodities));
+        combined.extend(center_tab_rows_for_viewport(
+            obs,
+            state,
+            commodities,
+            viewport,
+        ));
         combined
     } else {
-        center_tab_rows(obs, state, commodities)
+        center_tab_rows_for_viewport(obs, state, commodities, viewport)
     };
     if rows.is_empty() {
         rows.push(ViewRow::from_plain(String::new()));
@@ -1526,11 +1951,35 @@ pub(crate) fn center_tab_rows(
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
 ) -> Vec<ViewRow> {
+    center_tab_rows_for_viewport(obs, state, commodities, ViewportSize::new(80, 24))
+}
+
+pub(crate) fn center_tab_rows_for_viewport(
+    obs: &SeatObservation,
+    state: &SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
+    viewport: ViewportSize,
+) -> Vec<ViewRow> {
+    center_tab_rows_for_width(obs, state, commodities, center_zone_inner_width(viewport))
+}
+
+fn center_tab_rows_for_width(
+    obs: &SeatObservation,
+    state: &SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
+    max_width: usize,
+) -> Vec<ViewRow> {
     match state.active_tab {
-        CenterTab::MarketAndContracts => build_market_tab_rows(obs, state, commodities),
-        CenterTab::WorkshopDealsPolitics => build_bundle_tab_rows(obs, state, commodities),
-        CenterTab::WhatIfSandbox => build_what_if_tab_rows(obs, state, commodities),
-        CenterTab::DiplomaticDesk => build_diplomatic_tab_rows(obs, state, commodities),
+        CenterTab::MarketAndContracts => {
+            build_market_tab_rows(obs, state, commodities, max_width)
+        }
+        CenterTab::WorkshopDealsPolitics => {
+            build_bundle_tab_rows(obs, state, commodities, max_width)
+        }
+        CenterTab::WhatIfSandbox => build_what_if_tab_rows(obs, state, commodities, max_width),
+        CenterTab::DiplomaticDesk => {
+            build_diplomatic_tab_rows(obs, state, commodities, max_width)
+        }
     }
 }
 
@@ -1546,10 +1995,25 @@ pub(crate) fn center_tab_total_rows(obs: &SeatObservation, state: &SeatUiState) 
     center_tab_prefix_len(obs, state) + center_tab_rows(obs, state, None).len()
 }
 
+pub(crate) fn center_tab_active_row_and_total(
+    obs: &SeatObservation,
+    state: &SeatUiState,
+    viewport: ViewportSize,
+) -> (usize, usize) {
+    let prefix = center_tab_prefix_len(obs, state);
+    let body = center_tab_rows_for_viewport(obs, state, None, viewport);
+    let active_rel = body
+        .iter()
+        .position(|r| r.plain_text().starts_with("> "))
+        .unwrap_or(0);
+    (prefix + active_rel, prefix + body.len())
+}
+
 fn build_market_tab_rows(
     obs: &SeatObservation,
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
+    max_width: usize,
 ) -> Vec<ViewRow> {
     let selected_idx = state.selection.market_kind_idx % ALL_MARKET_KINDS.len();
     let kind = ALL_MARKET_KINDS[selected_idx];
@@ -1568,14 +2032,14 @@ fn build_market_tab_rows(
             }
         })
         .collect();
-    rows.push(ViewRow::from_plain(format!(
-        "Actions ([/]): {}",
-        kinds_bar.join(" | ")
-    )));
+    push_wrapped_chips(&mut rows, "Actions ([/]):", &kinds_bar, max_width);
     if obs.cancel_locked && kind == MarketActionKind::CancelOffer {
-        rows.push(ViewRow::from_plain(
+        push_wrapped_plain(
+            &mut rows,
             "CancelOffer is BLOCKED because cancel lock is engaged on this turn.".to_owned(),
-        ));
+            max_width,
+            "  ",
+        );
     }
     if obs.turn >= HARD_TURN_CAP
         && matches!(
@@ -1583,9 +2047,12 @@ fn build_market_tab_rows(
             MarketActionKind::CreateCheck | MarketActionKind::CreateEscrow
         )
     {
-        rows.push(ViewRow::from_plain(
+        push_wrapped_plain(
+            &mut rows,
             "Hard Turn 32 cap reached: checks/escrows cannot extend beyond Turn 32.".to_owned(),
-        ));
+            max_width,
+            "  ",
+        );
     }
 
     let good_label = format_asset_label(
@@ -1596,20 +2063,30 @@ fn build_market_tab_rows(
     let field_lines = market_field_lines(obs, state, kind, &good_label, commodities);
     let active_f = state.selection.market_field_idx % market_field_count(kind);
     for (idx, line) in field_lines.into_iter().enumerate() {
-        rows.push(styled_center_field_row(idx == active_f, line));
+        push_styled_center_field_rows(&mut rows, idx == active_f, line, max_width);
     }
 
     let built = state.market_fields.build_action(obs, kind);
-    rows.push(ViewRow::from_plain(format!(
-        "Preview Action (Enter Submit): {}",
-        format_market_action(&built, state.plain_codes, commodities)
-    )));
+    push_wrapped_plain(
+        &mut rows,
+        format!(
+            "Preview Action (Enter Submit): {}",
+            format_market_action(&built, state.plain_codes, commodities)
+        ),
+        max_width,
+        "  ",
+    );
     if state.composer_edit_active || !state.composer_draft.is_empty() {
-        rows.push(ViewRow::from_plain(format!(
-            "Draft Text (e to edit): {}{}",
-            state.composer_draft,
-            if state.composer_edit_active { "_" } else { "" }
-        )));
+        push_wrapped_plain(
+            &mut rows,
+            format!(
+                "Draft Text (e to edit): {}{}",
+                state.composer_draft,
+                if state.composer_edit_active { "_" } else { "" }
+            ),
+            max_width,
+            "  ",
+        );
     }
     rows
 }
@@ -1755,6 +2232,7 @@ fn build_bundle_tab_rows(
     obs: &SeatObservation,
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
+    max_width: usize,
 ) -> Vec<ViewRow> {
     let sections = visible_bundle_sections(obs.turn);
     let sec_idx = state.selection.bundle_section_idx % sections.len().max(1);
@@ -1771,56 +2249,76 @@ fn build_bundle_tab_rows(
             }
         })
         .collect();
-    let mut rows = vec![ViewRow::from_plain(format!(
-        "Sections ([/]): {}",
-        bar.join(" | ")
-    ))];
+    let mut rows = Vec::new();
+    push_wrapped_chips(&mut rows, "Sections ([/]):", &bar, max_width);
 
     let active_f = state.selection.bundle_field_idx % bundle_field_count(section);
     for (idx, line) in bundle_field_lines(obs, state, section, commodities)
         .into_iter()
         .enumerate()
     {
-        rows.push(styled_center_field_row(idx == active_f, line));
+        push_styled_center_field_rows(&mut rows, idx == active_f, line, max_width);
     }
 
-    rows.push(ViewRow::from_plain(
+    push_wrapped_plain(
+        &mut rows,
         "Keys: Enter Stage Section | Del/Bksp Clear Section | X Clear All".to_owned(),
-    ));
+        max_width,
+        "  ",
+    );
 
     let b = &state.staged_bundle;
-    rows.push(ViewRow::from_plain(format!(
-        "Staged: conv={} proj={} swap={} deliv={}",
-        b.converter_runs.len(),
-        b.project_deliveries.len(),
-        b.atomic_swaps.len(),
-        b.contract_deliveries.len(),
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "  dual={} debt_repay={} fin={} chk={}",
-        b.dual_escrows.len(),
-        b.debt_repayment_cred,
-        b.escrow_finishes.len(),
-        b.check_cashes.len()
-    )));
+    push_wrapped_plain(
+        &mut rows,
+        format!(
+            "Staged: conv={} proj={} swap={} deliv={}",
+            b.converter_runs.len(),
+            b.project_deliveries.len(),
+            b.atomic_swaps.len(),
+            b.contract_deliveries.len(),
+        ),
+        max_width,
+        "  ",
+    );
+    push_wrapped_plain(
+        &mut rows,
+        format!(
+            "  dual={} debt_repay={} fin={} chk={}",
+            b.dual_escrows.len(),
+            b.debt_repayment_cred,
+            b.escrow_finishes.len(),
+            b.check_cashes.len()
+        ),
+        max_width,
+        "    ",
+    );
     if obs.turn > 0 && obs.turn.is_multiple_of(4) {
-        rows.push(ViewRow::from_plain(format!(
-            "  Council Vote (Turn 4n): {:?}",
-            b.council_vote
-        )));
+        push_wrapped_plain(
+            &mut rows,
+            format!("  Council Vote (Turn 4n): {:?}", b.council_vote),
+            max_width,
+            "    ",
+        );
     }
     if obs.turn > 0 && obs.turn.is_multiple_of(6) {
-        rows.push(ViewRow::from_plain(format!(
-            "  Charter Bids (Turn 6n): {:?}",
-            b.charter_bids
-        )));
+        push_wrapped_plain(
+            &mut rows,
+            format!("  Charter Bids (Turn 6n): {:?}", b.charter_bids),
+            max_width,
+            "    ",
+        );
     }
     if state.composer_edit_active || !state.composer_draft.is_empty() {
-        rows.push(ViewRow::from_plain(format!(
-            "Draft Text (e to edit): {}{}",
-            state.composer_draft,
-            if state.composer_edit_active { "_" } else { "" }
-        )));
+        push_wrapped_plain(
+            &mut rows,
+            format!(
+                "Draft Text (e to edit): {}{}",
+                state.composer_draft,
+                if state.composer_edit_active { "_" } else { "" }
+            ),
+            max_width,
+            "  ",
+        );
     }
     rows
 }
@@ -1913,46 +2411,57 @@ fn build_what_if_tab_rows(
     obs: &SeatObservation,
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
+    max_width: usize,
 ) -> Vec<ViewRow> {
     let mut rows = Vec::new();
     let req = build_what_if_request(obs, state);
     let sel = state.selection.what_if_row_idx;
 
-    rows.push(styled_center_field_row(
+    push_styled_center_field_rows(
+        &mut rows,
         sel == 0,
         format!(
             "Tie Mode: {:?} (Space/Arrows toggle, Enter/p run preview_what_if)",
             req.tie_mode
         ),
-    ));
-    rows.push(styled_center_field_row(
+        max_width,
+    );
+    push_styled_center_field_rows(
+        &mut rows,
         sel == 1,
         format!(
             "Include Draft Market Action: {}",
             state.include_draft_market_action
         ),
-    ));
-    rows.push(styled_center_field_row(
+        max_width,
+    );
+    push_styled_center_field_rows(
+        &mut rows,
         sel == 2,
         format!(
             "Assume Counterparties Co-Sign Staged Swaps ({})",
             state.assume_cosign_swaps
         ),
-    ));
-    rows.push(styled_center_field_row(
+        max_width,
+    );
+    push_styled_center_field_rows(
+        &mut rows,
         sel == 3,
         format!(
             "Assume Counterparties Co-Sign Staged Dual Escrows ({})",
             state.assume_cosign_dual_escrows
         ),
-    ));
-    rows.push(styled_center_field_row(
+        max_width,
+    );
+    push_styled_center_field_rows(
+        &mut rows,
         sel == 4,
         format!(
             "Assume Peer Deliveries on Open Dual Escrows ({})",
             state.assume_peer_deliveries
         ),
-    ));
+        max_width,
+    );
 
     let mut row_cursor = 5_usize;
     for offer in obs.offers.values().filter(|o| o.maker != obs.seat) {
@@ -1962,7 +2471,8 @@ fn build_what_if_tab_rows(
         } else {
             ""
         };
-        rows.push(styled_center_field_row(
+        push_styled_center_field_rows(
+            &mut rows,
             sel == row_cursor,
             format!(
                 "Assume Cancel Peer Offer #{} (S{} {} x{} @{}): {}{}",
@@ -1974,25 +2484,31 @@ fn build_what_if_tab_rows(
                 on,
                 lock
             ),
-        ));
+            max_width,
+        );
         row_cursor += 1;
     }
     for chk in obs.checks.values() {
         let on = state.assumed_bounced_check_ids.contains(&chk.check_id);
-        rows.push(styled_center_field_row(
+        push_styled_center_field_rows(
+            &mut rows,
             sel == row_cursor,
             format!(
                 "Assume Bounce Check #{} (S{}->S{}): {}",
                 chk.check_id, chk.drawer, chk.payee, on
             ),
-        ));
+            max_width,
+        );
         row_cursor += 1;
     }
 
-    rows.push(ViewRow::from_plain(format!(
-        "Caveat: {HYPOTHETICAL_CLOSE_MARK_CAVEAT}"
-    )));
-    append_what_if_preview_result(state, commodities, &mut rows);
+    push_wrapped_plain(
+        &mut rows,
+        format!("Caveat: {HYPOTHETICAL_CLOSE_MARK_CAVEAT}"),
+        max_width,
+        "  ",
+    );
+    append_what_if_preview_result(state, commodities, &mut rows, max_width);
     rows
 }
 
@@ -2107,6 +2623,7 @@ fn build_diplomatic_tab_rows(
     obs: &SeatObservation,
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
+    max_width: usize,
 ) -> Vec<ViewRow> {
     let mut rows = Vec::new();
     let kind_idx = state.whisper_fields.intent_idx % ALL_DIPLOMATIC_INTENTS.len();
@@ -2121,21 +2638,21 @@ fn build_diplomatic_tab_rows(
             }
         })
         .collect();
-    rows.push(ViewRow::from_plain(format!(
-        "Intent Variant ([/]): {}",
-        kinds_bar.join(" | ")
-    )));
+    push_wrapped_chips(&mut rows, "Intent Variant ([/]):", &kinds_bar, max_width);
 
     let rec = state.whisper_fields.resolved_recipient(obs);
     let rec_guild = guild_name_for_seat(rec);
     let header = state.whisper_fields.build_header(obs);
     let sel = state.whisper_fields.field_idx;
 
-    rows.push(styled_center_field_row(
+    push_styled_center_field_rows(
+        &mut rows,
         sel == 0,
         format!("Recipient Seat: S{rec} ({rec_guild})"),
-    ));
-    rows.push(styled_center_field_row(
+        max_width,
+    );
+    push_styled_center_field_rows(
+        &mut rows,
         sel == 1,
         format!(
             "Side / Good: {:?} / {}",
@@ -2150,29 +2667,36 @@ fn build_diplomatic_tab_rows(
                 state.plain_codes
             )
         ),
-    ));
-    rows.push(styled_center_field_row(
+        max_width,
+    );
+    push_styled_center_field_rows(
+        &mut rows,
         sel == 2,
         format!(
             "Quantity: {} whole units | {} swap m-units",
             state.whisper_fields.whole_units, state.whisper_fields.swap_units
         ),
-    ));
-    rows.push(styled_center_field_row(
+        max_width,
+    );
+    push_styled_center_field_rows(
+        &mut rows,
         sel == 3,
         format!(
             "Limit Price / Amount: {} mCRED | {} mCRED",
             state.whisper_fields.price_cred, state.whisper_fields.amount_cred
         ),
-    ));
-    rows.push(styled_center_field_row(
+        max_width,
+    );
+    push_styled_center_field_rows(
+        &mut rows,
         sel == 4,
         format!(
             "Honor Weight / Summary: {} | {}",
             state.whisper_fields.honor_weight,
             format_intent_header_line(&header, commodities, state.plain_codes)
         ),
-    ));
+        max_width,
+    );
 
     let draft_words = state.whisper_draft.split_whitespace().count();
     let draft_escaped = sanitize_ui_untrusted_line(&state.whisper_draft);
@@ -2186,33 +2710,64 @@ fn build_diplomatic_tab_rows(
     } else {
         "t:SubRoundTick"
     };
-    rows.push(ViewRow::from_plain(format!(
-        "Whisper Draft {edit_tag} (Ctrl+U:Clear, Enter:Send, {t_hint}): \"{draft_escaped}\""
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "Draft body words: {draft_words} (Step 6a relay cap: <= 120 combined words / 1800 chars)"
-    )));
+    push_wrapped_plain(
+        &mut rows,
+        format!(
+            "Whisper Draft {edit_tag} (Ctrl+U:Clear, Enter:Send, {t_hint}): \"{draft_escaped}\""
+        ),
+        max_width,
+        "  ",
+    );
+    push_wrapped_plain(
+        &mut rows,
+        format!(
+            "Draft body words: {draft_words} (Step 6a relay cap: <= 120 combined words / 1800 chars)"
+        ),
+        max_width,
+        "  ",
+    );
 
     if let Some(status) = &state.whisper_inbox.last_status {
         let escaped_msg = sanitize_ui_untrusted_line(&status.message);
         if status.is_error {
-            rows.push(ViewRow::from_spans(vec![ViewSpan::styled(
-                format!("▼ [REFUSED] {escaped_msg}"),
+            let badge = if max_width > 0 && max_width < 44 {
+                "▼[REFUSED]"
+            } else {
+                "▼ [REFUSED]"
+            };
+            push_wrapped_styled(
+                &mut rows,
+                format!("{badge} {escaped_msg}"),
+                max_width,
+                "  ",
                 ViewStyle::plain().with_fg(ViewColor::Red).bold(),
-            )]));
+            );
         } else {
-            rows.push(ViewRow::from_spans(vec![ViewSpan::styled(
-                format!("▲ [DESK] {escaped_msg}"),
+            let badge = if max_width > 0 && max_width < 44 {
+                "▲[DESK]"
+            } else {
+                "▲ [DESK]"
+            };
+            push_wrapped_styled(
+                &mut rows,
+                format!("{badge} {escaped_msg}"),
+                max_width,
+                "  ",
                 ViewStyle::plain().with_fg(ViewColor::Green),
-            )]));
+            );
         }
     }
 
-    rows.push(ViewRow::from_plain(format!(
-        "--- Untrusted Whisper Inbox (Sub-Round S{}, Pending behind barrier: {}) ---",
-        state.whisper_inbox.current_sub_round.max(1),
-        state.whisper_inbox.pending_in_window
-    )));
+    push_wrapped_plain(
+        &mut rows,
+        format!(
+            "--- Untrusted Whisper Inbox (Sub-Round S{}, Pending behind barrier: {}) ---",
+            state.whisper_inbox.current_sub_round.max(1),
+            state.whisper_inbox.pending_in_window
+        ),
+        max_width,
+        "  ",
+    );
 
     if state.whisper_inbox.messages.is_empty() {
         let empty_hint = if state.remote_mode {
@@ -2220,23 +2775,34 @@ fn build_diplomatic_tab_rows(
         } else {
             "No delivered whispers yet. Press Enter to send; press t to release sub-round barrier."
         };
-        rows.push(ViewRow::from_plain(empty_hint.to_owned()));
+        push_wrapped_plain(&mut rows, empty_hint.to_owned(), max_width, "");
     } else {
         for msg in &state.whisper_inbox.messages {
             let safe_guild = sanitize_ui_untrusted_line(&msg.sender_guild_escaped);
             let safe_kind = sanitize_ui_untrusted_line(&msg.header_kind);
             let safe_summary = sanitize_ui_untrusted_line(&msg.header_summary_escaped);
             let safe_body = sanitize_ui_untrusted_line(&msg.body_escaped);
-            rows.push(ViewRow::from_plain(format!(
-                "[UNTRUSTED WHISPER T{}.S{} #seq={} from S{} ({safe_guild}) | words={}]",
-                msg.turn, msg.sub_round, msg.seq, msg.sender_seat, msg.word_count
-            )));
-            rows.push(ViewRow::from_plain(format!(
-                "  Intent [{safe_kind}]: {safe_summary}"
-            )));
-            rows.push(ViewRow::from_plain(format!(
-                "  Untrusted Body: \"{safe_body}\""
-            )));
+            push_wrapped_plain(
+                &mut rows,
+                format!(
+                    "[UNTRUSTED WHISPER T{}.S{} #seq={} from S{} ({safe_guild}) | words={}]",
+                    msg.turn, msg.sub_round, msg.seq, msg.sender_seat, msg.word_count
+                ),
+                max_width,
+                "  ",
+            );
+            push_wrapped_plain(
+                &mut rows,
+                format!("  Intent [{safe_kind}]: {safe_summary}"),
+                max_width,
+                "    ",
+            );
+            push_wrapped_plain(
+                &mut rows,
+                format!("  Untrusted Body: \"{safe_body}\""),
+                max_width,
+                "    ",
+            );
         }
     }
 
@@ -2244,20 +2810,25 @@ fn build_diplomatic_tab_rows(
 }
 
 fn ledger_drawer_rows(state: &SeatUiState) -> Vec<ViewRow> {
+    const DRAWER_MAX_COLS: usize = 58;
     let Some(p) = state.ledger_proof.as_ref() else {
-        return vec![
-            ViewRow::from_plain(
-                "[Verified on XRPL Ledger #offline] — local offline session".to_owned(),
-            ),
-            ViewRow::from_plain(
-                "No live validator ledger snapshot attached (--ledger-proof not provided)."
-                    .to_owned(),
-            ),
-            ViewRow::from_plain(
-                "Settlement & faucet mechanics stay hidden from gameplay; press v/F3/Esc to close."
-                    .to_owned(),
-            ),
-        ];
+        let mut rows = vec![ViewRow::from_plain(
+            "[Verified on XRPL Ledger #offline] — local offline session".to_owned(),
+        )];
+        push_wrapped_plain(
+            &mut rows,
+            "No live validator ledger snapshot attached (--ledger-proof not provided).".to_owned(),
+            DRAWER_MAX_COLS,
+            "",
+        );
+        push_wrapped_plain(
+            &mut rows,
+            "Settlement & faucet mechanics stay hidden from gameplay; press v/F3/Esc to close."
+                .to_owned(),
+            DRAWER_MAX_COLS,
+            "",
+        );
+        return rows;
     };
     let domain_short = if p.table_domain_id.is_empty() {
         "none".to_owned()
@@ -2269,21 +2840,54 @@ fn ledger_drawer_rows(state: &SeatUiState) -> Vec<ViewRow> {
     } else {
         sanitize_ui_untrusted_line(&p.authority_address)
     };
-    vec![
-        ViewRow::from_plain(format!(
-            "[Verified on XRPL Ledger #{}]",
-            p.validated_ledger_index
-        )),
-        ViewRow::from_plain(format!("Network ID: {}", p.network_id)),
-        ViewRow::from_plain(format!("Steward Authority Address: {auth_safe}")),
-        ViewRow::from_plain(format!("Permissioned Table Domain: {domain_short}")),
-        ViewRow::from_plain(format!(
+    let mut rows = Vec::new();
+    push_wrapped_plain(
+        &mut rows,
+        format!("[Verified on XRPL Ledger #{}]", p.validated_ledger_index),
+        DRAWER_MAX_COLS,
+        "  ",
+    );
+    push_wrapped_plain(
+        &mut rows,
+        format!("Network ID: {}", p.network_id),
+        DRAWER_MAX_COLS,
+        "  ",
+    );
+    rows.push(ViewRow::from_plain(
+        "Steward Authority Address:".to_owned(),
+    ));
+    push_wrapped_plain(&mut rows, format!("  {auth_safe}"), DRAWER_MAX_COLS, "  ");
+    rows.push(ViewRow::from_plain(
+        "Permissioned Table Domain:".to_owned(),
+    ));
+    push_wrapped_plain(
+        &mut rows,
+        format!("  {domain_short}"),
+        DRAWER_MAX_COLS,
+        "  ",
+    );
+    push_wrapped_plain(
+        &mut rows,
+        format!(
             "Verified Batches: {} | Verified Inner Legs: {}",
             p.verified_batches, p.verified_inner_legs
-        )),
-        ViewRow::from_plain(format!("Last Settled Turn: T{}", p.last_settled_turn)),
-        ViewRow::from_plain("Press v, F3, Esc, or q to close this verification drawer.".to_owned()),
-    ]
+        ),
+        DRAWER_MAX_COLS,
+        "  ",
+    );
+    push_wrapped_plain(
+        &mut rows,
+        format!("Last Settled Turn: T{}", p.last_settled_turn),
+        DRAWER_MAX_COLS,
+        "  ",
+    );
+    push_wrapped_plain(
+        &mut rows,
+        "Press v, F3, Esc, or q to close this verification drawer.".to_owned(),
+        DRAWER_MAX_COLS,
+        "",
+    );
+    rows
 }
 
 pub(crate) fn ledger_drawer_total_rows(state: &SeatUiState) -> usize {
@@ -2326,9 +2930,9 @@ fn build_ledger_drawer_modal(_obs: &SeatObservation, state: &SeatUiState) -> Vie
 
 fn help_modal_rows(remote_mode: bool) -> Vec<ViewRow> {
     let t_line = if remote_mode {
-        "t (Tab 4)           : Refresh whisper inbox (ticks managed by Steward)"
+        "t (Tab 4)           : Refresh whisper inbox (Steward ticks)"
     } else {
-        "t (Tab 4)           : Release sub-round whisper tick (or refresh in --join)"
+        "t (Tab 4)           : Release whisper tick (or refresh inbox)"
     };
     let lines = [
         "Scroll: Up/Down/PgUp/PgDn/Home | Close: Esc / q / ? / F1",
@@ -2355,7 +2959,7 @@ fn help_modal_rows(remote_mode: bool) -> Vec<ViewRow> {
         "Left/Right/+/-/Space: Adjust field or toggle What-If row (Tab 3)",
         "Enter               : Apply T1, stage T2, What-If T3, send T4",
         "p                   : Jump to What-If Sandbox & compute preview",
-        "e / w / n           : Edit draft (e; Tab 4 whisper), whisper (w on Tab 4), notes (n)",
+        "e / w / n           : Edit draft (e), Tab 4 whisper (w), notes (n)",
         "Ctrl+U / Del / X    : Clear whisper (^U), section (Del), all (X)",
         t_line,
         "",
@@ -2405,11 +3009,15 @@ fn append_what_if_preview_result(
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
     rows: &mut Vec<ViewRow>,
+    max_width: usize,
 ) {
     let Some(preview) = state.last_what_if.as_ref() else {
-        rows.push(ViewRow::from_plain(
+        push_wrapped_plain(
+            rows,
             "No What-If preview computed yet — press [p] or [Enter] on Tab 3.".to_owned(),
-        ));
+            max_width,
+            "  ",
+        );
         return;
     };
 
@@ -2417,76 +3025,153 @@ fn append_what_if_preview_result(
     let debt_delta = preview.post_sweep_seat_state.cred_debt - preview.pre_seat_state.cred_debt;
     let eq_delta =
         preview.post_sweep_seat_state.project_equity - preview.pre_seat_state.project_equity;
-    rows.push(ViewRow::from_spans(vec![
-        ViewSpan::plain(format!(
-            "Preview T{} S{}: Pre CRED {} -> Post-Mkt {} -> Post-Sweep {} (",
-            preview.turn,
-            preview.seat,
-            preview.pre_seat_state.cred,
-            preview.post_market_seat_state.cred,
-            preview.post_sweep_seat_state.cred,
-        )),
-        ViewSpan::styled(
-            format_signed_delta(cred_delta),
-            signed_delta_style(cred_delta, true),
+    let full_preview_len = format!(
+        "Preview T{} S{}: Pre CRED {} -> Post-Mkt {} -> Post-Sweep {} ({}) (Debt {} {}, Eq {} {})",
+        preview.turn,
+        preview.seat,
+        preview.pre_seat_state.cred,
+        preview.post_market_seat_state.cred,
+        preview.post_sweep_seat_state.cred,
+        format_signed_delta(cred_delta),
+        preview.post_sweep_seat_state.cred_debt,
+        format_signed_delta(debt_delta),
+        preview.post_sweep_seat_state.project_equity,
+        format_signed_delta(eq_delta),
+    )
+    .chars()
+    .count();
+    if max_width == 0 || full_preview_len <= max_width {
+        rows.push(ViewRow::from_spans(vec![
+            ViewSpan::plain(format!(
+                "Preview T{} S{}: Pre CRED {} -> Post-Mkt {} -> Post-Sweep {} (",
+                preview.turn,
+                preview.seat,
+                preview.pre_seat_state.cred,
+                preview.post_market_seat_state.cred,
+                preview.post_sweep_seat_state.cred,
+            )),
+            ViewSpan::styled(
+                format_signed_delta(cred_delta),
+                signed_delta_style(cred_delta, true),
+            ),
+            ViewSpan::plain(format!(
+                ") (Debt {} ",
+                preview.post_sweep_seat_state.cred_debt
+            )),
+            ViewSpan::styled(
+                format_signed_delta(debt_delta),
+                signed_delta_style(debt_delta, false),
+            ),
+            ViewSpan::plain(format!(
+                ", Eq {} ",
+                preview.post_sweep_seat_state.project_equity
+            )),
+            ViewSpan::styled(
+                format_signed_delta(eq_delta),
+                signed_delta_style(eq_delta, true),
+            ),
+            ViewSpan::plain(")".to_owned()),
+        ]));
+    } else {
+        push_wrapped_plain(
+            rows,
+            format!(
+                "Preview T{} S{}: Pre CRED {} -> Mkt {}",
+                preview.turn,
+                preview.seat,
+                preview.pre_seat_state.cred,
+                preview.post_market_seat_state.cred
+            ),
+            max_width,
+            "  ",
+        );
+        let post_delta_row = vec![
+            ViewSpan::plain(format!(
+                "  Post-Sweep {} (",
+                preview.post_sweep_seat_state.cred
+            )),
+            ViewSpan::styled(
+                format_signed_delta(cred_delta),
+                signed_delta_style(cred_delta, true),
+            ),
+            ViewSpan::plain(")".to_owned()),
+        ];
+        rows.push(ViewRow::from_spans(post_delta_row));
+        rows.push(ViewRow::from_spans(vec![
+            ViewSpan::plain(format!(
+                "  Debt {} ",
+                preview.post_sweep_seat_state.cred_debt
+            )),
+            ViewSpan::styled(
+                format_signed_delta(debt_delta),
+                signed_delta_style(debt_delta, false),
+            ),
+            ViewSpan::plain(format!(
+                " | Eq {} ",
+                preview.post_sweep_seat_state.project_equity
+            )),
+            ViewSpan::styled(
+                format_signed_delta(eq_delta),
+                signed_delta_style(eq_delta, true),
+            ),
+        ]));
+    }
+    push_wrapped_plain(
+        rows,
+        format!(
+            "  Upkeep: req {} paid {} interest {} shortfall {} debt_repaid {} | Spoiled: {}",
+            preview.upkeep.upkeep_required,
+            preview.upkeep.paid_with_refined,
+            preview.upkeep.debt_interest_accrued,
+            preview.upkeep.new_shortfall_debt,
+            preview.upkeep.debt_repaid_cred,
+            preview.spoilage.perishable_spoiled_units
         ),
-        ViewSpan::plain(format!(
-            ") (Debt {} ",
-            preview.post_sweep_seat_state.cred_debt
-        )),
-        ViewSpan::styled(
-            format_signed_delta(debt_delta),
-            signed_delta_style(debt_delta, false),
-        ),
-        ViewSpan::plain(format!(
-            ", Eq {} ",
-            preview.post_sweep_seat_state.project_equity
-        )),
-        ViewSpan::styled(
-            format_signed_delta(eq_delta),
-            signed_delta_style(eq_delta, true),
-        ),
-        ViewSpan::plain(")".to_owned()),
-    ]));
-    rows.push(ViewRow::from_plain(format!(
-        "  Upkeep: req {} paid {} interest {} shortfall {} debt_repaid {} | Spoiled: {}",
-        preview.upkeep.upkeep_required,
-        preview.upkeep.paid_with_refined,
-        preview.upkeep.debt_interest_accrued,
-        preview.upkeep.new_shortfall_debt,
-        preview.upkeep.debt_repaid_cred,
-        preview.spoilage.perishable_spoiled_units
-    )));
+        max_width,
+        "    ",
+    );
     if !preview.refused_market_actions.is_empty() {
         for r in &preview.refused_market_actions {
             let safe_msg = scrub_secret_text(&r.message);
-            rows.push(ViewRow::from_plain(format!(
-                "  Refused Action #{}: [{}]",
-                r.action_index, r.error_code
-            )));
-            rows.push(ViewRow::from_plain(format!("    {safe_msg}")));
+            push_wrapped_plain(
+                rows,
+                format!("  Refused Action #{}: [{}]", r.action_index, r.error_code),
+                max_width,
+                "    ",
+            );
+            push_wrapped_plain(rows, format!("    {safe_msg}"), max_width, "    ");
         }
     }
-    rows.push(ViewRow::from_plain(format!(
-        "  Orders: conv={} proj={} swaps={} checks={} escrows={} fills={} batch_trades={}",
-        preview.converter_orders.len(),
-        preview.project_orders.len(),
-        preview.swap_orders.len(),
-        preview.check_orders.len(),
-        preview.escrow_orders.len(),
-        preview.public_fills.len(),
-        preview.step0_to_7_receipt.batch_trades_cleared
-    )));
+    push_wrapped_plain(
+        rows,
+        format!(
+            "  Orders: conv={} proj={} swaps={} checks={} escrows={} fills={} batch_trades={}",
+            preview.converter_orders.len(),
+            preview.project_orders.len(),
+            preview.swap_orders.len(),
+            preview.check_orders.len(),
+            preview.escrow_orders.len(),
+            preview.public_fills.len(),
+            preview.step0_to_7_receipt.batch_trades_cleared
+        ),
+        max_width,
+        "    ",
+    );
     for hm in &preview.post_sweep_predicates.season_end.holdings {
         if hm.units > 0 {
-            rows.push(ViewRow::from_plain(format!(
-                "  Close Mark {}: {}u => {} (bids:{}, floor:{})",
-                format_asset_label(hm.good, commodities, state.plain_codes),
-                hm.units,
-                hm.marked_value,
-                hm.units_marked_by_bids,
-                hm.units_at_floor
-            )));
+            push_wrapped_plain(
+                rows,
+                format!(
+                    "  Close Mark {}: {}u => {} (bids:{}, floor:{})",
+                    format_asset_label(hm.good, commodities, state.plain_codes),
+                    hm.units,
+                    hm.marked_value,
+                    hm.units_marked_by_bids,
+                    hm.units_at_floor
+                ),
+                max_width,
+                "    ",
+            );
         }
     }
 }
@@ -2495,14 +3180,21 @@ fn build_private_drawer_panel(
     obs: &SeatObservation,
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
+    viewport: ViewportSize,
 ) -> ViewPanel {
-    let rows = private_drawer_rows(obs, state, commodities);
+    let inner_w = drawer_zone_inner_width(viewport);
+    let rows = private_drawer_rows_for_width(obs, state, commodities, inner_w);
     let total = rows.len();
     let offset = state.drawer_scroll.min(total.saturating_sub(1));
+    let title = if inner_w >= 36 {
+        format!("Seat {} Private Vault & Diagnostics", obs.seat)
+    } else {
+        format!("Seat {} Private Vault", obs.seat)
+    };
 
     ViewPanel {
         title: Some(ViewLabel::styled(
-            format!("Seat {} Private Vault & Diagnostics", obs.seat),
+            title,
             ViewStyle {
                 fg: ViewColor::Yellow,
                 bg: ViewColor::Reset,
@@ -2520,23 +3212,30 @@ fn build_private_drawer_panel(
     }
 }
 
-pub(crate) fn private_drawer_rows(
+fn private_drawer_rows_for_width(
     obs: &SeatObservation,
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
+    inner_w: usize,
 ) -> Vec<ViewRow> {
     let mut rows = Vec::new();
     match obs.own_mandate() {
         Some(m) => {
             rows.push(ViewRow::from_plain("Private Mandate:".to_owned()));
-            rows.push(ViewRow::from_plain(format!(
-                "  {}",
-                format_mandate_kind(m.kind)
-            )));
-            rows.push(ViewRow::from_plain(format!(
-                "  Bonus: +{} eq",
-                m.bonus_equity
-            )));
+            let mk = format_mandate_kind(m.kind);
+            if inner_w == 0 || 2 + mk.chars().count() <= inner_w {
+                rows.push(ViewRow::from_plain(format!("  {mk}")));
+            } else if mk.chars().count() <= inner_w {
+                rows.push(ViewRow::from_plain(mk));
+            } else {
+                push_wrapped_plain(&mut rows, mk, inner_w, "  ");
+            }
+            push_wrapped_plain(
+                &mut rows,
+                format!("  Bonus: +{} eq", m.bonus_equity),
+                inner_w,
+                "  ",
+            );
         }
         None => rows.push(ViewRow::from_plain("Mandate: none".to_owned())),
     }
@@ -2546,19 +3245,27 @@ pub(crate) fn private_drawer_rows(
         rows.push(ViewRow::from_plain("  none".to_owned()));
     } else {
         for hint in &obs.auditor_hints {
-            rows.push(ViewRow::from_plain(format!(
-                "  T{}->T{}->T{} S{}",
-                hint.hint_turn, hint.forecast_turn, hint.realize_turn, hint.target_seat
-            )));
-            rows.push(ViewRow::from_plain(format!("  {:?}", hint.kind)));
+            push_wrapped_plain(
+                &mut rows,
+                format!(
+                    "  T{}->T{}->T{} S{}",
+                    hint.hint_turn, hint.forecast_turn, hint.realize_turn, hint.target_seat
+                ),
+                inner_w,
+                "  ",
+            );
+            push_wrapped_plain(&mut rows, format!("  {:?}", hint.kind), inner_w, "  ");
         }
     }
 
-    append_predicates_rows(obs, state, commodities, &mut rows);
-    rows.push(ViewRow::from_plain(
-        "--- Personal Notes (n edit) ---".to_owned(),
-    ));
-    rows.push(ViewRow::from_plain(format!(
+    append_predicates_rows_for_width(obs, state, commodities, &mut rows, inner_w);
+    let notes_header = if inner_w == 0 || inner_w >= 31 {
+        "--- Personal Notes (n edit) ---"
+    } else {
+        "-- Notes (n edit) --"
+    };
+    rows.push(ViewRow::from_plain(notes_header.to_owned()));
+    let notes_text = format!(
         "{}{}",
         if state.notes_draft.is_empty() {
             "(empty)"
@@ -2566,12 +3273,17 @@ pub(crate) fn private_drawer_rows(
             &state.notes_draft
         },
         if state.notes_edit_active { "_" } else { "" }
-    )));
+    );
+    push_chunked_plain(&mut rows, &notes_text, inner_w);
     rows
 }
 
-pub(crate) fn private_drawer_total_rows(obs: &SeatObservation, state: &SeatUiState) -> usize {
-    private_drawer_rows(obs, state, None).len()
+pub(crate) fn private_drawer_total_rows_for_viewport(
+    obs: &SeatObservation,
+    state: &SeatUiState,
+    viewport: ViewportSize,
+) -> usize {
+    private_drawer_rows_for_width(obs, state, None, drawer_zone_inner_width(viewport)).len()
 }
 
 fn format_mandate_kind(kind: MandateKind) -> String {
@@ -2592,11 +3304,12 @@ fn format_mandate_kind(kind: MandateKind) -> String {
     }
 }
 
-fn append_predicates_rows(
+fn append_predicates_rows_for_width(
     obs: &SeatObservation,
     state: &SeatUiState,
     commodities: Option<&CommodityDisplayMap>,
     rows: &mut Vec<ViewRow>,
+    inner_w: usize,
 ) {
     let p = &obs.baseline_predicates;
     let upkeep_label = format_asset_label(
@@ -2605,55 +3318,196 @@ fn append_predicates_rows(
         state.plain_codes,
     );
     rows.push(ViewRow::from_plain("--- State Predicates ---".to_owned()));
-    rows.push(ViewRow::from_plain(format!(
-        "Upkeep ({upkeep_label}): owe {} | free {} | sell {} | short {} -> debt+ {} @{}bps",
-        p.upkeep.owed_units,
-        p.upkeep.held_units,
-        p.upkeep.held_on_own_resting_sells,
-        p.upkeep.shortfall_units,
-        p.upkeep.debt_added_at_sweep,
-        p.upkeep.interest_bps
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "Spoilage & Workshop: own_yield {} | spoil_total {} (sells {}) | cap_runs {}",
-        p.spoilage.own_raw_yield_at_sweep,
-        p.spoilage.spoil_units_total,
-        p.spoilage.spoil_units_on_resting_offers,
-        p.spoilage.workshop_capacity_runs_left
-    )));
-    for rc in &p.spoilage.recipes {
-        rows.push(ViewRow::from_plain(format!(
-            "  Recipe #{}: {} x{}/run cap:{} covered:{}",
-            rc.recipe_idx,
-            format_asset_label(
+    if inner_w > 0 && inner_w < 40 {
+        push_wrapped_plain(rows, format!("Upkeep ({upkeep_label}):"), inner_w, "  ");
+        push_wrapped_plain(
+            rows,
+            format!("  owe:{} free:{}", p.upkeep.owed_units, p.upkeep.held_units),
+            inner_w,
+            "  ",
+        );
+        push_wrapped_plain(
+            rows,
+            format!(
+                "  sell:{} short:{}",
+                p.upkeep.held_on_own_resting_sells, p.upkeep.shortfall_units
+            ),
+            inner_w,
+            "  ",
+        );
+        push_wrapped_plain(
+            rows,
+            format!(
+                "  debt+:{} @{}bps",
+                p.upkeep.debt_added_at_sweep, p.upkeep.interest_bps
+            ),
+            inner_w,
+            "  ",
+        );
+        rows.push(ViewRow::from_plain("Spoilage & Workshop:".to_owned()));
+        push_wrapped_plain(
+            rows,
+            format!(
+                "  yield:{} spoil:{}",
+                p.spoilage.own_raw_yield_at_sweep, p.spoilage.spoil_units_total
+            ),
+            inner_w,
+            "  ",
+        );
+        push_wrapped_plain(
+            rows,
+            format!(
+                "  sells:{} cap_run:{}",
+                p.spoilage.spoil_units_on_resting_offers, p.spoilage.workshop_capacity_runs_left
+            ),
+            inner_w,
+            "  ",
+        );
+        for rc in &p.spoilage.recipes {
+            let out_label = format_asset_label(
                 AssetId::Refined(rc.output_good),
                 commodities,
-                state.plain_codes
+                state.plain_codes,
+            );
+            push_wrapped_plain(rows, format!("R#{} {out_label}", rc.recipe_idx), inner_w, "  ");
+            push_wrapped_plain(
+                rows,
+                format!(
+                    "  x{}/r cap:{} cov:{}",
+                    rc.output_units_per_batch, rc.capacity_runs_left, rc.batches_covered_by_inputs
+                ),
+                inner_w,
+                "  ",
+            );
+        }
+        rows.push(ViewRow::from_plain("Season Window:".to_owned()));
+        push_wrapped_plain(
+            rows,
+            format!(
+                "  cl:{} T:{}..{}",
+                p.season_end.season_closed,
+                p.season_end.turns_until_earliest_close,
+                p.season_end.turns_until_latest_close
             ),
-            rc.output_units_per_batch,
-            rc.capacity_runs_left,
-            rc.batches_covered_by_inputs
-        )));
+            inner_w,
+            "  ",
+        );
+        push_wrapped_plain(
+            rows,
+            format!(
+                "  proj:{} coal:{}",
+                p.season_end.projects.len(),
+                p.coalitions.len()
+            ),
+            inner_w,
+            "  ",
+        );
+        let any_scarcity = p.scarcity.iter().any(|g| {
+            g.own_units > 0 || g.open_book_units_offered > 0 || g.open_book_units_bid > 0
+        });
+        if any_scarcity {
+            rows.push(ViewRow::from_plain("-- Scarcity --".to_owned()));
+            for g in &p.scarcity {
+                if g.own_units > 0 || g.open_book_units_offered > 0 || g.open_book_units_bid > 0 {
+                    let g_label = format_asset_label(g.good, commodities, state.plain_codes);
+                    push_wrapped_plain(
+                        rows,
+                        format!("{g_label} @{}bps", g.open_book_tariff_bps),
+                        inner_w,
+                        "  ",
+                    );
+                    push_wrapped_plain(
+                        rows,
+                        format!(
+                            "  o:{} t:{} a:{} b:{}",
+                            g.own_units,
+                            g.table_units_held,
+                            g.open_book_units_offered,
+                            g.open_book_units_bid
+                        ),
+                        inner_w,
+                        "  ",
+                    );
+                }
+            }
+        }
+        return;
     }
-    rows.push(ViewRow::from_plain(format!(
-        "Season Window: closed={} earliest={}T latest={}T | projects={} coalitions={}",
-        p.season_end.season_closed,
-        p.season_end.turns_until_earliest_close,
-        p.season_end.turns_until_latest_close,
-        p.season_end.projects.len(),
-        p.coalitions.len()
-    )));
+
+    push_wrapped_plain(
+        rows,
+        format!(
+            "Upkeep ({upkeep_label}): owe {} | free {} | sell {} | short {} -> debt+ {} @{}bps",
+            p.upkeep.owed_units,
+            p.upkeep.held_units,
+            p.upkeep.held_on_own_resting_sells,
+            p.upkeep.shortfall_units,
+            p.upkeep.debt_added_at_sweep,
+            p.upkeep.interest_bps
+        ),
+        inner_w,
+        "  ",
+    );
+    push_wrapped_plain(
+        rows,
+        format!(
+            "Spoilage & Workshop: own_yield {} | spoil_total {} (sells {}) | cap_runs {}",
+            p.spoilage.own_raw_yield_at_sweep,
+            p.spoilage.spoil_units_total,
+            p.spoilage.spoil_units_on_resting_offers,
+            p.spoilage.workshop_capacity_runs_left
+        ),
+        inner_w,
+        "  ",
+    );
+    for rc in &p.spoilage.recipes {
+        push_wrapped_plain(
+            rows,
+            format!(
+                "  Recipe #{}: {} x{}/run cap:{} covered:{}",
+                rc.recipe_idx,
+                format_asset_label(
+                    AssetId::Refined(rc.output_good),
+                    commodities,
+                    state.plain_codes
+                ),
+                rc.output_units_per_batch,
+                rc.capacity_runs_left,
+                rc.batches_covered_by_inputs
+            ),
+            inner_w,
+            "    ",
+        );
+    }
+    push_wrapped_plain(
+        rows,
+        format!(
+            "Season Window: closed={} earliest={}T latest={}T | projects={} coalitions={}",
+            p.season_end.season_closed,
+            p.season_end.turns_until_earliest_close,
+            p.season_end.turns_until_latest_close,
+            p.season_end.projects.len(),
+            p.coalitions.len()
+        ),
+        inner_w,
+        "  ",
+    );
     for g in &p.scarcity {
         if g.own_units > 0 || g.open_book_units_offered > 0 || g.open_book_units_bid > 0 {
-            rows.push(ViewRow::from_plain(format!(
-                "  Scarcity {}: own={} tbl={} ask={} bid={} tariff={}bps",
-                format_asset_label(g.good, commodities, state.plain_codes),
-                g.own_units,
-                g.table_units_held,
-                g.open_book_units_offered,
-                g.open_book_units_bid,
-                g.open_book_tariff_bps
-            )));
+            push_wrapped_plain(
+                rows,
+                format!(
+                    "  Scarcity {}: own={} tbl={} ask={} bid={} tariff={}bps",
+                    format_asset_label(g.good, commodities, state.plain_codes),
+                    g.own_units,
+                    g.table_units_held,
+                    g.open_book_units_offered,
+                    g.open_book_units_bid,
+                    g.open_book_tariff_bps
+                ),
+                inner_w,
+                "    ",
+            );
         }
     }
 }
@@ -2725,79 +3579,60 @@ fn chronicle_receipt_rows(
     plain_codes: bool,
     commodities: Option<&CommodityDisplayMap>,
 ) -> Vec<ViewRow> {
-    let mut rows = vec![
-        ViewRow::from_plain(format!(
-            "Receipt {}/{} ([/] Turn | Esc/r Close)",
-            idx + 1,
-            count
-        )),
-        ViewRow::from_plain(format!("turn: {}", r.turn)),
-        ViewRow::from_plain(format!("non_reveal_seats: {:?}", r.non_reveal_seats)),
-        ViewRow::from_plain(format!("regent_acted_seats: {:?}", r.regent_acted_seats)),
-        ViewRow::from_plain(format!("converted_to_ai: {:?}", r.converted_to_ai)),
-        ViewRow::from_plain(format!("escrows_finished: {:?}", r.escrows_finished)),
-        ViewRow::from_plain(format!(
+    const CHRONICLE_MAX_COLS: usize = 66;
+    let raw_lines = [
+        format!("Receipt {}/{} ([/] Turn | Esc/r Close)", idx + 1, count),
+        format!("turn: {}", r.turn),
+        format!("non_reveal_seats: {:?}", r.non_reveal_seats),
+        format!("regent_acted_seats: {:?}", r.regent_acted_seats),
+        format!("converted_to_ai: {:?}", r.converted_to_ai),
+        format!("escrows_finished: {:?}", r.escrows_finished),
+        format!(
             "escrows_cancelled_or_forfeited: {:?}",
             r.escrows_cancelled_or_forfeited
-        )),
-        ViewRow::from_plain(format!("atomic_swaps_settled: {}", r.atomic_swaps_settled)),
-        ViewRow::from_plain(format!(
-            "converter_batches_run: {}",
-            r.converter_batches_run
-        )),
-        ViewRow::from_plain(format!(
-            "converter_orders_clamped: {}",
-            r.converter_orders_clamped
-        )),
-        ViewRow::from_plain(format!("checks_cashed: {:?}", r.checks_cashed)),
-        ViewRow::from_plain(format!("checks_bounced: {:?}", r.checks_bounced)),
-        ViewRow::from_plain(format!("cartel_evictions: {:?}", r.cartel_evictions)),
-        ViewRow::from_plain(format!("projects_completed: {}", r.projects_completed)),
-        ViewRow::from_plain(format!(
-            "project_orders_clamped: {}",
-            r.project_orders_clamped
-        )),
-        ViewRow::from_plain(format!(
+        ),
+        format!("atomic_swaps_settled: {}", r.atomic_swaps_settled),
+        format!("converter_batches_run: {}", r.converter_batches_run),
+        format!("converter_orders_clamped: {}", r.converter_orders_clamped),
+        format!("checks_cashed: {:?}", r.checks_cashed),
+        format!("checks_bounced: {:?}", r.checks_bounced),
+        format!("cartel_evictions: {:?}", r.cartel_evictions),
+        format!("projects_completed: {}", r.projects_completed),
+        format!("project_orders_clamped: {}", r.project_orders_clamped),
+        format!(
             "total_upkeep_shortfall_debt: {}",
             r.total_upkeep_shortfall_debt
-        )),
-        ViewRow::from_plain(format!(
+        ),
+        format!(
             "total_spoilage_clawed_back: {}",
             r.total_spoilage_clawed_back
-        )),
-        ViewRow::from_plain(format!("broken_promises: {:?}", r.broken_promises)),
-        ViewRow::from_plain(format!("elected_officers: {:?}", r.elected_officers)),
-        ViewRow::from_plain(format!("charters_awarded: {:?}", r.charters_awarded)),
-        ViewRow::from_plain(format!("public_forecasts: {:?}", r.public_forecasts)),
-        ViewRow::from_plain(format!(
-            "newly_activated_shocks: {:?}",
-            r.newly_activated_shocks
-        )),
-        ViewRow::from_plain(format!("cred_debt_repaid: {}", r.cred_debt_repaid)),
-        ViewRow::from_plain(format!("charter_cred_burned: {}", r.charter_cred_burned)),
-        ViewRow::from_plain(format!(
-            "town_import_cred_spent: {}",
-            r.town_import_cred_spent
-        )),
-        ViewRow::from_plain(format!(
-            "works_stipend_cred_minted: {}",
-            r.works_stipend_cred_minted
-        )),
-        ViewRow::from_plain(format!("batch_trades_cleared: {}", r.batch_trades_cleared)),
-        ViewRow::from_plain(format!("fills: {} entries", r.fills.len())),
-        ViewRow::from_plain(format!(
-            "wash_freeze_settlements: {:?}",
-            r.wash_freeze_settlements
-        )),
-        ViewRow::from_plain(format!("season_closed: {}", r.season_closed)),
-        ViewRow::from_plain(format!("pbrs_deltas: {:?}", r.pbrs_deltas)),
+        ),
+        format!("broken_promises: {:?}", r.broken_promises),
+        format!("elected_officers: {:?}", r.elected_officers),
+        format!("charters_awarded: {:?}", r.charters_awarded),
+        format!("public_forecasts: {:?}", r.public_forecasts),
+        format!("newly_activated_shocks: {:?}", r.newly_activated_shocks),
+        format!("cred_debt_repaid: {}", r.cred_debt_repaid),
+        format!("charter_cred_burned: {}", r.charter_cred_burned),
+        format!("town_import_cred_spent: {}", r.town_import_cred_spent),
+        format!("works_stipend_cred_minted: {}", r.works_stipend_cred_minted),
+        format!("batch_trades_cleared: {}", r.batch_trades_cleared),
+        format!("fills: {} entries", r.fills.len()),
+        format!("wash_freeze_settlements: {:?}", r.wash_freeze_settlements),
+        format!("season_closed: {}", r.season_closed),
+        format!("pbrs_deltas: {:?}", r.pbrs_deltas),
     ];
+    let mut rows = Vec::with_capacity(raw_lines.len());
+    for line in raw_lines {
+        push_wrapped_plain(&mut rows, line, CHRONICLE_MAX_COLS, "  ");
+    }
     for f in &r.fills {
-        rows.push(ViewRow::from_plain(format_fill_line(
-            f,
-            plain_codes,
-            commodities,
-        )));
+        push_wrapped_plain(
+            &mut rows,
+            format_fill_line(f, plain_codes, commodities),
+            CHRONICLE_MAX_COLS,
+            "    ",
+        );
     }
     rows
 }
@@ -2855,8 +3690,7 @@ pub(crate) fn build_lobby_screen(
         ));
     }
     rows.push(ViewRow::from_plain(
-        "Configure offline Club Mode table (`dev` seed pool 0..=9999; CLI flags override Lobby):"
-            .to_owned(),
+        "Configure offline Club Mode table (seed 0..=9999; CLI flags override):".to_owned(),
     ));
     if overrides.no_color || overrides.screen_reader {
         let mut flags = Vec::new();
@@ -2884,7 +3718,7 @@ pub(crate) fn build_lobby_screen(
         .take(usize::from(state.seat_count))
     {
         let role = if is_human {
-            "Human (Regent fallback: Auto; editable pre-start in design, default Auto here)"
+            "Human (Regent fallback: Auto)"
         } else {
             "ClubBot (AiSyndicate)"
         };
@@ -3210,6 +4044,7 @@ fn end_of_season_content(
     use crate::state::EndOfSeasonTab;
     use league_seat_types::ReplayExportState;
 
+    const EOS_MAX_COLS: usize = 74;
     let mut rows = Vec::new();
     if state.screen_reader {
         rows.push(ViewRow::from_plain(format!(
@@ -3228,7 +4063,7 @@ fn end_of_season_content(
     match state.active_tab {
         EndOfSeasonTab::Scoreboard => {
             rows.push(ViewRow::from_plain(
-                "Final Standings (sorted by Total Equity, tie-broken cleanly via standings order):"
+                "Final Standings (by Total Equity, deterministic standings tie-break):"
                     .to_owned(),
             ));
             let columns = vec![
@@ -3313,7 +4148,7 @@ fn end_of_season_content(
             }
             for (idx, entry) in data.scoreboard.standings.iter().enumerate() {
                 rows.push(ViewRow::from_plain(format!(
-                    "  Rank #{} — S{} ({}) | TotalEq={} ProjEq={} NetEq={} MandEq={} Tier={:?} HonorPen={}",
+                    "Rank #{} S{} ({}) Tot:{} P:{} N:{} M:{} {:?} HP:{}",
                     idx + 1,
                     entry.seat,
                     guild_name_for_seat(entry.seat),
@@ -3348,31 +4183,41 @@ fn end_of_season_content(
                 } else {
                     ViewStyle::plain().with_fg(ViewColor::Yellow)
                 };
-                rows.push(ViewRow::from_spans(vec![
-                    ViewSpan::plain(format!(
-                        "S{} ({}): {} | BaseBonus: {} | ",
+                push_wrapped_plain(
+                    &mut rows,
+                    format!(
+                        "S{} ({}): {}",
                         seat_u8,
                         guild_name_for_seat(seat_u8),
                         format_mandate_kind(mandate.kind),
-                        mandate.bonus_equity,
-                    )),
+                    ),
+                    EOS_MAX_COLS,
+                    "  ",
+                );
+                rows.push(ViewRow::from_spans(vec![
+                    ViewSpan::plain(format!("  BaseBonus: {} | ", mandate.bonus_equity)),
                     ViewSpan::styled(status, status_style),
                 ]));
-                rows.push(ViewRow::from_plain(format!(
-                    "  {}",
-                    format_mandate_provenance(
-                        idx,
-                        mandate.kind,
-                        data,
-                        commodities,
-                        state.plain_codes
-                    )
-                )));
+                push_wrapped_plain(
+                    &mut rows,
+                    format!(
+                        "  {}",
+                        format_mandate_provenance(
+                            idx,
+                            mandate.kind,
+                            data,
+                            commodities,
+                            state.plain_codes
+                        )
+                    ),
+                    EOS_MAX_COLS,
+                    "    ",
+                );
             }
         }
         EndOfSeasonTab::SeasonMetrics => {
             rows.push(ViewRow::from_plain(
-                "2026-11-16 Close-Marking Splits (HoldingMark) & Solvency / Honor Metrics:"
+                "2026-11-16 Close-Marking Splits (HoldingMark) & Solvency Metrics:"
                     .to_owned(),
             ));
             for (idx, metric) in data.season_metrics.iter().enumerate() {
@@ -3391,31 +4236,46 @@ fn end_of_season_content(
                             format!("{:?}", e.credit_tier),
                         )
                     });
-                rows.push(ViewRow::from_plain(format!(
-                    "S{} ({}) | Tier {tier} | Defaults:{defaults} Breaches:{breaches} Broken:{broken} HonorPen:{honor_pen}",
-                    metric.seat,
-                    guild_name_for_seat(metric.seat),
-                )));
-                rows.push(ViewRow::from_plain(format!(
-                    "  Metrics: held_short={:?} covered_short={:?} spoiled={} stranded_u={} floor_val={}",
-                    metric.held_enough_but_short_turns,
-                    metric.covered_with_own_offers_but_short_turns,
-                    metric.spoiled_units,
-                    metric.stranded_units_at_close,
-                    metric.stranded_value_at_close
-                )));
+                push_wrapped_plain(
+                    &mut rows,
+                    format!(
+                        "S{} ({}) | Tier {tier} | Defaults:{defaults} Breaches:{breaches} Broken:{broken} HonorPen:{honor_pen}",
+                        metric.seat,
+                        guild_name_for_seat(metric.seat),
+                    ),
+                    EOS_MAX_COLS,
+                    "  ",
+                );
+                push_wrapped_plain(
+                    &mut rows,
+                    format!(
+                        "  Metrics: held_short={:?} covered_short={:?} spoiled={} stranded_u={} floor_val={}",
+                        metric.held_enough_but_short_turns,
+                        metric.covered_with_own_offers_but_short_turns,
+                        metric.spoiled_units,
+                        metric.stranded_units_at_close,
+                        metric.stranded_value_at_close
+                    ),
+                    EOS_MAX_COLS,
+                    "    ",
+                );
                 if let Some(pred) = data.close_predicates.get(idx) {
                     for h in &pred.season_end.holdings {
                         if h.units > 0 {
-                            rows.push(ViewRow::from_plain(format!(
-                                "  Mark {}: units={} marked={} (bid_u={} floor_u={} floor_val={})",
-                                format_asset_label(h.good, commodities, state.plain_codes),
-                                h.units,
-                                h.marked_value,
-                                h.units_marked_by_bids,
-                                h.units_at_floor,
-                                h.value_at_floor
-                            )));
+                            push_wrapped_plain(
+                                &mut rows,
+                                format!(
+                                    "  Mark {}: units={} marked={} (bid_u={} floor_u={} floor_val={})",
+                                    format_asset_label(h.good, commodities, state.plain_codes),
+                                    h.units,
+                                    h.marked_value,
+                                    h.units_marked_by_bids,
+                                    h.units_at_floor,
+                                    h.value_at_floor
+                                ),
+                                EOS_MAX_COLS,
+                                "    ",
+                            );
                         }
                     }
                 }
@@ -3438,7 +4298,7 @@ fn end_of_season_content(
                     "Status: Export Failed — private `.seal` was preserved on disk; see details below."
                 }
             };
-            rows.push(ViewRow::from_plain(msg.to_owned()));
+            push_wrapped_plain(&mut rows, msg.to_owned(), EOS_MAX_COLS, "  ");
             rows.push(ViewRow::from_plain(
                 "Separate Opt-In Diplomatic Transcript Export (Personal Details Scrubbed):"
                     .to_owned(),
@@ -3454,7 +4314,7 @@ fn end_of_season_content(
                     "Transcript: Opt-in Export Failed — see status banner below."
                 }
             };
-            rows.push(ViewRow::from_plain(tx_msg.to_owned()));
+            push_wrapped_plain(&mut rows, tx_msg.to_owned(), EOS_MAX_COLS, "  ");
         }
     }
 
@@ -3681,12 +4541,14 @@ fn build_screen_reader_turn_rows(
     commodities: Option<&CommodityDisplayMap>,
 ) -> (Vec<ViewRow>, usize) {
     let mut rows = Vec::new();
+    let sr_viewport = ViewportSize::new(300, 40);
     let header_panel = build_header_panel(
         obs,
         pass,
         commodities,
         state.plain_codes,
         state.clock_display,
+        sr_viewport,
     );
 
     if state.chronicle_open {
@@ -3809,6 +4671,7 @@ fn build_screen_reader_turn_rows(
         state.plain_codes,
         commodities,
         LedgerTableLayout::FullStacked,
+        0,
     ));
     let ledger_end = rows.len().saturating_sub(1);
     rows.push(ViewRow::from_plain(String::new()));
@@ -3818,7 +4681,7 @@ fn build_screen_reader_turn_rows(
     )));
     let workspace_header = rows.len().saturating_sub(1);
     let mut center_selected_row: Option<usize> = None;
-    for row in center_tab_rows(obs, state, commodities) {
+    for row in center_tab_rows_for_width(obs, state, commodities, 0) {
         let plain = row.plain_text();
         if let Some(rest) = plain.strip_prefix("> ") {
             if center_selected_row.is_none() {
@@ -3836,7 +4699,7 @@ fn build_screen_reader_turn_rows(
         obs.seat
     )));
     let drawer_start = rows.len();
-    rows.extend(private_drawer_rows(obs, state, commodities));
+    rows.extend(private_drawer_rows_for_width(obs, state, commodities, 0));
     let drawer_end = rows.len().saturating_sub(1);
 
     let target_row = match state.selection.focus_zone {
