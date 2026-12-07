@@ -853,6 +853,61 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         }
     }
 
+    fn ensure_seat_wave_ticket_headroom(
+        &mut self,
+        seat_indices: &[usize],
+    ) -> Result<(), StewardError> {
+        let mut unique_indices = BTreeSet::new();
+        let mut replenish_indices = Vec::new();
+        for &s_idx in seat_indices {
+            if !unique_indices.insert(s_idx) {
+                continue;
+            }
+            if self.seat_tickets[s_idx].is_dirty()
+                && let Err(err) = self.seat_tickets[s_idx]
+                    .refresh_from_ledger(self.client, self.seat_accounts[s_idx].address())
+            {
+                self.seat_tickets[s_idx].invalidate();
+                return Err(err);
+            }
+            if self.seat_tickets[s_idx].remaining() < TICKET_REPLENISH_THRESHOLD {
+                replenish_indices.push(s_idx);
+            }
+        }
+        if replenish_indices.is_empty() {
+            return Ok(());
+        }
+        let ticket_items: Vec<WaveTxItem<'_>> = replenish_indices
+            .iter()
+            .map(|&s_idx| WaveTxItem {
+                signer: &self.seat_accounts[s_idx],
+                tx_json: json!({
+                    "TransactionType": "TicketCreate",
+                    "Account": self.seat_accounts[s_idx].address(),
+                    "TicketCount": INITIAL_TICKET_COUNT
+                }),
+                fee_floor_drops: None,
+                ticket_sequence: None,
+                require_tes_success: true,
+            })
+            .collect();
+        if let Err(err) = self.client.submit_raw_tx_wave(ticket_items) {
+            for &s_idx in &replenish_indices {
+                self.refresh_seat_ticket_pool_or_invalidate(s_idx);
+            }
+            return Err(err);
+        }
+        for &s_idx in &replenish_indices {
+            if let Err(err) = self.seat_tickets[s_idx]
+                .refresh_from_ledger(self.client, self.seat_accounts[s_idx].address())
+            {
+                self.seat_tickets[s_idx].invalidate();
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
     /// Borrow the Steward XRP reserve pool ledger.
     #[must_use]
     pub fn reserve_pool(&self) -> &StewardReservePool {
@@ -2686,9 +2741,45 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         &mut self,
         commits: &[(u8, CommitmentHash, [u8; 32])],
     ) -> Result<Vec<VerifiedCommitIngress>, StewardError> {
-        if self.client.is_standalone() || commits.len() <= 1 {
-            let mut out = Vec::with_capacity(commits.len());
-            for &(seat, commitment, preimage) in commits {
+        if commits.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.engine.state().phase != TurnPhase::Commit {
+            return Err(StewardError::Engine(EngineError::InvalidPhase(
+                "order commitments require Commit phase".to_owned(),
+            )));
+        }
+
+        // Validate all seat indices, deduplicate identical entries, and reject conflicting
+        // duplicate commitments per seat up front before popping any seat ticket pool.
+        let mut seen = BTreeMap::<u8, (CommitmentHash, [u8; 32])>::new();
+        let mut unique_commits = Vec::with_capacity(commits.len());
+        for &(seat, commitment, preimage) in commits {
+            let s_idx = usize::from(seat);
+            if s_idx >= self.seat_accounts.len() {
+                return Err(StewardError::Engine(EngineError::InvalidSeat(seat)));
+            }
+            if commitment.is_degenerate() {
+                return Err(StewardError::Engine(EngineError::InvalidOrder(
+                    "degenerate all-zero order commitment is forbidden".to_owned(),
+                )));
+            }
+            if let Some(&(prev_commit, prev_preimage)) = seen.get(&seat) {
+                if prev_commit != commitment || prev_preimage != preimage {
+                    return Err(StewardError::Engine(EngineError::AlreadySubmitted(seat)));
+                }
+                continue;
+            }
+            if self.has_seat_commitment(seat) {
+                return Err(StewardError::Engine(EngineError::AlreadySubmitted(seat)));
+            }
+            seen.insert(seat, (commitment, preimage));
+            unique_commits.push((seat, commitment, preimage));
+        }
+
+        if self.client.is_standalone() || unique_commits.len() <= 1 {
+            let mut out = Vec::with_capacity(unique_commits.len());
+            for (seat, commitment, preimage) in unique_commits {
                 out.push(self.submit_seat_commit_via_xrpld(seat, commitment, preimage)?);
             }
             return Ok(out);
@@ -2701,46 +2792,23 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             self.engine.state().spec.drand_schedule,
         )?;
 
-        // Ensure ticket headroom across all participating seats in one wave if any is low.
-        let mut replenish_indices = Vec::new();
-        for &(seat, _, _) in commits {
+        let seat_indices: Vec<usize> = unique_commits
+            .iter()
+            .map(|&(seat, _, _)| usize::from(seat))
+            .collect();
+        self.ensure_seat_wave_ticket_headroom(&seat_indices)?;
+        for &(seat, _, _) in &unique_commits {
             let s_idx = usize::from(seat);
-            if s_idx >= self.seat_accounts.len() {
-                return Err(StewardError::Engine(EngineError::InvalidSeat(seat)));
-            }
-            if self.seat_tickets[s_idx].is_dirty() {
-                self.seat_tickets[s_idx]
-                    .refresh_from_ledger(self.client, self.seat_accounts[s_idx].address())?;
-            }
-            if self.seat_tickets[s_idx].remaining() < TICKET_REPLENISH_THRESHOLD {
-                replenish_indices.push(s_idx);
-            }
-        }
-        if !replenish_indices.is_empty() {
-            let ticket_items: Vec<WaveTxItem<'_>> = replenish_indices
-                .iter()
-                .map(|&s_idx| WaveTxItem {
-                    signer: &self.seat_accounts[s_idx],
-                    tx_json: json!({
-                        "TransactionType": "TicketCreate",
-                        "Account": self.seat_accounts[s_idx].address(),
-                        "TicketCount": INITIAL_TICKET_COUNT
-                    }),
-                    fee_floor_drops: None,
-                    ticket_sequence: None,
-                    require_tes_success: true,
-                })
-                .collect();
-            let _ = self.client.submit_raw_tx_wave(ticket_items)?;
-            for s_idx in replenish_indices {
-                self.seat_tickets[s_idx]
-                    .refresh_from_ledger(self.client, self.seat_accounts[s_idx].address())?;
+            if self.seat_tickets[s_idx].remaining() == 0 {
+                return Err(StewardError::TicketPoolExhausted(format!(
+                    "no commit ticket available for seat {seat}"
+                )));
             }
         }
 
-        let mut prepared_meta = Vec::with_capacity(commits.len());
-        let mut wave_items = Vec::with_capacity(commits.len());
-        for &(seat, commitment, commit_preimage) in commits {
+        let mut prepared_meta = Vec::with_capacity(unique_commits.len());
+        let mut wave_items = Vec::with_capacity(unique_commits.len());
+        for &(seat, commitment, commit_preimage) in &unique_commits {
             let s_idx = usize::from(seat);
             let seat_acc = &self.seat_accounts[s_idx];
             let (cond_hex, fulfil_hex) =
@@ -2748,11 +2816,14 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
                     &commit_preimage,
                 );
             let memos = encode_commit_memos_json(commitment);
-            let ticket = self.seat_tickets[s_idx].pop().ok_or_else(|| {
-                StewardError::TicketPoolExhausted(format!(
+            let Some(ticket) = self.seat_tickets[s_idx].pop() else {
+                for &(popped_seat, _, _, _) in &prepared_meta {
+                    self.refresh_seat_ticket_pool_or_invalidate(usize::from(popped_seat));
+                }
+                return Err(StewardError::TicketPoolExhausted(format!(
                     "no commit ticket available for seat {seat}"
-                ))
-            })?;
+                )));
+            };
             wave_items.push(WaveTxItem {
                 signer: seat_acc,
                 tx_json: json!({
@@ -2785,7 +2856,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             .validated_close_time()
             .map_or(now_close, |(_, c)| c);
 
-        let mut verified_all = Vec::with_capacity(commits.len());
+        let mut verified_all = Vec::with_capacity(unique_commits.len());
         for ((seat, seq, cond_hex, fulfil_hex), (tx_hash, _)) in
             prepared_meta.into_iter().zip(wave_replies)
         {
@@ -2846,16 +2917,17 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
         reveals: Vec<(u8, OrderReveal)>,
     ) -> Result<Vec<String>, StewardError> {
         let mut validated_hashes = Vec::new();
-        if self.client.is_standalone() || reveals.len() <= 1 {
-            for (seat, reveal) in reveals {
-                if let Some(tx_hash) = self.submit_seat_reveal_via_xrpld_inner(seat, reveal)? {
-                    validated_hashes.push(tx_hash);
-                }
-            }
+        if reveals.is_empty() {
             return Ok(validated_hashes);
         }
+        if self.engine.state().phase != TurnPhase::Reveal {
+            return Err(StewardError::Engine(EngineError::InvalidPhase(
+                "order reveals require Reveal phase".to_owned(),
+            )));
+        }
 
-        // Validate all seat indices and deduplicate entries up front before popping tickets.
+        // Validate all seat indices and deduplicate entries up front before mutating engine state
+        // or popping any tickets.
         let mut seen = BTreeMap::<u8, OrderReveal>::new();
         let mut unique_reveals = Vec::with_capacity(reveals.len());
         for (seat, reveal) in reveals {
@@ -2865,7 +2937,7 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             }
             if let Some(prev) = seen.get(&seat) {
                 if prev != &reveal {
-                    self.engine.submit_order_reveal(Seat(seat), reveal)?;
+                    return Err(StewardError::Engine(EngineError::AlreadySubmitted(seat)));
                 }
                 continue;
             }
@@ -2886,50 +2958,45 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             pending.push((seat, reveal));
         }
 
-        let mut replenish_indices = Vec::new();
-        for &(seat, _) in &pending {
-            let s_idx = usize::from(seat);
-            if self.active_commit_escrows.contains_key(&seat) {
-                if self.seat_tickets[s_idx].is_dirty() {
-                    self.seat_tickets[s_idx]
-                        .refresh_from_ledger(self.client, self.seat_accounts[s_idx].address())?;
-                }
-                if self.seat_tickets[s_idx].remaining() < TICKET_REPLENISH_THRESHOLD {
-                    replenish_indices.push(s_idx);
-                }
-            }
-        }
-        if !replenish_indices.is_empty() {
-            let ticket_items: Vec<WaveTxItem<'_>> = replenish_indices
-                .iter()
-                .map(|&s_idx| WaveTxItem {
-                    signer: &self.seat_accounts[s_idx],
-                    tx_json: json!({
-                        "TransactionType": "TicketCreate",
-                        "Account": self.seat_accounts[s_idx].address(),
-                        "TicketCount": INITIAL_TICKET_COUNT
-                    }),
-                    fee_floor_drops: None,
-                    ticket_sequence: None,
-                    require_tes_success: true,
-                })
-                .collect();
-            let _ = self.client.submit_raw_tx_wave(ticket_items)?;
-            for s_idx in replenish_indices {
-                self.seat_tickets[s_idx]
-                    .refresh_from_ledger(self.client, self.seat_accounts[s_idx].address())?;
-            }
-        }
-
-        let mut escrow_pending = Vec::new();
+        // Partition pending reveals and execute all fallible non-escrow reveals before touching
+        // any seat ticket pool.
+        let mut escrow_reveals = Vec::new();
+        let mut non_escrow_reveals = Vec::new();
         for (seat, reveal) in pending {
             if let Some(commit_escrow) = self.active_commit_escrows.get(&seat).cloned() {
-                let s_idx = usize::from(seat);
-                let ticket = self.seat_tickets[s_idx].pop();
-                escrow_pending.push((seat, reveal, commit_escrow, ticket));
+                escrow_reveals.push((seat, reveal, commit_escrow));
             } else {
-                self.record_validated_seat_reveal(seat, reveal)?;
+                non_escrow_reveals.push((seat, reveal));
             }
+        }
+        for (seat, reveal) in non_escrow_reveals {
+            self.record_validated_seat_reveal(seat, reveal)?;
+        }
+
+        if escrow_reveals.is_empty() {
+            return Ok(validated_hashes);
+        }
+
+        if self.client.is_standalone() || escrow_reveals.len() <= 1 {
+            for (seat, reveal, _) in escrow_reveals {
+                if let Some(tx_hash) = self.submit_seat_reveal_via_xrpld_inner(seat, reveal)? {
+                    validated_hashes.push(tx_hash);
+                }
+            }
+            return Ok(validated_hashes);
+        }
+
+        let seat_indices: Vec<usize> = escrow_reveals
+            .iter()
+            .map(|&(seat, _, _)| usize::from(seat))
+            .collect();
+        self.ensure_seat_wave_ticket_headroom(&seat_indices)?;
+
+        let mut escrow_pending = Vec::with_capacity(escrow_reveals.len());
+        for (seat, reveal, commit_escrow) in escrow_reveals {
+            let s_idx = usize::from(seat);
+            let ticket = self.seat_tickets[s_idx].pop();
+            escrow_pending.push((seat, reveal, commit_escrow, ticket));
         }
 
         let mut finish_items = Vec::with_capacity(escrow_pending.len());
@@ -3923,14 +3990,20 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
             needed,
             INITIAL_TICKET_COUNT,
         )?;
-        self.client.submit_batch_all_or_nothing(
+        match self.client.submit_batch_all_or_nothing(
             &self.steward_account,
             legs,
             &[],
             None,
             Some(&mut self.steward_tickets),
             None,
-        )
+        ) {
+            Ok(res) => Ok(res),
+            Err(err) => {
+                self.refresh_steward_ticket_pool_or_invalidate();
+                Err(err)
+            }
+        }
     }
 
     fn sync_credentials_and_domains(
@@ -9730,6 +9803,257 @@ pub(crate) mod tests {
             steward.steward_tickets.remaining(),
             initial_steward_tickets - 4
         );
+        Ok(())
+    }
+
+    #[test]
+    fn steward_batch_failure_refreshes_or_invalidates_steward_tickets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ledger_client::{TestnetFundingConfig, TestnetLedgerClient};
+        use crate::testnet_submit::SubmitPolicy;
+        use league_ledger::client::Testnet;
+        use std::time::Duration;
+
+        let treasury = StandAloneAccount::generate_ed25519()?;
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        let testnet = Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet")?;
+        let client = TestnetLedgerClient::with_config(
+            &testnet,
+            treasury,
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 3,
+                max_attempts: 1,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 10,
+                ..TestnetFundingConfig::default()
+            },
+        );
+        let schedule = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let (mut spec, deal) =
+            TableSpec::standard_game_chiral_ring_with_mandates(TableId(7422), 4, 43, schedule)?;
+        for s in &mut spec.seats {
+            s.initial_cred = 100 * UNIT_SCALE;
+        }
+        let mut steward = GameTableSteward::bootstrap(&client, spec, 43, deal)?;
+        let initial_steward_tickets = steward.steward_tickets.remaining();
+        assert!(initial_steward_tickets >= 10);
+        assert!(!steward.steward_tickets.is_dirty());
+
+        // 1. TownImport multi-leg submit_steward_batch failure refreshes on healthy RPC,
+        //    invalidates when account_objects fails, and recovers cleanly on retry.
+        let import_action = MarketAction::TownImport {
+            seat: 0,
+            good: AssetId::Raw(0),
+            amount: UNIT_SCALE,
+        };
+        node.set_fail_after_submits(0, 1);
+        assert!(steward.submit_market_action(import_action.clone()).is_err());
+        assert!(!steward.steward_tickets.is_dirty());
+        assert_eq!(steward.steward_tickets.remaining(), initial_steward_tickets);
+
+        node.set_fail_after_submits(0, 1);
+        node.set_fail_account_objects(true);
+        assert!(steward.submit_market_action(import_action.clone()).is_err());
+        assert!(steward.steward_tickets.is_dirty());
+        assert_eq!(steward.steward_tickets.remaining(), 0);
+
+        node.set_fail_account_objects(false);
+        steward.submit_market_action(import_action)?;
+        assert!(!steward.steward_tickets.is_dirty());
+        let after_import_tickets = steward.steward_tickets.remaining();
+        assert_eq!(after_import_tickets, initial_steward_tickets - 3);
+
+        // 2. Multi-leg reconcile_balances_via_batch -> submit_steward_batch failure.
+        let s0_addr = steward
+            .seat_account(0)
+            .ok_or("missing seat 0")?
+            .address()
+            .to_owned();
+        let s1_addr = steward
+            .seat_account(1)
+            .ok_or("missing seat 1")?
+            .address()
+            .to_owned();
+        let st_addr = steward.steward_account().address().to_owned();
+        let cred_code = asset_currency_code(AssetId::Cred)?;
+        {
+            let mut st = node.state.borrow_mut();
+            if let Some(bal) = st.lines.get_mut(&(s0_addr, st_addr.clone(), cred_code.clone())) {
+                *bal += 100;
+            }
+            if let Some(bal) = st.lines.get_mut(&(s1_addr, st_addr, cred_code)) {
+                *bal += 100;
+            }
+        }
+        node.set_fail_after_submits(0, 1);
+        assert!(steward.reconcile_balances_via_batch().is_err());
+        assert!(!steward.steward_tickets.is_dirty());
+        assert_eq!(steward.steward_tickets.remaining(), after_import_tickets);
+
+        node.set_fail_after_submits(0, 1);
+        node.set_fail_account_objects(true);
+        assert!(steward.reconcile_balances_via_batch().is_err());
+        assert!(steward.steward_tickets.is_dirty());
+        assert_eq!(steward.steward_tickets.remaining(), 0);
+
+        node.set_fail_account_objects(false);
+        let (hashes, inners) = steward.reconcile_balances_via_batch()?;
+        assert_eq!(hashes.len(), 1);
+        assert_eq!(inners, 2);
+        assert!(!steward.steward_tickets.is_dirty());
+        assert_eq!(steward.steward_tickets.remaining(), after_import_tickets - 3);
+        steward.assert_account_lines_parity()?;
+        Ok(())
+    }
+
+    #[test]
+    fn commit_and_reveal_waves_preserve_seat_tickets_on_duplicate_or_invalid_input()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ledger_client::{TestnetFundingConfig, TestnetLedgerClient};
+        use crate::testnet_submit::SubmitPolicy;
+        use league_ledger::client::Testnet;
+        use std::time::Duration;
+
+        let treasury = StandAloneAccount::generate_ed25519()?;
+        let node = ScriptedXrplNode::new_testnet_mode(treasury.address());
+        let testnet = Testnet::with_transport(node.clone(), "https://s.altnet", "https://faucet")?;
+        let client = TestnetLedgerClient::with_config(
+            &testnet,
+            treasury,
+            SubmitPolicy {
+                poll_interval: Duration::ZERO,
+                max_polls_per_attempt: 3,
+                max_attempts: 1,
+                ..SubmitPolicy::default()
+            },
+            TestnetFundingConfig {
+                close_time_poll_interval: Duration::ZERO,
+                close_time_max_polls: 10,
+                ..TestnetFundingConfig::default()
+            },
+        );
+        let schedule = DrandSchedule {
+            turn_1_close_unix: DRAND_QUICKNET_GENESIS_UNIX + 12,
+            turn_period_secs: 12,
+        };
+        let table_id = TableId(7423);
+        let (mut spec, deal) =
+            TableSpec::standard_game_chiral_ring_with_mandates(table_id, 4, 47, schedule)?;
+        for s in &mut spec.seats {
+            s.initial_cred = 100 * UNIT_SCALE;
+        }
+        let mut steward = GameTableSteward::bootstrap(&client, spec, 47, deal)?;
+        steward.advance_to_commit()?;
+
+        let rev0 = OrderReveal {
+            bundle: SealedOrderBundle::default(),
+            salt: RevealSalt([0x11_u8; 32]),
+        };
+        let rev1 = OrderReveal {
+            bundle: SealedOrderBundle::default(),
+            salt: RevealSalt([0x22_u8; 32]),
+        };
+        let rev1_alt = OrderReveal {
+            bundle: SealedOrderBundle::default(),
+            salt: RevealSalt([0x33_u8; 32]),
+        };
+        let ch0 = compute_order_commitment(table_id, Turn(1), Seat(0), &rev0)?;
+        let ch1 = compute_order_commitment(table_id, Turn(1), Seat(1), &rev1)?;
+        let ch1_alt = compute_order_commitment(table_id, Turn(1), Seat(1), &rev1_alt)?;
+        let p0 = [0xA1_u8; 32];
+        let p1 = [0xA2_u8; 32];
+
+        let s0_before = steward.seat_tickets[0].remaining();
+        let s1_before = steward.seat_tickets[1].remaining();
+        assert!(s0_before >= TICKET_REPLENISH_THRESHOLD);
+        assert!(s1_before >= TICKET_REPLENISH_THRESHOLD);
+
+        // 1a. Invalid later seat index fails upfront without popping seat 0's ticket.
+        assert!(
+            steward
+                .submit_seat_commits_wave(&[(0, ch0, p0), (99, ch1, p1)])
+                .is_err()
+        );
+        assert_eq!(steward.seat_tickets[0].remaining(), s0_before);
+        assert!(!steward.seat_tickets[0].is_dirty());
+        assert!(!steward.has_seat_commitment(0));
+
+        // 1b. Conflicting duplicate commit for seat 1 fails upfront without popping seat 0.
+        assert!(
+            steward
+                .submit_seat_commits_wave(&[(0, ch0, p0), (1, ch1, p1), (1, ch1_alt, p1)])
+                .is_err()
+        );
+        assert_eq!(steward.seat_tickets[0].remaining(), s0_before);
+        assert_eq!(steward.seat_tickets[1].remaining(), s1_before);
+        assert!(!steward.seat_tickets[0].is_dirty());
+        assert!(!steward.seat_tickets[1].is_dirty());
+
+        // 1c. Mid-wave RPC + account_objects outage invalidates popped pools, then recovers cleanly.
+        node.set_fail_after_submits(0, 2);
+        node.set_fail_account_objects(true);
+        assert!(
+            steward
+                .submit_seat_commits_wave(&[(0, ch0, p0), (1, ch1, p1)])
+                .is_err()
+        );
+        assert!(steward.seat_tickets[0].is_dirty());
+        assert!(steward.seat_tickets[1].is_dirty());
+        assert_eq!(steward.seat_tickets[0].remaining(), 0);
+        assert_eq!(steward.seat_tickets[1].remaining(), 0);
+
+        // 1d. Identical duplicate entry deduplicates cleanly after recovery (1 ticket per seat).
+        node.set_fail_account_objects(false);
+        let verified_commits =
+            steward.submit_seat_commits_wave(&[(0, ch0, p0), (0, ch0, p0), (1, ch1, p1)])?;
+        assert_eq!(verified_commits.len(), 2);
+        assert!(!steward.seat_tickets[0].is_dirty());
+        assert!(!steward.seat_tickets[1].is_dirty());
+        assert_eq!(steward.seat_tickets[0].remaining(), s0_before - 1);
+        assert_eq!(steward.seat_tickets[1].remaining(), s1_before - 1);
+
+        // Advance to Reveal: seats 0 & 1 hold active commit escrows; seat 2 does not.
+        steward.advance_to_reveal()?;
+        let s0_rev_before = steward.seat_tickets[0].remaining();
+        let s1_rev_before = steward.seat_tickets[1].remaining();
+
+        // 2a. Conflicting duplicate reveal fails upfront without popping seat 0's ticket.
+        assert!(
+            steward
+                .submit_seat_reveals_wave(vec![(0, rev0.clone()), (0, rev1_alt.clone())])
+                .is_err()
+        );
+        assert_eq!(steward.seat_tickets[0].remaining(), s0_rev_before);
+        assert!(!steward.seat_tickets[0].is_dirty());
+        assert!(!steward.has_seat_reveal(0));
+
+        // 2b. Mixed escrow (seat 0) + failing non-escrow reveal (seat 2) processes non-escrow
+        //     validation before popping seat 0's ticket.
+        assert!(
+            steward
+                .submit_seat_reveals_wave(vec![(0, rev0.clone()), (2, rev1_alt)])
+                .is_err()
+        );
+        assert_eq!(steward.seat_tickets[0].remaining(), s0_rev_before);
+        assert!(!steward.seat_tickets[0].is_dirty());
+        assert!(!steward.has_seat_reveal(0));
+
+        // 2c. Identical duplicate reveal deduplicates and consumes 1 ticket per escrow seat.
+        let reveal_hashes = steward.submit_seat_reveals_wave_with_hashes(vec![
+            (0, rev0.clone()),
+            (0, rev0),
+            (1, rev1),
+        ])?;
+        assert_eq!(reveal_hashes.len(), 2);
+        assert_eq!(steward.seat_tickets[0].remaining(), s0_rev_before - 1);
+        assert_eq!(steward.seat_tickets[1].remaining(), s1_rev_before - 1);
         Ok(())
     }
 }
