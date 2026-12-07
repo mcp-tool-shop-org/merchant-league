@@ -912,7 +912,8 @@ fn unsupported_archivist_format_version(found: u32) -> StewardError {
 #[cfg(test)]
 mod tests {
     use league_core::{
-        DRAND_QUICKNET_GENESIS_UNIX, DrandSchedule, TableId, UNIT_SCALE, compute_mandate_commitment,
+        DRAND_QUICKNET_GENESIS_UNIX, DrandSchedule, TableId, ToStructuredError, UNIT_SCALE,
+        compute_mandate_commitment,
     };
 
     use super::*;

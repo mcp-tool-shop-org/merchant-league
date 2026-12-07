@@ -1571,7 +1571,7 @@ where
                 return Err(CoordHttpError {
                     status,
                     error: err_msg,
-                    code: Some(se.code),
+                    code: Some(se.code.to_owned()),
                     hint: Some(format!("{}; req.seq={} was not consumed", se.hint, req.seq)),
                     retryable: Some(true),
                     turn: Some(req.turn),
@@ -1594,7 +1594,7 @@ where
             return Err(CoordHttpError {
                 status: 422,
                 error: msg,
-                code: Some(se.code),
+                code: Some(se.code.to_owned()),
                 hint: Some(format!("{}; {seq_note}", se.hint)),
                 retryable: Some(se.retryable),
                 turn: Some(req.turn),

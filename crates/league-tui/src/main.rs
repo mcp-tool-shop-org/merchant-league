@@ -7228,27 +7228,9 @@ mod tests {
         if let Err(e) = session.configure_diplomacy(Some(&dir), Some(&relay_url), None) {
             panic!("configure_diplomacy: {e}");
         }
-        let lift_vp = ViewportSize::new(100, 30);
-        session.advance_clock(host::CURTAIN_LIFT_DEAD_TIME);
-        if let Err(e) = session.handle_key_event(
-            league_seat_types::SeatKeyEvent::new(
-                league_seat_types::SeatKeyCode::Char(' '),
-                league_seat_types::SeatKeyModifiers::NONE,
-            ),
-            lift_vp,
-        ) {
-            panic!("arm curtain: {e}");
+        if let Err(e) = session.advance_bots_without_curtain() {
+            panic!("advance_bots_without_curtain: {e}");
         }
-        if let Err(e) = session.handle_key_event(
-            league_seat_types::SeatKeyEvent::new(
-                league_seat_types::SeatKeyCode::Enter,
-                league_seat_types::SeatKeyModifiers::NONE,
-            ),
-            lift_vp,
-        ) {
-            panic!("lift curtain: {e}");
-        }
-        session.advance_clock(host::CURTAIN_LIFT_DEAD_TIME);
         inbox_hits.store(0, Ordering::SeqCst);
 
         let mut terminal = match Terminal::new(TestBackend::new(100, 30)) {

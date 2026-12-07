@@ -3873,7 +3873,7 @@ impl TuiHostSession {
         Ok(())
     }
 
-    fn advance_bots_without_curtain(&mut self) -> Result<(), StructuredError> {
+    pub(crate) fn advance_bots_without_curtain(&mut self) -> Result<(), StructuredError> {
         let n = usize::from(self.host.seat_count());
         while self.pass_offset < n {
             let Some(seat) = self.seat_at_offset(self.pass_offset) else {

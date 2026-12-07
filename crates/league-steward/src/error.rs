@@ -289,7 +289,7 @@ impl StewardError {
         }
     }
 
-    /// Constructs a startup reconciliation halt error preserving `"STEWARD_PROTOCOL"`.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn reconciliation_halt(summary: &'static str, detail: impl Into<String>) -> Self {
         Self::reconciliation_halt_with_hint(

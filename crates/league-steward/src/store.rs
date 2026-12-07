@@ -1833,6 +1833,8 @@ fn i64_to_u8(value: i64, field: &str) -> Result<u8, StewardError> {
 
 #[cfg(test)]
 mod tests {
+    use league_core::ToStructuredError;
+
     use super::*;
 
     fn must<T, E: fmt::Display>(res: Result<T, E>, label: &str) -> T {
