@@ -4734,4 +4734,83 @@ mod tests {
             other => panic!("expected CreateEscrow, got {other:?}"),
         }
     }
+
+    #[test]
+    fn stage_c_remote_tab4_hints_status_w_clarification_and_too_small_copy() {
+        let obs = sample_seat_observation();
+
+        // 1. Too-small view avoids duplicate title clutter and keeps short, clear lines.
+        let small = render_turn_screen(
+            &obs,
+            &SeatUiState::new(),
+            PassKind::SubPassA,
+            None,
+            ViewportSize::new(34, 12),
+        );
+        assert_eq!(small.layout.mode, ViewLayoutMode::TooSmall);
+        let small_panel = &small.zones[0].panel;
+        assert_eq!(
+            small_panel.title.as_ref().map(|t| t.text.as_str()),
+            Some("Merchant League")
+        );
+        let small_txt = small.plain_text();
+        assert!(small_txt.contains("▼ Terminal too small"));
+        assert!(small_txt.contains("Minimum: 80x24 (100x30 wide)"));
+        assert!(small_txt.contains("Current: 34x12"));
+        assert!(small_txt.contains("q / Esc / Ctrl+C: Quit"));
+
+        // 2. Global status left clarifies `w` as Tab 4 whisper-only without exceeding 80/100 cols.
+        for vp in [ViewportSize::new(80, 24), ViewportSize::new(100, 30)] {
+            let view = render_turn_screen(&obs, &SeatUiState::new(), PassKind::SubPassA, None, vp);
+            let Some(st_line) = &view.status_line else {
+                panic!("missing status_line at {:?}", vp);
+            };
+            let left_s: String = st_line.left.iter().map(|s| s.text.as_str()).collect();
+            assert!(left_s.chars().count() <= usize::from(vp.width));
+            assert!(!left_s.contains("e/w:Draft"), "ambiguous e/w in {left_s}");
+            assert!(
+                left_s.contains("w(Tab4):Whisper") || left_s.contains("w(T4):Whisp"),
+                "missing Tab 4 w hint in {left_s}"
+            );
+        }
+
+        // 3. Remote Mode (`set_remote_mode(true)`) shows t:RefreshInbox on Tab 4 and Steward ticks in Help.
+        let mut st = SeatUiState::new();
+        st.active_tab = CenterTab::DiplomaticDesk;
+        let local_t4 = render_turn_screen(
+            &obs,
+            &st,
+            PassKind::SubPassA,
+            None,
+            ViewportSize::new(100, 30),
+        )
+        .plain_text();
+        assert!(local_t4.contains("t:SubRoundTick"));
+
+        st.set_remote_mode(true);
+        assert!(st.remote_mode());
+        let remote_t4 = render_turn_screen(
+            &obs,
+            &st,
+            PassKind::SubPassB,
+            None,
+            ViewportSize::new(100, 30),
+        )
+        .plain_text();
+        assert!(remote_t4.contains("t:RefreshInbox"));
+        assert!(remote_t4.contains("Steward advances ticks"));
+        assert!(!remote_t4.contains("t:SubRoundTick"));
+
+        let remote_help = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassB,
+            None,
+            ViewportSize::new(100, 30),
+            key(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+        );
+        let help_txt = remote_help.view.plain_text();
+        assert!(help_txt.contains("Tab 4 whisper"));
+        assert!(help_txt.contains("Refresh whisper inbox"));
+    }
 }

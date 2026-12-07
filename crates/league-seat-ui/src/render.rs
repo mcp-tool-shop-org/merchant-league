@@ -503,11 +503,12 @@ fn turn_status_left(screen_reader: bool, max_width: usize) -> String {
             "Linear | 1-4:Tab F6:Zone [/]:Item PgUp/Dn:Scroll".to_owned()
         }
     } else {
-        let full = "1-4:Tabs F6:Zone [/]:Item Arrows/+/-:Adj e/w:Draft n:Notes Enter:Apply";
+        let full =
+            "1-4:Tabs F6:Zone [/]:Item Arrows/+/-:Adj e:Draft w(Tab4):Whisper n:Notes Enter:Apply";
         if full.chars().count() <= max_width {
             full.to_owned()
         } else {
-            "1-4:Tabs F6:Zone [/]:Item Adj:+/- e/w:Draft n:Notes Enter:Ok".to_owned()
+            "1-4:Tabs F6:Zone [/]:Item Adj:+/- e:Draft w(T4):Whisp n:Notes Enter:Ok".to_owned()
         }
     }
 }
@@ -660,10 +661,7 @@ fn build_too_small_view_with_options(
         title: if screen_reader {
             None
         } else {
-            Some(ViewLabel::styled(
-                "▼ Terminal too small".to_owned(),
-                warn_style,
-            ))
+            Some(ViewLabel::styled("Merchant League".to_owned(), warn_style))
         },
         alignment: if screen_reader {
             ViewAlign::Left
@@ -678,11 +676,13 @@ fn build_too_small_view_with_options(
                 "▼ Terminal too small".to_owned(),
                 warn_style,
             )]),
+            ViewRow::from_plain("Minimum: 80x24 (100x30 wide)".to_owned()),
             ViewRow::from_plain(format!(
-                "Minimum viewport: 80x24 | Current: {}x{}",
+                "Current: {}x{}",
                 viewport.width, viewport.height
             )),
-            ViewRow::from_plain("Resize terminal or press q to quit.".to_owned()),
+            ViewRow::from_plain("Resize terminal or quit:".to_owned()),
+            ViewRow::from_plain("q / Esc / Ctrl+C: Quit".to_owned()),
         ],
         selected_row: None,
         scroll: None,
@@ -2181,8 +2181,13 @@ fn build_diplomatic_tab_rows(
     } else {
         "[w/e:Edit]"
     };
+    let t_hint = if state.remote_mode {
+        "t:RefreshInbox"
+    } else {
+        "t:SubRoundTick"
+    };
     rows.push(ViewRow::from_plain(format!(
-        "Whisper Draft {edit_tag} (Ctrl+U:Clear, Enter:Send, t:SubRoundTick): \"{draft_escaped}\""
+        "Whisper Draft {edit_tag} (Ctrl+U:Clear, Enter:Send, {t_hint}): \"{draft_escaped}\""
     )));
     rows.push(ViewRow::from_plain(format!(
         "Draft body words: {draft_words} (Step 6a relay cap: <= 120 combined words / 1800 chars)"
@@ -2210,10 +2215,12 @@ fn build_diplomatic_tab_rows(
     )));
 
     if state.whisper_inbox.messages.is_empty() {
-        rows.push(ViewRow::from_plain(
+        let empty_hint = if state.remote_mode {
+            "No delivered whispers yet. Press Enter to send; press t to refresh inbox (Steward advances ticks)."
+        } else {
             "No delivered whispers yet. Press Enter to send; press t to release sub-round barrier."
-                .to_owned(),
-        ));
+        };
+        rows.push(ViewRow::from_plain(empty_hint.to_owned()));
     } else {
         for msg in &state.whisper_inbox.messages {
             let safe_guild = sanitize_ui_untrusted_line(&msg.sender_guild_escaped);
@@ -2317,7 +2324,12 @@ fn build_ledger_drawer_modal(_obs: &SeatObservation, state: &SeatUiState) -> Vie
     }
 }
 
-fn help_modal_rows() -> Vec<ViewRow> {
+fn help_modal_rows(remote_mode: bool) -> Vec<ViewRow> {
+    let t_line = if remote_mode {
+        "t (Tab 4)           : Refresh whisper inbox (ticks managed by Steward)"
+    } else {
+        "t (Tab 4)           : Release sub-round whisper tick (or refresh in --join)"
+    };
     let lines = [
         "Scroll: Up/Down/PgUp/PgDn/Home | Close: Esc / q / ? / F1",
         "",
@@ -2343,9 +2355,9 @@ fn help_modal_rows() -> Vec<ViewRow> {
         "Left/Right/+/-/Space: Adjust field or toggle What-If row (Tab 3)",
         "Enter               : Apply T1, stage T2, What-If T3, send T4",
         "p                   : Jump to What-If Sandbox & compute preview",
-        "e / w / n           : Edit draft (e), whisper (w), notes (n)",
+        "e / w / n           : Edit draft (e; Tab 4 whisper), whisper (w on Tab 4), notes (n)",
         "Ctrl+U / Del / X    : Clear whisper (^U), section (Del), all (X)",
-        "t (Tab 4)           : Release sub-round whisper barrier tick",
+        t_line,
         "",
         "--- Post-Season Screens ---",
         "AwaitingMandateReveal: Enter or Space reveals Turn-1 Mandate.",
@@ -2358,11 +2370,11 @@ fn help_modal_rows() -> Vec<ViewRow> {
 }
 
 pub(crate) fn help_modal_total_rows() -> usize {
-    help_modal_rows().len()
+    help_modal_rows(false).len()
 }
 
 fn build_help_modal(state: &SeatUiState) -> ViewModal {
-    let rows = help_modal_rows();
+    let rows = help_modal_rows(state.remote_mode);
     let total = rows.len();
     let offset = state.help_scroll.min(total.saturating_sub(1));
     ViewModal {
@@ -3714,7 +3726,7 @@ fn build_screen_reader_turn_rows(
         rows.push(ViewRow::from_plain(
             "=== ACTIVE MODAL: KEYBINDINGS & HELP ===".to_owned(),
         ));
-        rows.extend(help_modal_rows());
+        rows.extend(help_modal_rows(state.remote_mode));
         rows.push(ViewRow::from_plain(String::new()));
     }
 
