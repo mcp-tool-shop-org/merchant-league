@@ -142,7 +142,8 @@ Each market day has two rounds, both carried by R&D between the referee and each
 - The referee delivers them in the next round.
 
 **2. Act.** Each seat replies once, privately to the referee, in this form:
-```
+
+```text
 OFFERS:    post <give> for <get> | cancel <offer id>
 CONTRACTS: propose <terms> to <seat> | accept <contract id> | bond <contract id>
 PAYMENTS:  pay <amount> <good or coin> to <seat>

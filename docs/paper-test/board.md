@@ -8,7 +8,7 @@ The fixed board for all six paper games: the towns, roads, goods, converters, ba
 
 Five towns on a ring, with one short cut:
 
-```
+```text
           Varn (salt flats)
          /                 \
   Ostra (port) ---------- Mire (marsh)     the Ostra–Mire road is the short cut

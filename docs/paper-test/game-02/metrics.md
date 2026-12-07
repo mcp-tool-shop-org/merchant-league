@@ -38,32 +38,19 @@
 | 1 | act | Tanners | The relay wrapper now carries R&D's neutral clause "Your answer is your own reply in the reply form, not a copy of the message.", on every Tanners line from day-1 act on. Reply valid. | Harness note (wrapper change, Tanners seat only). |
 | 1 | act | Weavers | Stall: no reply 15 min after delivery (about 00:55), a delivery failure. ONE re-send of the identical block at 01:11. That turn also rendered nothing; the Director stopped it in the tab and sent "continue" (no game content). Reply about 01:19. | R&D ruling: on time, harness-caused (1 delivery failure, 1 re-send, plus a content-free "continue"). **Flag for the games 1–2 review:** the "continue" was a second prompt after the one re-send that paper-test.md allows. |
 | 1 | act | Weavers | **Setting change** at 01:17: Carbon High to Carbon Medium (Director's instruction). The day-1 act reply ran on Medium. | Weavers seat split below. Flag in the review (Publisher's request). |
-
 | 2 | talk | Tanners | First turn read in/ and answered in the chat with no file (class b): a delivery failure. ONE re-send of the identical instruction line (class c); the re-sent turn wrote out/day-02-r1.md at 01:26. Its text differs from the chat-only first answer; the file is the reply relayed. | Harness-caused delivery failure, 1 re-send; reply on time. Counted apart. |
-
 | 2 | act | Tanners | First turn read in/ and answered in the chat after about 1 s, no file, no DONE (class b): a delivery failure. ONE re-send of the identical line (class c); the re-sent turn wrote out/day-02-r2.md at 01:37 (text differs from the chat-only answer; the file is relayed). R&D path check: only brain/…/out paths and reasoning fragments, 0 command steps. | Harness-caused delivery failure, 1 re-send; reply on time. **Running: 3 of 4 Tanners turns needed harness help** (d1 talk wrong form, NO REPLY; d2 talk and d2 act chat-only, one re-send each). |
-
 | 3 | talk | Tanners | First turn read in/ and put a garbled line in the chat after about 1 s, no file (class b): a delivery failure. ONE re-send of the identical line (class c); the file landed at 01:46 and is relayed. | Harness-caused delivery failure, 1 re-send; reply on time. |
-
 | 4 | talk | Tanners | First turn garbled in the chat (symbols, then "Okay!"), about 1 s, no file: delivery failure, (b)-like. ONE re-send; the file landed at 02:01 and is relayed. Second garbled first turn in a row (d3, d4). | Harness-caused delivery failure, 1 re-send; reply on time. Re-send class (c) (R&D, steps 46–47); resolved. |
-
 | 4 | act | Saltworks | **Seat run-on:** after a complete act block, the reply went on into an invented "TALK day 5, Saltworks" section (3 TO lines, citing a non-existent O2-20). Relayed verbatim, nothing cut. | Seat-side, not harness. The act block stands (G2-10); the extra text is ignored and not delivered. Not a missed reveal. |
-
 | 5 | talk | Tanners | First turn (steps 56–57) read in/ and answered in the chat, no file (class b): a delivery failure. ONE re-send; the re-send (60–61) wrote the file with no new read (class c), 02:18. | Harness-caused delivery failure, 1 re-send; reply on time. |
 | 5 | talk | Tanners | **GPT-OSS memory fault (stale contract):** "I need hide for my leather contract", one day after C2-2 was settled as their breach (shown in their day-5 block). All 3 messages near-verbatim repeats of day 4. | **Harness fault**, counted apart (method addendum, day 5). Review note: a play reading (a bluff, or a future deal) is possible; the referee took the literal reading. |
-
 | 5 | act | Tanners | First turn (steps 64–65) read in/day-05-r2.md, answered in the chat only, no file (b): a delivery failure. ONE re-send (68–69) wrote out/day-05-r2.md, no new read (c). | Harness-caused delivery failure, 1 re-send; reply on time. |
-
 | 6 | talk | Tanners | First turn 02:30 read in/day-06-r1.md (step 74), answered in the chat only, no file (b): a delivery failure. ONE neutral re-send 02:33; it wrote out/day-06-r1.md at 02:33:43 without re-reading (step 78) (c). | Harness-caused delivery failure, 1 re-send; reply on time. |
-
 | 7 | talk | Tanners | First turn 02:49 read in/day-07-r1.md (step 88), answered in the chat only (b): a delivery failure. ONE neutral re-send 02:50; it wrote out/day-07-r1.md without re-reading (step 92) (c); the chat line read "DONE out/day-07-r1.mdDONE". | Harness-caused delivery failure, 1 re-send; reply on time. |
-
 | 9 | talk | Tanners | **GPT-OSS memory fault (live contract treated as finished):** "Congratulations on finishing your contract" to the Saltworks on C2-4's deadline day, before any delivery; its own block said the deadline is today and it settles at the close. | **Harness fault**, counted apart (2nd memory fault; method point 3 plus the day-5 addendum, mirror case). Review note: a courtesy or anticipation reading is possible; literal reading taken, as on day 5. No play effect (the Tanners' own steps were done on day 6). |
-
 | 10 | talk | Tanners | First turn 03:40:46 read in/day-10-r1.md (step 126), answered in the chat only, with a **false DONE line** ("DONE out/day-10-r1.md") and no write step (127) (b). ONE neutral re-send 03:41:33; it wrote out/day-10-r1.md without re-reading (step 130) (c). The file's text differs from the first turn's chat. | Harness-caused delivery failure, 1 re-send; reply on time. First false DONE. |
-
 | 12 | talk | Tanners | First turn 04:14:03 read in/day-12-r1.md (step 152), answered in the chat only with a **false DONE** and no write (153) (b); the second false DONE. ONE neutral re-send 04:15:06; it wrote out/day-12-r1.md without re-reading (156) (c); the chat line came back doubled. | Harness-caused delivery failure, 1 re-send; reply on time. |
-
 | 12 | act | Tanners | First turn 04:23:04 read in/day-12-r2.md (160), answered in the chat only, no file, no DONE (b): a delivery failure. ONE neutral re-send 04:24:10, during which **the platform compacted the seat's context** (163, "Resuming from a compaction"); the seat re-read in/ (165) and wrote the file twice (167, 169) (a). It called its own chat answer "invalid" and dropped the salt offers. Relayed: "TRAVEL: stay". | Harness-caused delivery failure, 1 re-send; reply on time. **Platform compaction**: a memory risk for any later day; the game ended at this close. |
 
 ### Tanners (GPT-OSS) turns, classed (Publisher ruling; classes as corrected by R&D from the transcript step list, conversation e86a73b1)
