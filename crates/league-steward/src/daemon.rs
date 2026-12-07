@@ -8924,7 +8924,10 @@ mod tests {
     fn transient_poll_policy_scales_by_pace_and_format_versions_reject_unsupported() {
         let season_policy =
             TransientPollRetryPolicy::for_schedule(TurnPacePreset::SeasonMode, None);
-        assert_eq!(season_policy.max_attempts, SEASON_MODE_MAX_TRANSIENT_POLL_ERRORS);
+        assert_eq!(
+            season_policy.max_attempts,
+            SEASON_MODE_MAX_TRANSIENT_POLL_ERRORS
+        );
         assert_eq!(season_policy.max_delay_ms, SEASON_MODE_MAX_POLL_BACKOFF_MS);
         assert_eq!(season_policy.delay_ms_for_attempt(1), 25);
         assert_eq!(season_policy.delay_ms_for_attempt(11), 25_600);
@@ -8932,15 +8935,24 @@ mod tests {
         assert_eq!(season_policy.delay_ms_for_attempt(500), 30_000);
 
         let live_policy = TransientPollRetryPolicy::for_schedule(TurnPacePreset::LiveClub, None);
-        assert_eq!(live_policy.max_attempts, LIVE_CLUB_MAX_TRANSIENT_POLL_ERRORS);
+        assert_eq!(
+            live_policy.max_attempts,
+            LIVE_CLUB_MAX_TRANSIENT_POLL_ERRORS
+        );
         assert_eq!(live_policy.max_delay_ms, LIVE_CLUB_MAX_POLL_BACKOFF_MS);
         assert_eq!(live_policy.delay_ms_for_attempt(10), 12_800);
         assert_eq!(live_policy.delay_ms_for_attempt(11), 15_000);
 
         let short_policy =
             TransientPollRetryPolicy::for_schedule(TurnPacePreset::SeasonMode, Some(12));
-        assert_eq!(short_policy.max_attempts, SHORT_SCHEDULE_MAX_TRANSIENT_POLL_ERRORS);
-        assert_eq!(short_policy.max_delay_ms, SHORT_SCHEDULE_MAX_POLL_BACKOFF_MS);
+        assert_eq!(
+            short_policy.max_attempts,
+            SHORT_SCHEDULE_MAX_TRANSIENT_POLL_ERRORS
+        );
+        assert_eq!(
+            short_policy.max_delay_ms,
+            SHORT_SCHEDULE_MAX_POLL_BACKOFF_MS
+        );
         assert_eq!(short_policy.delay_ms_for_attempt(10), 1_000);
 
         // Keyring and meta format_version backward compatibility + fail-closed checks.
@@ -8978,11 +8990,15 @@ mod tests {
 
         for bad_ver in [0_u32, STEWARD_KEYRING_FORMAT_VERSION + 1] {
             kr_json["format_version"] = json!(bad_ver);
-            let bad_kr_path = tmp.path().join("secrets").join(format!("bad_{bad_ver}.json"));
+            let bad_kr_path = tmp
+                .path()
+                .join("secrets")
+                .join(format!("bad_{bad_ver}.json"));
             must(fs::write(&bad_kr_path, kr_json.to_string()), "write bad kr");
             let err = load_steward_keyring(&bad_kr_path, &data_dir, TESTNET_NETWORK_ID).err();
             assert!(
-                err.as_ref().is_some_and(|e| e.to_string().contains("format_version")),
+                err.as_ref()
+                    .is_some_and(|e| e.to_string().contains("format_version")),
                 "expected format_version error for keyring v{bad_ver}, got {err:?}"
             );
             let se = err
@@ -8993,7 +9009,11 @@ mod tests {
             if bad_ver == 0 {
                 assert!(se.hint.contains("restore"), "hint={}", se.hint);
             } else {
-                assert!(se.hint.contains("upgrade league-steward"), "hint={}", se.hint);
+                assert!(
+                    se.hint.contains("upgrade league-steward"),
+                    "hint={}",
+                    se.hint
+                );
             }
         }
 
@@ -9026,7 +9046,8 @@ mod tests {
             meta_val["format_version"] = json!(bad_ver);
             let err = parse_daemon_meta_slice(meta_val.to_string().as_bytes(), "meta.json").err();
             assert!(
-                err.as_ref().is_some_and(|e| e.to_string().contains("format_version")),
+                err.as_ref()
+                    .is_some_and(|e| e.to_string().contains("format_version")),
                 "expected format_version error for meta v{bad_ver}, got {err:?}"
             );
             let se = err
@@ -9037,7 +9058,11 @@ mod tests {
             if bad_ver == 0 {
                 assert!(se.hint.contains("restore"), "hint={}", se.hint);
             } else {
-                assert!(se.hint.contains("upgrade league-steward"), "hint={}", se.hint);
+                assert!(
+                    se.hint.contains("upgrade league-steward"),
+                    "hint={}",
+                    se.hint
+                );
             }
         }
     }
@@ -9358,6 +9383,10 @@ mod tests {
         assert!(exh_se.hint.contains("status"));
         assert!(exh_se.hint.contains("preflight"));
         assert!(exh_se.hint.contains("reconcile"));
-        assert!(!exh_se.format_text().contains("sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r"));
+        assert!(
+            !exh_se
+                .format_text()
+                .contains("sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r")
+        );
     }
 }

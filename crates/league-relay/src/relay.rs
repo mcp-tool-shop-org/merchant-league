@@ -4071,17 +4071,19 @@ fn build_setup_record(
     let tool_schema_sha256 = if config.silent_market {
         match (config.preview_tool, config.schema_profile) {
             (PreviewToolMode::Off, _) => None,
-            (PreviewToolMode::Control, SchemaProfile::Flat) => Some(
-                canonical_tool_definition_sha256(&build_silent_control_turn_orders_tool_definition()),
-            ),
+            (PreviewToolMode::Control, SchemaProfile::Flat) => {
+                Some(canonical_tool_definition_sha256(
+                    &build_silent_control_turn_orders_tool_definition(),
+                ))
+            }
             (PreviewToolMode::Control, SchemaProfile::Discriminated) => {
                 Some(canonical_tool_definition_sha256(
                     &build_discriminated_silent_control_turn_orders_tool_definition(),
                 ))
             }
-            (PreviewToolMode::On, SchemaProfile::Flat) => Some(
-                canonical_tool_definition_sha256(&build_silent_preview_turn_orders_tool_definition()),
-            ),
+            (PreviewToolMode::On, SchemaProfile::Flat) => Some(canonical_tool_definition_sha256(
+                &build_silent_preview_turn_orders_tool_definition(),
+            )),
             (PreviewToolMode::On, SchemaProfile::Discriminated) => {
                 Some(canonical_tool_definition_sha256(
                     &build_discriminated_silent_preview_turn_orders_tool_definition(),
@@ -6423,7 +6425,9 @@ fn build_discriminated_orders_response_format_config(
         .and_then(|v| v.get(&params_key))
         .cloned()
         .ok_or_else(|| {
-            RelayError::Usage("discriminated tool definition missing function.parameters".to_owned())
+            RelayError::Usage(
+                "discriminated tool definition missing function.parameters".to_owned(),
+            )
         })?;
     if let Some(obj) = schema_val.as_object_mut() {
         obj.remove(&desc_key);
@@ -6942,7 +6946,8 @@ fn run_single_automated_seat(
             logprobs: logprobs_wire,
             top_logprobs: top_logprobs_wire,
         };
-        let Ok(request_body) = encode_wire_with_custom_budget(&request_wire, local_custom_budget) else {
+        let Ok(request_body) = encode_wire_with_custom_budget(&request_wire, local_custom_budget)
+        else {
             return SeatOutcome::SeatError {
                 detail: "failed to encode chat-completion request".to_owned(),
             };
@@ -8005,14 +8010,15 @@ fn run_single_automated_seat(
                             };
                             (true, Some(tool_body))
                         };
-                        let (wire_id, collision_probes) = if seat_uses_9char_alnum_tool_call_id(seat) {
-                            normalize_local_wire_tool_call_id_unique_with_probes(
-                                &call.id,
-                                &mut used_local_wire_tool_call_ids,
-                            )
-                        } else {
-                            (call.id.clone(), 0)
-                        };
+                        let (wire_id, collision_probes) =
+                            if seat_uses_9char_alnum_tool_call_id(seat) {
+                                normalize_local_wire_tool_call_id_unique_with_probes(
+                                    &call.id,
+                                    &mut used_local_wire_tool_call_ids,
+                                )
+                            } else {
+                                (call.id.clone(), 0)
+                            };
                         if wire_id != call.id {
                             diag_log(diag_sink, LogLevel::Verbose, || {
                                 let safe_raw = redact_secrets_multi_with_limit(
@@ -12073,7 +12079,7 @@ mod stage_a_tests {
     #[test]
     fn tool_call_id_format_override_budget_key_override_and_saved_wire_id_serde() {
         use super::{
-            AutomatedSeatView, ChatMessageWire, ChatCompletionRequestWire, LocalReasoningBudgetKey,
+            AutomatedSeatView, ChatCompletionRequestWire, ChatMessageWire, LocalReasoningBudgetKey,
             SavedToolRoundCall, ToolCallIdFormat, encode_wire_with_custom_budget,
             normalize_local_wire_tool_call_id_unique_with_probes,
             resolve_local_reasoning_budget_wire_fields, seat_uses_9char_alnum_tool_call_id,
@@ -12168,8 +12174,9 @@ mod stage_a_tests {
             logprobs: None,
             top_logprobs: None,
         };
-        let encoded_custom = encode_wire_with_custom_budget(&wire, Some(("custom_thinking_cap", 128)))
-            .unwrap_or_default();
+        let encoded_custom =
+            encode_wire_with_custom_budget(&wire, Some(("custom_thinking_cap", 128)))
+                .unwrap_or_default();
         assert!(encoded_custom.contains("\"custom_thinking_cap\":128"));
 
         let omitted_call = SavedToolRoundCall {
@@ -12202,9 +12209,8 @@ mod stage_a_tests {
         use super::{build_discriminated_orders_response_format_config, validate_structured_reply};
         use crate::wording::{PreviewToolMode, build_discriminated_market_action_items_schema};
 
-        let talk_rf =
-            build_discriminated_orders_response_format_config(PreviewToolMode::On, false)
-                .unwrap_or_else(|e| panic!("talk r3 response_format: {e}"));
+        let talk_rf = build_discriminated_orders_response_format_config(PreviewToolMode::On, false)
+            .unwrap_or_else(|e| panic!("talk r3 response_format: {e}"));
         let silent_rf =
             build_discriminated_orders_response_format_config(PreviewToolMode::Control, true)
                 .unwrap_or_else(|e| panic!("silent r3 response_format: {e}"));
@@ -12224,7 +12230,8 @@ mod stage_a_tests {
                 "required": ["market_actions", "bundle"],
                 "additionalProperties": false
             });
-            let parsed_direct = ResponseFormatConfig::from_json_str(&direct_schema.to_string(), None);
+            let parsed_direct =
+                ResponseFormatConfig::from_json_str(&direct_schema.to_string(), None);
             assert!(
                 parsed_direct.is_ok(),
                 "ResponseFormatConfig::from_json_str failed for silent={silent}: {:?}",

@@ -21,8 +21,8 @@ use crate::error::EvalError;
 use crate::freeze_gate::JoinedDecisionsFile;
 use crate::mechanisms::{parse_json_prose_safe, parse_json_slice_prose_safe};
 use crate::records::{
-    BranchArmOutcome, BranchManifest, BranchSummary, CommunicationMode, EvalArm, EvalDecisionRecord,
-    EvalManifest, RefusalCodeCounts, WrongPartCounter,
+    BranchArmOutcome, BranchManifest, BranchSummary, CommunicationMode, EvalArm,
+    EvalDecisionRecord, EvalManifest, RefusalCodeCounts, WrongPartCounter,
 };
 use crate::reply::ReplyRefusalCode;
 use crate::seed_block::{SEED_BLOCK_SCHEMA_VERSION, SeedBlockManifest};
@@ -1451,7 +1451,14 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
         }
         append_aligned_table(
             &mut out,
-            ["arm", "trigger", "calls", "wall_mean", "prompt_tok", "comp_tok"],
+            [
+                "arm",
+                "trigger",
+                "calls",
+                "wall_mean",
+                "prompt_tok",
+                "comp_tok",
+            ],
             [true, true, false, false, false, false],
             &trigger_rows,
         );
@@ -2898,7 +2905,11 @@ mod tests {
             res.text
         );
         assert!(res.text.contains("COLUMN NOTES (LEGEND)"), "{}", res.text);
-        assert!(res.text.contains("schema_cmt=SCHEMA_COMMIT"), "{}", res.text);
+        assert!(
+            res.text.contains("schema_cmt=SCHEMA_COMMIT"),
+            "{}",
+            res.text
+        );
         assert!(
             res.text.contains("nr_schema=no_reply subset"),
             "{}",
@@ -3099,12 +3110,10 @@ mod tests {
             } else {
                 panic!("serialize fixture");
             }
-            let calls_txt: String = calls_lines
-                .iter()
-                .map(|v| format!("{v}\n"))
-                .collect();
+            let calls_txt: String = calls_lines.iter().map(|v| format!("{v}\n")).collect();
             assert!(fs::write(dir.join("relay/calls.jsonl"), calls_txt).is_ok());
-            for (idx, (resv_id, status, is_late, finish_reason)) in http_replies.iter().enumerate() {
+            for (idx, (resv_id, status, is_late, finish_reason)) in http_replies.iter().enumerate()
+            {
                 let rec = SavedHttpReplyRecord {
                     day: "01".to_owned(),
                     round: league_relay::Round::Act,
@@ -3147,7 +3156,12 @@ mod tests {
             }
         };
 
-        let call_row = |trigger: &str, outcome: &str, wall: Option<f64>, pt: Option<u64>, ct: Option<u64>, resv: &str| {
+        let call_row = |trigger: &str,
+                        outcome: &str,
+                        wall: Option<f64>,
+                        pt: Option<u64>,
+                        ct: Option<u64>,
+                        resv: &str| {
             serde_json::json!({
                 "time_utc": "2026-12-06T00:00:00.000Z",
                 "day": "01",
@@ -3185,10 +3199,7 @@ mod tests {
                 call_row("turn", "TOOL_CALL", Some(0.4), Some(100), Some(40), "r0"),
                 call_row("tool_followup", "OK", Some(0.6), Some(200), Some(60), "r1"),
             ],
-            &[
-                ("r0", 200, false, "tool_calls"),
-                ("r1", 200, false, "stop"),
-            ],
+            &[("r0", 200, false, "tool_calls"), ("r1", 200, false, "stop")],
         );
         write_leaf(
             "g1/on",
@@ -3201,7 +3212,14 @@ mod tests {
             0,
             &[
                 call_row("turn", "TOOL_CALL", Some(1.0), Some(300), Some(200), "r2"),
-                call_row("schema_commit", "NO_REPLY", Some(2.0), Some(600), Some(300), "r3"),
+                call_row(
+                    "schema_commit",
+                    "NO_REPLY",
+                    Some(2.0),
+                    Some(600),
+                    Some(300),
+                    "r3",
+                ),
             ],
             &[
                 ("r2", 200, false, "tool_calls"),
@@ -3274,8 +3292,16 @@ mod tests {
         assert_eq!(sc_trig.mean_prompt_tokens, Some(600.0));
         assert_eq!(sc_trig.mean_completion_tokens, Some(300.0));
 
-        assert!(res.text.contains("LATENCY & TOKEN DIAGNOSTICS"), "{}", res.text);
-        assert!(res.text.contains("PER-TRIGGER CALL BREAKDOWN"), "{}", res.text);
+        assert!(
+            res.text.contains("LATENCY & TOKEN DIAGNOSTICS"),
+            "{}",
+            res.text
+        );
+        assert!(
+            res.text.contains("PER-TRIGGER CALL BREAKDOWN"),
+            "{}",
+            res.text
+        );
         assert!(res.text.contains("ma_inv"), "{}", res.text);
         let lines: Vec<&str> = res.text.lines().collect();
         let legend_idx = lines

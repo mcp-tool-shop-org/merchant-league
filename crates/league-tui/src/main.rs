@@ -736,7 +736,9 @@ fn emit_mid_season_autosave_exit_diag(
         };
         diag_sink.emit(
             host::LogLevel::Normal,
-            &format!("autosaved checkpoint: {safe_path}; resume with: league-tui --resume {resume_arg}"),
+            &format!(
+                "autosaved checkpoint: {safe_path}; resume with: league-tui --resume {resume_arg}"
+            ),
         );
     }
 }
@@ -7648,34 +7650,36 @@ mod tests {
             k.kind = KeyEventKind::Press;
             Event::Key(k)
         };
-        let dir = std::env::temp_dir().join(format!("ml_loop_exit_autosave_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ml_loop_exit_autosave_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
 
         let ring = default_dev_ring_table()?;
         let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
         let vp = ViewportSize::new(100, 30);
-        let lift_curtain = |sess: &mut host::TuiHostSession| -> Result<(), Box<dyn std::error::Error>> {
-            sess.advance_clock(host::CURTAIN_LIFT_DEAD_TIME);
-            sess.handle_key_event(
-                league_seat_types::SeatKeyEvent::new(
-                    league_seat_types::SeatKeyCode::Char(' '),
-                    league_seat_types::SeatKeyModifiers::NONE,
-                ),
-                vp,
-            )
-            .map_err(|e| e.to_string())?;
-            sess.handle_key_event(
-                league_seat_types::SeatKeyEvent::new(
-                    league_seat_types::SeatKeyCode::Enter,
-                    league_seat_types::SeatKeyModifiers::NONE,
-                ),
-                vp,
-            )
-            .map_err(|e| e.to_string())?;
-            sess.advance_clock(host::CURTAIN_LIFT_DEAD_TIME);
-            Ok(())
-        };
+        let lift_curtain =
+            |sess: &mut host::TuiHostSession| -> Result<(), Box<dyn std::error::Error>> {
+                sess.advance_clock(host::CURTAIN_LIFT_DEAD_TIME);
+                sess.handle_key_event(
+                    league_seat_types::SeatKeyEvent::new(
+                        league_seat_types::SeatKeyCode::Char(' '),
+                        league_seat_types::SeatKeyModifiers::NONE,
+                    ),
+                    vp,
+                )
+                .map_err(|e| e.to_string())?;
+                sess.handle_key_event(
+                    league_seat_types::SeatKeyEvent::new(
+                        league_seat_types::SeatKeyCode::Enter,
+                        league_seat_types::SeatKeyModifiers::NONE,
+                    ),
+                    vp,
+                )
+                .map_err(|e| e.to_string())?;
+                sess.advance_clock(host::CURTAIN_LIFT_DEAD_TIME);
+                Ok(())
+            };
 
         // 1. Quit (`q`) inside `run_session_loop_with_sink` flushes SubPassB notes + pending bundle.
         let (save_q, seal_q) = default_save_paths(&dir, TableId(88_961));
@@ -7706,8 +7710,7 @@ mod tests {
             let q_diag_txt = String::from_utf8(q_diag)?;
             let expected_save_q = save_q.display().to_string();
             assert!(
-                q_diag_txt.contains(&expected_save_q)
-                    && q_diag_txt.contains("league-tui --resume"),
+                q_diag_txt.contains(&expected_save_q) && q_diag_txt.contains("league-tui --resume"),
                 "expected mid-season autosave resume hint on quit: {q_diag_txt}"
             );
         }

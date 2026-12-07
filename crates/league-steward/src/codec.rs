@@ -2932,8 +2932,8 @@ mod tests {
     fn ticket_pool_invalidate_clears_stale_tickets_and_forces_refresh_on_headroom() {
         let fail_refresh = std::rc::Rc::new(std::cell::Cell::new(false));
         let fail_refresh_inner = std::rc::Rc::clone(&fail_refresh);
-        let t = FnTransport(RefCell::new(move |method: &str, _params: &Value| {
-            match method {
+        let t = FnTransport(RefCell::new(
+            move |method: &str, _params: &Value| match method {
                 "server_info" => Ok(json!({
                     "result": {
                         "status": "success",
@@ -2962,8 +2962,8 @@ mod tests {
                     }
                 }
                 other => Err(format!("unexpected {other}")),
-            }
-        }));
+            },
+        ));
         let client = StandAlone::with_transport("http://127.0.0.1:5005", t)
             .unwrap_or_else(|e| panic!("client: {e}"));
         let acct = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("gen: {e}"));

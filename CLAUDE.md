@@ -2,7 +2,7 @@
 
 A slow-turn multiplayer trading and politics game for 4 to 6 seats, played on the XRPL **Testnet** (`network_id = 1`). Every move is a ledger transaction, and every Testnet reset triggers recovery or ends a season. The v2 design is in `docs/design-v2.md`; Game Mode protocol in `docs/game-mode-protocol.md`; Evaluation Mode harness in `docs/eval-harness.md`; decision scorer in `docs/decision-scorer.md`; Linux VPS + Caddy 2 Auto-TLS deployment runbook in `docs/vps-deployment.md`.
 
-**Status: prototype (`v0.5.0`, `publish = false`).** Offline **Club Mode** (`league-tui`), automated **Evaluation Mode** (`league-eval`, `league-scorer`, `league-relay`), and **Game Mode Phases 0–4** (`league-steward` + `league-tui --join` + `league-relay --join` + `deploy/vps/`, qualified live against public XRPL Testnet `network_id = 1`) are built; live VPS Playtest 1 comes next.
+**Status: prototype (`v0.5.2`, `publish = false`).** Offline **Club Mode** (`league-tui`), automated **Evaluation Mode** (`league-eval`, `league-scorer`, `league-relay`), and **Game Mode Phases 0–4** (`league-steward` + `league-tui --join` + `league-relay --join` + `deploy/vps/`, qualified live against public XRPL Testnet `network_id = 1`) are built; live VPS Playtest 1 comes next.
 
 ## Hard rules (non-negotiable)
 
@@ -36,13 +36,13 @@ A slow-turn multiplayer trading and politics game for 4 to 6 seats, played on th
   - No-std target gate: `cargo build -p league-error -p league-seat-types -p league-seat-ui --target thumbv7em-none-eabi --locked`
   - Standalone host/gen/relay feature & dependency isolation checks (`cargo tree ... --locked` ensuring `league-core/engine-internals` is not enabled by `league-tui`/`league-gen`/`league-relay`/`league-eval`, and `league-ledger`/`league-seat-types`/`league-seat-ui` never depend on `league-core`)
   - Guard scripts: `bash scripts/check-testnet-only.sh`, `bash scripts/check-copy.sh`, and `bash scripts/test-guards.sh`
-  - Atlas: `npx --yes @dogfood-lab/atlas@1.26.0 check` (after committing; new files need `atlas map` and a commit)
+  - Atlas: `npx --yes @dogfood-lab/atlas@1.28.0 check` (after committing; new files need `atlas map` and a commit)
   - Site & npm audit allowlist: in `site/`, `npm ci --no-fund --no-audit`, `node --test ../scripts/check-audit-allowlist.test.mjs`, `npm audit --audit-level=high --json`, `node ../scripts/check-audit-allowlist.mjs ... .github/audit-allowlist.json`, and `npm run build`
   - Stand-alone `xrpld` harness & Club Mode container smoke gate (Linux + Docker): `LEAGUE_XRPLD_LIVE=full timeout 480 cargo test -p league-standalone -p league-steward --locked -- --nocapture --test-threads=1` and `bash scripts/smoke-container.sh`
 - Advisories are fixed by upgrading or patching, never ignored (`cargo audit --deny warnings`, no `--ignore`).
 - Coverage: CI enforces `--fail-under-lines 92` (patch coverage >= 90% via Codecov). Never lower the floor.
 
-## Current Prototype Status (`v0.5.0`)
+## Current Prototype Status (`v0.5.2`)
 
 - **Club Mode:** Offline `4–6` seat hot-seat terminal season in `league-tui` (Lobby, privacy curtain with optional PINs, timed turns, `?`/`F1` help modal, mid-turn save/resume, accessibility `NO_COLOR`/`--screen-reader`, end-of-season scoreboard and replay export).
 - **Evaluation Mode:** `league-eval`, `league-scorer`, and `league-relay` (`talk` and `--communication silent`, scripted baselines, 4-seat Latin-square `seed-block` manifests with `--init-turn0` forks, checkpoint-verified blind scoring, and seed-clustered `report` with joined mechanism summaries and `--seed-block` coverage).

@@ -1354,7 +1354,15 @@ mod tests {
             assert!(SeatFile::from_json_str(&bad_json.to_string(), None).is_err());
         }
 
-        for bad_key in ["", " ", "123abc", "bad-key", "model", "messages", "notes_budget"] {
+        for bad_key in [
+            "",
+            " ",
+            "123abc",
+            "bad-key",
+            "model",
+            "messages",
+            "notes_budget",
+        ] {
             let bad_key_json = serde_json::json!({
                 "seats": [{
                     "guild": "Saltworks",

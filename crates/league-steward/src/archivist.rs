@@ -1261,7 +1261,8 @@ mod tests {
         let mut val: serde_json::Value =
             serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("json: {e}"));
         assert_eq!(
-            val.get("format_version").and_then(serde_json::Value::as_u64),
+            val.get("format_version")
+                .and_then(serde_json::Value::as_u64),
             Some(u64::from(ARCHIVIST_MIRROR_FORMAT_VERSION))
         );
 
@@ -1278,8 +1279,7 @@ mod tests {
         for bad_ver in [0_u32, ARCHIVIST_MIRROR_FORMAT_VERSION + 1] {
             let mut bad_val = val.clone();
             bad_val["format_version"] = serde_json::json!(bad_ver);
-            let bad_bytes =
-                serde_json::to_vec(&bad_val).unwrap_or_else(|e| panic!("ser bad: {e}"));
+            let bad_bytes = serde_json::to_vec(&bad_val).unwrap_or_else(|e| panic!("ser bad: {e}"));
             let err = ArchivistMirror::from_json_slice(&bad_bytes).err();
             assert!(
                 matches!(err, Some(StewardError::ArchivistIntegrity(ref msg)) if msg.contains("format_version")),
@@ -1292,7 +1292,11 @@ mod tests {
             if bad_ver == 0 {
                 assert!(se.hint.contains("restore"), "hint={}", se.hint);
             } else {
-                assert!(se.hint.contains("upgrade league-steward"), "hint={}", se.hint);
+                assert!(
+                    se.hint.contains("upgrade league-steward"),
+                    "hint={}",
+                    se.hint
+                );
             }
         }
     }

@@ -2505,7 +2505,10 @@ pub fn build_discriminated_market_action_items_schema(silent: bool) -> serde_jso
     branches.push(schema_obj_from(
         entries,
         vec![
-            ("key_action_kind", action_kind("val_action_flag_wash_freeze")),
+            (
+                "key_action_kind",
+                action_kind("val_action_flag_wash_freeze"),
+            ),
             ("key_target_seat", u_int()),
         ],
         &["key_action_kind", "key_target_seat"],
@@ -2515,7 +2518,10 @@ pub fn build_discriminated_market_action_items_schema(silent: bool) -> serde_jso
     branches.push(schema_obj_from(
         entries,
         vec![
-            ("key_action_kind", action_kind("val_action_stand_for_office")),
+            (
+                "key_action_kind",
+                action_kind("val_action_stand_for_office"),
+            ),
             (
                 "key_proposed_tariffs_bps",
                 schema_nullable_from(
@@ -2609,7 +2615,10 @@ fn replace_market_action_items_schema(
         .and_then(|v| v.get_mut(&k_ma))
         .and_then(|v| v.as_object_mut())
     {
-        ma_obj.insert(items_key, build_discriminated_market_action_items_schema(silent));
+        ma_obj.insert(
+            items_key,
+            build_discriminated_market_action_items_schema(silent),
+        );
     }
     tool_def
 }

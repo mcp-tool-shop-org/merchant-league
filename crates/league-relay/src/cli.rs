@@ -1922,11 +1922,19 @@ fn extract_prebook_call_error_summary(
         if entry.guild != guild {
             continue;
         }
-        if let Some(err) = entry.error.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(err) = entry
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let cleaned = redact_prebook_temp_paths(err, temp_root);
             let combined = format!("{}: {cleaned}", entry.outcome);
-            let redacted =
-                redact_secrets_multi_with_limit(&combined, redaction_keys, MAX_REDACTION_SCAN_BYTES);
+            let redacted = redact_secrets_multi_with_limit(
+                &combined,
+                redaction_keys,
+                MAX_REDACTION_SCAN_BYTES,
+            );
             return Some(truncate_concise_detail(&redacted, 220));
         }
         if fallback_outcome.is_none() && entry.outcome != "OK" && !entry.outcome.is_empty() {
@@ -1955,7 +1963,10 @@ fn format_prebook_seat_failure_detail(
     };
     let raw = match outcome {
         SeatOutcome::SeatError { detail } => {
-            format!("SeatError: {}", redact_prebook_temp_paths(detail, temp_root))
+            format!(
+                "SeatError: {}",
+                redact_prebook_temp_paths(detail, temp_root)
+            )
         }
         SeatOutcome::NoReply { calls_path, .. } => format_call_outcome("NoReply", calls_path),
         SeatOutcome::CapReached { calls_path, .. } => format_call_outcome("CapReached", calls_path),
@@ -3765,7 +3776,11 @@ mod silent_flag_tests {
         assert_eq!(rc_text, EXIT_RUNTIME_ERROR);
         let out_s = String::from_utf8_lossy(&out);
         let err_s = String::from_utf8_lossy(&err);
-        assert!(out_s.contains("prebook-check: seat=Saltworks backend=local outcome=FAILED detail=NoReply"));
+        assert!(
+            out_s.contains(
+                "prebook-check: seat=Saltworks backend=local outcome=FAILED detail=NoReply"
+            )
+        );
         assert!(!out_s.contains("calls.jsonl"));
         assert!(!out_s.contains("league-relay-prebook-"));
         assert!(out_s.contains("NO_REPLY"));

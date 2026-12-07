@@ -529,12 +529,9 @@ impl From<ScorerError> for EvalError {
 impl ToStructuredError for EvalError {
     fn to_structured_error(&self) -> StructuredError {
         match self {
-            Self::Usage(msg) => StructuredError::new(
-                self.code(),
-                self.to_string(),
-                usage_error_hint(msg),
-                false,
-            ),
+            Self::Usage(msg) => {
+                StructuredError::new(self.code(), self.to_string(), usage_error_hint(msg), false)
+            }
             Self::InvalidSeatCount { .. } => StructuredError::new(
                 self.code(),
                 self.to_string(),

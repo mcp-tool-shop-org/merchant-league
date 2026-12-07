@@ -18,8 +18,8 @@ use league_relay::{
     ApiKey, CallLogEntry, LocalReasoningBudgetKey, LocalSeat, MAX_REDACTION_SCAN_BYTES, MemoryMode,
     PreviewToolMode, RawHttpResponse, ReasoningEffort, Round, SavedDiscardedReplyRecord,
     SavedHttpReplyRecord, SavedToolRoundRecord, SchemaProfile, SeatBackend, SeatFile, SeatOutcome,
-    SeatSpec, ToolCallIdFormat, TranscriptEntry, Transport, TransportError, TurnConfig, TurnSummary,
-    UntrustedWhisper, build_discriminated_control_turn_orders_tool_definition,
+    SeatSpec, ToolCallIdFormat, TranscriptEntry, Transport, TransportError, TurnConfig,
+    TurnSummary, UntrustedWhisper, build_discriminated_control_turn_orders_tool_definition,
     build_discriminated_preview_turn_orders_tool_definition,
     build_discriminated_silent_control_turn_orders_tool_definition,
     build_discriminated_silent_preview_turn_orders_tool_definition,
@@ -2169,8 +2169,7 @@ fn encode_preflight_request_body(
     if let Some(map) = obj.as_object_mut() {
         map.insert(key.to_owned(), serde_json::Value::from(val));
     }
-    serde_json::to_string(&obj)
-        .map_err(|e| EvalError::SchemaValidation(format!("{context}: {e}")))
+    serde_json::to_string(&obj).map_err(|e| EvalError::SchemaValidation(format!("{context}: {e}")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2274,7 +2273,9 @@ fn probe_local_tool_template(
     }
 
     let effective_requires_9char = match local.tool_call_id_format {
-        ToolCallIdFormat::Auto => league_relay::model_requires_9char_alnum_tool_call_id(&local.model),
+        ToolCallIdFormat::Auto => {
+            league_relay::model_requires_9char_alnum_tool_call_id(&local.model)
+        }
         ToolCallIdFormat::Alnum9 => true,
         ToolCallIdFormat::Verbatim => false,
     };
@@ -5264,7 +5265,10 @@ mod tests {
         must_ok(fs::write(&calls_path, format!("{row}\n")), "write calls");
 
         let tool_path = seats_dir.join("Foundry.day-01-act.tool-round-0.json");
-        must_ok(fs::write(&tool_path, b"{corrupt"), "write corrupt tool sidecar");
+        must_ok(
+            fs::write(&tool_path, b"{corrupt"),
+            "write corrupt tool sidecar",
+        );
         let tool_err = match read_round_attempt_diagnostics(
             &run_root,
             &calls_path,
@@ -5282,7 +5286,10 @@ mod tests {
         must_ok(fs::remove_file(&tool_path), "remove corrupt tool sidecar");
 
         let http_path = seats_dir.join("Foundry.day-01-act.http-reply-round-0-attempt-1.json");
-        must_ok(fs::write(&http_path, b"{corrupt"), "write corrupt http sidecar");
+        must_ok(
+            fs::write(&http_path, b"{corrupt"),
+            "write corrupt http sidecar",
+        );
         let http_err = match read_round_attempt_diagnostics(
             &run_root,
             &calls_path,
@@ -5401,7 +5408,9 @@ mod tests {
                 _body: &str,
                 _timeout: Duration,
             ) -> Result<RawHttpResponse, TransportError> {
-                Err(TransportError::Network("unused in template preflight".to_owned()))
+                Err(TransportError::Network(
+                    "unused in template preflight".to_owned(),
+                ))
             }
 
             fn apply_template(
@@ -5474,8 +5483,14 @@ mod tests {
         assert_eq!(err.code(), "PROMPT_TEMPLATE_FAILED");
         let msg = err.to_string();
         assert!(msg.contains("9-char alphanumeric"), "{msg}");
-        assert!(msg.contains("model_requires_9char_alnum_tool_call_id"), "{msg}");
-        assert!(msg.contains("\"tool_call_id_format\": \"9char_alnum\""), "{msg}");
+        assert!(
+            msg.contains("model_requires_9char_alnum_tool_call_id"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("\"tool_call_id_format\": \"9char_alnum\""),
+            "{msg}"
+        );
         let expected_norm =
             league_relay::normalize_local_wire_tool_call_id(PREFLIGHT_RAW_TOOL_CALL_ID);
         let seen = must_ok(tx.seen_tool_call_ids.lock(), "lock seen_tool_call_ids");
@@ -5509,10 +5524,7 @@ mod tests {
             ),
             "identical model/url/reasoning should deduplicate cleanly",
         );
-        let seen_same = must_ok(
-            tx_same.seen_tool_call_ids.lock(),
-            "lock seen_same",
-        );
+        let seen_same = must_ok(tx_same.seen_tool_call_ids.lock(), "lock seen_same");
         assert_eq!(*seen_same, vec![expected_norm]);
     }
 
@@ -5529,7 +5541,9 @@ mod tests {
                 _body: &str,
                 _timeout: Duration,
             ) -> Result<RawHttpResponse, TransportError> {
-                Err(TransportError::Network("unused in template preflight".to_owned()))
+                Err(TransportError::Network(
+                    "unused in template preflight".to_owned(),
+                ))
             }
 
             fn apply_template(
@@ -5558,30 +5572,31 @@ mod tests {
             }
         }
 
-        let make_local_seat = |guild: &str,
-                               model: &str,
-                               fmt: ToolCallIdFormat,
-                               reasoning: Option<league_relay::SeatReasoningConfig>| {
-            SeatSpec {
-                guild: guild.to_owned(),
-                backend: SeatBackend::Local(LocalSeat {
-                    base_url: "http://127.0.0.1:18080/v1".to_owned(),
-                    endpoint_url: "http://127.0.0.1:18080/v1/chat/completions".to_owned(),
-                    tokenize_url: "http://127.0.0.1:18080/tokenize".to_owned(),
-                    host: "127.0.0.1".to_owned(),
-                    model: model.to_owned(),
-                    temperature: 0.0,
-                    max_output_tokens: 512,
-                    tool_round_max_output_tokens: None,
-                    schema_commit_max_output_tokens: None,
-                    timeout: Duration::from_secs(5),
-                    max_gpu_secs_per_call: 10.0,
-                    reasoning,
-                    tool_call_id_format: fmt,
-                }),
-                scratchpad: None,
-            }
-        };
+        let make_local_seat =
+            |guild: &str,
+             model: &str,
+             fmt: ToolCallIdFormat,
+             reasoning: Option<league_relay::SeatReasoningConfig>| {
+                SeatSpec {
+                    guild: guild.to_owned(),
+                    backend: SeatBackend::Local(LocalSeat {
+                        base_url: "http://127.0.0.1:18080/v1".to_owned(),
+                        endpoint_url: "http://127.0.0.1:18080/v1/chat/completions".to_owned(),
+                        tokenize_url: "http://127.0.0.1:18080/tokenize".to_owned(),
+                        host: "127.0.0.1".to_owned(),
+                        model: model.to_owned(),
+                        temperature: 0.0,
+                        max_output_tokens: 512,
+                        tool_round_max_output_tokens: None,
+                        schema_commit_max_output_tokens: None,
+                        timeout: Duration::from_secs(5),
+                        max_gpu_secs_per_call: 10.0,
+                        reasoning,
+                        tool_call_id_format: fmt,
+                    }),
+                    scratchpad: None,
+                }
+            };
 
         let expected_norm =
             league_relay::normalize_local_wire_tool_call_id(PREFLIGHT_RAW_TOOL_CALL_ID);
@@ -5680,11 +5695,16 @@ mod tests {
             None,
         ) {
             Err(e) => e,
-            Ok(()) => panic!("seat 1 with Auto on custom slug must not be deduplicated by seat 0 Alnum9"),
+            Ok(()) => {
+                panic!("seat 1 with Auto on custom slug must not be deduplicated by seat 0 Alnum9")
+            }
         };
         assert_eq!(mixed_err.code(), "PROMPT_TEMPLATE_FAILED");
         assert_eq!(
-            *must_ok(tx_mixed_custom.seen_tool_call_ids.lock(), "lock mixed custom ids"),
+            *must_ok(
+                tx_mixed_custom.seen_tool_call_ids.lock(),
+                "lock mixed custom ids"
+            ),
             vec![
                 expected_norm.clone(),
                 PREFLIGHT_RAW_TOOL_CALL_ID.to_owned(),
@@ -5843,11 +5863,23 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&run_root);
         must_ok(fs::create_dir_all(run_root.join("relay")), "mkdir relay");
-        must_ok(fs::create_dir_all(run_root.join("from-seat")), "mkdir from-seat");
+        must_ok(
+            fs::create_dir_all(run_root.join("from-seat")),
+            "mkdir from-seat",
+        );
 
         let calls_path = run_root.join("relay/calls.jsonl");
         let rows = [
-            call_log_row_for_test("01", Round::Act, "Foundry", 1, "TOOL_CALL", None, None, "r0"),
+            call_log_row_for_test(
+                "01",
+                Round::Act,
+                "Foundry",
+                1,
+                "TOOL_CALL",
+                None,
+                None,
+                "r0",
+            ),
             call_log_row_for_test(
                 "01",
                 Round::Act,
@@ -5861,7 +5893,10 @@ mod tests {
             call_log_row_for_test("01", Round::Act, "Foundry", 1, "OK", None, None, "r2"),
         ];
         must_ok(
-            fs::write(&calls_path, format!("{}\n{}\n{}\n", rows[0], rows[1], rows[2])),
+            fs::write(
+                &calls_path,
+                format!("{}\n{}\n{}\n", rows[0], rows[1], rows[2]),
+            ),
             "write calls",
         );
 
@@ -5882,7 +5917,10 @@ mod tests {
 
         let from_seat = run_root.join("from-seat/day-01-act-Foundry.md");
         must_ok(
-            fs::write(&from_seat, r#"{"messages":[],"market_actions":[],"bundle":{}}"#),
+            fs::write(
+                &from_seat,
+                r#"{"messages":[],"market_actions":[],"bundle":{}}"#,
+            ),
             "write from-seat",
         );
         let outcome = SeatOutcome::Delivered {

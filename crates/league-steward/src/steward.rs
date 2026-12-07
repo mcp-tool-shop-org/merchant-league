@@ -837,7 +837,9 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
     fn refresh_seat_ticket_pool_or_invalidate(&mut self, s_idx: usize) {
         if let Some(acc) = self.seat_accounts.get(s_idx)
             && let Some(pool) = self.seat_tickets.get_mut(s_idx)
-            && pool.refresh_from_ledger(self.client, acc.address()).is_err()
+            && pool
+                .refresh_from_ledger(self.client, acc.address())
+                .is_err()
         {
             pool.invalidate();
         }
@@ -1738,7 +1740,8 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
     pub fn submit_market_action(&mut self, action: MarketAction) -> Result<(), StewardError> {
         let seat_idx = action_actor_seat(&action);
         let turn = self.engine.state().turn;
-        if self.turn_market_action_count_for_seat(seat_idx) >= MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN {
+        if self.turn_market_action_count_for_seat(seat_idx) >= MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN
+        {
             return Err(StewardError::Protocol(format!(
                 "seat {seat_idx} exceeded per-turn market action limit ({MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN}) on turn {turn}; submit Phase-2 bundle or wait for the next turn"
             )));
@@ -9765,12 +9768,11 @@ pub(crate) mod tests {
         let st_addr = steward.steward_account().address().to_string();
         let cred_code = asset_currency_code(AssetId::Cred)?;
 
-        if let Some(bal) =
-            node.state
-                .borrow_mut()
-                .lines
-                .get_mut(&(s0_addr.clone(), st_addr.clone(), cred_code.clone()))
-        {
+        if let Some(bal) = node.state.borrow_mut().lines.get_mut(&(
+            s0_addr.clone(),
+            st_addr.clone(),
+            cred_code.clone(),
+        )) {
             *bal += 100;
         }
         node.set_fail_after_submits(0, 1);
@@ -9787,7 +9789,12 @@ pub(crate) mod tests {
             initial_steward_tickets - 3
         );
 
-        if let Some(bal) = node.state.borrow_mut().lines.get_mut(&(s0_addr, st_addr, cred_code)) {
+        if let Some(bal) = node
+            .state
+            .borrow_mut()
+            .lines
+            .get_mut(&(s0_addr, st_addr, cred_code))
+        {
             *bal -= 100;
         }
         node.set_fail_after_submits(0, 1);
@@ -9885,7 +9892,10 @@ pub(crate) mod tests {
         let cred_code = asset_currency_code(AssetId::Cred)?;
         {
             let mut st = node.state.borrow_mut();
-            if let Some(bal) = st.lines.get_mut(&(s0_addr, st_addr.clone(), cred_code.clone())) {
+            if let Some(bal) = st
+                .lines
+                .get_mut(&(s0_addr, st_addr.clone(), cred_code.clone()))
+            {
                 *bal += 100;
             }
             if let Some(bal) = st.lines.get_mut(&(s1_addr, st_addr, cred_code)) {
@@ -9908,7 +9918,10 @@ pub(crate) mod tests {
         assert_eq!(hashes.len(), 1);
         assert_eq!(inners, 2);
         assert!(!steward.steward_tickets.is_dirty());
-        assert_eq!(steward.steward_tickets.remaining(), after_import_tickets - 3);
+        assert_eq!(
+            steward.steward_tickets.remaining(),
+            after_import_tickets - 3
+        );
         steward.assert_account_lines_parity()?;
         Ok(())
     }
@@ -10242,12 +10255,7 @@ mod steward_proof_tests {
             bundle: SealedOrderBundle::default(),
             salt: RevealSalt([0x11_u8; 32]),
         };
-        let comm = compute_order_commitment(
-            league_core::TableId(4104),
-            Turn(1),
-            Seat(0),
-            &reveal,
-        )?;
+        let comm = compute_order_commitment(league_core::TableId(4104), Turn(1), Seat(0), &reveal)?;
 
         // Fail EscrowCreate submit while account_objects is healthy -> pool refreshes to unspent count.
         node.set_fail_after_submits(0, 1);

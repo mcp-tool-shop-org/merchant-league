@@ -508,7 +508,9 @@ fn test_1_act_parse() {
     assert_eq!(single_bad_ma.invalid_market_actions.len(), 1);
     assert_eq!(single_bad_ma.invalid_market_actions[0].action_index, 0);
     assert_eq!(
-        single_bad_ma.invalid_market_actions[0].action_kind.as_deref(),
+        single_bad_ma.invalid_market_actions[0]
+            .action_kind
+            .as_deref(),
         Some("bogus")
     );
     assert!(!single_bad_ma.invalid_market_actions[0].reason.is_empty());
@@ -524,7 +526,10 @@ fn test_1_act_parse() {
     assert_eq!(isolated_with_valid.refusal_code, None);
     assert!(!isolated_with_valid.is_wrong_part);
     assert_eq!(isolated_with_valid.invalid_market_actions.len(), 1);
-    assert_eq!(isolated_with_valid.invalid_market_actions[0].action_index, 0);
+    assert_eq!(
+        isolated_with_valid.invalid_market_actions[0].action_index,
+        0
+    );
     assert_eq!(
         isolated_with_valid.invalid_market_actions[0]
             .action_kind
@@ -539,7 +544,10 @@ fn test_1_act_parse() {
         }]
     );
     assert!(isolated_with_valid.submission.pass_b_actions.is_empty());
-    assert_eq!(isolated_with_valid.submission.bundle.debt_repayment_cred, 50);
+    assert_eq!(
+        isolated_with_valid.submission.bundle.debt_repayment_cred,
+        50
+    );
 
     // B1: in `act`, any non-empty `messages` (even malformed `[42]` or missing `body`) wins with ACT_REPLY_HAS_MESSAGES;
     // in `talk`, malformed envelopes/messages with empty orders get `TALK_REPLY_INVALID`, while malformed orders win with `TALK_REPLY_HAS_ORDERS`.

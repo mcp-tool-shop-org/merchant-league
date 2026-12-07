@@ -1,6 +1,6 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-07 from commit c558c7a by Atlas 1.28.0.
+Mapped at 2026-12-07 from commit 3186449 by Atlas 1.28.0.
 
 ## What this is
 
@@ -8,9 +8,11 @@ Merchant League: a slow-turn trading game for 2 to 6 players, played only on the
 
 20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), Astro (2), CSS (2) and TypeScript (2). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
 
-## What changed since 2026-12-07 (2ea5a04)
+## What changed since 2026-12-07 (c558c7a)
 
-Nothing structural changed since 2026-12-07; 1 file added, 1 removed and 22 changed content.
+- In crates/league-relay/src/cli.rs, `execute_cli` gained a step, `default`, before `SecretInForbiddenPlace`.
+- In crates/league-relay/src/cli.rs, `execute_cli` lost a step, `SilentMarketEvalOnly`.
+- 52 files changed content, across 8 parts.
 
 ## What comes in
 
@@ -74,11 +76,11 @@ CI writes only to site/audit-report.json, which is not tracked.
 
 ## What tends to change together
 
-- **crates/league-seat-ui/src/lib.rs** and **crates/league-seat-ui/src/render.rs** changed together in 10 of 11 commits, inside the league-seat-ui part.
-- **crates/league-relay/src/relay.rs** and **crates/league-relay/tests/relay_integration.rs** changed together in 32 of 47 commits, inside the league-relay part.
+- **crates/league-seat-ui/src/lib.rs** and **crates/league-seat-ui/src/render.rs** changed together in 13 of 14 commits, inside the league-seat-ui part.
+- **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/render.rs** changed together in 10 of 14 commits, inside the league-seat-ui part.
+- **crates/league-relay/src/relay.rs** and **crates/league-relay/tests/relay_integration.rs** changed together in 33 of 49 commits, inside the league-relay part.
 - **crates/league-core/src/replay.rs** and **crates/league-core/tests/replay_invariants.rs** changed together in 12 of 18 commits, inside the league-core part.
-- **crates/league-core/src/lib.rs** and **crates/league-core/src/replay.rs** changed together in 11 of 17 commits, inside the league-core part.
-- **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 11 of 17 commits, inside the league-eval part.
+- **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/lib.rs** changed together in 10 of 15 commits, inside the league-seat-ui part.
 
 Window: 180 days; a pair counts from 10 shared commits, since 27 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do.
 
@@ -116,9 +118,9 @@ Read those in order to follow one run of league-steward end to end. This path fo
 
 - 55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.
 - 1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.
-- 68 writes and 80 reads use paths built at run time and are not named here.
+- 68 writes and 81 reads use paths built at run time and are not named here.
 - 1 write goes to places this repository does not track, so it is not listed as generated.
-- 33 writes and 111 reads go to a path their caller passes, not to this repository.
+- 33 writes and 113 reads go to a path their caller passes, not to this repository.
 - 3 writes and 1 read go to a temporary directory, not to this repository.
 - 4 commands are built at run time and not followed.
 - There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.

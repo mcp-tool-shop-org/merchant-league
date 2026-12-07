@@ -39,8 +39,9 @@ use league_relay::{
     SubRoundTickRelease, TranscriptRawEntry, WhisperDropReason, WhisperRelayCoordinator,
     WhisperRelayStateSnapshot, WhisperTableConfig, WhisperWindowKey, current_unix_timestamp_secs,
     delivered_to_received_view, ed25519_pubkey_hex_from_secret, format_intent_header_summary,
-    remote_join_signing_bytes, remote_market_action_signing_bytes, remote_turn_bundle_signing_bytes,
-    verify_ed25519_domain_signature, verify_http_read_auth_signature,
+    remote_join_signing_bytes, remote_market_action_signing_bytes,
+    remote_turn_bundle_signing_bytes, verify_ed25519_domain_signature,
+    verify_http_read_auth_signature,
 };
 use league_season::ledger_went_backwards;
 use league_seat_types::{
@@ -273,9 +274,7 @@ fn release_and_deliver_whisper_tick(
                     raw_envelope: serde_json::Value::Null,
                     delivered: Some(msg.clone()),
                 })
-                .map_err(|e| {
-                    StewardError::Storage(format!("serialize delivered whisper: {e}"))
-                })?;
+                .map_err(|e| StewardError::Storage(format!("serialize delivered whisper: {e}")))?;
                 payload_overrides.push(WhisperPayloadUpdate {
                     sender_seat: msg.sender_seat,
                     recipient_seat: Some(msg.recipient_seat),
@@ -1520,9 +1519,7 @@ where
             &payload,
             &req.signature,
         )
-        .map_err(|e| {
-            CoordHttpError::plain(401, format!("invalid market action signature: {e}"))
-        })?;
+        .map_err(|e| CoordHttpError::plain(401, format!("invalid market action signature: {e}")))?;
 
         let prev_seq = self.market_seqs.get(&req.seat).copied().unwrap_or(0);
         if req.seq == 0 || req.seq <= prev_seq {
@@ -8298,13 +8295,8 @@ mod tests {
             .unwrap_or_else(|e| panic!("uri whisper: {e}"));
         let no_auth = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders::default());
         let dup_body = must(serde_json::to_vec(&env_02), "ser dup_body");
-        let dup_resp = dispatch_steward_request(
-            &mut coord,
-            &Method::POST,
-            &uri_whisper,
-            &no_auth,
-            &dup_body,
-        );
+        let dup_resp =
+            dispatch_steward_request(&mut coord, &Method::POST, &uri_whisper, &no_auth, &dup_body);
         assert_eq!(dup_resp.status, StatusCode::UNPROCESSABLE_ENTITY);
         let dup_json: serde_json::Value =
             must(serde_json::from_slice(&dup_resp.body), "parse dup_json");
@@ -8525,7 +8517,10 @@ mod tests {
                 .as_str()
                 .is_some_and(|s| s.contains("per-turn market action limit"))
         );
-        assert_eq!(cap_json["code"].as_str(), Some("PER_TURN_MARKET_ACTION_LIMIT"));
+        assert_eq!(
+            cap_json["code"].as_str(),
+            Some("PER_TURN_MARKET_ACTION_LIMIT")
+        );
         assert_eq!(cap_json["turn"].as_u64(), Some(1));
         assert_eq!(cap_json["seq_consumed"].as_bool(), Some(false));
         assert_eq!(cap_json["retryable"].as_bool(), Some(false));
@@ -8689,10 +8684,7 @@ mod tests {
 
         assert_eq!(restored.steward().turn(), 2);
         assert_eq!(restored.clock_state().turn, 2);
-        assert_eq!(
-            restored.clock_state().phase,
-            TableClockPhase::TalkAndMarket
-        );
+        assert_eq!(restored.clock_state().phase, TableClockPhase::TalkAndMarket);
         assert_eq!(restored.whisper_coord.pending_count(), 0);
         assert_eq!(restored.whisper_coord.active_window(), (2, 1));
         assert!(restored.pending_whisper_pairs.is_empty());
@@ -8755,10 +8747,7 @@ mod tests {
             ),
             "restore coordinator 2",
         );
-        assert_eq!(
-            restored2.delivered_whispers.get(&1).map(Vec::len),
-            Some(2)
-        );
+        assert_eq!(restored2.delivered_whispers.get(&1).map(Vec::len), Some(2));
         assert_eq!(restored2.whisper_history.len(), 2);
 
         drop(restored2);
@@ -8949,10 +8938,7 @@ mod tests {
         assert!(restored.completed().is_some());
         assert_eq!(restored.clock_state().next_whisper_tick, 2);
         assert_eq!(restored.whisper_coord.pending_count(), 0);
-        assert_eq!(
-            restored.delivered_whispers.get(&1).map(Vec::len),
-            Some(1)
-        );
+        assert_eq!(restored.delivered_whispers.get(&1).map(Vec::len), Some(1));
         assert_eq!(restored.whisper_history.len(), 1);
         assert!(restored.pending_whisper_pairs.is_empty());
 

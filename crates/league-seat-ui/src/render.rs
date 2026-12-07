@@ -172,12 +172,7 @@ fn wrap_plain_lines(text: &str, max_width: usize, cont_indent: &str) -> Vec<Stri
     out
 }
 
-fn push_wrapped_plain(
-    rows: &mut Vec<ViewRow>,
-    text: String,
-    max_width: usize,
-    cont_indent: &str,
-) {
+fn push_wrapped_plain(rows: &mut Vec<ViewRow>, text: String, max_width: usize, cont_indent: &str) {
     for line in wrap_plain_lines(&text, max_width, cont_indent) {
         rows.push(ViewRow::from_plain(line));
     }
@@ -241,10 +236,7 @@ fn push_wrapped_spans(
         }
     }
 
-    let lead_spaces = styled_chars
-        .iter()
-        .take_while(|(ch, _)| *ch == ' ')
-        .count();
+    let lead_spaces = styled_chars.iter().take_while(|(ch, _)| *ch == ' ').count();
     if lead_spaces == styled_chars.len() {
         let mut line = Vec::new();
         for &(ch, st) in styled_chars.iter().take(max_width) {
@@ -1065,10 +1057,7 @@ fn build_too_small_view_with_options(
                 warn_style,
             )]),
             ViewRow::from_plain("Minimum: 80x24 (100x30 wide)".to_owned()),
-            ViewRow::from_plain(format!(
-                "Current: {}x{}",
-                viewport.width, viewport.height
-            )),
+            ViewRow::from_plain(format!("Current: {}x{}", viewport.width, viewport.height)),
             ViewRow::from_plain("Resize terminal or quit:".to_owned()),
             ViewRow::from_plain("q / Esc / Ctrl+C: Quit".to_owned()),
         ],
@@ -1188,7 +1177,11 @@ fn build_header_panel(
         PassKind::SubPassA => "Pass A",
         PassKind::SubPassB => "Pass B",
     };
-    let lock_tiny = if obs.cancel_locked { "[LOCK]" } else { "[OPEN]" };
+    let lock_tiny = if obs.cancel_locked {
+        "[LOCK]"
+    } else {
+        "[OPEN]"
+    };
     let row1_tiny = format!(
         "{pass_tiny} | {clock_badge} | {lock_tiny} | TM:S{} C:{chair_label}",
         obs.trade_minister
@@ -1529,13 +1522,8 @@ fn build_public_ledger_panel(
         .collect();
     let table_len = table_rows.len();
     let max_width = ledger_zone_inner_width(viewport);
-    let rows = public_ledger_body_rows(
-        obs,
-        state.plain_codes,
-        commodities,
-        table_layout,
-        max_width,
-    );
+    let rows =
+        public_ledger_body_rows(obs, state.plain_codes, commodities, table_layout, max_width);
     let total = table_len + rows.len();
     let offset = state.public_scroll.min(total.saturating_sub(1));
     let ledger_sel = state.selection.ledger_row_idx.min(total.saturating_sub(1));
@@ -1598,11 +1586,7 @@ pub(crate) fn public_ledger_total_rows(
         .len()
 }
 
-fn append_compact_standing_rows(
-    obs: &SeatObservation,
-    rows: &mut Vec<ViewRow>,
-    max_width: usize,
-) {
+fn append_compact_standing_rows(obs: &SeatObservation, rows: &mut Vec<ViewRow>, max_width: usize) {
     rows.push(ViewRow::from_plain("--- Standing & Legend ---".to_owned()));
     rows.push(ViewRow::from_plain("Legend: k=1e3 M=1e6 +=rem".to_owned()));
     for s in &obs.seats {
@@ -2159,16 +2143,12 @@ fn center_tab_rows_for_width(
     max_width: usize,
 ) -> Vec<ViewRow> {
     match state.active_tab {
-        CenterTab::MarketAndContracts => {
-            build_market_tab_rows(obs, state, commodities, max_width)
-        }
+        CenterTab::MarketAndContracts => build_market_tab_rows(obs, state, commodities, max_width),
         CenterTab::WorkshopDealsPolitics => {
             build_bundle_tab_rows(obs, state, commodities, max_width)
         }
         CenterTab::WhatIfSandbox => build_what_if_tab_rows(obs, state, commodities, max_width),
-        CenterTab::DiplomaticDesk => {
-            build_diplomatic_tab_rows(obs, state, commodities, max_width)
-        }
+        CenterTab::DiplomaticDesk => build_diplomatic_tab_rows(obs, state, commodities, max_width),
     }
 }
 
@@ -3065,13 +3045,9 @@ fn ledger_drawer_rows(state: &SeatUiState) -> Vec<ViewRow> {
         DRAWER_MAX_COLS,
         "  ",
     );
-    rows.push(ViewRow::from_plain(
-        "Steward Authority Address:".to_owned(),
-    ));
+    rows.push(ViewRow::from_plain("Steward Authority Address:".to_owned()));
     push_wrapped_plain(&mut rows, format!("  {auth_safe}"), DRAWER_MAX_COLS, "  ");
-    rows.push(ViewRow::from_plain(
-        "Permissioned Table Domain:".to_owned(),
-    ));
+    rows.push(ViewRow::from_plain("Permissioned Table Domain:".to_owned()));
     push_wrapped_plain(
         &mut rows,
         format!("  {domain_short}"),
@@ -3751,9 +3727,10 @@ fn append_scarcity_rows_for_width(
 ) {
     let p = &obs.baseline_predicates;
     if inner_w > 0 && inner_w < 40 {
-        let any_scarcity = p.scarcity.iter().any(|g| {
-            g.own_units > 0 || g.open_book_units_offered > 0 || g.open_book_units_bid > 0
-        });
+        let any_scarcity = p
+            .scarcity
+            .iter()
+            .any(|g| g.own_units > 0 || g.open_book_units_offered > 0 || g.open_book_units_bid > 0);
         if any_scarcity {
             rows.push(ViewRow::from_plain("-- Scarcity --".to_owned()));
             for g in &p.scarcity {
@@ -4353,8 +4330,7 @@ fn end_of_season_content(
     match state.active_tab {
         EndOfSeasonTab::Scoreboard => {
             rows.push(ViewRow::from_plain(
-                "Final Standings (by Total Equity, deterministic standings tie-break):"
-                    .to_owned(),
+                "Final Standings (by Total Equity, deterministic standings tie-break):".to_owned(),
             ));
             let columns = vec![
                 ViewTableColumn {
@@ -4507,8 +4483,7 @@ fn end_of_season_content(
         }
         EndOfSeasonTab::SeasonMetrics => {
             rows.push(ViewRow::from_plain(
-                "2026-11-16 Close-Marking Splits (HoldingMark) & Solvency Metrics:"
-                    .to_owned(),
+                "2026-11-16 Close-Marking Splits (HoldingMark) & Solvency Metrics:".to_owned(),
             ));
             for (idx, metric) in data.season_metrics.iter().enumerate() {
                 let entry = data

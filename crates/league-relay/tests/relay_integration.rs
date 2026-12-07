@@ -27,10 +27,9 @@ use league_relay::{
     PREVIEW_ARM_WORDING, PREVIEW_ARM_WORDING_R1, PREVIEW_ARM_WORDING_R2, PREVIEW_WORDING_ARM,
     PREVIEW_WORDING_ARM_R1, PREVIEW_WORDING_ARM_R2, PreviewToolMode, REDACTED_MARKER,
     RawHttpResponse, ReasoningEffort, RelayError, ResponseFormatConfig, Round,
-    SavedDiscardedReplyRecord, SavedHttpReplyRecord, SavedToolRoundRecord, SchemaProfile,
-    SeatFile, SeatOutcome,
-    TranscriptEntry, Transport, TransportError, TurnConfig, UntrustedWhisper, UreqTransport,
-    WordingEntry, build_control_turn_orders_tool_definition,
+    SavedDiscardedReplyRecord, SavedHttpReplyRecord, SavedToolRoundRecord, SchemaProfile, SeatFile,
+    SeatOutcome, TranscriptEntry, Transport, TransportError, TurnConfig, UntrustedWhisper,
+    UreqTransport, WordingEntry, build_control_turn_orders_tool_definition,
     build_discriminated_control_turn_orders_tool_definition,
     build_discriminated_market_action_items_schema,
     build_discriminated_preview_turn_orders_tool_definition,
@@ -35943,14 +35942,7 @@ fn discriminated_schema_profile_and_per_round_local_token_caps_end_to_end() -> T
         vec![MockHttpStep::Json {
             status: 200,
             delay: Duration::from_millis(1),
-            body: local_completion_body(
-                &final_orders_reply,
-                "Qwen/Qwen3-14B",
-                20,
-                10,
-                None,
-                None,
-            ),
+            body: local_completion_body(&final_orders_reply, "Qwen/Qwen3-14B", 20, 10, None, None),
         }],
         TokenizeBehavior::WordCount,
     )?;
@@ -35999,7 +35991,8 @@ fn discriminated_schema_profile_and_per_round_local_token_caps_end_to_end() -> T
         flat_req0["tools"][0],
         build_preview_turn_orders_tool_definition()
     );
-    let flat_setup: Json = serde_json::from_slice(&fs::read(g_flat.join("relay").join("setup.json"))?)?;
+    let flat_setup: Json =
+        serde_json::from_slice(&fs::read(g_flat.join("relay").join("setup.json"))?)?;
     assert!(flat_setup.get("schema_profile").is_none());
     assert!(
         flat_setup["seats"][0]
@@ -36087,8 +36080,7 @@ fn discriminated_schema_profile_and_per_round_local_token_caps_end_to_end() -> T
     assert_eq!(commit_req["max_tokens"], json!(192));
     assert!(commit_req.get("tools").is_none());
     assert_eq!(
-        commit_req["response_format"]["json_schema"]["schema"]["properties"]["market_actions"]
-            ["items"],
+        commit_req["response_format"]["json_schema"]["schema"]["properties"]["market_actions"]["items"],
         build_discriminated_market_action_items_schema(false)
     );
     let talk_calls = read_calls_log(&g_r3_talk)?;
@@ -36205,8 +36197,8 @@ fn discriminated_schema_profile_and_per_round_local_token_caps_end_to_end() -> T
 
     // Non-empty smoke check of remaining discriminated helpers (`Control` talk & `Preview` silent)
     assert_eq!(
-        build_discriminated_control_turn_orders_tool_definition()["function"]["parameters"]
-            ["properties"]["market_actions"]["items"],
+        build_discriminated_control_turn_orders_tool_definition()["function"]["parameters"]["properties"]
+            ["market_actions"]["items"],
         build_discriminated_market_action_items_schema(false)
     );
     assert_eq!(
@@ -36245,14 +36237,7 @@ fn discriminated_schema_profile_and_per_round_local_token_caps_end_to_end() -> T
         vec![MockHttpStep::Json {
             status: 200,
             delay: Duration::from_millis(1),
-            body: local_completion_body(
-                &final_orders_reply,
-                "Qwen/Qwen3-14B",
-                20,
-                10,
-                None,
-                None,
-            ),
+            body: local_completion_body(&final_orders_reply, "Qwen/Qwen3-14B", 20, 10, None, None),
         }],
         TokenizeBehavior::WordCount,
     )?;

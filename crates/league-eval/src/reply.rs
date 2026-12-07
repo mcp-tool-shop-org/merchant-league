@@ -1212,7 +1212,9 @@ mod tests {
         assert_eq!(mixed_silent.invalid_market_actions.len(), 1);
         assert_eq!(mixed_silent.invalid_market_actions[0].action_index, 0);
         assert_eq!(
-            mixed_silent.invalid_market_actions[0].action_kind.as_deref(),
+            mixed_silent.invalid_market_actions[0]
+                .action_kind
+                .as_deref(),
             Some("bogus")
         );
         assert_eq!(

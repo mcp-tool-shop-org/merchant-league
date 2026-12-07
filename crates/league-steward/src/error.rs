@@ -936,6 +936,10 @@ mod tests {
         assert!(exh_se.hint.contains("status"));
         assert!(exh_se.hint.contains("preflight"));
         assert!(exh_se.hint.contains("reconcile"));
-        assert!(!exh_se.format_text().contains("sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r"));
+        assert!(
+            !exh_se
+                .format_text()
+                .contains("sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r")
+        );
     }
 }

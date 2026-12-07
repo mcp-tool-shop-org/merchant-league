@@ -3582,7 +3582,8 @@ mod tests {
             }],
             last_status: None,
         });
-        let collapsed_total = render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1;
+        let collapsed_total =
+            render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1;
         st.set_resume_digest_open(true);
         let prefix = render::center_tab_prefix_len(&obs, &st, None, compact_vp);
         assert!(prefix > 5);
@@ -3614,7 +3615,8 @@ mod tests {
                 key(SeatKeyCode::Char(tab_key), SeatKeyModifiers::NONE),
             )
             .state;
-            let expected_total = render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1;
+            let expected_total =
+                render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1;
             let mut last_off = 0usize;
             for _ in 0..expected_total + 5 {
                 let step = handle_seat_key(
@@ -4844,15 +4846,15 @@ mod tests {
             let Some(hdr) = view.zone(ViewZoneId::HeaderBar) else {
                 panic!("missing HeaderBar at {vp:?}");
             };
-            let title_text = hdr
-                .title
-                .as_ref()
-                .map_or("", |t| t.text.as_str());
+            let title_text = hdr.title.as_ref().map_or("", |t| t.text.as_str());
             assert!(
                 title_text.chars().count() <= inner_w,
                 "Header title overflow at {vp:?}: {title_text}"
             );
-            assert!(title_text.contains("ClubBot"), "missing role in {title_text}");
+            assert!(
+                title_text.contains("ClubBot"),
+                "missing role in {title_text}"
+            );
             for row in &hdr.rows {
                 let txt = row.plain_text();
                 assert!(
@@ -4874,7 +4876,8 @@ mod tests {
         }
 
         // 2. Club Mode Lobby stays <= 74 cols per line at 80x24 and 100x30.
-        let lobby_view = render_lobby_screen(&LobbyState::new(), LobbyCliOverrides::default(), vp_80);
+        let lobby_view =
+            render_lobby_screen(&LobbyState::new(), LobbyCliOverrides::default(), vp_80);
         let Some(lobby_panel) = lobby_view.zone(ViewZoneId::SingleFull) else {
             panic!("missing Lobby panel");
         };
@@ -4886,7 +4889,11 @@ mod tests {
                 txt.chars().count()
             );
         }
-        assert!(lobby_view.plain_text().contains("Human (Regent fallback: Auto)"));
+        assert!(
+            lobby_view
+                .plain_text()
+                .contains("Human (Regent fallback: Auto)")
+        );
 
         // 3. Modals pre-wrap cleanly to inner widths at 80x24 (Help <= 66, Drawer <= 58).
         let mut obs = sample_seat_observation();
@@ -4949,7 +4956,8 @@ mod tests {
         }
 
         // 4. FourZoneWide 100x30 fits PublicLedger <= 28, CenterTabs <= 42, PrivateDrawer <= 24.
-        st.whisper_draft = "Sending an extended diplomatic whisper proposal across narrow columns.".to_owned();
+        st.whisper_draft =
+            "Sending an extended diplomatic whisper proposal across narrow columns.".to_owned();
         st.notes_draft = "class=\"btn-bearer active\" extra note text beyond 24 cols".to_owned();
         st.set_whisper_inbox(WhisperInboxSnapshot {
             current_sub_round: 1,
@@ -4962,7 +4970,8 @@ mod tests {
                 seq: 1,
                 header_kind: "SpotOffer".to_owned(),
                 header_summary_escaped: "Buy 10 Raw0 @ 1200 mCRED".to_owned(),
-                body_escaped: "Can trade refined salt after sweep if price holds steady.".to_owned(),
+                body_escaped: "Can trade refined salt after sweep if price holds steady."
+                    .to_owned(),
                 word_count: 10,
             }],
             last_status: Some(WhisperDeskStatus {
@@ -5227,9 +5236,9 @@ mod tests {
             );
         }
         assert!(
-            neutral
-                .plain_text()
-                .contains("Table #202611 | Turn 4 | Phase: AwaitingMandateReveal | Pass: Sub-Pass B")
+            neutral.plain_text().contains(
+                "Table #202611 | Turn 4 | Phase: AwaitingMandateReveal | Pass: Sub-Pass B"
+            )
         );
     }
 }

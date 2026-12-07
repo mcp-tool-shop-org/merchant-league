@@ -1331,10 +1331,7 @@ fn render_status_line(frame: &mut Frame<'_>, area: Rect, view: &SeatScreenView) 
         vec![Line::from(fit_status_line_to_width(combined, max_width))]
     };
 
-    frame.render_widget(
-        Paragraph::new(Text::from(lines)).style(plain_style),
-        area,
-    );
+    frame.render_widget(Paragraph::new(Text::from(lines)).style(plain_style), area);
 }
 
 /// Draws a plain [`SeatScreenView`] view model emitted by `league-seat-ui` using `ratatui`.
@@ -1950,9 +1947,7 @@ impl TuiHostSession {
     /// Flushes autosave on clean exit (`quit_requested` or stream EOF) when autosave is enabled,
     /// the session is not wedged, and post-season replay export has not already wiped `.seal`.
     pub(crate) fn flush_autosave_on_exit(&mut self) -> Result<(), StructuredError> {
-        if self.is_wedged()
-            || self.autosave_paths.is_none()
-            || self.autosave_halted_info.is_some()
+        if self.is_wedged() || self.autosave_paths.is_none() || self.autosave_halted_info.is_some()
         {
             return Ok(());
         }
@@ -2459,15 +2454,16 @@ impl TuiHostSession {
                             && prev.is_error
                             && prev.message.starts_with("Whisper relay unavailable")
                         {
-                            self.whisper_statuses[idx] = if self.consecutive_whisper_poll_failures > 0 {
-                                Some(WhisperDeskStatus {
-                                    is_error: false,
-                                    message: "Reconnected to whisper relay — inbox synced."
-                                        .to_owned(),
-                                })
-                            } else {
-                                None
-                            };
+                            self.whisper_statuses[idx] =
+                                if self.consecutive_whisper_poll_failures > 0 {
+                                    Some(WhisperDeskStatus {
+                                        is_error: false,
+                                        message: "Reconnected to whisper relay — inbox synced."
+                                            .to_owned(),
+                                    })
+                                } else {
+                                    None
+                                };
                         }
                         self.seat_states[idx].set_whisper_inbox(WhisperInboxSnapshot {
                             current_sub_round: resp.sub_round,
@@ -2884,9 +2880,8 @@ impl TuiHostSession {
         } else if self.consecutive_whisper_poll_failures > 0
             && let Some(status) = &mut view.status_line
         {
-            let retry_lbl = format_retry_interval(remote_poll_interval(
-                self.consecutive_whisper_poll_failures,
-            ));
+            let retry_lbl =
+                format_retry_interval(remote_poll_interval(self.consecutive_whisper_poll_failures));
             let stale_suffix = self
                 .last_whisper_poll_ok_at
                 .map(|t| format!("; last sync {}s ago", t.elapsed().as_secs()))
@@ -5177,9 +5172,8 @@ impl RemoteTuiSession {
             && let Some(status) = &mut view.status_line
         {
             let banner = if is_poll_err {
-                let retry_lbl = format_retry_interval(remote_poll_interval(
-                    self.consecutive_poll_failures,
-                ));
+                let retry_lbl =
+                    format_retry_interval(remote_poll_interval(self.consecutive_poll_failures));
                 let stale_secs = self.last_poll_at.elapsed().as_secs();
                 scrub_player_alert_jargon(&format!(
                     "▼ REFUSED [{}] (poll stalled — retrying in {retry_lbl}; last sync {stale_secs}s ago): {}",
@@ -5293,7 +5287,11 @@ impl RemoteTuiSession {
                 viewport,
             );
             if self.last_error.is_some() {
-                self.attach_session_alert(&mut view, self.last_error.as_ref(), self.poll_alert_active);
+                self.attach_session_alert(
+                    &mut view,
+                    self.last_error.as_ref(),
+                    self.poll_alert_active,
+                );
             } else if self.snapshot.seat_submitted_this_turn
                 && let Some(status) = &mut view.status_line
             {
@@ -14119,8 +14117,7 @@ mod tests {
             .map(ViewRow::plain_text)
             .unwrap_or_default();
         assert!(
-            recovered_alert.contains("3/4 seats ready")
-                && recovered_alert.contains("Reconnected"),
+            recovered_alert.contains("3/4 seats ready") && recovered_alert.contains("Reconnected"),
             "recovered_alert={recovered_alert}"
         );
 
@@ -14944,7 +14941,8 @@ mod tests {
 
     #[test]
     fn flush_autosave_on_exit_preserves_mid_pass_notes_and_pending_bundle_across_resume() {
-        let dir = std::env::temp_dir().join(format!("ml_flush_exit_autosave_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ml_flush_exit_autosave_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         must_ok(std::fs::create_dir_all(&dir), "mkdir dir");
         let save_path = dir.join("club-88950.save.json");
@@ -14953,8 +14951,10 @@ mod tests {
         let vp = ViewportSize::new(100, 30);
 
         {
-            let mut session =
-                must_ok(TuiHostSession::from_ring_table(&ring, TableId(88_950), &[0], 9), "session");
+            let mut session = must_ok(
+                TuiHostSession::from_ring_table(&ring, TableId(88_950), &[0], 9),
+                "session",
+            );
             session.enable_autosave(save_path.clone(), seal_path.clone());
 
             // Advance into SubPassB, lift Curtain, edit notes and stage a pending bundle, then quit via `q`.
@@ -15043,9 +15043,7 @@ mod tests {
         assert_eq!(resumed.pass(), PassKind::SubPassB);
         assert_eq!(resumed.seat_notes[0], "EXIT_NOTE_951");
         assert_eq!(
-            resumed
-                .seat_ui_state(Seat(0))
-                .map(|s| s.notes_draft()),
+            resumed.seat_ui_state(Seat(0)).map(|s| s.notes_draft()),
             Some("EXIT_NOTE_951")
         );
         assert_eq!(
@@ -15058,13 +15056,18 @@ mod tests {
         // Failure case: blocked save path records TuiError::AutosaveFailed (exit 2) into terminal_tui_error().
         let blocker = dir.join("blocker_file");
         must_ok(std::fs::write(&blocker, b"file"), "write blocker");
-        let mut fail_session =
-            must_ok(TuiHostSession::from_ring_table(&ring, TableId(88_951), &[0], 9), "fail session");
+        let mut fail_session = must_ok(
+            TuiHostSession::from_ring_table(&ring, TableId(88_951), &[0], 9),
+            "fail session",
+        );
         fail_session.enable_autosave(
             blocker.join("club-88951.save.json"),
             blocker.join("club-88951.seal"),
         );
-        let err = must_err(fail_session.flush_autosave_on_exit(), "blocked exit autosave");
+        let err = must_err(
+            fail_session.flush_autosave_on_exit(),
+            "blocked exit autosave",
+        );
         assert_eq!(err.code, "TUI_AUTOSAVE_FAILED");
         let tui_err = must_some(fail_session.terminal_tui_error(), "terminal_tui_error");
         assert_eq!(tui_err.exit_code(), 2);
@@ -15074,7 +15077,7 @@ mod tests {
 
     #[test]
     fn stage_c_status_alert_preserves_help_quit_too_small_wraps_and_whisper_poll_surfaces_across_tabs()
-    {
+     {
         // 1. Overlong status.alert passes through fit_status_line_to_width and keeps [Focus] + ?:Help q:Quit.
         let vp_80 = ViewportSize::new(80, 24);
         let mut terminal = must_ok(Terminal::new(TestBackend::new(80, 24)), "tb 80x24");
@@ -15146,8 +15149,14 @@ mod tests {
         let narrow_txt = screen_text(&narrow_term);
         assert!(narrow_txt.contains("Merchant League"));
         assert!(narrow_txt.contains("Terminal too small"));
-        assert!(narrow_txt.contains("26x12"), "missing wrapped current dims:\n{narrow_txt}");
-        assert!(narrow_txt.contains("Quit"), "missing wrapped quit hint:\n{narrow_txt}");
+        assert!(
+            narrow_txt.contains("26x12"),
+            "missing wrapped current dims:\n{narrow_txt}"
+        );
+        assert!(
+            narrow_txt.contains("Quit"),
+            "missing wrapped quit hint:\n{narrow_txt}"
+        );
 
         // 3. TuiHostSession whisper poll stall surfaces on Tab 1..3 status.alert and recovers with Reconnected.
         let dir =

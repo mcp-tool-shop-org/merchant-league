@@ -806,7 +806,8 @@ fn handle_market_tab_key(
                 state.center_scroll = state.center_scroll.saturating_sub(1);
             } else {
                 state.selection.market_field_idx -= 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
+                let (target_row, total) =
+                    center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             }
             None
@@ -814,7 +815,8 @@ fn handle_market_tab_key(
         SeatKeyCode::Down => {
             if state.selection.market_field_idx + 1 < field_count {
                 state.selection.market_field_idx += 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
+                let (target_row, total) =
+                    center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             } else {
                 let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
@@ -910,7 +912,8 @@ fn handle_bundle_tab_key(
                 state.center_scroll = state.center_scroll.saturating_sub(1);
             } else {
                 state.selection.bundle_field_idx -= 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
+                let (target_row, total) =
+                    center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             }
             None
@@ -918,7 +921,8 @@ fn handle_bundle_tab_key(
         SeatKeyCode::Down => {
             if state.selection.bundle_field_idx + 1 < field_count {
                 state.selection.bundle_field_idx += 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
+                let (target_row, total) =
+                    center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             } else {
                 let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
@@ -1020,7 +1024,8 @@ fn handle_what_if_tab_key(
                 state.center_scroll = state.center_scroll.saturating_sub(1);
             } else {
                 state.selection.what_if_row_idx -= 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
+                let (target_row, total) =
+                    center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             }
             None
@@ -1028,7 +1033,8 @@ fn handle_what_if_tab_key(
         SeatKeyCode::Down => {
             if state.selection.what_if_row_idx + 1 < row_total {
                 state.selection.what_if_row_idx += 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
+                let (target_row, total) =
+                    center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             } else {
                 let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
@@ -1109,7 +1115,8 @@ fn handle_diplomatic_tab_key(
                 state.center_scroll = state.center_scroll.saturating_sub(1);
             } else {
                 state.whisper_fields.field_idx -= 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
+                let (target_row, total) =
+                    center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             }
             None
@@ -1117,7 +1124,8 @@ fn handle_diplomatic_tab_key(
         SeatKeyCode::Down => {
             if state.whisper_fields.field_idx + 1 < field_count {
                 state.whisper_fields.field_idx += 1;
-                let (target_row, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
+                let (target_row, total) =
+                    center_tab_active_row_and_total(obs, state, commodities, viewport);
                 ensure_row_visible(target_row, &mut state.center_scroll, bh, total);
             } else {
                 let (_, total) = center_tab_active_row_and_total(obs, state, commodities, viewport);
