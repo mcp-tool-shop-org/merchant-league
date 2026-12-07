@@ -1,6 +1,6 @@
 # Stand-Alone `xrpld` Harness (`league-standalone`)
 
-**Status:** Authorized by the v2 orchestrator card Part 4 and the Publisher's container limits (2026-11-15). Conflict 11 in `docs/design-v2.md` section 9 (line 395) remains an open decision for the Director.
+**Status:** Authorized by the v2 orchestrator card Part 4 (containerized local conformance test plan) and the Publisher's container limits (2026-11-15: 1 container max, 2 vCPU, 2 GiB RAM, 512 MiB tmpfs). **Conflict 11** in `docs/design-v2.md` section 9 (line 395) — keeping `league-ledger` strictly Testnet-only while isolating local stand-alone `xrpld` inside `league-standalone` — remains an open decision for the Director.
 
 This document specifies the containerized local stand-alone `xrpld` harness for headless evaluation and ledger-conformance testing (`crates/league-standalone`), keeping `league-ledger` strictly bound to public XRPL Testnet (`network_id == 1`).
 
@@ -68,13 +68,37 @@ When `xrpld -a --start` generates a new genesis ledger, it enables amendments in
 
 - **Default `cargo test --workspace --locked`:** `tests/standalone_live.rs` sees `LEAGUE_XRPLD_LIVE` unset and returns immediately with no Docker commands, keeping local unit runs and `cargo-llvm-cov` fast and deterministic.
 - **Local smoke (`LEAGUE_XRPLD_LIVE=smoke`):** Starts 1 `xrplf/xrpld:3.4.1` container with the resource bounds in Section 1, verifies `network_id == 21337`, checks `verify_v2_amendments`, bootstraps a 4-seat chiral test table, executes `ledger_accept`, and tears down the container cleanly.
-- **CI full harness (`LEAGUE_XRPLD_LIVE=full`):** Runs everything in smoke, prints `FEATURE_MAP:` once, runs all Seed-27 Section B item B3 conformance tests (asserting `B3.1`, `B3.2`, and `B3.3` values on both live `xrpld` and `league_core::TurnEngine`) in `.github/workflows/ci.yml`, followed by an explicit assertion that zero harness containers remain (`docker ps -aq --filter label=merchant-league.harness=standalone`).
+- **CI full harness (`LEAGUE_XRPLD_LIVE=full`):** Runs everything in smoke, prints `FEATURE_MAP:` once, runs all conformance cases (`B3.1`, `B3.2`, and `B3.3` comparing live `xrpld` behavior against `league_core::TurnEngine`) in `.github/workflows/ci.yml`, followed by an explicit assertion that zero harness containers remain (`docker ps -aq --filter label=merchant-league.harness=standalone`).
+
+### Running Locally
+
+**Prerequisites:** Docker Engine must be installed and running, and your user must have permission to access the Docker daemon socket (`docker info` exits `0`).
+
+```bash
+# Quick local smoke test (1 container, boots xrpld 3.4.1 and verifies v2 amendments + chiral table):
+DOCKER_BUILDKIT=0 LEAGUE_XRPLD_LIVE=smoke \
+  cargo test -p league-standalone --locked -- --nocapture --test-threads=1
+
+# Full conformance suite (same invocation used by .github/workflows/ci.yml):
+DOCKER_BUILDKIT=0 LEAGUE_XRPLD_LIVE=full \
+  cargo test -p league-standalone -p league-steward --locked -- --nocapture --test-threads=1
+```
+
+### Troubleshooting
+
+- **Docker daemon / socket permission errors (`permission denied while trying to connect to the Docker daemon socket`):** Start Docker (`sudo systemctl start docker` or Docker Desktop) and add your user to the `docker` group (`sudo usermod -aG docker "$USER"`, then open a new shell) or run with `sudo`.
+- **Lock contention (`merchant-league-standalone-xrpld.lock`):** The harness enforces at most one live stand-alone container per host. Always pass `--test-threads=1`, and do not run multiple `LEAGUE_XRPLD_LIVE` commands concurrently; wait for any active run to exit before retrying.
+- **Leftover container cleanup:** If a process was `SIGKILL`ed mid-run, inspect and remove any labelled container before re-running:
+  ```bash
+  docker ps -a --filter label=merchant-league.harness=standalone
+  docker rm -f $(docker ps -aq --filter label=merchant-league.harness=standalone)
+  ```
 
 ---
 
-## 6. Seed-27 Section B Item B3 Conformance Cases & Recorded Divergences
+## 6. Ledger-Conformance Cases & Recorded Divergences (`B3.1`–`B3.3`)
 
-`crates/league-standalone/src/conformance.rs` drives the real `league_core::TurnEngine` (now with Director Decision `C4` simultaneous Sweep Step 0 batch clearing at uniform midpoint pricing and `C2` buyer DvP / dual escrow support) directly alongside live `xrpld` ledger mechanics, formatting comparison summaries from measured values and pinning all `B3.1`, `B3.2`, and `B3.3` outcomes with explicit assertions in `tests/standalone_live.rs` and unit tests:
+`crates/league-standalone/src/conformance.rs` drives the real `league_core::TurnEngine` (including simultaneous Sweep Step 0 uniform-midpoint batch clearing under Director Decision `C4` and buyer DvP dual escrow under `C2`) directly alongside live `xrpld` ledger mechanics. Conformance cases `B3.1`, `B3.2`, and `B3.3` (from the Seed-27 Section B item B3 specification) are pinned with explicit assertions in `tests/standalone_live.rs` and unit tests (`R0A`, `R0S`, and `R0T` denote the issuer-direct and third-party seller transfer-rate test cases):
 
 1. **B3.1 — Offer funding vs. spend-down (`D1`, still present):** `TurnEngine` locks `cred` / commodity inventory upfront on `OfferCreate` (`PostOffer`) and refuses spending behind the open offer (`PostOffer` and `AtomicSwapProposal`), then settles at Sweep Step 0 batch clearing (`buyer_received_on_cross == 80_000`); `xrpld` leaves funds liquid behind open offers until crossing, where an under-funded offer fills the remaining funded balance (`40`), deletes the seller's unfunded remainder, and leaves the buyer's unfilled `40` remainder bid resting on the book (`buyer_open_offers_after_cross == 1`).
 2. **B3.2 — Partial fills, `Quality`, and `TransferRate` rounding (`D2` & `D3`, changed in `CRED` leg under C4):** Compares real `TurnEngine` Sweep Step 0 batch clearing (`checked_mul_units_parity` at uniform midpoint `((maker + taker) / 2)` + `ceil_bps_fee`, deducting `ceil(fill * tariff_bps / 10_000)` from buyer delivery) against live `xrpld` `account_lines` reads across three cases:

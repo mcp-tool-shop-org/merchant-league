@@ -53,11 +53,12 @@ The script is idempotent and configures:
 
 When both `/etc/caddy/env/merchant-league.env` and `/etc/merchant-league/league-steward.env` exist, `provision-ubuntu.sh` verifies that `STEWARD_PORT` matches across both files before updating `ufw` and validating `/etc/caddy/Caddyfile`. While `STEWARD_DOMAIN` remains `table.example.invalid`, `provision-ubuntu.sh` logs a warning and skips enabling/starting `caddy.service` so ACME issuance does not fail; once you set a real domain and re-run `provision-ubuntu.sh`, it reloads an already-active `caddy.service` or enables/starts it cleanly.
 
-Edit both environment files to set your public hostname and desired table parameters:
+Edit both environment files to set your public hostname and desired table parameters, then re-run `provision-ubuntu.sh` so UFW, `/etc/caddy/Caddyfile`, and `caddy.service` pick up the updated `STEWARD_DOMAIN` and `STEWARD_PORT`:
 
 ```bash
 sudo nano /etc/caddy/env/merchant-league.env
 sudo nano /etc/merchant-league/league-steward.env
+sudo bash deploy/vps/provision-ubuntu.sh
 ```
 
 Keep `/etc/caddy/env/merchant-league.env` limited to `STEWARD_DOMAIN` and `STEWARD_PORT` (matching `/etc/merchant-league/league-steward.env`) so the `caddy` user never needs read access to `/etc/merchant-league/`.
@@ -67,6 +68,15 @@ Keep `/etc/caddy/env/merchant-league.env` limited to `STEWARD_DOMAIN` and `STEWA
 ---
 
 ## 4. Build & Install `/usr/local/bin/league-steward`
+
+On a fresh Ubuntu/Debian VPS, install the C toolchain / OpenSSL development headers and Rust toolchain pinned by `rust-toolchain.toml` (`1.100.0`) before compiling:
+
+```bash
+sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# Ensure the pinned toolchain in rust-toolchain.toml (1.100.0) is active:
+rustup show
+```
 
 Build on the VPS (or on a matching Linux build host with `rust-toolchain.toml` Rust `1.100.0`):
 
@@ -198,6 +208,8 @@ league-relay --join https://<your-domain> --seat 3 --preset season --save-dir ./
 
 Each player's Ed25519 session key lives solely in their own local `<save-dir>/.league/` directory.
 
+> **Parameter parity:** Every `--seat` index and `--preset` value passed to `league-tui --join` or `league-relay --join` must match `STEWARD_HUMAN_SEATS` (0-based human seat indices) and `STEWARD_PRESET` (`season` or `live-club`) configured in `/etc/merchant-league/league-steward.env`.
+
 ---
 
 ## 8. Monitoring, WAL Backups & Restore
@@ -227,6 +239,16 @@ Each player's Ed25519 session key lives solely in their own local `<save-dir>/.l
   find /var/backups/merchant-league -mindepth 1 -maxdepth 1 -type d -name 'steward-*' -printf '%T@ %Tc %p\n' | sort -rn | head -n 5
   ```
 - **Seed backups (separate & encrypted):** Back up `/etc/merchant-league/keyring.json` and `/etc/merchant-league/treasury.json` separately in an encrypted vault — never mix them into plain `/var/backups/merchant-league/` archives.
+
+### Troubleshooting Quick Reference
+
+| Symptom / Status | Likely Cause | Diagnostic & Fix |
+|---|---|---|
+| `league-steward.service` fails with `ExecStartPre` exit `1` | Missing `keyring.json` (skipped Section 6 bootstrap), `treasury.json` / `keyring.json` created as `root` instead of `merchant-league`, or invalid `STEWARD_BIND_HOST` / `STEWARD_DATA_DIR` / `STEWARD_PORT` | Inspect `journalctl -u league-steward -n 50 --no-pager`. Fix ownership with `sudo chown merchant-league:merchant-league /etc/merchant-league/*.json && sudo chmod 0600 /etc/merchant-league/*.json`; create `treasury.json` via Section 5 `preflight` or `keyring.json` via Section 6 bootstrap; or align `/etc/merchant-league/league-steward.env` and `/etc/caddy/env/merchant-league.env` then re-run `sudo bash deploy/vps/provision-ubuntu.sh`. |
+| `systemctl status` shows `start-limit-hit` after `NeedsAction` | Interrupted in-flight transaction or persistent startup failure tripped `StartLimitBurst=5` (`120s`) | Run read-only `status` and `reconcile`, apply recovery with `sudo -u merchant-league /usr/local/bin/league-steward reconcile --data-dir /var/lib/merchant-league --keyring-file /etc/merchant-league/keyring.json --treasury-file /etc/merchant-league/treasury.json --apply`, clear the systemd limit via `sudo systemctl reset-failed league-steward.service`, then `sudo systemctl start league-steward.service`. |
+| `/v1/healthz` returns `"degraded": true` or `503 Service Unavailable` | `"degraded": true` means repeated background XRPL Testnet RPC or `drand` poll errors (`last_poll_error`); `503` means request timeout (`20s`), max concurrent handlers (`8`), or active shutdown | Check `curl -fsS "https://<your-domain>/v1/healthz"` (`last_poll_error`) and `journalctl -u league-steward -n 100 --no-pager`. Verify clock sync (`timedatectl status` within `±60s`) and Testnet/drand connectivity (`sudo -u merchant-league /usr/local/bin/league-steward preflight --treasury-file /etc/merchant-league/treasury.json --prewarm-xrp 0`). If `503` persists, check `systemctl status league-steward.service` and restart if wedged. |
+| `backup-wal.sh` or `league-steward-backup.service` fails | Missing DB post-bootstrap, low disk space, invalid `STEWARD_BACKUP_DIR`, or failed `PRAGMA integrity_check;` | Check `journalctl -u league-steward-backup -n 30 --no-pager` and `df -h /var/backups/merchant-league`. Verify source DB health via `sudo -u merchant-league sqlite3 /var/lib/merchant-league/steward.sqlite3 "PRAGMA integrity_check;"` and `sudo -u merchant-league /usr/local/bin/league-steward status --data-dir /var/lib/merchant-league`. |
+| Caddy ACME / TLS fails or `caddy.service` is inactive | `STEWARD_DOMAIN` still `table.example.invalid`, DNS `A`/`AAAA` not pointing to VPS, or ports `80`/`443` blocked | Verify DNS (`dig +short <your-domain>`), firewall (`sudo ufw status` allows `80/tcp` and `443/tcp`), and `/etc/caddy/env/merchant-league.env`, then run `sudo caddy validate --config /etc/caddy/Caddyfile`, `sudo bash deploy/vps/provision-ubuntu.sh`, and `journalctl -u caddy -n 50 --no-pager`. |
 
 ### Restoring from a WAL Backup
 
