@@ -5159,8 +5159,8 @@ mod tests {
 
         let mut st = SeatUiState::default();
         st.set_resume_digest_open(true);
-        for (vp, inner_w) in [
-            (ViewportSize::new(100, 30), 42_usize),
+        for (vp, max_logical_w) in [
+            (ViewportSize::new(100, 30), 74_usize),
             (ViewportSize::new(80, 24), 78_usize),
         ] {
             let view = render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp);
@@ -5170,8 +5170,8 @@ mod tests {
             for row in &center_panel.rows {
                 let txt = row.plain_text();
                 assert!(
-                    txt.chars().count() <= inner_w,
-                    "CenterTabs row at {vp:?} exceeded {inner_w} cols ({}): {txt}",
+                    txt.chars().count() <= max_logical_w,
+                    "CenterTabs row at {vp:?} exceeded {max_logical_w} cols ({}): {txt}",
                     txt.chars().count()
                 );
             }

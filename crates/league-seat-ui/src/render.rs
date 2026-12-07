@@ -2101,11 +2101,7 @@ fn build_center_tabs_panel(
     };
 
     let mut rows = if state.resume_digest_open {
-        let digest_wrap_w = if viewport.width < 120 {
-            center_zone_inner_width(viewport)
-        } else {
-            0
-        };
+        let digest_wrap_w = center_zone_inner_width(viewport).max(74);
         let mut combined =
             build_resume_digest_rows(obs, state.plain_codes, commodities, digest_wrap_w);
         combined.push(ViewRow::from_plain(
@@ -2183,11 +2179,7 @@ pub(crate) fn center_tab_prefix_len(
     viewport: ViewportSize,
 ) -> usize {
     if state.resume_digest_open {
-        let digest_wrap_w = if viewport.width < 120 {
-            center_zone_inner_width(viewport)
-        } else {
-            0
-        };
+        let digest_wrap_w = center_zone_inner_width(viewport).max(74);
         build_resume_digest_rows(obs, state.plain_codes, commodities, digest_wrap_w).len() + 1
     } else {
         0
@@ -4759,9 +4751,8 @@ pub(crate) fn build_resume_digest_rows(
         max_width,
         "  ",
     );
-    push_wrapped_spans(
-        &mut rows,
-        vec![
+    if max_width == 0 {
+        rows.push(ViewRow::from_spans(vec![
             ViewSpan::plain(format!("  Seat S{seat_u8}: PBRS cum ")),
             ViewSpan::styled(
                 format_signed_delta(cum_pbrs),
@@ -4776,10 +4767,38 @@ pub(crate) fn build_resume_digest_rows(
                 ") | fills in:{seat_fills_in} out:{seat_fills_out} partners:{partner_count} | "
             )),
             ViewSpan::styled(custody_desc, custody_style),
-        ],
-        max_width,
-        "    ",
-    );
+        ]));
+    } else {
+        push_wrapped_spans(
+            &mut rows,
+            vec![
+                ViewSpan::plain(format!("  Seat S{seat_u8}: PBRS cum ")),
+                ViewSpan::styled(
+                    format_signed_delta(cum_pbrs),
+                    signed_delta_style(cum_pbrs, true),
+                ),
+                ViewSpan::plain(format!(" (last T{last_t}: ")),
+                ViewSpan::styled(
+                    format_signed_delta(last_pbrs),
+                    signed_delta_style(last_pbrs, true),
+                ),
+                ViewSpan::plain(format!(
+                    ") | fills in:{seat_fills_in} out:{seat_fills_out} partners:{partner_count}"
+                )),
+            ],
+            max_width,
+            "    ",
+        );
+        push_wrapped_spans(
+            &mut rows,
+            vec![
+                ViewSpan::plain("    ".to_owned()),
+                ViewSpan::styled(custody_desc, custody_style),
+            ],
+            max_width,
+            "    ",
+        );
+    }
     push_wrapped_plain(
         &mut rows,
         format!(
