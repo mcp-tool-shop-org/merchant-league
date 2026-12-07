@@ -3584,7 +3584,7 @@ mod tests {
         });
         let collapsed_total = render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1;
         st.set_resume_digest_open(true);
-        let prefix = render::center_tab_prefix_len(&obs, &st);
+        let prefix = render::center_tab_prefix_len(&obs, &st, None, compact_vp);
         assert!(prefix > 5);
         assert_eq!(
             render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1,
@@ -5114,5 +5114,122 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn resume_digest_curtain_and_neutral_standby_fit_narrow_viewports() {
+        let mut obs = sample_seat_observation();
+        obs.public_receipts = vec![PublicSweepReceipt {
+            turn: 23,
+            non_reveal_seats: vec![0],
+            regent_acted_seats: vec![0],
+            converted_to_ai: Vec::new(),
+            escrows_finished: Vec::new(),
+            escrows_cancelled_or_forfeited: Vec::new(),
+            atomic_swaps_settled: 1,
+            converter_batches_run: 2,
+            converter_orders_clamped: 0,
+            checks_cashed: Vec::new(),
+            checks_bounced: Vec::new(),
+            cartel_evictions: Vec::new(),
+            projects_completed: 1,
+            project_orders_clamped: 0,
+            total_upkeep_shortfall_debt: 120,
+            total_spoilage_clawed_back: 40,
+            broken_promises: Vec::new(),
+            elected_officers: Some((0, Some(1))),
+            charters_awarded: Vec::new(),
+            public_forecasts: Vec::new(),
+            newly_activated_shocks: vec![ActiveShock {
+                target_seat: 0,
+                kind: ShockKind::DemandSurge,
+                magnitude_bps: 1_500,
+                expires_after_turn: 26,
+            }],
+            cred_debt_repaid: 0,
+            charter_cred_burned: 0,
+            town_import_cred_spent: 0,
+            works_stipend_cred_minted: 0,
+            batch_trades_cleared: 3,
+            fills: Vec::new(),
+            wash_freeze_settlements: Vec::new(),
+            season_closed: false,
+            pbrs_deltas: vec![200, 0, 0, 0],
+        }];
+
+        let mut st = SeatUiState::default();
+        st.set_resume_digest_open(true);
+        for (vp, inner_w) in [
+            (ViewportSize::new(100, 30), 42_usize),
+            (ViewportSize::new(80, 24), 78_usize),
+        ] {
+            let view = render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp);
+            let Some(center_panel) = view.zone(ViewZoneId::CenterTabs) else {
+                panic!("missing CenterTabs at {vp:?}");
+            };
+            for row in &center_panel.rows {
+                let txt = row.plain_text();
+                assert!(
+                    txt.chars().count() <= inner_w,
+                    "CenterTabs row at {vp:?} exceeded {inner_w} cols ({}): {txt}",
+                    txt.chars().count()
+                );
+            }
+            let prefix = render::center_tab_prefix_len(&obs, &st, None, vp);
+            assert!(prefix > 5);
+        }
+
+        let vp_80 = ViewportSize::new(80, 24);
+        let curtain_unarmed = curtain_view(
+            TableId(202_611),
+            Turn(4),
+            PassKind::SubPassB,
+            Seat(0),
+            vp_80,
+            false,
+            CurtainPinPrompt::default(),
+        );
+        let Some(curtain_panel) = curtain_unarmed.zone(ViewZoneId::SingleFull) else {
+            panic!("missing curtain panel");
+        };
+        for row in &curtain_panel.rows {
+            let txt = row.plain_text();
+            assert!(
+                txt.chars().count() <= 74,
+                "curtain row > 74 cols ({}): {txt}",
+                txt.chars().count()
+            );
+        }
+        assert!(
+            curtain_unarmed
+                .plain_text()
+                .contains("= PRIVACY CURTAIN — press [Space] then [Enter] to reveal seat screen")
+        );
+
+        let neutral = neutral_session_view(
+            TableId(202_611),
+            Turn(4),
+            TurnPhase::AwaitingMandateReveal,
+            PassKind::SubPassB,
+            false,
+            false,
+            vp_80,
+        );
+        let Some(neutral_panel) = neutral.zone(ViewZoneId::SingleFull) else {
+            panic!("missing neutral panel");
+        };
+        for row in &neutral_panel.rows {
+            let txt = row.plain_text();
+            assert!(
+                txt.chars().count() <= 78,
+                "neutral row > 78 cols ({}): {txt}",
+                txt.chars().count()
+            );
+        }
+        assert!(
+            neutral
+                .plain_text()
+                .contains("Table #202611 | Turn 4 | Phase: AwaitingMandateReveal | Pass: Sub-Pass B")
+        );
     }
 }

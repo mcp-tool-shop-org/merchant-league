@@ -195,6 +195,169 @@ fn push_wrapped_styled(
     }
 }
 
+fn append_styled_char(spans: &mut Vec<ViewSpan>, ch: char, style: ViewStyle) {
+    if let Some(last) = spans.last_mut()
+        && last.style == style
+    {
+        last.text.push(ch);
+    } else {
+        let mut s = String::new();
+        s.push(ch);
+        spans.push(ViewSpan::styled(s, style));
+    }
+}
+
+fn append_styled_runs(spans: &mut Vec<ViewSpan>, runs: &[(String, ViewStyle)]) {
+    for (text, style) in runs {
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(last) = spans.last_mut()
+            && last.style == *style
+        {
+            last.text.push_str(text);
+        } else {
+            spans.push(ViewSpan::styled(text.clone(), *style));
+        }
+    }
+}
+
+fn push_wrapped_spans(
+    rows: &mut Vec<ViewRow>,
+    spans: Vec<ViewSpan>,
+    max_width: usize,
+    cont_indent: &str,
+) {
+    let total_len: usize = spans.iter().map(|s| s.text.chars().count()).sum();
+    if max_width == 0 || total_len <= max_width {
+        rows.push(ViewRow::from_spans(spans));
+        return;
+    }
+
+    let mut styled_chars: Vec<(char, ViewStyle)> = Vec::with_capacity(total_len);
+    for sp in &spans {
+        for ch in sp.text.chars() {
+            styled_chars.push((ch, sp.style));
+        }
+    }
+
+    let lead_spaces = styled_chars
+        .iter()
+        .take_while(|(ch, _)| *ch == ' ')
+        .count();
+    if lead_spaces == styled_chars.len() {
+        let mut line = Vec::new();
+        for &(ch, st) in styled_chars.iter().take(max_width) {
+            append_styled_char(&mut line, ch, st);
+        }
+        rows.push(ViewRow::from_spans(line));
+        return;
+    }
+
+    let cont_len = cont_indent.chars().count();
+    let mut cur: Vec<ViewSpan> = Vec::new();
+    let mut cur_len = 0_usize;
+    if lead_spaces < max_width {
+        for &(ch, st) in &styled_chars[..lead_spaces] {
+            append_styled_char(&mut cur, ch, st);
+        }
+        cur_len = lead_spaces;
+    }
+    let mut cur_has_word = false;
+    let mut emitted_any = false;
+
+    let mut idx = lead_spaces;
+    while idx < styled_chars.len() {
+        if styled_chars[idx].0 == ' ' {
+            idx += 1;
+            continue;
+        }
+        let word_start = idx;
+        while idx < styled_chars.len() && styled_chars[idx].0 != ' ' {
+            idx += 1;
+        }
+        let word_slice = &styled_chars[word_start..idx];
+        let wlen = word_slice.len();
+        let mut word_runs: Vec<(String, ViewStyle)> = Vec::new();
+        for &(ch, st) in word_slice {
+            if let Some((last_txt, last_st)) = word_runs.last_mut()
+                && *last_st == st
+            {
+                last_txt.push(ch);
+            } else {
+                let mut s = String::new();
+                s.push(ch);
+                word_runs.push((s, st));
+            }
+        }
+
+        let sep = usize::from(cur_has_word);
+        if cur_len + sep + wlen <= max_width {
+            if cur_has_word {
+                append_styled_char(&mut cur, ' ', ViewStyle::plain());
+                cur_len += 1;
+            }
+            append_styled_runs(&mut cur, &word_runs);
+            cur_len += wlen;
+            cur_has_word = true;
+            continue;
+        }
+
+        if cur_has_word {
+            rows.push(ViewRow::from_spans(cur));
+            emitted_any = true;
+            cur = Vec::new();
+            if cont_len < max_width && !cont_indent.is_empty() {
+                cur.push(ViewSpan::plain(cont_indent.to_owned()));
+                cur_len = cont_len;
+            } else {
+                cur_len = 0;
+            }
+            cur_has_word = false;
+        }
+
+        if cur_len + wlen <= max_width {
+            append_styled_runs(&mut cur, &word_runs);
+            cur_len += wlen;
+            cur_has_word = true;
+        } else if wlen <= max_width {
+            cur.clear();
+            append_styled_runs(&mut cur, &word_runs);
+            cur_len = wlen;
+            cur_has_word = true;
+        } else {
+            let mut pos = 0_usize;
+            while pos < wlen {
+                let avail = max_width.saturating_sub(cur_len).max(1);
+                let take = avail.min(wlen - pos);
+                for &(ch, st) in &word_slice[pos..pos + take] {
+                    append_styled_char(&mut cur, ch, st);
+                }
+                pos += take;
+                if pos < wlen {
+                    rows.push(ViewRow::from_spans(cur));
+                    emitted_any = true;
+                    cur = Vec::new();
+                    if cont_len < max_width && !cont_indent.is_empty() {
+                        cur.push(ViewSpan::plain(cont_indent.to_owned()));
+                        cur_len = cont_len;
+                    } else {
+                        cur_len = 0;
+                    }
+                    cur_has_word = false;
+                } else {
+                    cur_len += take;
+                    cur_has_word = true;
+                }
+            }
+        }
+    }
+
+    if cur_has_word || !emitted_any {
+        rows.push(ViewRow::from_spans(cur));
+    }
+}
+
 fn push_chunked_plain(rows: &mut Vec<ViewRow>, text: &str, max_width: usize) {
     if max_width == 0 || text.chars().count() <= max_width {
         rows.push(ViewRow::from_plain(text.to_owned()));
@@ -488,7 +651,7 @@ pub(crate) fn build_curtain_view(
                 )
             } else {
                 (
-                    "= PRIVACY CURTAIN — press [Space] then [Enter] when ready to reveal seat screen",
+                    "= PRIVACY CURTAIN — press [Space] then [Enter] to reveal seat screen",
                     ViewStyle::plain().with_fg(ViewColor::Cyan),
                 )
             };
@@ -607,16 +770,29 @@ pub(crate) fn build_neutral_session_view(
     } else {
         "No human seat active — session standby."
     };
-    let rows = vec![
-        ViewRow::from_plain(format!(
-            "Table #{} | Turn {} | Phase: {:?} | Pass: {}",
-            table_id.0,
-            turn.0,
-            phase,
-            pass.label()
-        )),
-        ViewRow::from_plain(state_note.to_owned()),
-    ];
+    let inner_w = usize::from(viewport.width).saturating_sub(2);
+    let summary_full = format!(
+        "Table #{} | Turn {} | Phase: {:?} | Pass: {}",
+        table_id.0,
+        turn.0,
+        phase,
+        pass.label()
+    );
+    let summary = if summary_full.chars().count() > inner_w {
+        let short_pass = match pass {
+            PassKind::SubPassA => "Sub-Pass A",
+            PassKind::SubPassB => "Sub-Pass B",
+        };
+        format!(
+            "Table #{} | Turn {} | Phase: {:?} | Pass: {short_pass}",
+            table_id.0, turn.0, phase
+        )
+    } else {
+        summary_full
+    };
+    let mut rows = Vec::new();
+    push_wrapped_plain(&mut rows, summary, inner_w, "  ");
+    push_wrapped_plain(&mut rows, state_note.to_owned(), inner_w, "  ");
     let panel = ViewPanel {
         title: Some(ViewLabel::styled(
             "Merchant League — Session Standby".to_owned(),
@@ -1925,7 +2101,13 @@ fn build_center_tabs_panel(
     };
 
     let mut rows = if state.resume_digest_open {
-        let mut combined = build_resume_digest_rows(obs, state.plain_codes, commodities);
+        let digest_wrap_w = if viewport.width < 120 {
+            center_zone_inner_width(viewport)
+        } else {
+            0
+        };
+        let mut combined =
+            build_resume_digest_rows(obs, state.plain_codes, commodities, digest_wrap_w);
         combined.push(ViewRow::from_plain(
             "----------------------------------------".to_owned(),
         ));
@@ -1994,9 +2176,19 @@ fn center_tab_rows_for_width(
     }
 }
 
-pub(crate) fn center_tab_prefix_len(obs: &SeatObservation, state: &SeatUiState) -> usize {
+pub(crate) fn center_tab_prefix_len(
+    obs: &SeatObservation,
+    state: &SeatUiState,
+    commodities: Option<&CommodityDisplayMap>,
+    viewport: ViewportSize,
+) -> usize {
     if state.resume_digest_open {
-        build_resume_digest_rows(obs, state.plain_codes, None).len() + 1
+        let digest_wrap_w = if viewport.width < 120 {
+            center_zone_inner_width(viewport)
+        } else {
+            0
+        };
+        build_resume_digest_rows(obs, state.plain_codes, commodities, digest_wrap_w).len() + 1
     } else {
         0
     }
@@ -2008,7 +2200,7 @@ pub(crate) fn center_tab_active_row_and_total(
     commodities: Option<&CommodityDisplayMap>,
     viewport: ViewportSize,
 ) -> (usize, usize) {
-    let prefix = center_tab_prefix_len(obs, state);
+    let prefix = center_tab_prefix_len(obs, state, commodities, viewport);
     let body = center_tab_rows_for_viewport(obs, state, commodities, viewport);
     let active_rel = body
         .iter()
@@ -4431,16 +4623,23 @@ pub(crate) fn build_resume_digest_rows(
     obs: &SeatObservation,
     plain_codes: bool,
     commodities: Option<&CommodityDisplayMap>,
+    max_width: usize,
 ) -> Vec<ViewRow> {
     let mut rows = Vec::new();
     let receipts = &obs.public_receipts;
     if receipts.is_empty() {
-        rows.push(ViewRow::from_plain(
+        push_wrapped_plain(
+            &mut rows,
             "Previously This Season (T1 opening — 0 prior turns swept) [d: toggle]".to_owned(),
-        ));
-        rows.push(ViewRow::from_plain(
+            max_width,
+            "  ",
+        );
+        push_wrapped_plain(
+            &mut rows,
             "  Season opens at Turn 1; no prior PublicSweepReceipt history yet.".to_owned(),
-        ));
+            max_width,
+            "  ",
+        );
         return rows;
     }
 
@@ -4554,31 +4753,49 @@ pub(crate) fn build_resume_digest_rows(
         )
     };
 
-    rows.push(ViewRow::from_plain(format!(
-        "Previously This Season (Turns T{first_t}..=T{last_t}, {count} swept) [d: toggle]"
-    )));
-    rows.push(ViewRow::from_spans(vec![
-        ViewSpan::plain(format!("  Seat S{seat_u8}: PBRS cum ")),
-        ViewSpan::styled(
-            format_signed_delta(cum_pbrs),
-            signed_delta_style(cum_pbrs, true),
+    push_wrapped_plain(
+        &mut rows,
+        format!("Previously This Season (Turns T{first_t}..=T{last_t}, {count} swept) [d: toggle]"),
+        max_width,
+        "  ",
+    );
+    push_wrapped_spans(
+        &mut rows,
+        vec![
+            ViewSpan::plain(format!("  Seat S{seat_u8}: PBRS cum ")),
+            ViewSpan::styled(
+                format_signed_delta(cum_pbrs),
+                signed_delta_style(cum_pbrs, true),
+            ),
+            ViewSpan::plain(format!(" (last T{last_t}: ")),
+            ViewSpan::styled(
+                format_signed_delta(last_pbrs),
+                signed_delta_style(last_pbrs, true),
+            ),
+            ViewSpan::plain(format!(
+                ") | fills in:{seat_fills_in} out:{seat_fills_out} partners:{partner_count} | "
+            )),
+            ViewSpan::styled(custody_desc, custody_style),
+        ],
+        max_width,
+        "    ",
+    );
+    push_wrapped_plain(
+        &mut rows,
+        format!(
+            "  Table Totals: trades={batch_trades} swaps={atomic_swaps} conv={converter_runs} proj={projects_done} debt={total_debt} spoil={total_spoilage}"
         ),
-        ViewSpan::plain(format!(" (last T{last_t}: ")),
-        ViewSpan::styled(
-            format_signed_delta(last_pbrs),
-            signed_delta_style(last_pbrs, true),
+        max_width,
+        "    ",
+    );
+    push_wrapped_plain(
+        &mut rows,
+        format!(
+            "  Credit/Gov: checks({cashed_checks}/{bounced_checks}) esc({escrows_finished}/{escrows_forfeited}) promises({broken_promises}) officers({officers_desc}) charters={charters_count} shocks={shocks_activated}/fcst={forecasts_count}"
         ),
-        ViewSpan::plain(format!(
-            ") | fills in:{seat_fills_in} out:{seat_fills_out} partners:{partner_count} | "
-        )),
-        ViewSpan::styled(custody_desc, custody_style),
-    ]));
-    rows.push(ViewRow::from_plain(format!(
-        "  Table Totals: trades={batch_trades} swaps={atomic_swaps} conv={converter_runs} proj={projects_done} debt={total_debt} spoil={total_spoilage}"
-    )));
-    rows.push(ViewRow::from_plain(format!(
-        "  Credit/Gov: checks({cashed_checks}/{bounced_checks}) esc({escrows_finished}/{escrows_forfeited}) promises({broken_promises}) officers({officers_desc}) charters={charters_count} shocks={shocks_activated}/fcst={forecasts_count}"
-    )));
+        max_width,
+        "    ",
+    );
 
     let recent_start = receipts.len().saturating_sub(3);
     for r in &receipts[recent_start..] {
@@ -4623,19 +4840,24 @@ pub(crate) fn build_resume_digest_rows(
         } else {
             format!(" | {}", notes.join("; "))
         };
-        rows.push(ViewRow::from_spans(vec![
-            ViewSpan::plain(format!("  Recent T{}: pbrs=", r.turn)),
-            ViewSpan::styled(format_signed_delta(rp), signed_delta_style(rp, true)),
-            ViewSpan::plain(format!(
-                " trades={} swaps={} conv={} proj={} debt={} spoil={}{tail}",
-                r.batch_trades_cleared,
-                r.atomic_swaps_settled,
-                r.converter_batches_run,
-                r.projects_completed,
-                r.total_upkeep_shortfall_debt,
-                r.total_spoilage_clawed_back,
-            )),
-        ]));
+        push_wrapped_spans(
+            &mut rows,
+            vec![
+                ViewSpan::plain(format!("  Recent T{}: pbrs=", r.turn)),
+                ViewSpan::styled(format_signed_delta(rp), signed_delta_style(rp, true)),
+                ViewSpan::plain(format!(
+                    " trades={} swaps={} conv={} proj={} debt={} spoil={}{tail}",
+                    r.batch_trades_cleared,
+                    r.atomic_swaps_settled,
+                    r.converter_batches_run,
+                    r.projects_completed,
+                    r.total_upkeep_shortfall_debt,
+                    r.total_spoilage_clawed_back,
+                )),
+            ],
+            max_width,
+            "    ",
+        );
     }
     rows
 }
@@ -4732,6 +4954,7 @@ fn build_screen_reader_turn_rows(
             obs,
             state.plain_codes,
             commodities,
+            0,
         ));
     } else {
         let first_t = obs.public_receipts.first().map_or(1, |r| r.turn);
