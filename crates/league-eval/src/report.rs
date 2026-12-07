@@ -350,7 +350,7 @@ fn resolve_output_targets(
             && p.exists()
         {
             return Err(EvalError::Usage(format!(
-                "refusing to overwrite existing report output file {}",
+                "refusing to overwrite existing write-once report output file {}",
                 p.display()
             )));
         }
@@ -1350,6 +1350,26 @@ pub fn render_report_text(report: &EvalBranchReport) -> String {
             ],
             [true, true, false, false, false, false, false, false],
             &contrast_rows,
+        );
+    }
+
+    let _ = writeln!(out, "\nCOLUMN NOTES (LEGEND)");
+    let _ = writeln!(
+        out,
+        "  ARMS: vgames=voided games (regent intervention); refusals=valid outcomes with parse_failure or refusal_code; bundle_rej=valid outcomes with rejected bundle; schema_cmt=SCHEMA_COMMIT fallback recoveries"
+    );
+    let _ = writeln!(
+        out,
+        "  NO_REPLY (nr_schema+nr_wrong_rnd+nr_transport=no_reply): nr_schema=no_reply subset with REPLY_SCHEMA_INVALID/parse_failure; nr_wrong_rnd=no_reply wrong-round payload; nr_transport=no_reply transport/timeout/blank"
+    );
+    let _ = writeln!(
+        out,
+        "  ALL VALID OUTCOMES: act_inv=ACT_REPLY_INVALID; talk_inv=TALK_REPLY_INVALID; schema_inv=REPLY_SCHEMA_INVALID across all valid outcomes (vs nr_schema subset); wrong_part=TALK_REPLY_HAS_ORDERS+ACT_REPLY_HAS_MESSAGES; msg_rcpt=MESSAGE_RECIPIENT_INVALID"
+    );
+    if has_joined {
+        let _ = writeln!(
+            out,
+            "  JOINED: prescr=rows excluded by prescreen; mean_regret=committed_regret_equity; pct_rank=arm-indep percentile; rev_gain_ev=revision_gain_ev_total_equity; reason_ch=mean total_reasoning_chars; honour=sum(honoured)/sum(applicable)"
         );
     }
     out
@@ -2480,6 +2500,19 @@ mod tests {
         assert_eq!(
             lines[bd_idx + 2].len(),
             lines[bd_idx + 1].len(),
+            "{}",
+            res.text
+        );
+        assert!(res.text.contains("COLUMN NOTES (LEGEND)"), "{}", res.text);
+        assert!(res.text.contains("schema_cmt=SCHEMA_COMMIT"), "{}", res.text);
+        assert!(
+            res.text.contains("nr_schema=no_reply subset"),
+            "{}",
+            res.text
+        );
+        assert!(
+            res.text
+                .contains("schema_inv=REPLY_SCHEMA_INVALID across all valid outcomes"),
             "{}",
             res.text
         );

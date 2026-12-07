@@ -270,7 +270,7 @@ impl ScorerError {
                 "Deduplicate candidates and sort ascending by canonical SHA-256 candidate_id."
             }
             Self::CandidateIdMismatch { .. } => {
-                "Recompute candidate_id as sha256_hex(serde_json::to_vec(&submission))."
+                "Regenerate blind inputs via `league-eval build-blind-inputs` or `league-scorer candidates` so each candidate_id matches its canonical submission SHA-256."
             }
             Self::UnknownSubmissionField(_) => {
                 "Serialize each candidate submission using strict EvalActSubmission schema fields only."
@@ -300,7 +300,9 @@ impl ScorerError {
             Self::InvalidScorerConfig(_) => {
                 "Verify scenarios_m is even >= 2, posture settings are valid, and all config fields are well-formed."
             }
-            Self::Json(_) => "Ensure request and config JSON match the strict scorer schemas.",
+            Self::Json(_) => {
+                "Ensure request, config, and `--freeze` JSON files are valid JSON matching the strict scorer schemas."
+            }
             Self::NoBlindInputs(_) => {
                 "Provide at least one *.json request file inside --blind-inputs."
             }
@@ -446,5 +448,29 @@ mod tests {
         let msg_nested = "read /secret/run_dir/ckpt.save.json in /secret/run_dir/other.seal";
         let cleaned_nested = sanitize_error_text(msg_nested, &[nested]);
         assert_eq!(cleaned_nested, "read ckpt.save.json in other.seal");
+    }
+
+    #[test]
+    fn candidate_id_mismatch_and_json_hints_give_operator_cli_remediation() {
+        use super::ScorerError;
+        use league_core::ToStructuredError as _;
+
+        let cand_err = ScorerError::CandidateIdMismatch {
+            index: 0,
+            declared: "aa".repeat(32),
+            actual: "bb".repeat(32),
+        };
+        let cand_hint = cand_err.hint();
+        assert!(cand_hint.contains("league-eval build-blind-inputs"));
+        assert!(cand_hint.contains("league-scorer candidates"));
+        assert!(!cand_hint.contains("serde_json::to_vec"));
+        assert_eq!(cand_err.to_structured_error().hint, cand_hint);
+
+        let json_err = ScorerError::Json("parse --freeze JSON: eof".to_owned());
+        let json_hint = json_err.hint();
+        assert!(json_hint.contains("--freeze"));
+        assert!(json_hint.contains("request"));
+        assert!(json_hint.contains("config"));
+        assert_eq!(json_err.to_structured_error().hint, json_hint);
     }
 }
