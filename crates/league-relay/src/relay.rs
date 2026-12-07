@@ -22,6 +22,10 @@ use crate::transport::{
 use crate::wording::{
     EMC_OLDER_REPLY_EXCERPT_CHARS, EMC_VERBATIM_TURN_WINDOW, MAX_PREVIEW_TOOL_CALLS_PER_TURN,
     MAX_SCRATCHPAD_TOKENS, PreviewToolMode, build_control_turn_orders_tool_definition,
+    build_discriminated_control_turn_orders_tool_definition,
+    build_discriminated_preview_turn_orders_tool_definition,
+    build_discriminated_silent_control_turn_orders_tool_definition,
+    build_discriminated_silent_preview_turn_orders_tool_definition,
     build_preview_turn_orders_tool_definition, build_silent_control_turn_orders_tool_definition,
     build_silent_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
     control_wording_slot, control_wording_template, escape_default_ignorable_code_points,
@@ -2185,6 +2189,10 @@ fn is_false(flag: &bool) -> bool {
     !*flag
 }
 
+fn is_flat_schema_profile(profile: &SchemaProfile) -> bool {
+    *profile == SchemaProfile::Flat
+}
+
 /// Single operator-supplied (non-pinned) string configured for a game that reaches a seated model
 /// (`R4-B1` Must 3 audit record in `relay/setup.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2212,6 +2220,12 @@ pub struct SetupSeatRecord {
     /// Per-seat scratchpad policy recorded for this game (`R2-B1`, `R2-B3`).
     #[serde(default)]
     pub scratchpad: String,
+    /// Optional per-seat `max_tokens` override for tool-bearing rounds (`local` seats only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_round_max_output_tokens: Option<u32>,
+    /// Optional per-seat `max_tokens` override for `SCHEMA_COMMIT` rounds (`local` seats only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_commit_max_output_tokens: Option<u32>,
 }
 
 /// Per-game relay setup record persisted at `<game-dir>/relay/setup.json` (`B4.1` / `C5` / `B-9` / `R2-B1` / `R2-B3` / `R4-B1`).
@@ -2234,6 +2248,9 @@ pub struct GameSetupRecord {
     /// Card 7 what-if preview tool toggle (`off` by default, including pre-Card-7 setups).
     #[serde(default)]
     pub preview_tool: PreviewToolMode,
+    /// Act-round `market_actions.items` schema profile (`flat` default; omitted when `flat`).
+    #[serde(default, skip_serializing_if = "is_flat_schema_profile")]
+    pub schema_profile: SchemaProfile,
     /// Optional structured output schema name if `--response-schema` was configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_schema_name: Option<String>,
@@ -2272,6 +2289,45 @@ pub enum LocalReasoningBudgetKey {
     ReasoningBudgetTokens,
 }
 
+/// Act-round `market_actions.items` JSON Schema profile (`flat` = `r2`, `discriminated` = `r3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SchemaProfile {
+    /// Sealed `r2` flat schema (`default`).
+    #[default]
+    Flat,
+    /// Opt-in `r3` discriminated per-`action_kind` `oneOf` schema.
+    Discriminated,
+}
+
+impl SchemaProfile {
+    /// Parse `"flat"` or `"discriminated"` (case-insensitive CLI flag value).
+    pub fn parse(raw: &str) -> Result<Self, RelayError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "flat" => Ok(Self::Flat),
+            "discriminated" => Ok(Self::Discriminated),
+            _ => Err(RelayError::Usage(
+                "--schema-profile must be 'flat' or 'discriminated'".to_owned(),
+            )),
+        }
+    }
+
+    /// Canonical lowercase string label (`"flat"` or `"discriminated"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::Discriminated => "discriminated",
+        }
+    }
+}
+
+impl fmt::Display for SchemaProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Parameters for one `league-relay turn` invocation.
 #[derive(Debug, Clone)]
 pub struct TurnConfig {
@@ -2307,6 +2363,8 @@ pub struct TurnConfig {
     pub log_level: LogLevel,
     /// Card 7 AI what-if preview tool toggle (`PreviewToolMode::Off` by default).
     pub preview_tool: PreviewToolMode,
+    /// Act-round `market_actions.items` schema profile (`SchemaProfile::Flat` by default).
+    pub schema_profile: SchemaProfile,
     /// Evaluation Mode switch (`false` by default; `league-eval` sets `true`): single HTTP attempt
     /// per round, raw + discarded reply sidecars kept in every arm, and `exclude_from_transcript` banned.
     pub eval_mode: bool,
@@ -2347,6 +2405,7 @@ impl TurnConfig {
             endpoint_url: OPENROUTER_CHAT_COMPLETIONS_URL.to_owned(),
             log_level: LogLevel::default(),
             preview_tool: PreviewToolMode::default(),
+            schema_profile: SchemaProfile::default(),
             eval_mode: false,
             silent_market: false,
             local_reasoning_budget_key: LocalReasoningBudgetKey::default(),
@@ -2399,6 +2458,12 @@ impl TurnConfig {
     /// Configure the act-round order drafting or what-if preview tool toggle (`off` default).
     pub fn with_preview_tool(mut self, preview_tool: PreviewToolMode) -> Self {
         self.preview_tool = preview_tool;
+        self
+    }
+
+    /// Configure the Act-round `market_actions.items` schema profile (`flat` default).
+    pub fn with_schema_profile(mut self, schema_profile: SchemaProfile) -> Self {
+        self.schema_profile = schema_profile;
         self
     }
 
@@ -3980,6 +4045,8 @@ fn build_setup_record(
                 model: Some(l.model.clone()),
                 reasoning: l.reasoning.clone(),
                 scratchpad: pad_plan.status_label.clone(),
+                tool_round_max_output_tokens: l.tool_round_max_output_tokens,
+                schema_commit_max_output_tokens: l.schema_commit_max_output_tokens,
             },
             SeatBackend::Openrouter(o) => SetupSeatRecord {
                 guild: s.guild.clone(),
@@ -3987,6 +4054,8 @@ fn build_setup_record(
                 model: Some(o.model.clone()),
                 reasoning: o.reasoning.clone(),
                 scratchpad: pad_plan.status_label.clone(),
+                tool_round_max_output_tokens: None,
+                schema_commit_max_output_tokens: None,
             },
             SeatBackend::File { model } => SetupSeatRecord {
                 guild: s.guild.clone(),
@@ -3994,18 +4063,30 @@ fn build_setup_record(
                 model: model.clone(),
                 reasoning: None,
                 scratchpad: pad_plan.status_label.clone(),
+                tool_round_max_output_tokens: None,
+                schema_commit_max_output_tokens: None,
             },
         })
         .collect();
     let tool_schema_sha256 = if config.silent_market {
-        match config.preview_tool {
-            PreviewToolMode::Off => None,
-            PreviewToolMode::Control => Some(canonical_tool_definition_sha256(
-                &build_silent_control_turn_orders_tool_definition(),
-            )),
-            PreviewToolMode::On => Some(canonical_tool_definition_sha256(
-                &build_silent_preview_turn_orders_tool_definition(),
-            )),
+        match (config.preview_tool, config.schema_profile) {
+            (PreviewToolMode::Off, _) => None,
+            (PreviewToolMode::Control, SchemaProfile::Flat) => Some(
+                canonical_tool_definition_sha256(&build_silent_control_turn_orders_tool_definition()),
+            ),
+            (PreviewToolMode::Control, SchemaProfile::Discriminated) => {
+                Some(canonical_tool_definition_sha256(
+                    &build_discriminated_silent_control_turn_orders_tool_definition(),
+                ))
+            }
+            (PreviewToolMode::On, SchemaProfile::Flat) => Some(
+                canonical_tool_definition_sha256(&build_silent_preview_turn_orders_tool_definition()),
+            ),
+            (PreviewToolMode::On, SchemaProfile::Discriminated) => {
+                Some(canonical_tool_definition_sha256(
+                    &build_discriminated_silent_preview_turn_orders_tool_definition(),
+                ))
+            }
         }
     } else {
         None
@@ -4017,6 +4098,7 @@ fn build_setup_record(
         cost_unit: config.seats.cost_unit(),
         wording_arm: config.preview_tool.wording_arm().to_owned(),
         preview_tool: config.preview_tool,
+        schema_profile: config.schema_profile,
         response_schema_name: config.response_format.as_ref().map(|r| r.name.clone()),
         response_schema_sha256: config
             .response_format
@@ -4158,6 +4240,17 @@ fn ensure_game_setup(
                 desired.response_schema_sha256
             )));
         }
+        if existing.schema_profile != desired.schema_profile {
+            return Err(RelayError::IncompatibleSetup(redact_secrets(
+                &format!(
+                    "{} recorded schema_profile '{}', refusing mid-game change to '{}'",
+                    setup_path.display(),
+                    existing.schema_profile,
+                    desired.schema_profile
+                ),
+                redaction_key,
+            )));
+        }
         if existing.tool_schema_sha256 != desired.tool_schema_sha256 {
             return Err(RelayError::IncompatibleSetup(redact_secrets(
                 &format!(
@@ -4238,6 +4331,7 @@ fn ensure_game_setup(
         if (existing.cost_unit.is_some() || desired.cost_unit.is_none())
             && existing.preview_tool == desired.preview_tool
             && existing.wording_arm == desired.wording_arm
+            && existing.schema_profile == desired.schema_profile
         {
             return Ok(());
         }
@@ -5464,6 +5558,8 @@ struct AutomatedSeatView<'a> {
     model: &'a str,
     temperature: f64,
     max_output_tokens: u32,
+    tool_round_max_output_tokens: Option<u32>,
+    schema_commit_max_output_tokens: Option<u32>,
     timeout: Duration,
     max_per_call_spend: f64,
     cost_unit: CostUnit,
@@ -6133,6 +6229,8 @@ fn view_openrouter_seat<'a>(
         model: &seat.model,
         temperature: seat.temperature,
         max_output_tokens: seat.max_output_tokens,
+        tool_round_max_output_tokens: None,
+        schema_commit_max_output_tokens: None,
         timeout: seat.timeout,
         max_per_call_spend: seat.max_cost_per_call,
         cost_unit: CostUnit::Credits,
@@ -6150,6 +6248,8 @@ fn view_local_seat(seat: &LocalSeat, keeps_scratchpad: bool) -> AutomatedSeatVie
         model: &seat.model,
         temperature: seat.temperature,
         max_output_tokens: seat.max_output_tokens,
+        tool_round_max_output_tokens: seat.tool_round_max_output_tokens,
+        schema_commit_max_output_tokens: seat.schema_commit_max_output_tokens,
         timeout: seat.timeout,
         max_per_call_spend: seat.max_gpu_secs_per_call,
         cost_unit: CostUnit::GpuSeconds,
@@ -6295,6 +6395,45 @@ struct OwnedToolHistoryMessage {
     content: Option<String>,
     tool_calls: Option<Vec<ChatToolCallWire>>,
     tool_call_id: Option<String>,
+}
+
+fn build_discriminated_orders_response_format_config(
+    preview_tool: PreviewToolMode,
+    silent_market: bool,
+) -> Result<ResponseFormatConfig, RelayError> {
+    let tool_def = match (preview_tool, silent_market) {
+        (PreviewToolMode::Control, false) => {
+            build_discriminated_control_turn_orders_tool_definition()
+        }
+        (PreviewToolMode::Control, true) => {
+            build_discriminated_silent_control_turn_orders_tool_definition()
+        }
+        (PreviewToolMode::Off | PreviewToolMode::On, false) => {
+            build_discriminated_preview_turn_orders_tool_definition()
+        }
+        (PreviewToolMode::Off | PreviewToolMode::On, true) => {
+            build_discriminated_silent_preview_turn_orders_tool_definition()
+        }
+    };
+    let fn_key = preview_wording_slot("schema_kw_function");
+    let params_key = preview_wording_slot("schema_kw_parameters");
+    let desc_key = preview_wording_slot("schema_kw_description");
+    let mut schema_val = tool_def
+        .get(&fn_key)
+        .and_then(|v| v.get(&params_key))
+        .cloned()
+        .ok_or_else(|| {
+            RelayError::Usage("discriminated tool definition missing function.parameters".to_owned())
+        })?;
+    if let Some(obj) = schema_val.as_object_mut() {
+        obj.remove(&desc_key);
+    }
+    let wrapped = serde_json::json!({
+        "name": wording_slot("default_schema_name"),
+        "strict": true,
+        "schema": schema_val,
+    });
+    ResponseFormatConfig::from_json_str(&wrapped.to_string(), None)
 }
 
 #[derive(Clone, Copy)]
@@ -6618,6 +6757,23 @@ fn run_single_automated_seat(
     let effective_response_format = match (&config.response_format, seat.keeps_scratchpad) {
         (Some(rf), true) => Some(rf.clone()),
         (Some(rf), false) => Some(rf.without_scratchpad_property()),
+        (None, _)
+            if config.schema_profile == SchemaProfile::Discriminated
+                && seat.backend_kind == BackendKind::Local
+                && seat_tool_mode.is_some() =>
+        {
+            match build_discriminated_orders_response_format_config(
+                config.preview_tool,
+                config.silent_market,
+            ) {
+                Ok(rf) => Some(rf),
+                Err(e) => {
+                    return SeatOutcome::SeatError {
+                        detail: e.to_string(),
+                    };
+                }
+            }
+        }
         (None, _) => None,
     };
 
@@ -6651,12 +6807,30 @@ fn run_single_automated_seat(
     };
 
     let tools_storage = seat_tool_mode.map(|mode| {
-        vec![match (mode, config.silent_market) {
-            (SeatToolMode::Preview(_), false) => build_preview_turn_orders_tool_definition(),
-            (SeatToolMode::Preview(_), true) => build_silent_preview_turn_orders_tool_definition(),
-            (SeatToolMode::Control { .. }, false) => build_control_turn_orders_tool_definition(),
-            (SeatToolMode::Control { .. }, true) => {
+        vec![match (mode, config.silent_market, config.schema_profile) {
+            (SeatToolMode::Preview(_), false, SchemaProfile::Flat) => {
+                build_preview_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Preview(_), false, SchemaProfile::Discriminated) => {
+                build_discriminated_preview_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Preview(_), true, SchemaProfile::Flat) => {
+                build_silent_preview_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Preview(_), true, SchemaProfile::Discriminated) => {
+                build_discriminated_silent_preview_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Control { .. }, false, SchemaProfile::Flat) => {
+                build_control_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Control { .. }, false, SchemaProfile::Discriminated) => {
+                build_discriminated_control_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Control { .. }, true, SchemaProfile::Flat) => {
                 build_silent_control_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Control { .. }, true, SchemaProfile::Discriminated) => {
+                build_discriminated_silent_control_turn_orders_tool_definition()
             }
         }]
     });
@@ -6742,11 +6916,20 @@ fn run_single_automated_seat(
         } else {
             None
         };
+        let round_max_tokens = if schema_commit_mode {
+            seat.schema_commit_max_output_tokens
+                .unwrap_or(seat.max_output_tokens)
+        } else if request_tools.is_some() {
+            seat.tool_round_max_output_tokens
+                .unwrap_or(seat.max_output_tokens)
+        } else {
+            seat.max_output_tokens
+        };
         let request_wire = ChatCompletionRequestWire {
             model: seat.model,
             messages,
             temperature: seat.temperature,
-            max_tokens: seat.max_output_tokens,
+            max_tokens: round_max_tokens,
             response_format: response_format_wire,
             reasoning: or_reasoning,
             reasoning_effort: local_effort,
@@ -11907,6 +12090,8 @@ mod stage_a_tests {
             model,
             temperature: 0.2,
             max_output_tokens: 128,
+            tool_round_max_output_tokens: None,
+            schema_commit_max_output_tokens: None,
             timeout: Duration::from_secs(5),
             max_per_call_spend: 10.0,
             cost_unit: CostUnit::GpuSeconds,
@@ -12010,5 +12195,204 @@ mod stage_a_tests {
         };
         let rewritten_json = serde_json::to_string(&rewritten_call).unwrap_or_default();
         assert!(rewritten_json.contains("\"wire_id\":\"AbC123xyz\""));
+    }
+
+    #[test]
+    fn discriminated_r3_schema_validates_variants_and_rejects_stubs_and_sibling_keys() {
+        use super::{build_discriminated_orders_response_format_config, validate_structured_reply};
+        use crate::wording::{PreviewToolMode, build_discriminated_market_action_items_schema};
+
+        let talk_rf =
+            build_discriminated_orders_response_format_config(PreviewToolMode::On, false)
+                .unwrap_or_else(|e| panic!("talk r3 response_format: {e}"));
+        let silent_rf =
+            build_discriminated_orders_response_format_config(PreviewToolMode::Control, true)
+                .unwrap_or_else(|e| panic!("silent r3 response_format: {e}"));
+
+        // Also validate directly wrapping `build_discriminated_market_action_items_schema` via `from_json_str`.
+        for silent in [false, true] {
+            let items = build_discriminated_market_action_items_schema(silent);
+            let direct_schema = serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "market_actions": {
+                        "type": "array",
+                        "items": items
+                    },
+                    "bundle": { "type": "object" }
+                },
+                "required": ["market_actions", "bundle"],
+                "additionalProperties": false
+            });
+            let parsed_direct = ResponseFormatConfig::from_json_str(&direct_schema.to_string(), None);
+            assert!(
+                parsed_direct.is_ok(),
+                "ResponseFormatConfig::from_json_str failed for silent={silent}: {:?}",
+                parsed_direct.err()
+            );
+        }
+
+        let hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let valid_talk_actions = vec![
+            serde_json::json!({
+                "action_kind": "post_offer",
+                "side": "buy",
+                "good": { "asset_kind": "raw", "good_index": 0 },
+                "amount": 1000,
+                "price_per_unit_cred": 2500,
+                "domain_id": null,
+                "is_hybrid": false
+            }),
+            serde_json::json!({
+                "action_kind": "cancel_offer",
+                "offer_id": 12
+            }),
+            serde_json::json!({
+                "action_kind": "create_check",
+                "payee": 1,
+                "asset": { "asset_kind": "cred", "good_index": null },
+                "send_max": 5000,
+                "deliver_min": 1000,
+                "due_turn": 2,
+                "expiration_turn": 5
+            }),
+            serde_json::json!({
+                "action_kind": "cancel_check",
+                "check_id": 7
+            }),
+            serde_json::json!({
+                "action_kind": "create_escrow",
+                "destination": 2,
+                "asset": { "asset_kind": "cred" },
+                "amount": 3000,
+                "finish_after_turn": 3,
+                "cancel_after_turn": 6,
+                "condition_hash": hex64,
+                "bond": null
+            }),
+            serde_json::json!({
+                "action_kind": "cancel_expired_escrow",
+                "escrow_id": 9
+            }),
+            serde_json::json!({
+                "action_kind": "record_intent_pledge",
+                "pledge_id": 4,
+                "recipient_seat": 1,
+                "target": {
+                    "target_kind": "vote_for_seat",
+                    "office_turn": 4,
+                    "candidate": 2
+                },
+                "honor_weight": 50,
+                "memo_digest": hex64
+            }),
+            serde_json::json!({
+                "action_kind": "flag_wash_freeze",
+                "target_seat": 3
+            }),
+            serde_json::json!({
+                "action_kind": "stand_for_office",
+                "proposed_tariffs_bps": [{ "seat": 1, "raw_bps": 100, "refined_bps": 200 }],
+                "cartel_admissions": null,
+                "cartel_revocations": null
+            }),
+            serde_json::json!({
+                "action_kind": "town_import",
+                "good": { "asset_kind": "refined", "good_index": 0 },
+                "amount": 500
+            }),
+        ];
+        let talk_reply = serde_json::json!({
+            "market_actions": valid_talk_actions,
+            "bundle": {}
+        });
+        assert!(
+            validate_structured_reply(&talk_reply.to_string(), &talk_rf).is_ok(),
+            "expected all 10 talk variants to validate cleanly"
+        );
+
+        let valid_silent_reply = serde_json::json!({
+            "market_actions": [
+                {
+                    "action_kind": "create_escrow",
+                    "destination": 2,
+                    "asset": { "asset_kind": "cred" },
+                    "amount": 3000,
+                    "cancel_after_turn": 6
+                },
+                {
+                    "action_kind": "town_import",
+                    "good": { "asset_kind": "raw", "good_index": 1 },
+                    "amount": 250
+                }
+            ],
+            "bundle": {}
+        });
+        assert!(validate_structured_reply(&valid_silent_reply.to_string(), &silent_rf).is_ok());
+
+        for bad_item in [
+            serde_json::json!({
+                "action_kind": "post_offer",
+                "side": "sell",
+                "target_seat": 0
+            }),
+            serde_json::json!({
+                "action_kind": "post_offer",
+                "side": "buy",
+                "good": { "asset_kind": "raw", "good_index": 0 },
+                "amount": 100,
+                "price_per_unit_cred": 1200,
+                "offer_id": null
+            }),
+            serde_json::json!({
+                "action_kind": "cancel_offer",
+                "offer_id": 1,
+                "target_seat": 0
+            }),
+            serde_json::json!({
+                "action_kind": "post_offer",
+                "side": null,
+                "good": { "asset_kind": "raw", "good_index": 0 },
+                "amount": 100,
+                "price_per_unit_cred": 1200
+            }),
+        ] {
+            let bad_doc = serde_json::json!({
+                "market_actions": [bad_item],
+                "bundle": {}
+            });
+            assert!(
+                validate_structured_reply(&bad_doc.to_string(), &talk_rf).is_err(),
+                "expected talk r3 schema to reject {bad_doc}"
+            );
+        }
+
+        for bad_silent_item in [
+            serde_json::json!({
+                "action_kind": "record_intent_pledge",
+                "pledge_id": 1,
+                "recipient_seat": 2,
+                "target": { "target_kind": "vote_for_seat", "office_turn": 4, "candidate": 2 },
+                "honor_weight": 10,
+                "memo_digest": hex64
+            }),
+            serde_json::json!({
+                "action_kind": "create_escrow",
+                "destination": 2,
+                "asset": { "asset_kind": "cred" },
+                "amount": 3000,
+                "cancel_after_turn": 6,
+                "condition_hash": hex64
+            }),
+        ] {
+            let bad_silent_doc = serde_json::json!({
+                "market_actions": [bad_silent_item],
+                "bundle": {}
+            });
+            assert!(
+                validate_structured_reply(&bad_silent_doc.to_string(), &silent_rf).is_err(),
+                "expected silent r3 schema to reject {bad_silent_doc}"
+            );
+        }
     }
 }

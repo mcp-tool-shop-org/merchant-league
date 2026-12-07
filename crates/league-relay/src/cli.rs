@@ -7,7 +7,7 @@ use crate::error::{RelayError, ToStructuredError, scrub_structured_error_with_ke
 use crate::keystore::LocalKeyStore;
 use crate::relay::{
     CallLogEntry, GameSetupRecord, MemoryMode, RelayDiagSink, ResponseFormatConfig, Round,
-    SeatOutcome, TurnConfig, TurnSummary, run_turn_with_diag, validate_day,
+    SchemaProfile, SeatOutcome, TurnConfig, TurnSummary, run_turn_with_diag, validate_day,
     validate_scratchpad_setup,
 };
 use crate::remote_table::{
@@ -31,6 +31,8 @@ use crate::whisper_relay::{
 };
 use crate::wording::{
     PreviewToolMode, build_control_turn_orders_tool_definition,
+    build_discriminated_control_turn_orders_tool_definition,
+    build_discriminated_preview_turn_orders_tool_definition,
     build_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
     control_wording_slot, preview_wording_slot, wording_slot,
 };
@@ -129,6 +131,9 @@ Options:
   --mock-dir <dir>                 Run against canned responses in <dir>/responses.json
   --preview-tool <off|control|on>  Act-round drafting or what-if preview tool (off default;
                                    prebook-check validates Act-round setup)
+  --schema-profile <flat|discriminated>
+                                   Act-round market_actions schema: flat (default, r2)
+                                   or discriminated (oneOf per action_kind, r3)
   --communication <talk>           Play communication mode (only 'talk'; 'silent' is for
                                    league-eval)
   --table-keys <file>              Path to WhisperTableConfig JSON (`whisper-tick`)
@@ -165,6 +170,8 @@ Seats JSON (local overrides):
                                         (default: auto)
   reasoning.local_reasoning_budget_key  Optional [A-Za-z_][A-Za-z0-9_]* wire field
                                         override for budget_tokens
+  tool_round_max_output_tokens          Optional positive max_tokens on tool rounds
+  schema_commit_max_output_tokens       Optional positive max_tokens on SCHEMA_COMMIT
 
 Exit codes:
   0  ok (EXIT_OK)
@@ -266,6 +273,8 @@ pub struct PrebookCheckArgs {
     pub allowed_vm_hosts: Vec<String>,
     /// `--preview-tool <off|control|on>`
     pub preview_tool: PreviewToolMode,
+    /// `--schema-profile <flat|discriminated>`
+    pub schema_profile: SchemaProfile,
     /// `--error-format <text|json>`
     pub error_format: ErrorFormat,
     /// Explicit CLI `--log-level` / `-q` / `-v` / `--debug` override, if passed.
@@ -305,6 +314,8 @@ pub struct TurnArgs {
     pub mock_dir: Option<PathBuf>,
     /// `--preview-tool <off|control|on>`
     pub preview_tool: PreviewToolMode,
+    /// `--schema-profile <flat|discriminated>`
+    pub schema_profile: SchemaProfile,
     /// `--error-format <text|json>`
     pub error_format: ErrorFormat,
     /// Explicit CLI `--log-level` / `-q` / `-v` / `--debug` override, if passed.
@@ -613,6 +624,7 @@ where
     let mut allowed_vm_hosts: Vec<String> = Vec::new();
     let mut mock_dir: Option<PathBuf> = None;
     let mut preview_tool = PreviewToolMode::default();
+    let mut schema_profile = SchemaProfile::default();
 
     let mut idx = 1;
     while idx < sub_tokens.len() {
@@ -778,6 +790,11 @@ where
                 preview_tool = PreviewToolMode::parse(val)?;
                 idx += step;
             }
+            "--schema-profile" => {
+                let (val, step) = take_flag_value(flag, inline_val, sub_tokens, idx)?;
+                schema_profile = SchemaProfile::parse(val)?;
+                idx += step;
+            }
             "--communication" => {
                 let (val, step) = take_flag_value(flag, inline_val, sub_tokens, idx)?;
                 parse_communication_cli_flag(val)?;
@@ -828,6 +845,7 @@ where
         allowed_vm_hosts,
         mock_dir,
         preview_tool,
+        schema_profile,
         error_format,
         log_level,
     }))
@@ -1097,6 +1115,7 @@ fn parse_prebook_check_args(
     let mut mixed_scratchpad_arm = false;
     let mut allowed_vm_hosts: Vec<String> = Vec::new();
     let mut preview_tool = PreviewToolMode::default();
+    let mut schema_profile = SchemaProfile::default();
 
     let mut idx = 1;
     while idx < tokens.len() {
@@ -1201,6 +1220,11 @@ fn parse_prebook_check_args(
                 preview_tool = PreviewToolMode::parse(val)?;
                 idx += step;
             }
+            "--schema-profile" => {
+                let (val, step) = take_flag_value(flag, inline_val, tokens, idx)?;
+                schema_profile = SchemaProfile::parse(val)?;
+                idx += step;
+            }
             "--communication" => {
                 let (val, step) = take_flag_value(flag, inline_val, tokens, idx)?;
                 parse_communication_cli_flag(val)?;
@@ -1238,6 +1262,7 @@ fn parse_prebook_check_args(
         mixed_scratchpad_arm,
         allowed_vm_hosts,
         preview_tool,
+        schema_profile,
         error_format,
         log_level,
     }))
@@ -1808,16 +1833,24 @@ fn validate_prebook_act_preview_setup(
     act_cfg.round = Round::Act;
     validate_scratchpad_setup(&act_cfg)?;
 
-    let (tool_def, budget_sentence) = match cfg.preview_tool {
-        PreviewToolMode::On => (
+    let (tool_def, budget_sentence) = match (cfg.preview_tool, cfg.schema_profile) {
+        (PreviewToolMode::On, SchemaProfile::Flat) => (
             build_preview_turn_orders_tool_definition(),
             preview_wording_slot("preview_call_budget_sentence"),
         ),
-        PreviewToolMode::Control => (
+        (PreviewToolMode::On, SchemaProfile::Discriminated) => (
+            build_discriminated_preview_turn_orders_tool_definition(),
+            preview_wording_slot("preview_call_budget_sentence"),
+        ),
+        (PreviewToolMode::Control, SchemaProfile::Flat) => (
             build_control_turn_orders_tool_definition(),
             control_wording_slot("preview_call_budget_sentence"),
         ),
-        PreviewToolMode::Off => return Ok(()),
+        (PreviewToolMode::Control, SchemaProfile::Discriminated) => (
+            build_discriminated_control_turn_orders_tool_definition(),
+            control_wording_slot("preview_call_budget_sentence"),
+        ),
+        (PreviewToolMode::Off, _) => return Ok(()),
     };
     let tool_name = tool_def["function"]["name"]
         .as_str()
@@ -2048,6 +2081,7 @@ fn run_prebook_check(
     .with_allowed_vm_hosts(effective_vm_hosts)
     .with_log_level(log_level)
     .with_preview_tool(args.preview_tool)
+    .with_schema_profile(args.schema_profile)
     .with_extra_redaction_keys(redaction_keys.to_vec());
 
     validate_scratchpad_setup(&cfg)?;
@@ -2246,6 +2280,7 @@ where
     .with_allowed_vm_hosts(turn_args.allowed_vm_hosts.clone())
     .with_log_level(effective_log_level)
     .with_preview_tool(turn_args.preview_tool)
+    .with_schema_profile(turn_args.schema_profile)
     .with_extra_redaction_keys(redaction_keys.to_vec());
 
     validate_scratchpad_setup(&base_cfg)?;
@@ -3310,11 +3345,14 @@ mod silent_flag_tests {
             "--day",
             "--batna-file",
             "--communication <talk>",
+            "--schema-profile <flat|discriminated>",
             "--export-replay[=<file>]",
             "Seats JSON (local overrides):",
             "tool_call_id_format",
             "auto|9char_alnum|verbatim",
             "reasoning.local_reasoning_budget_key",
+            "tool_round_max_output_tokens",
+            "schema_commit_max_output_tokens",
             "prebook-check validates Act-round setup",
             "Exit codes:",
             "EXIT_OK",
@@ -3803,5 +3841,83 @@ mod silent_flag_tests {
             let verbose_err = String::from_utf8_lossy(&err);
             assert!(verbose_err.contains(&format!("prebook_preview_tool_ok mode={mode}")));
         }
+    }
+
+    #[test]
+    fn cli_parses_schema_profile_flag_on_turn_and_prebook_check() {
+        let default_turn = parse_args([
+            "turn",
+            "--game-dir",
+            "g",
+            "--day",
+            "01",
+            "--round",
+            "act",
+            "--seats",
+            "s.json",
+        ])
+        .unwrap_or_else(|e| panic!("default turn parse: {e}"));
+        let CliCommand::Turn(t_def) = default_turn else {
+            panic!("expected Turn");
+        };
+        assert_eq!(t_def.schema_profile, SchemaProfile::Flat);
+
+        let disc_turn = parse_args([
+            "turn",
+            "--game-dir",
+            "g",
+            "--day",
+            "01",
+            "--round",
+            "act",
+            "--seats",
+            "s.json",
+            "--schema-profile",
+            "discriminated",
+        ])
+        .unwrap_or_else(|e| panic!("discriminated turn parse: {e}"));
+        let CliCommand::Turn(t_disc) = disc_turn else {
+            panic!("expected Turn");
+        };
+        assert_eq!(t_disc.schema_profile, SchemaProfile::Discriminated);
+
+        let default_prebook =
+            parse_args(["prebook-check", "--seats", "s.json", "--wrapper", "w.md"])
+                .unwrap_or_else(|e| panic!("default prebook parse: {e}"));
+        let CliCommand::PrebookCheck(p_def) = default_prebook else {
+            panic!("expected PrebookCheck");
+        };
+        assert_eq!(p_def.schema_profile, SchemaProfile::Flat);
+
+        let disc_prebook = parse_args([
+            "prebook-check",
+            "--seats",
+            "s.json",
+            "--wrapper",
+            "w.md",
+            "--schema-profile=discriminated",
+        ])
+        .unwrap_or_else(|e| panic!("discriminated prebook parse: {e}"));
+        let CliCommand::PrebookCheck(p_disc) = disc_prebook else {
+            panic!("expected PrebookCheck");
+        };
+        assert_eq!(p_disc.schema_profile, SchemaProfile::Discriminated);
+
+        let bad_err = parse_args([
+            "turn",
+            "--game-dir",
+            "g",
+            "--day",
+            "01",
+            "--round",
+            "act",
+            "--seats",
+            "s.json",
+            "--schema-profile",
+            "bogus",
+        ])
+        .err()
+        .unwrap_or_else(|| panic!("expected bogus --schema-profile error"));
+        assert!(matches!(bad_err, RelayError::Usage(_)));
     }
 }
