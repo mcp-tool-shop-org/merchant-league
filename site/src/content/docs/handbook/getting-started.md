@@ -7,11 +7,25 @@ sidebar:
 
 Releases are source-only tags, with nothing to install. Everything here builds the workspace from source.
 
+## Quick play (Club Mode)
+
+Want to jump straight into a solo or hot-seat season against deterministic `ClubBot` seats with zero network calls or Testnet setup? Clone the repo and launch `league-tui`:
+
+```bash
+git clone https://github.com/mcp-tool-shop-org/merchant-league.git
+cd merchant-league
+cargo run -p league-tui --locked -- --save-dir ./saves
+```
+
+See [Playing a season](/merchant-league/handbook/playing-a-turn/) for Lobby setup, turn controls, Privacy Curtains, and save/resume.
+
 ## What you need
 
 - **Rust.** Install it with [rustup](https://rustup.rs/). The repository pins its toolchain (1.100.0, with rustfmt, clippy and the LLVM tools) in `rust-toolchain.toml`, and rustup installs it on the first build.
 - **Git.**
 - **Docker**, if you want to build and run the local Club Mode container image or run the stand-alone `xrpld` harness.
+- **Node.js and `npm`**, if you want to build or audit `site/` (the landing page and this handbook) or run the Atlas map check.
+- **Optional CI tools** used by `scripts/verify.sh` when present: `cargo-llvm-cov` (line coverage floor), `cargo-audit` (dependency advisories), and POSIX `python3` (`pty`/`fcntl`/`termios` for the Linux container smoke test).
 
 CI builds and tests on Linux, and the workspace is developed on Windows. Other platforms are untested.
 
@@ -84,11 +98,23 @@ The harness pulls one pinned image (`xrplf/xrpld:3.4.1`, by its manifest digest)
 
 ## Try the paper-test relay offline
 
-`league-relay` ran the paper playtests, sending each AI seat its turn. Its `prebook-check` command runs a whole turn against canned responses in a temporary folder, with no network call. Its commands and options:
+`league-relay` runs AI seats through a turn and validates whisper tick batches. Its `prebook-check` subcommand exercises a full turn offline in a fresh temporary directory using **built-in canned responses** (you do not need `--mock-dir`, and API keys such as `OPENROUTER_API_KEY` must be unset so no paid calls can ever run):
 
 ```bash
-cargo run -p league-relay -- --help
+cargo run -p league-relay --locked -- prebook-check \
+  --seats crates/league-eval/tests/fixtures/d902d04_talk_turn0/seats.json \
+  --wrapper crates/league-eval/wrappers/v2_seat_brief_2026_11_21_r3.md
 ```
+
+A passing run prints one status line per seat (`outcome=OK` for local/OpenRouter mock seats, or `outcome=FILE_MANUAL` for file-backed seats) followed by a summary line and exits `0`:
+
+```text
+prebook-check: seat=Foundry backend=file outcome=FILE_MANUAL
+...
+prebook-check: OK seats=4 wording_arm=... memory_mode=snapshot scratchpad="false" non_pinned_strings=0
+```
+
+See the [Reference](/merchant-league/handbook/reference/) page for all `league-relay` subcommands and options (`--help`).
 
 ## Host a public Testnet table (`league-steward` + Caddy 2)
 
