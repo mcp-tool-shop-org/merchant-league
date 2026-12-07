@@ -6,8 +6,9 @@
 use crate::error::{RelayError, ToStructuredError, scrub_structured_error_with_keys};
 use crate::keystore::LocalKeyStore;
 use crate::relay::{
-    GameSetupRecord, MemoryMode, RelayDiagSink, ResponseFormatConfig, Round, SeatOutcome,
-    TurnConfig, TurnSummary, run_turn_with_diag, validate_day, validate_scratchpad_setup,
+    CallLogEntry, GameSetupRecord, MemoryMode, RelayDiagSink, ResponseFormatConfig, Round,
+    SeatOutcome, TurnConfig, TurnSummary, run_turn_with_diag, validate_day,
+    validate_scratchpad_setup,
 };
 use crate::remote_table::{
     GameTableLoopbackClient, RemoteTableInfo, build_scrubbed_transcript_bundle, write_atomic_bytes,
@@ -114,7 +115,7 @@ Options:
   --live                           Permit live OpenRouter calls (requires OPENROUTER_API_KEY and --cap-credits)
   --cap-credits <n>                Cumulative credit cap checked against relay/calls.jsonl before each call
   --mock-dir <dir>                 Run against canned offline responses in <dir>/responses.json
-  --preview-tool <off|control|on>  Select act-round drafting or what-if preview tool (off default)
+  --preview-tool <off|control|on>  Select act-round drafting or what-if preview tool (off default; prebook-check validates Act-round setup)
   --communication <talk>           Communication mode for Play runs (only 'talk' is permitted; 'silent' is reserved for league-eval)
   --table-keys <file>              Path to WhisperTableConfig JSON (`whisper-tick`)
   --envelopes <file>               Path to signed whisper envelopes JSON array/object (`whisper-tick`)
@@ -137,6 +138,17 @@ Options:
   -v, --verbose                    Shorthand for --log-level verbose (timings and cap accounting)
   --debug                          Shorthand for --log-level debug (redacted transport, hash, lock metadata, backtrace)
   -h, --help                       Print this help message
+
+Seats JSON (local overrides):
+  tool_call_id_format                  Local seats only: auto|9char_alnum|verbatim (default: auto)
+  reasoning.local_reasoning_budget_key Optional [A-Za-z_][A-Za-z0-9_]* wire field override for budget_tokens
+
+Exit codes:
+  0  ok (EXIT_OK)
+  1  user or configuration error (EXIT_USER_ERROR)
+  2  runtime error (EXIT_RUNTIME_ERROR, incl. PREBOOK_CHECK_FAILED, UNRECORDED_CHARGE, zero-clean turn)
+  3  partial success (EXIT_PARTIAL_SUCCESS: turn recorded cleanly with >= 1 clean and >= 1 failed seat)
+  4  turn lock busy or invalid (EXIT_TURN_LOCKED: TURN_LOCKED)
 ";
 
 /// Parsed command-line request.
@@ -1811,23 +1823,90 @@ fn validate_prebook_act_preview_setup(
     Ok(())
 }
 
+fn redact_prebook_temp_paths(raw: &str, temp_root: &std::path::Path) -> String {
+    let mut out = raw.replace(['\r', '\n'], " ");
+    let root_native = temp_root.to_string_lossy();
+    if !root_native.is_empty() {
+        out = out.replace(root_native.as_ref(), "<prebook-temp>");
+        let root_slash = root_native.replace('\\', "/");
+        if root_slash != root_native {
+            out = out.replace(&root_slash, "<prebook-temp>");
+        }
+    }
+    out
+}
+
+fn truncate_concise_detail(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = s.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+fn extract_prebook_call_error_summary(
+    calls_path: &std::path::Path,
+    guild: &str,
+    temp_root: &std::path::Path,
+    redaction_keys: &[ApiKey],
+) -> Option<String> {
+    let raw = fs::read_to_string(calls_path).ok()?;
+    let mut fallback_outcome: Option<String> = None;
+    for line in raw.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<CallLogEntry>(trimmed) else {
+            continue;
+        };
+        if entry.guild != guild {
+            continue;
+        }
+        if let Some(err) = entry.error.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let cleaned = redact_prebook_temp_paths(err, temp_root);
+            let combined = format!("{}: {cleaned}", entry.outcome);
+            let redacted =
+                redact_secrets_multi_with_limit(&combined, redaction_keys, MAX_REDACTION_SCAN_BYTES);
+            return Some(truncate_concise_detail(&redacted, 220));
+        }
+        if fallback_outcome.is_none() && entry.outcome != "OK" && !entry.outcome.is_empty() {
+            fallback_outcome = Some(entry.outcome);
+        }
+    }
+    fallback_outcome.map(|o| {
+        let cleaned = redact_prebook_temp_paths(&o, temp_root);
+        let redacted =
+            redact_secrets_multi_with_limit(&cleaned, redaction_keys, MAX_REDACTION_SCAN_BYTES);
+        truncate_concise_detail(&redacted, 220)
+    })
+}
+
 fn format_prebook_seat_failure_detail(
+    guild: &str,
     outcome: &SeatOutcome,
+    temp_root: &std::path::Path,
     redaction_keys: &[ApiKey],
 ) -> String {
+    let format_call_outcome = |label: &str, calls_path: &std::path::Path| -> String {
+        match extract_prebook_call_error_summary(calls_path, guild, temp_root, redaction_keys) {
+            Some(summary) => format!("{label} ({summary})"),
+            None => format!("{label} (no call error recorded)"),
+        }
+    };
     let raw = match outcome {
-        SeatOutcome::SeatError { detail } => format!("SeatError: {detail}"),
-        SeatOutcome::NoReply { calls_path, .. } => {
-            format!("NoReply (calls: {})", calls_path.display())
+        SeatOutcome::SeatError { detail } => {
+            format!("SeatError: {}", redact_prebook_temp_paths(detail, temp_root))
         }
-        SeatOutcome::CapReached { calls_path, .. } => {
-            format!("CapReached (calls: {})", calls_path.display())
-        }
+        SeatOutcome::NoReply { calls_path, .. } => format_call_outcome("NoReply", calls_path),
+        SeatOutcome::CapReached { calls_path, .. } => format_call_outcome("CapReached", calls_path),
         SeatOutcome::CostUnknownRefused { calls_path, .. } => {
-            format!("CostUnknownRefused (calls: {})", calls_path.display())
+            format_call_outcome("CostUnknownRefused", calls_path)
         }
         SeatOutcome::CostOverEstimateRefused { calls_path, .. } => {
-            format!("CostOverEstimateRefused (calls: {})", calls_path.display())
+            format_call_outcome("CostOverEstimateRefused", calls_path)
         }
         SeatOutcome::Delivered { .. } => "Delivered".to_owned(),
         SeatOutcome::RelayedByHand => "RelayedByHand".to_owned(),
@@ -1999,8 +2078,12 @@ fn run_prebook_check(
                 }
             }
             _ => {
-                let failure_detail =
-                    format_prebook_seat_failure_detail(&report.outcome, redaction_keys);
+                let failure_detail = format_prebook_seat_failure_detail(
+                    &report.guild,
+                    &report.outcome,
+                    &temp.root,
+                    redaction_keys,
+                );
                 failed_summaries.push(format!(
                     "seat={} backend={backend_label} ({failure_detail})",
                     report.guild
@@ -3193,6 +3276,18 @@ mod silent_flag_tests {
             "--batna-file",
             "--communication <talk>",
             "--export-replay[=<file>]",
+            "Seats JSON (local overrides):",
+            "tool_call_id_format",
+            "auto|9char_alnum|verbatim",
+            "reasoning.local_reasoning_budget_key",
+            "prebook-check validates Act-round setup",
+            "Exit codes:",
+            "EXIT_OK",
+            "EXIT_USER_ERROR",
+            "EXIT_RUNTIME_ERROR",
+            "PREBOOK_CHECK_FAILED",
+            "EXIT_PARTIAL_SUCCESS",
+            "EXIT_TURN_LOCKED",
         ] {
             assert!(
                 USAGE_TEXT.contains(flag),
@@ -3585,9 +3680,15 @@ mod silent_flag_tests {
         let out_s = String::from_utf8_lossy(&out);
         let err_s = String::from_utf8_lossy(&err);
         assert!(out_s.contains("prebook-check: seat=Saltworks backend=local outcome=FAILED detail=NoReply"));
+        assert!(!out_s.contains("calls.jsonl"));
+        assert!(!out_s.contains("league-relay-prebook-"));
+        assert!(out_s.contains("NO_REPLY"));
         assert!(err_s.contains("PREBOOK_CHECK_FAILED"));
         assert!(err_s.contains("Saltworks"));
         assert!(err_s.contains("NoReply"));
+        assert!(!err_s.contains("calls.jsonl"));
+        assert!(!err_s.contains("league-relay-prebook-"));
+        assert!(err_s.contains("NO_REPLY"));
 
         // 2. Failing seat under `-q` + `--error-format json` suppresses stdout while still printing JSON error to stderr.
         out.clear();
@@ -3617,7 +3718,11 @@ mod silent_flag_tests {
         assert!(
             err_json["message"]
                 .as_str()
-                .is_some_and(|m| m.contains("Saltworks") && m.contains("NoReply"))
+                .is_some_and(|m| m.contains("Saltworks")
+                    && m.contains("NoReply")
+                    && m.contains("NO_REPLY")
+                    && !m.contains("calls.jsonl")
+                    && !m.contains("league-relay-prebook-"))
         );
 
         // 3. `--preview-tool on` and `control` validate Act-round preview definitions without extra mock replies.

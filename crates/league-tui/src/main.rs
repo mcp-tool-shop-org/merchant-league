@@ -723,6 +723,24 @@ where
         .map_err(|err| io::Error::other(err.to_string()))
 }
 
+fn emit_mid_season_autosave_exit_diag(
+    session: &host::TuiHostSession,
+    diag_sink: &mut host::TuiDiagnosticSink,
+) {
+    if let Some(save_path) = session.mid_season_autosave_save_path() {
+        let safe_path = scrub_secret_text(&save_path.display().to_string());
+        let resume_arg = if safe_path.chars().any(char::is_whitespace) {
+            format!("\"{safe_path}\"")
+        } else {
+            safe_path.clone()
+        };
+        diag_sink.emit(
+            host::LogLevel::Normal,
+            &format!("autosaved checkpoint: {safe_path}; resume with: league-tui --resume {resume_arg}"),
+        );
+    }
+}
+
 fn run_session_loop_with_sink<B, E>(
     terminal: &mut Terminal<B>,
     session: &mut host::TuiHostSession,
@@ -758,6 +776,8 @@ where
                         err.code, err.message
                     ),
                 );
+            } else {
+                emit_mid_season_autosave_exit_diag(session, diag_sink);
             }
             diag_sink.emit(
                 host::LogLevel::Normal,
@@ -813,6 +833,8 @@ where
                             err.code, err.message
                         ),
                     );
+                } else {
+                    emit_mid_season_autosave_exit_diag(session, diag_sink);
                 }
                 diag_sink.emit(
                     host::LogLevel::Normal,
@@ -7206,6 +7228,27 @@ mod tests {
         if let Err(e) = session.configure_diplomacy(Some(&dir), Some(&relay_url), None) {
             panic!("configure_diplomacy: {e}");
         }
+        let lift_vp = ViewportSize::new(100, 30);
+        session.advance_clock(host::CURTAIN_LIFT_DEAD_TIME);
+        if let Err(e) = session.handle_key_event(
+            league_seat_types::SeatKeyEvent::new(
+                league_seat_types::SeatKeyCode::Char(' '),
+                league_seat_types::SeatKeyModifiers::NONE,
+            ),
+            lift_vp,
+        ) {
+            panic!("arm curtain: {e}");
+        }
+        if let Err(e) = session.handle_key_event(
+            league_seat_types::SeatKeyEvent::new(
+                league_seat_types::SeatKeyCode::Enter,
+                league_seat_types::SeatKeyModifiers::NONE,
+            ),
+            lift_vp,
+        ) {
+            panic!("lift curtain: {e}");
+        }
+        session.advance_clock(host::CURTAIN_LIFT_DEAD_TIME);
         inbox_hits.store(0, Ordering::SeqCst);
 
         let mut terminal = match Terminal::new(TestBackend::new(100, 30)) {
@@ -7235,6 +7278,19 @@ mod tests {
             panic!("run_session_loop down: {e}");
         }
         assert_eq!(inbox_hits.load(Ordering::SeqCst), 1);
+        let stalled_view = session
+            .build_current_view(ViewportSize::new(100, 30))
+            .unwrap_or_else(|e| panic!("stalled view: {e}"));
+        let stalled_alert = stalled_view
+            .status_line
+            .as_ref()
+            .and_then(|s| s.alert.as_ref())
+            .map(league_seat_types::ViewRow::plain_text)
+            .unwrap_or_default();
+        assert!(
+            stalled_alert.contains("WHISPER RELAY STALLED"),
+            "stalled_alert={stalled_alert}"
+        );
 
         // Pass 2: relay comes back up; once 500ms initial backoff elapses, Tick recovers cleanly.
         relay_down.store(false, Ordering::SeqCst);
@@ -7252,6 +7308,19 @@ mod tests {
             panic!("run_session_loop recover: {e}");
         }
         assert_eq!(inbox_hits.load(Ordering::SeqCst), 2);
+        let recovered_view = session
+            .build_current_view(ViewportSize::new(100, 30))
+            .unwrap_or_else(|e| panic!("recovered view: {e}"));
+        let recovered_alert = recovered_view
+            .status_line
+            .as_ref()
+            .and_then(|s| s.alert.as_ref())
+            .map(league_seat_types::ViewRow::plain_text)
+            .unwrap_or_default();
+        assert!(
+            recovered_alert.contains("Reconnected"),
+            "recovered_alert={recovered_alert}"
+        );
 
         let mut stderr_buf = Vec::new();
         sink.flush_after_restore(&mut stderr_buf);
@@ -7650,6 +7719,15 @@ mod tests {
             run_session_loop_with_sink(&mut terminal, &mut sess, &mut events, &mut sink)?;
             assert!(sess.quit_requested());
             assert!(sess.terminal_tui_error().is_none());
+            let mut q_diag = Vec::new();
+            sink.flush_after_restore(&mut q_diag);
+            let q_diag_txt = String::from_utf8(q_diag)?;
+            let expected_save_q = save_q.display().to_string();
+            assert!(
+                q_diag_txt.contains(&expected_save_q)
+                    && q_diag_txt.contains("league-tui --resume"),
+                "expected mid-season autosave resume hint on quit: {q_diag_txt}"
+            );
         }
         let mut resumed_q = host::TuiHostSession::read_save_and_seal(&save_q, &seal_q, None)
             .map_err(|e| e.to_string())?;
@@ -7682,6 +7760,15 @@ mod tests {
             let mut sink = host::TuiDiagnosticSink::new(host::LogLevel::Normal, None);
             run_session_loop_with_sink(&mut terminal, &mut sess, &mut events, &mut sink)?;
             assert!(sess.terminal_tui_error().is_none());
+            let mut eof_diag = Vec::new();
+            sink.flush_after_restore(&mut eof_diag);
+            let eof_diag_txt = String::from_utf8(eof_diag)?;
+            let expected_save_eof = save_eof.display().to_string();
+            assert!(
+                eof_diag_txt.contains(&expected_save_eof)
+                    && eof_diag_txt.contains("league-tui --resume"),
+                "expected mid-season autosave resume hint on stream end: {eof_diag_txt}"
+            );
         }
         let resumed_eof = host::TuiHostSession::read_save_and_seal(&save_eof, &seal_eof, None)
             .map_err(|e| e.to_string())?;
