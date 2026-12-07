@@ -274,7 +274,7 @@ pub(crate) fn parse_json_prose_safe<T: DeserializeOwned>(
 }
 
 /// Parses JSON bytes without quoting any content from the payload in errors.
-fn parse_json_slice_prose_safe<T: DeserializeOwned>(
+pub(crate) fn parse_json_slice_prose_safe<T: DeserializeOwned>(
     bytes: &[u8],
     path: &Path,
 ) -> Result<T, EvalError> {

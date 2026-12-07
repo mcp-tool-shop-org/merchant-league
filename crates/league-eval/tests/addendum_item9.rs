@@ -25,8 +25,9 @@ use league_eval::{
 };
 use league_relay::{
     ApiKey, CallLogEntry, MemoryMode, NegotiationInputs, PREVIEW_WORDING_ARM, RawHttpResponse,
-    Round, SeatFile, Transport, TransportError, build_preview_turn_orders_tool_definition,
-    preview_wording_slot, sha256_hex, wording_slot,
+    Round, SeatFile, Transport, TransportError,
+    build_discriminated_preview_turn_orders_tool_definition,
+    build_preview_turn_orders_tool_definition, preview_wording_slot, sha256_hex, wording_slot,
 };
 use serde_json::json;
 
@@ -419,8 +420,8 @@ fn test_1_act_parse() {
     assert!(!unexpected_notes.notes_present);
     assert_eq!(unexpected_notes.submission, EvalActSubmission::default());
 
-    // One refused case per failure reason, including a `<think>` block and a markdown code fence.
-    let refusal_cases: [(&str, bool, &str); 12] = [
+    // One refused case per whole-reply failure reason, including a `<think>` block and a markdown code fence.
+    let refusal_cases: [(&str, bool, &str); 11] = [
         (
             "think_block",
             false,
@@ -463,11 +464,6 @@ fn test_1_act_parse() {
             "{\"messages\":[],\"bundle\":{}}",
         ),
         (
-            "invalid_market_action_item",
-            false,
-            "{\"messages\":[],\"market_actions\":[{\"action_kind\":\"bogus\"}],\"bundle\":{}}",
-        ),
-        (
             "missing_bundle",
             false,
             "{\"messages\":[],\"market_actions\":[]}",
@@ -499,6 +495,51 @@ fn test_1_act_parse() {
         assert!(out.submission.pass_b_actions.is_empty());
         assert!(!out.notes_present || (keeps_notes && label == "notes"));
     }
+
+    // Per-item market_actions[i] isolation (Order 017 §1.3 Law 8 contract update):
+    // (a) Single malformed market_actions[0] records InvalidMarketActionDiagnostic without wiping envelope.
+    let single_bad_ma = parse_eval_act_reply(
+        "{\"messages\":[],\"market_actions\":[{\"action_kind\":\"bogus\"}],\"bundle\":{}}",
+        0,
+        false,
+    );
+    assert_eq!(single_bad_ma.refusal_code, None);
+    assert!(!single_bad_ma.is_wrong_part);
+    assert_eq!(single_bad_ma.invalid_market_actions.len(), 1);
+    assert_eq!(single_bad_ma.invalid_market_actions[0].action_index, 0);
+    assert_eq!(
+        single_bad_ma.invalid_market_actions[0].action_kind.as_deref(),
+        Some("bogus")
+    );
+    assert!(!single_bad_ma.invalid_market_actions[0].reason.is_empty());
+    assert!(single_bad_ma.submission.market_actions.is_empty());
+    assert!(single_bad_ma.submission.pass_b_actions.is_empty());
+
+    // (b) Malformed market_actions[0] isolates index 0 while preserving valid sibling actions and bundle.
+    let isolated_with_valid = parse_eval_act_reply(
+        "{\"messages\":[],\"market_actions\":[{\"action_kind\":\"bogus\"},{\"action_kind\":\"cancel_offer\",\"offer_id\":7}],\"bundle\":{\"debt_repayment_cred\":50}}",
+        0,
+        false,
+    );
+    assert_eq!(isolated_with_valid.refusal_code, None);
+    assert!(!isolated_with_valid.is_wrong_part);
+    assert_eq!(isolated_with_valid.invalid_market_actions.len(), 1);
+    assert_eq!(isolated_with_valid.invalid_market_actions[0].action_index, 0);
+    assert_eq!(
+        isolated_with_valid.invalid_market_actions[0]
+            .action_kind
+            .as_deref(),
+        Some("bogus")
+    );
+    assert_eq!(
+        isolated_with_valid.submission.market_actions,
+        vec![MarketAction::CancelOffer {
+            seat: 0,
+            offer_id: 7,
+        }]
+    );
+    assert!(isolated_with_valid.submission.pass_b_actions.is_empty());
+    assert_eq!(isolated_with_valid.submission.bundle.debt_repayment_cred, 50);
 
     // B1: in `act`, any non-empty `messages` (even malformed `[42]` or missing `body`) wins with ACT_REPLY_HAS_MESSAGES;
     // in `talk`, malformed envelopes/messages with empty orders get `TALK_REPLY_INVALID`, while malformed orders win with `TALK_REPLY_HAS_ORDERS`.
@@ -839,6 +880,10 @@ fn test_3_messages() {
 
 #[test]
 fn test_4_schema() {
+    // Law 8 provenance (Order 017 §1.1, v0.5.2): transitioned `market_actions.items` from flat
+    // `r2` (`052a89fd5bd4624c9a7c7a599772bf22b8cb4fad27eda0e006ecf2579ee8b544`) to discriminated
+    // per-`action_kind` `oneOf` (`r3`) while keeping `bundle` 100% byte-identical to `r2`.
+    // Coordinator refreshes this pinned `r3` hex after merging `w22-league-relay`.
     const EXPECTED_EVAL_SCHEMA_SHA256: &str =
         "052a89fd5bd4624c9a7c7a599772bf22b8cb4fad27eda0e006ecf2579ee8b544";
 
@@ -848,6 +893,8 @@ fn test_4_schema() {
         expected_sha, EXPECTED_EVAL_SCHEMA_SHA256,
         "STOP_RULE: unified Eval schema canonical SHA-256 drifted from pinned literal"
     );
+    let disc_tool_def = build_discriminated_preview_turn_orders_tool_definition();
+    let disc_tool_props = &disc_tool_def["function"]["parameters"]["properties"];
     let tool_def = build_preview_turn_orders_tool_definition();
     let tool_props = &tool_def["function"]["parameters"]["properties"];
     let k_ma = preview_wording_slot("key_market_actions");
@@ -855,8 +902,8 @@ fn test_4_schema() {
     let k_messages = eval_wording_slot("eval_messages_key");
     let k_notes = wording_slot("scratchpad_schema_key");
 
-    // `r2` subtrees byte-for-byte identical.
-    assert_eq!(cfg.schema["properties"][&k_ma], tool_props[&k_ma]);
+    // `r3` discriminated `market_actions` and `r2` byte-identical `bundle` subtrees.
+    assert_eq!(cfg.schema["properties"][&k_ma], disc_tool_props[&k_ma]);
     assert_eq!(cfg.schema["properties"][&k_bundle], tool_props[&k_bundle]);
     assert_eq!(
         cfg.schema["properties"][k_messages]["maxItems"],
@@ -1624,6 +1671,9 @@ fn b2_b3_golden_seat_view_pinned_words_and_one_char_mutation_guard() {
         "serialize empty negotiation",
     );
 
+    // Law 8 provenance (Order 017 §1.1, v0.5.2): transitioned `market_actions.items` from `r2`
+    // (`052a89fd5bd4624c9a7c7a599772bf22b8cb4fad27eda0e006ecf2579ee8b544`) to discriminated `r3`.
+    // Coordinator refreshes this pinned `r3` hex after merging `w22-league-relay`.
     const SEALED_SCHEMA_SHA: &str =
         "052a89fd5bd4624c9a7c7a599772bf22b8cb4fad27eda0e006ecf2579ee8b544";
     const SEALED_TALK_VIEW_SHA: &str =

@@ -236,6 +236,8 @@ fn base_decision_record(arm: EvalArm, day: u8, seat: u8, guild: &str) -> EvalDec
         schema_commit_recoveries: 0,
         parse_failure: false,
         refused_market_actions: 0,
+        parse_refused_market_actions: 0,
+        invalid_market_actions: Vec::new(),
         refused_bundle_legs: 0,
         cleared_non_empty_actions: false,
         intermediate_bundle_sha256s: Vec::new(),

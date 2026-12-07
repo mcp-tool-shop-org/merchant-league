@@ -376,7 +376,10 @@ OUTPUTS & METRICS (`report.txt` / `report.json`):
                                 `score_norm`
   REFUSALS & NO_REPLY BREAKDOWN `no_reply` sub-reasons (`nr_schema`, `nr_wrong_rnd`,
                                 `nr_transport`) and per-code refusals (`act_inv`, `talk_inv`,
-                                `schema_inv`, `wrong_part`, `msg_rcpt`, `bundle_rej`)
+                                `schema_inv`, `wrong_part`, `msg_rcpt`, `ma_inv`, `bundle_rej`)
+  LATENCY & TOKEN DIAGNOSTICS   Decision `wall_mean`, `wall_p95`, `wall_ok`, `wall_nr`, `attempts`,
+                                `prompt_tok`, `comp_tok`, `len_clip` (`finish_reason==length`), and
+                                per-trigger `calls.jsonl` breakdowns when present
   JOINED SCORING & MECHANISMS   With `--joined`: `prescr`, `mean_regret`, `pct_rank`,
                                 `rev_gain_ev`, `reason_ch`, `honour`
   PAIRWISE SEED-CLUSTER CONTRASTS
@@ -1915,6 +1918,9 @@ mod tests {
                     "--format",
                     "default: `text`",
                     "REFUSALS & NO_REPLY BREAKDOWN",
+                    "ma_inv",
+                    "LATENCY & TOKEN DIAGNOSTICS",
+                    "len_clip",
                     "schema_cmt",
                     "JOINED SCORING & MECHANISMS",
                     "sensitivity_indep_percentile",

@@ -10,8 +10,9 @@ use league_core::scrub_secret_text;
 use league_relay::{
     ACTIVE_WORDING_ARM, CONTROL_ARM_WORDING, CONTROL_WORDING_ARM, MODEL_FACING_WORDING,
     PREVIEW_ARM_WORDING_R2, PREVIEW_WORDING_ARM_R2, WordingEntry,
-    build_silent_control_turn_orders_tool_definition,
-    build_silent_preview_turn_orders_tool_definition, canonical_tool_definition_sha256, sha256_hex,
+    build_discriminated_silent_control_turn_orders_tool_definition,
+    build_discriminated_silent_preview_turn_orders_tool_definition,
+    canonical_tool_definition_sha256, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -438,10 +439,10 @@ impl WordingArmDigests {
             out.eval_reply_arm = EVAL_SILENT_REPLY_WORDING_ARM.to_owned();
             out.eval_reply_wording_sha256 = hash_wording_entries(EVAL_SILENT_REPLY_WORDING);
             out.silent_control_tool_sha256 = Some(canonical_tool_definition_sha256(
-                &build_silent_control_turn_orders_tool_definition(),
+                &build_discriminated_silent_control_turn_orders_tool_definition(),
             ));
             out.silent_preview_tool_sha256 = Some(canonical_tool_definition_sha256(
-                &build_silent_preview_turn_orders_tool_definition(),
+                &build_discriminated_silent_preview_turn_orders_tool_definition(),
             ));
         }
         out
