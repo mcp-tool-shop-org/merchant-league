@@ -114,6 +114,7 @@ When `<game-dir>/to-seat/day-DD-<round>-<Guild>.negotiation.json` is present (`{
   - With `--preview-tool on` or `control` (or `eval_mode`), `league-relay` probes `<game-dir>/relay/seats/` at startup via `.tool-round-write-probe.tmp` (`TOOL_ROUND_STORE_WRITE_FAILED`, `exit 2` if unwritable).
   - With `--preview-tool on` or `control` and `--round act`, each automated seat requires `<game-dir>/to-seat/day-DD-act-<Guild>.preview-state.json` (`PublicPreviewState`, matching that seat's `0`-based index in `seats.json`; otherwise `PREVIEW_STATE_MISSING`, `PREVIEW_STATE_MALFORMED`, `PREVIEW_STATE_DAY_MISMATCH`, or `PREVIEW_STATE_SEAT_MISMATCH` at `exit 1`).
   - When `config.eval_mode == true`, `control` and `on` omit `tools` after all `3` calls are spent, and `BackendKind::Local` sends `"cache_prompt": false`. Because `llama-server` forbids combining `response_format`/`json_schema` with `tools` in one request, rounds carrying `tools` omit `response_format` on the wire while executing at most one `trigger: "schema_commit"` finalization round (`tools: None`, `response_format: Some(...)`, intermediate outcome `"SCHEMA_COMMIT"`, diagnostic `schema_commit_transition`) when `is_local_schema_commit_eligible` matches.
+  - `--schema-profile <flat|discriminated>` (`flat` default): selects the `market_actions.items` schema profile for `preview_turn_orders` / `draft_turn_orders` and paired `response_format` (`flat` preserves `r2` / `r1` sealed wire bytes unchanged; `discriminated` opts into the `v0.5.2` `r3` per-`action_kind` `oneOf` schema with `10` variants in `talk` and `9` in `silent`, recording `tool_schema_sha256` in `relay/setup.json` when `--preview-tool` is `on` or `control`).
   - On `BackendKind::Local`, invalid JSON-object `tool_calls[].function.arguments` strings are echoed as `"{}"` on the wire (keeping raw arguments in `tool-round-<round_index>.json` and returning `MALFORMED_TOOL_CALL`), and `tool_call_id_format` (`"auto"` [default], `"9char_alnum"`, or `"verbatim"`) governs wire `tool_call_id` normalization (`local_tool_call_id_rewritten` verbose diagnostic + `SavedToolRoundCall::wire_id` when rewritten).
 - **Raw reply gate & sidecar persistence (`keeps_raw_sidecars()`):**
   - Active when `--preview-tool on`, `--preview-tool control`, or `eval_mode` is set. At `mod raw_reply_gate`, every UTF-8 chat-completions HTTP response (HTTP 200 or non-200, on-time or late, non-JSON, provider error, or thinking-only reply) is atomically written to `<game-dir>/relay/seats/<Guild>.day-DD-<round>.http-reply-round-<round_index>-attempt-<attempt>.json` (credential-redacted only, preserving game values verbatim) before any JSON parsing or branching; failure aborts immediately (`TOOL_ROUND_STORE_WRITE_FAILED`, `exit 2`, `http_reply_sha256: null`, `reply_sha256: null`).
@@ -282,9 +283,11 @@ The seat file is JSON (`{"seats": [...]}` or a bare `[...]` array), with one obj
       "model": "Mistral-Nemo-Instruct-2407",
       "temperature": 0.4,
       "max_output_tokens": 1024,
+      "tool_round_max_output_tokens": 1024,
+      "schema_commit_max_output_tokens": 2048,
       "timeout_secs": 120,
       "max_gpu_secs_per_call": 125,
-      "tool_call_id_format": "auto",
+      "tool_call_id_format": "9char_alnum",
       "reasoning": {
         "effort": "medium",
         "budget_tokens": 1024,
@@ -304,14 +307,18 @@ The seat file is JSON (`{"seats": [...]}` or a bare `[...]` array), with one obj
 }
 ```
 
-**Local Server Guidance (`vLLM` vs. `llama-server`):**
+**Local Server Guidance (`vLLM` vs. `llama-server` `b12969 --jinja`):**
 
-| Setting | vLLM (Play Mode default) | `llama-server` (`llama.cpp` `b11433`) |
+| Setting | vLLM (Play Mode default) | `llama-server` (`llama.cpp` `b12969 --jinja`) |
 |---|---|---|
 | `reasoning.local_reasoning_budget_key` | Defaults to `"thinking_token_budget"` when omitted in Play mode. | Set `"reasoning_budget_tokens"` explicitly in Play mode (selected automatically in Evaluation mode with `--serving-manifest`). |
-| `tool_call_id_format` | `"auto"` (or `"verbatim"`). | `"auto"` normalizes Mistral-family models (`mistral`, `nemo`, etc.) to `[A-Za-z0-9]{9}`; set `"9char_alnum"` for custom Mistral-style Jinja templates or `"verbatim"` to keep raw IDs. |
+| `tool_call_id_format` | `"auto"` (or `"verbatim"`). | `"auto"` normalizes Mistral-family models (`mistral`, `nemo`, etc.) to `[A-Za-z0-9]{9}`; set `"9char_alnum"` explicitly for `Mistral-Nemo-Instruct-2407` and custom Mistral-style Jinja templates (verified by startup `POST /apply-template` preflight) or `"verbatim"` to keep raw IDs. |
+| `tool_round_max_output_tokens` / `schema_commit_max_output_tokens` | Optional positive integer overrides for tool-calling and `SCHEMA_COMMIT` rounds (`"local"` only). | Useful when `max_output_tokens` needs extra headroom on `SCHEMA_COMMIT` finalization without inflating intermediate tool rounds; defaults to `max_output_tokens` when omitted. |
+| `--schema-profile <flat\|discriminated>` | `flat` (default `r2` schema, byte-identical to prior releases). | `discriminated` opts into `r3` per-`action_kind` `oneOf` `market_actions.items` validation compatible with `llama-server b12969` GBNF `json_schema_to_grammar`. |
 | `reasoning.chat_template_kwargs` | Passed directly in request body (e.g. `{"enable_thinking": true}`). | Passed directly; requires `--jinja` on `llama-server`. |
 | `reasoning.exclude_from_transcript` | `true` strips `<think>...</think>` before `from-seat/` and transcripts; `false` keeps them. | Must be `false` (or `reasoning` omitted) in Evaluation Mode. |
+
+See [Stage 2 Local-Model Serving Profiles and Diagnostics Triage](../eval-harness.md#stage-2-local-model-serving-profiles-and-diagnostics-triage) for verified `llama-server b12969 --jinja` launch flags, per-model `seats.json` profiles (`Qwen2.5-7B-Instruct`, `Granite-3.3-8B-Instruct`, `Qwen2.5-14B-Instruct`, `Mistral-Nemo-Instruct-2407`), and `league-eval report` diagnostics.
 
 **Example 2 — OpenRouter + manual `file` seats (`"backend": "openrouter"`):**
 
@@ -353,6 +360,8 @@ Validation rules:
 - `model` (required for `"local"` and `"openrouter"`): exact pinned model identifier (`provider/model` slug without `:` routing suffixes for `"openrouter"`). Floating aliases (`auto`, `latest`, `*-latest`, `*:latest`) and credential-shaped strings are rejected.
 - `temperature` (required for `"local"` and `"openrouter"`): finite number in `0.0..=2.0`.
 - `max_output_tokens` (required for `"local"` and `"openrouter"`): positive integer sent as `max_tokens`.
+- `tool_round_max_output_tokens` (optional for `"local"` only, rejected on `"openrouter"` and `"file"`): positive integer (`>= 1`, `0` rejected) overriding `max_output_tokens` on rounds that attach `tools` (`request_tools.is_some()`), leaving wire payloads byte-identical when omitted.
+- `schema_commit_max_output_tokens` (optional for `"local"` only, rejected on `"openrouter"` and `"file"`): positive integer (`>= 1`, `0` rejected) overriding `max_output_tokens` on `trigger: "schema_commit"` finalization rounds, leaving wire payloads byte-identical when omitted.
 - `timeout_secs` (required for `"local"` and `"openrouter"`): positive finite wall-clock limit per call attempt in seconds; on `"local"` seats, `timeout_secs + 0.05 <= max_gpu_secs_per_call` is required.
 - `max_gpu_secs_per_call` (required for `"local"`): positive finite number in GPU-seconds (`>= timeout_secs + 0.05`) reserved against `--cap-gpu-secs` before each call; each sent local attempt records raw `wall_secs`, clamps `cost` and `charged_credits` to at most `max_gpu_secs_per_call` (while failing closed with `COST_OVER_ESTIMATE` if `wall_secs > max_gpu_secs_per_call`), and reconciles orphaned `RESERVED` entries at `max_gpu_secs_per_call`.
 - `max_cost_per_call` (required for `"openrouter"`): positive finite number in credits reserved against `--cap-credits` before each call.
