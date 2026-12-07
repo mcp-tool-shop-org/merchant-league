@@ -110,7 +110,8 @@ league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset
 | `--cap-gpu-secs <n>` | The total GPU-seconds cap for local, OpenAI-compatible seats |
 | `--allow-vm-host <host>` | One more local server address a local seat may use |
 | `--mock-dir <dir>` | Run `turn` against canned responses in `<dir>/responses.json` (`prebook-check` generates its own built-in canned responses instead) |
-| `--preview-tool <off\|control\|on>` | Select the act-round drafting or what-if preview tool (`off` default; `control` exposes `draft_turn_orders` with `control_fixed_reply`; `on` exposes own-orders `preview_turn_orders`). See [Preview-Tool Modes & Local Fallback](#preview-tool-modes--local-fallback) below for artifact paths, orphan migration, and `BackendKind::Local` rules. |
+| `--preview-tool <off\|control\|on>` | Select the act-round drafting or what-if preview tool (`off` default; `control` exposes `draft_turn_orders` with `control_fixed_reply`; `on` exposes own-orders `preview_turn_orders`). See [Preview-Tool Modes & Local Fallback](#preview-tool-modes--local-fallback) below. |
+| `--schema-profile <flat\|discriminated>` | Select `market_actions.items` schema profile for tool and `SCHEMA_COMMIT` rounds (`flat` default in standalone `league-relay`; `league-eval` `v0.5.2` selects `discriminated` `r3` `oneOf` automatically). |
 | `--communication <talk>` | Communication mode for Play runs (only `'talk'` is permitted; `'silent'` is reserved for `league-eval`) |
 | `--state-file <file>` | Optional watermark state snapshot JSON (`whisper-tick`) |
 | `--batna-file <file>` | BATNA context JSON when auditing with `--game-dir` and `--day` (`whisper-tick`) |
@@ -126,7 +127,22 @@ league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset
 - **Wording arms and tool exposure:** `off` (default) and `talk` rounds do not execute `tool_calls`. `control` locks wording arm `v2_control_2026_11_22_r2` and exposes `draft_turn_orders`, checking bundle structure, market eligibility, and refused actions while discarding projection/simulation outcomes and returning the fixed `control_fixed_reply` on clean pass. `on` locks wording arm `v2_preview_2026_11_20_r2` (while `v2_preview_2026_11_17_r1` stays sealed) and exposes own-orders `preview_turn_orders`. Odd `tool_calls` on `act` are refused via `MALFORMED_TOOL_CALL`.
 - **Startup checks and artifact layout:** Both `control` and `on` probe `relay/seats/` writability at startup and require `to-seat/day-DD-act-<Guild>.preview-state.json` with `seat` equal to the `0`-based index in `seats.json`. Every chat-completions HTTP reply body is kept as received (`/tokenize` replies are not kept) in `relay/seats/<Guild>.day-DD-<round>.http-reply-round-<n>-attempt-<a>.json` linked by `http_reply_sha256`, credential-redacted only with game values kept as written by the model — including non-200, late, non-JSON, provider-error, and thinking-only / token-exhausted replies even though no answer was delivered. Credential-redacted (keeping game values as written) `tool-round-<n>.json` and `discarded-round-<n>-attempt-<a>.json` sidecars linked by `reply_sha256` are built from it without ever replaying raw or sidecar files to any model or showing them to seats. A game folder holds sealed game values in `relay/seats/` and `.seal`, so it must not be committed or published.
 - **Orphan migration:** Raw files hold `body_sha256` and join by `reservation_id`: a fresh `"RESERVED"` line starts with `null`, and on the next run orphan migration scans regular `*.http-reply-round-*` files in that seat's `relay/seats/` directory and links the matching file's SHA-256 when `1` matches, keeps `null` when `0` match, or keeps `null` with one `[normal]` diagnostic naming `reservation_id` and match count when `>=2` match.
-- **`BackendKind::Local` (`llama-server`, `v0.5.1`) rules:** `response_format` is omitted on the wire during tool-carrying rounds (and restored after `MAX_PREVIEW_TOOL_CALLS_PER_TURN = 3` in eval mode or on finalization). Stopping tools early with non-JSON or schema-invalid text — excluding `act` replies carrying non-empty `messages` (`ACT_REPLY_HAS_MESSAGES`) — logs an intermediate `SCHEMA_COMMIT` entry (`error: None`) and triggers one `trigger="schema_commit"` finalization round with `tools` omitted and `response_format` restored. Malformed or truncated non-object `tool_calls[].function.arguments` are preserved verbatim in `tool-round-<n>.json` (returning `MALFORMED_TOOL_CALL` in the tool response) while `"{}"` is echoed on the wire to prevent `llama.cpp` Jinja HTTP 500 errors.
+- **`BackendKind::Local` (`llama-server`, `v0.5.2`) rules:** `response_format` is omitted on the wire during tool-carrying rounds (and restored after `MAX_PREVIEW_TOOL_CALLS_PER_TURN = 3` in eval mode or on finalization). Stopping tools early with non-JSON or schema-invalid text — excluding `act` replies carrying non-empty `messages` (`ACT_REPLY_HAS_MESSAGES`) — logs an intermediate `SCHEMA_COMMIT` entry (`error: None`) and triggers one `trigger="schema_commit"` finalization round with `tools` omitted and `response_format` restored. Malformed or truncated non-object `tool_calls[].function.arguments` are preserved verbatim in `tool-round-<n>.json` (returning `MALFORMED_TOOL_CALL` in the tool response) while `"{}"` is echoed on the wire to prevent `llama.cpp` Jinja HTTP 500 errors.
+- **Per-round output token budgets & `r3` schema profile (`v0.5.2`):** `Local` seats in `seats.json` accept optional positive integers `tool_round_max_output_tokens` and `schema_commit_max_output_tokens` (default `None`; rejected if `0` or set on non-`local` seats) to bound intermediate tool rounds and `schema_commit` finalization independently of `max_output_tokens`. Standalone `league-relay` keeps `--schema-profile flat` by default (`r1`/`r2` sealed immutability intact), whereas `league-eval` `v0.5.2` automatically selects `--schema-profile discriminated` (`r3` `oneOf`: `10` `action_kind` variants in `talk`, `9` in `silent`).
+
+#### `llama-server --jinja` Local Model Compatibility Matrix
+
+| Model | `tool_call_id_format` | Primary Failure Mode & Guidance |
+| --- | --- | --- |
+| `Qwen2.5-7B-Instruct` | `"auto"` (`verbatim`) | Flat schemas cause high incomplete-stub `act_inv` rates and `n_finish_reason_length` truncation. Use `discriminated` (`r3` `oneOf`) schemas via `league-eval` `v0.5.2` and keep `max_output_tokens` sufficient for full JSON replies. |
+| `Granite-3.3-8B-Instruct` | `"auto"` (`verbatim`) | Prone to incomplete `market_actions` stubs under flat schemas, especially in `silent` mode. Use `discriminated` (`r3` `oneOf`) schemas and watch `nr_schema` and `act_inv` counters. |
+| `Qwen2.5-14B-Instruct` | `"auto"` (`verbatim`) | Intermediate tool rounds can exhaust full `2048`-token budgets on prose before `SCHEMA_COMMIT`. Set `tool_round_max_output_tokens` and `schema_commit_max_output_tokens` in `seats.json` to cap round latency. |
+| `Mistral-Nemo-Instruct-2407` | `"9char_alnum"` | Mistral Jinja templates reject non-9-character tool call IDs (`HTTP 400` / `PROMPT_TEMPLATE_FAILED`). Set `"tool_call_id_format": "9char_alnum"` in `seats.json` to normalize wire IDs to `[A-Za-z0-9]{9}`. |
+
+**Configuration notes (`seats.json` & preflight):**
+
+- Set `tool_round_max_output_tokens` lower than `max_output_tokens` on verbose models so tool-calling turns return JSON calls quickly without delaying `SCHEMA_COMMIT`.
+- If `league-eval` startup `POST /apply-template` preflight fails on a Mistral-family model, follow the `stderr` hint and pin `"tool_call_id_format": "9char_alnum"` in `seats.json`.
 
 ### Exit codes
 
@@ -207,8 +223,31 @@ league-steward --version | -V
 
 Evaluation Mode runs fixed-scaffold benchmarks and blind decision scoring (see [`docs/eval-harness.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/eval-harness.md) and [`docs/decision-scorer.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/decision-scorer.md)):
 
-- **`league-eval`**: `play`, `branch`, `select` (with `--communication <talk|silent>` and scripted baselines `"ClubBot"`, `"random-legal"`, `"always-defect"`, `"tit-for-tat"`), `seed-block` (4-seat Latin-square rotational manifests and optional `--init-turn0` duplicate Turn-0 forks), `build-blind-inputs`, `verify-checkpoints` (format v2 causal replay), `freeze`, `join` (with descriptive mechanism reporting), and `report` (paired seed-level sign-flip p-values, studentized cluster bootstrap CIs, joined regret/sensitivity/mechanism summaries, and optional `--seed-block <file>` coverage checks).
+- **`league-eval`**: `play`, `branch`, `select` (with `--communication <talk|silent>` and scripted baselines `"ClubBot"`, `"random-legal"`, `"always-defect"`, `"tit-for-tat"`), `seed-block` (4-seat Latin-square rotational manifests and optional `--init-turn0` duplicate Turn-0 forks), `build-blind-inputs`, `verify-checkpoints` (format v2 causal replay), `freeze`, `join` (with descriptive mechanism reporting), and `report` (paired seed-level sign-flip p-values, studentized cluster bootstrap CIs, joined regret/sensitivity/mechanism summaries, optional `--seed-block <file>` coverage checks, and refusal/latency diagnostics).
 - **`league-scorer`**: `candidates` and `score` (arm-blind deterministic rollout scorer; `--freeze` and `--verified-checkpoints` enforced).
+
+### Report Refusals, `no_reply` & Latency Diagnostics
+
+`league-eval report` surfaces per-arm `SCHEMA_COMMIT` recoveries (`schema_cmt` in `ARMS & VOIDED GAMES`), a `REFUSALS & NO_REPLY BREAKDOWN` table, per-item `market_actions[i]` parse refusals, and `LATENCY & TOKEN DIAGNOSTICS`.
+
+| Column / Metric | Scope | Meaning & Triage |
+| --- | --- | --- |
+| `schema_cmt` | `ARMS & VOIDED GAMES` | Count of `SCHEMA_COMMIT` fallback recoveries (`n_schema_commit_recoveries`). High counts indicate models exhausting tool rounds or emitting prose before finalization. |
+| `no_reply` | `REFUSALS & NO_REPLY BREAKDOWN` | Total rounds ending without a delivered reply (`nr_schema + nr_wrong_rnd + nr_transport`). Inspect the three `nr_*` columns to isolate schema vs transport failures. |
+| `nr_schema` | `no_reply` subset | `no_reply` turns caused by `REPLY_SCHEMA_INVALID` or `parse_failure`. Indicates grammar/schema mismatch or truncated JSON. |
+| `nr_wrong_rnd` | `no_reply` subset | `no_reply` turns carrying wrong-round payloads (e.g., late or failed `talk` replies with `bundle` orders). Check prompt round framing and `wrong_part`. |
+| `nr_transport` | `no_reply` subset | `no_reply` turns from HTTP/transport errors, timeouts, or blank replies. Check `timeout_secs`, `tool_round_max_output_tokens`, and server health. |
+| `act_inv` | All valid outcomes | `ACT_REPLY_INVALID` refusals across delivered `act` replies. Drop sharply under `v0.5.2` `discriminated` (`r3`) schemas and item isolation. |
+| `talk_inv` | All valid outcomes | `TALK_REPLY_INVALID` refusals across delivered `talk` replies. Inspect `from-seat/` JSON structure and message limits. |
+| `schema_inv` | All valid outcomes | Total `REPLY_SCHEMA_INVALID` refusals across all valid outcomes (broader than the `nr_schema` subset). |
+| `wrong_part` | All valid outcomes | Combined `TALK_REPLY_HAS_ORDERS + ACT_REPLY_HAS_MESSAGES` wrong-round replies. Triggers preflight stop-line alerts above `5%`. |
+| `msg_rcpt` | All valid outcomes | `MESSAGE_RECIPIENT_INVALID` diagnostics for invalid whisper targets. Only offending messages drop while valid sibling messages deliver. |
+| `bundle_rej` | All valid outcomes | Valid outcomes whose whole `bundle` was rejected (`refused_bundles`). Inspect `RefusedBundleRecord` `error_code` and `bad_leg_index`. |
+
+#### Per-Item `market_actions[i]` Isolation & `LATENCY & TOKEN DIAGNOSTICS`
+
+- **Per-item parse-refusal telemetry (`parse_refused_market_actions`):** In `v0.5.2` `act` rounds, individual malformed `market_actions[i]` entries are isolated as `InvalidMarketActionDiagnostic` entries and counted in `parse_refused_market_actions` instead of wiping valid sibling actions or valid `bundle` orders. Top-level JSON/schema errors, invalid `bundle` fields, missing `market_actions`, wrong-round keys (`ACT_REPLY_HAS_MESSAGES`, `TALK_REPLY_HAS_ORDERS`), and `silent`-mode communication keys remain strict whole-reply refusals.
+- **Per-trigger `LATENCY & TOKEN DIAGNOSTICS`:** `ReportArmSummary` and `report.txt` aggregate call counts, `wall_secs`, `prompt_tokens`, and `completion_tokens` broken down by request trigger (`turn`, `tool_followup`, and `schema_commit`), alongside `n_finish_reason_length` to spot token-cap truncation across local serving runs.
 
 ## Project files
 
