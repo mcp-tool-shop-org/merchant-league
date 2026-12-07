@@ -29,17 +29,17 @@ use league_core::{
     SealedOrderBundle, SeasonReplayLog, Seat, SeatIdentity, TableId, Turn, TurnPhase,
     XRPL_RIPPLE_EPOCH_UNIX, XrplLedgerHeaderRef, compute_order_commitment,
 };
-use league_error::scrub_secret_text;
+use league_error::{ToStructuredError as _, scrub_secret_text};
 use league_relay::{
     DeliveredWhisper, HEADER_GAME_NONCE, HEADER_GAME_SEAT, HEADER_GAME_SIGNATURE,
     HEADER_GAME_TABLE, HEADER_GAME_TIMESTAMP, HTTP_READ_AUTH_MAX_NONCES_PER_SEAT,
     HTTP_READ_AUTH_MAX_SKEW_SECS, REMOTE_JOIN_DOMAIN_TAG, REMOTE_MARKET_ACTION_DOMAIN_TAG,
     REMOTE_TURN_BUNDLE_DOMAIN_TAG, RemoteTableInfo, RemoteTranscriptSource, SeatSessionPubkey,
     SeqWatermarkEntry, SignedJoinRequest, SignedMarketActionRequest, SignedTurnSubmissionRequest,
-    SubRoundTickRelease, TranscriptRawEntry, WhisperRelayCoordinator, WhisperRelayStateSnapshot,
-    WhisperTableConfig, WhisperWindowKey, current_unix_timestamp_secs, delivered_to_received_view,
-    ed25519_pubkey_hex_from_secret, format_intent_header_summary, remote_join_signing_bytes,
-    remote_market_action_signing_bytes, remote_turn_bundle_signing_bytes,
+    SubRoundTickRelease, TranscriptRawEntry, WhisperDropReason, WhisperRelayCoordinator,
+    WhisperRelayStateSnapshot, WhisperTableConfig, WhisperWindowKey, current_unix_timestamp_secs,
+    delivered_to_received_view, ed25519_pubkey_hex_from_secret, format_intent_header_summary,
+    remote_join_signing_bytes, remote_market_action_signing_bytes, remote_turn_bundle_signing_bytes,
     verify_ed25519_domain_signature, verify_http_read_auth_signature,
 };
 use league_season::ledger_went_backwards;
@@ -1466,14 +1466,25 @@ where
         &mut self,
         req: &SignedMarketActionRequest,
     ) -> Result<RemoteTableSnapshot, (u16, String)> {
+        self.handle_market_action_detailed(req)
+            .map_err(CoordHttpError::into_tuple)
+    }
+
+    fn handle_market_action_detailed(
+        &mut self,
+        req: &SignedMarketActionRequest,
+    ) -> Result<RemoteTableSnapshot, CoordHttpError> {
         if let Err(e) = self.check_clock_and_maybe_advance() {
-            return Err(coord_clock_or_settlement_err("clock advance failed", &e));
+            return Err(CoordHttpError::from_tuple(coord_clock_or_settlement_err(
+                "clock advance failed",
+                &e,
+            )));
         }
         if req.table_id != self.steward.table_id() {
-            return Err((400, "table_id mismatch".to_owned()));
+            return Err(CoordHttpError::plain(400, "table_id mismatch".to_owned()));
         }
         if self.steward.phase() != TurnPhase::TalkAndMarket || req.turn != self.steward.turn() {
-            return Err((
+            return Err(CoordHttpError::plain(
                 409,
                 format!(
                     "turn mismatch: requested turn={}, active turn={}, phase={:?}",
@@ -1484,10 +1495,16 @@ where
             ));
         }
         if req.action.actor_seat() != req.seat {
-            return Err((403, "MarketAction actor_seat != signed seat".to_owned()));
+            return Err(CoordHttpError::plain(
+                403,
+                "MarketAction actor_seat != signed seat".to_owned(),
+            ));
         }
         let Some(pubkey_hex) = self.registered_pubkeys.get(&req.seat).cloned() else {
-            return Err((401, format!("seat {} has not joined", req.seat)));
+            return Err(CoordHttpError::plain(
+                401,
+                format!("seat {} has not joined", req.seat),
+            ));
         };
         let payload = remote_market_action_signing_bytes(
             req.table_id,
@@ -1496,19 +1513,21 @@ where
             req.seq,
             &req.action,
         )
-        .map_err(|e| (400, e.to_string()))?;
+        .map_err(|e| CoordHttpError::plain(400, e.to_string()))?;
         verify_ed25519_domain_signature(
             &pubkey_hex,
             REMOTE_MARKET_ACTION_DOMAIN_TAG,
             &payload,
             &req.signature,
         )
-        .map_err(|e| (401, format!("invalid market action signature: {e}")))?;
+        .map_err(|e| {
+            CoordHttpError::plain(401, format!("invalid market action signature: {e}"))
+        })?;
 
         let prev_seq = self.market_seqs.get(&req.seat).copied().unwrap_or(0);
         if req.seq == 0 || req.seq <= prev_seq {
             let next_seq = prev_seq.saturating_add(1);
-            return Err((
+            return Err(CoordHttpError::plain(
                 409,
                 format!(
                     "non-monotonic market action seq {} (last accepted seq={prev_seq}; next must be >= {next_seq})",
@@ -1519,28 +1538,73 @@ where
         if self.steward.turn_market_action_count_for_seat(req.seat)
             >= MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN
         {
-            return Err((
-                422,
-                format!(
-                    "market action refused: seat {} exceeded per-turn market action limit ({MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN})",
-                    req.seat
-                ),
-            ));
+            let active_turn = self.steward.turn();
+            let msg = format!(
+                "market action refused on turn {active_turn}: seat {} exceeded per-turn market action limit ({MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN}); req.seq={} was not consumed — submit POST /v1/submit-turn or wait for the next turn",
+                req.seat, req.seq
+            );
+            let hint = format!(
+                "turn {active_turn} per-turn market action limit ({MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN}) reached and req.seq={} was not consumed; submit your Phase-2 bundle via POST /v1/submit-turn or wait for the next turn",
+                req.seq
+            );
+            return Err(CoordHttpError {
+                status: 422,
+                error: msg,
+                code: Some("PER_TURN_MARKET_ACTION_LIMIT".to_owned()),
+                hint: Some(hint),
+                retryable: Some(false),
+                turn: Some(active_turn),
+                seq_consumed: Some(false),
+            });
         }
         if let Err(e) = self.steward.submit_market_action(req.action.clone()) {
-            if matches!(
+            let seq_consumed = matches!(
                 e,
                 StewardError::Engine(_) | StewardError::CancelLocked { .. }
-            ) {
-                self.persist_market_seq_and_snapshot(req.seat, req.seq)?;
+            );
+            if seq_consumed {
+                self.persist_market_seq_and_snapshot(req.seat, req.seq)
+                    .map_err(CoordHttpError::from_tuple)?;
             } else if e.is_transient() {
-                return Err(coord_clock_or_settlement_err("market action failed", &e));
+                let (status, err_msg) = coord_clock_or_settlement_err("market action failed", &e);
+                let se = e.to_structured_error();
+                return Err(CoordHttpError {
+                    status,
+                    error: err_msg,
+                    code: Some(se.code),
+                    hint: Some(format!("{}; req.seq={} was not consumed", se.hint, req.seq)),
+                    retryable: Some(true),
+                    turn: Some(req.turn),
+                    seq_consumed: Some(false),
+                });
             }
-            return Err((422, format!("market action refused: {e}")));
+            let se = e.to_structured_error();
+            let seq_note = if seq_consumed {
+                format!("req.seq={} was consumed", req.seq)
+            } else {
+                format!("req.seq={} was not consumed", req.seq)
+            };
+            let msg = format!(
+                "market action refused on turn {}: {} [{}] ({seq_note}; hint: {})",
+                req.turn,
+                scrub_secret_text(&e.to_string()),
+                se.code,
+                se.hint
+            );
+            return Err(CoordHttpError {
+                status: 422,
+                error: msg,
+                code: Some(se.code),
+                hint: Some(format!("{}; {seq_note}", se.hint)),
+                retryable: Some(se.retryable),
+                turn: Some(req.turn),
+                seq_consumed: Some(seq_consumed),
+            });
         }
-        self.persist_market_seq_and_snapshot(req.seat, req.seq)?;
+        self.persist_market_seq_and_snapshot(req.seat, req.seq)
+            .map_err(CoordHttpError::from_tuple)?;
         self.snapshot_for_seat(req.seat)
-            .map_err(|e| (500, format!("snapshot error: {e}")))
+            .map_err(|e| CoordHttpError::plain(500, format!("snapshot error: {e}")))
     }
 
     /// Validates and durably persists an Ed25519-signed Phase-2 [`SealedOrderBundle`] — setting
@@ -1682,6 +1746,14 @@ where
     /// Ingests an authenticated off-ledger whisper into `WhisperRelayCoordinator` and persists it as
     /// `Queued` in SQLite when a [`StewardStore`] is attached.
     pub fn handle_whisper_submit(&mut self, raw: &serde_json::Value) -> Result<(), (u16, String)> {
+        self.handle_whisper_submit_detailed(raw)
+            .map_err(CoordHttpError::into_tuple)
+    }
+
+    fn handle_whisper_submit_detailed(
+        &mut self,
+        raw: &serde_json::Value,
+    ) -> Result<(), CoordHttpError> {
         let sender_opt = raw
             .get("sender_seat")
             .and_then(|v| v.as_u64())
@@ -1689,7 +1761,10 @@ where
         if let Some(sender) = sender_opt
             && !self.registered_pubkeys.contains_key(&sender)
         {
-            return Err((401, format!("sender seat {sender} has not joined")));
+            return Err(CoordHttpError::plain(
+                401,
+                format!("sender seat {sender} has not joined"),
+            ));
         }
 
         let recipient_opt = raw
@@ -1702,12 +1777,14 @@ where
         let mut probe = self.whisper_coord.clone();
         if let Err(drop_rec) = probe.ingest_raw_envelope_value(raw) {
             if let Err(recorded) = self.whisper_coord.ingest_raw_envelope_value(raw) {
-                return Err((422, format!("whisper dropped: {:?}", recorded.reason)));
+                return Err(whisper_drop_http_error(recorded.reason));
             }
-            return Err((422, format!("whisper dropped: {:?}", drop_rec.reason)));
+            return Err(whisper_drop_http_error(drop_rec.reason));
         }
         if dup_pair {
-            return Err((422, "whisper dropped: DuplicateSubRoundPair".to_owned()));
+            return Err(whisper_drop_http_error(
+                WhisperDropReason::DuplicateSubRoundPair,
+            ));
         }
 
         if let Some(ref store) = self.store {
@@ -1726,7 +1803,9 @@ where
                 raw_envelope: raw.clone(),
                 delivered: None,
             })
-            .map_err(|e| (500, format!("failed serializing queued whisper: {e}")))?;
+            .map_err(|e| {
+                CoordHttpError::plain(500, format!("failed serializing queued whisper: {e}"))
+            })?;
             store
                 .enqueue_whisper(&WhisperRow {
                     whisper_id: None,
@@ -1738,12 +1817,14 @@ where
                     delivered_tick: None,
                     payload_json,
                 })
-                .map_err(|e| (500, format!("failed persisting queued whisper: {e}")))?;
+                .map_err(|e| {
+                    CoordHttpError::plain(500, format!("failed persisting queued whisper: {e}"))
+                })?;
         }
 
         self.whisper_coord
             .ingest_raw_envelope_value(raw)
-            .map_err(|drop_rec| (422, format!("whisper dropped: {:?}", drop_rec.reason)))?;
+            .map_err(|drop_rec| whisper_drop_http_error(drop_rec.reason))?;
         if let Some(pair) = sender_opt.zip(recipient_opt) {
             self.pending_whisper_pairs.insert(pair);
         }
@@ -2788,6 +2869,109 @@ fn parse_canonical_route(
     Ok((route, raw_pq.to_owned()))
 }
 
+struct CoordHttpError {
+    status: u16,
+    error: String,
+    code: Option<String>,
+    hint: Option<String>,
+    retryable: Option<bool>,
+    turn: Option<u8>,
+    seq_consumed: Option<bool>,
+}
+
+impl CoordHttpError {
+    fn plain(status: u16, error: String) -> Self {
+        Self {
+            status,
+            error,
+            code: None,
+            hint: None,
+            retryable: None,
+            turn: None,
+            seq_consumed: None,
+        }
+    }
+
+    fn from_tuple((status, error): (u16, String)) -> Self {
+        Self::plain(status, error)
+    }
+
+    fn into_tuple(self) -> (u16, String) {
+        (self.status, self.error)
+    }
+}
+
+fn describe_whisper_drop_reason(
+    reason: WhisperDropReason,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    match reason {
+        WhisperDropReason::MalformedEnvelope => (
+            "MalformedEnvelope",
+            "malformed_envelope",
+            "whisper envelope JSON missed required fields, added extra fields, or used wrong scalar types",
+            "verify required whisper envelope fields (table_id, turn, sub_round, sender_seat, recipient_seat, envelope_seq, header, untrusted_body, signature) and retry",
+        ),
+        WhisperDropReason::HeaderDepthExceeded => (
+            "HeaderDepthExceeded",
+            "header_depth_exceeded",
+            "whisper intent header exceeded the maximum JSON nesting depth",
+            "flatten nested fields inside the whisper intent header and retry",
+        ),
+        WhisperDropReason::InvalidIntentHeader => (
+            "InvalidIntentHeader",
+            "invalid_intent_header",
+            "whisper intent header failed closed schema or field validation",
+            "use a valid IntentHeader variant with valid positive quantities and retry",
+        ),
+        WhisperDropReason::WindowMismatch => (
+            "WindowMismatch",
+            "window_mismatch",
+            "whisper (table_id, turn, sub_round) does not match the active sub-round tick window",
+            "poll GET /v1/state/<seat> for the active turn and sub-round tick milestone before retrying",
+        ),
+        WhisperDropReason::InvalidSeat => (
+            "InvalidSeat",
+            "invalid_seat",
+            "sender_seat or recipient_seat is out of range or equal",
+            "target a distinct active seat index in 0..seat_count",
+        ),
+        WhisperDropReason::InvalidSignature => (
+            "InvalidSignature",
+            "invalid_signature",
+            "Ed25519 signature verification failed for sender_seat",
+            "re-sign the canonical whisper envelope bytes with sender_seat's registered Ed25519 key",
+        ),
+        WhisperDropReason::NonMonotonicSeq => (
+            "NonMonotonicSeq",
+            "non_monotonic_seq",
+            "envelope_seq was zero, replayed, or out of order for this sender-recipient pair",
+            "increment envelope_seq strictly above the last accepted sequence for this recipient and retry",
+        ),
+        WhisperDropReason::DuplicateSubRoundPair => (
+            "DuplicateSubRoundPair",
+            "duplicate_sub_round_pair",
+            "sender already queued a whisper for this recipient in the active sub-round",
+            "wait for the next sub-round tick milestone before sending another whisper to this recipient",
+        ),
+    }
+}
+
+fn whisper_drop_http_error(reason: WhisperDropReason) -> CoordHttpError {
+    let (variant_name, snake_code, description, hint) = describe_whisper_drop_reason(reason);
+    CoordHttpError {
+        status: 422,
+        error: format!("whisper dropped ({snake_code}): {description}; {hint} [{variant_name}]"),
+        code: Some(format!(
+            "WHISPER_DROPPED_{}",
+            snake_code.to_ascii_uppercase()
+        )),
+        hint: Some(hint.to_owned()),
+        retryable: Some(false),
+        turn: None,
+        seq_consumed: None,
+    }
+}
+
 #[derive(Debug)]
 struct HttpDispatchResponse {
     status: StatusCode,
@@ -2838,6 +3022,38 @@ impl HttpDispatchResponse {
         let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let retry_after = (status == StatusCode::SERVICE_UNAVAILABLE).then_some("1");
         Self::json_error_with_retry(status, retry_after, &msg)
+    }
+
+    fn from_coord_http_err(err: CoordHttpError) -> Self {
+        let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let retry_after = (status == StatusCode::SERVICE_UNAVAILABLE).then_some("1");
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "error".to_owned(),
+            serde_json::json!(scrub_secret_text(&err.error)),
+        );
+        if let Some(code) = err.code {
+            obj.insert(
+                "code".to_owned(),
+                serde_json::json!(scrub_secret_text(&code)),
+            );
+        }
+        if let Some(hint) = err.hint {
+            obj.insert(
+                "hint".to_owned(),
+                serde_json::json!(scrub_secret_text(&hint)),
+            );
+        }
+        if let Some(retryable) = err.retryable {
+            obj.insert("retryable".to_owned(), serde_json::json!(retryable));
+        }
+        if let Some(turn) = err.turn {
+            obj.insert("turn".to_owned(), serde_json::json!(turn));
+        }
+        if let Some(seq_consumed) = err.seq_consumed {
+            obj.insert("seq_consumed".to_owned(), serde_json::json!(seq_consumed));
+        }
+        Self::json_value(status, retry_after, &serde_json::Value::Object(obj))
     }
 
     fn into_hyper_response(self) -> Response<Full<Bytes>> {
@@ -2981,11 +3197,11 @@ where
                 );
             }
             match serde_json::from_slice::<SignedMarketActionRequest>(body) {
-                Ok(req) => match coord.handle_market_action(&req) {
+                Ok(req) => match coord.handle_market_action_detailed(&req) {
                     Ok(snap) => HttpDispatchResponse::json_ok(
                         serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
                     ),
-                    Err(err) => HttpDispatchResponse::from_coord_err(err),
+                    Err(err) => HttpDispatchResponse::from_coord_http_err(err),
                 },
                 Err(e) => HttpDispatchResponse::json_error(
                     StatusCode::BAD_REQUEST,
@@ -3018,9 +3234,9 @@ where
             }
         }
         CanonicalRoute::WhisperSubmit => match serde_json::from_slice::<serde_json::Value>(body) {
-            Ok(raw) => match coord.handle_whisper_submit(&raw) {
+            Ok(raw) => match coord.handle_whisper_submit_detailed(&raw) {
                 Ok(()) => HttpDispatchResponse::json_ok(b"{\"accepted\":true}".to_vec()),
-                Err(err) => HttpDispatchResponse::from_coord_err(err),
+                Err(err) => HttpDispatchResponse::from_coord_http_err(err),
             },
             Err(e) => HttpDispatchResponse::json_error(
                 StatusCode::BAD_REQUEST,
@@ -8041,6 +8257,7 @@ mod tests {
         };
         assert_eq!(bad_err.0, 422);
         assert!(bad_err.1.contains("InvalidSignature"));
+        assert!(bad_err.1.contains("invalid_signature"));
         assert_eq!(coord.whisper_coord.current_drops().len(), 1);
         assert_eq!(coord.whisper_coord.pending_count(), 1);
 
@@ -8074,6 +8291,37 @@ mod tests {
         };
         assert_eq!(dup_err.0, 422);
         assert!(dup_err.1.contains("DuplicateSubRoundPair"));
+        assert!(dup_err.1.contains("duplicate_sub_round_pair"));
+        assert!(dup_err.1.contains("sub-round tick"));
+        let uri_whisper: Uri = "/v1/whisper/submit"
+            .parse()
+            .unwrap_or_else(|e| panic!("uri whisper: {e}"));
+        let no_auth = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders::default());
+        let dup_body = must(serde_json::to_vec(&env_02), "ser dup_body");
+        let dup_resp = dispatch_steward_request(
+            &mut coord,
+            &Method::POST,
+            &uri_whisper,
+            &no_auth,
+            &dup_body,
+        );
+        assert_eq!(dup_resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let dup_json: serde_json::Value =
+            must(serde_json::from_slice(&dup_resp.body), "parse dup_json");
+        assert_eq!(
+            dup_json["code"].as_str(),
+            Some("WHISPER_DROPPED_DUPLICATE_SUB_ROUND_PAIR")
+        );
+        assert!(
+            dup_json["hint"]
+                .as_str()
+                .is_some_and(|s| s.contains("sub-round tick"))
+        );
+        assert!(
+            dup_json["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("duplicate_sub_round_pair"))
+        );
         assert_eq!(coord.whisper_coord.pending_count(), 1);
         assert!(
             !coord
@@ -8204,9 +8452,31 @@ mod tests {
         assert!(replay1.1.contains("non-monotonic"));
         assert_eq!(coord.steward().turn_market_action_count_for_seat(0), 1);
 
+        // Verify game-rule 422 over HTTP POST /v1/market-action surfaces `turn`, `seq_consumed=true`,
+        // `code`, and `hint`, then fill up to MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN.
+        let uri_mkt: Uri = "/v1/market-action"
+            .parse()
+            .unwrap_or_else(|e| panic!("uri: {e}"));
+        let no_auth = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders::default());
+        let rule_body = must(serde_json::to_vec(&sign_bad(&mut ks0, 2)), "ser rule_body");
+        let rule_resp =
+            dispatch_steward_request(&mut coord, &Method::POST, &uri_mkt, &no_auth, &rule_body);
+        assert_eq!(rule_resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let rule_json: serde_json::Value =
+            must(serde_json::from_slice(&rule_resp.body), "parse rule_json");
+        assert_eq!(rule_json["turn"].as_u64(), Some(1));
+        assert_eq!(rule_json["seq_consumed"].as_bool(), Some(true));
+        assert_eq!(rule_json["retryable"].as_bool(), Some(false));
+        assert!(rule_json["code"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(
+            rule_json["hint"]
+                .as_str()
+                .is_some_and(|s| s.contains("was consumed"))
+        );
+
         // Fill up to MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN, then verify the next request fails
         // BEFORE appending to ArchivistMirror.
-        for seq in 2..=(MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN as u64) {
+        for seq in 3..=(MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN as u64) {
             let err = coord
                 .handle_market_action(&sign_bad(&mut ks0, seq))
                 .err()
@@ -8227,10 +8497,42 @@ mod tests {
             .unwrap_or_else(|| panic!("expected 422 per-turn cap"));
         assert_eq!(over_cap.0, 422);
         assert!(over_cap.1.contains("per-turn market action limit"));
+        assert!(over_cap.1.contains("turn 1"));
+        assert!(over_cap.1.contains("was not consumed"));
+        assert!(over_cap.1.contains("POST /v1/submit-turn"));
         assert_eq!(coord.steward().archivist().len(), arch_len_at_cap);
         assert_eq!(
             coord.steward().turn_market_action_count_for_seat(0),
             MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN
+        );
+
+        // HTTP POST /v1/market-action 422 JSON preserves `error` and includes `turn`,
+        // `seq_consumed`, `code`, `hint`, and `retryable`.
+        let cap_body = must(
+            serde_json::to_vec(&sign_bad(
+                &mut ks0,
+                (MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN as u64) + 1,
+            )),
+            "ser cap_body",
+        );
+        let cap_resp =
+            dispatch_steward_request(&mut coord, &Method::POST, &uri_mkt, &no_auth, &cap_body);
+        assert_eq!(cap_resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let cap_json: serde_json::Value =
+            must(serde_json::from_slice(&cap_resp.body), "parse cap json");
+        assert!(
+            cap_json["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("per-turn market action limit"))
+        );
+        assert_eq!(cap_json["code"].as_str(), Some("PER_TURN_MARKET_ACTION_LIMIT"));
+        assert_eq!(cap_json["turn"].as_u64(), Some(1));
+        assert_eq!(cap_json["seq_consumed"].as_bool(), Some(false));
+        assert_eq!(cap_json["retryable"].as_bool(), Some(false));
+        assert!(
+            cap_json["hint"]
+                .as_str()
+                .is_some_and(|s| s.contains("POST /v1/submit-turn"))
         );
 
         drop(coord);

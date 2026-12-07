@@ -1737,13 +1737,13 @@ impl<'a, C: StewardLedgerClient> GameTableSteward<'a, C> {
     /// ledger refund (`100%` refusal).
     pub fn submit_market_action(&mut self, action: MarketAction) -> Result<(), StewardError> {
         let seat_idx = action_actor_seat(&action);
+        let turn = self.engine.state().turn;
         if self.turn_market_action_count_for_seat(seat_idx) >= MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN {
             return Err(StewardError::Protocol(format!(
-                "seat {seat_idx} exceeded per-turn market action limit ({MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN})"
+                "seat {seat_idx} exceeded per-turn market action limit ({MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN}) on turn {turn}; submit Phase-2 bundle or wait for the next turn"
             )));
         }
         let (_, ripple_close) = self.observe_validated_header()?;
-        let turn = self.engine.state().turn;
         let was_locked = self.engine.state().cancel_locked;
 
         // Snapshot affected seat balances & existing objects before engine mutation so ledger legs
