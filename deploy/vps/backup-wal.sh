@@ -37,7 +37,7 @@ fi
 # (sqlite3 `.backup '$DEST_DB'` uses single quotes; trailing newlines would otherwise be stripped).
 case "$BACKUP_DIR" in
   *"'"*|*$'\n'*|*$'\r'*)
-    echo "[backup-wal] ERROR: refusing backup destination containing single quotes or newlines" >&2
+    echo "[backup-wal] ERROR: refusing backup destination '$BACKUP_DIR' containing single quotes or newlines; set STEWARD_BACKUP_DIR=/var/backups/merchant-league" >&2
     exit 1
     ;;
 esac
@@ -50,19 +50,19 @@ SECRETS_DIR="$(realpath -m -- "$SECRETS_DIR")"
 # equals '/', or overlaps `/etc/merchant-league` or `DATA_DIR`.
 case "$BACKUP_DIR" in
   *"'"*|*$'\n'*|*$'\r'*)
-    echo "[backup-wal] ERROR: refusing canonicalized backup destination containing single quotes or newlines" >&2
+    echo "[backup-wal] ERROR: refusing canonicalized backup destination '$BACKUP_DIR' containing single quotes or newlines; set STEWARD_BACKUP_DIR=/var/backups/merchant-league" >&2
     exit 1
     ;;
   /)
-    echo "[backup-wal] ERROR: refusing backup destination at filesystem root /" >&2
+    echo "[backup-wal] ERROR: refusing backup destination '$BACKUP_DIR' at filesystem root /; set STEWARD_BACKUP_DIR=/var/backups/merchant-league" >&2
     exit 1
     ;;
   "$SECRETS_DIR"|"$SECRETS_DIR"/*)
-    echo "[backup-wal] ERROR: refusing backup destination inside $SECRETS_DIR" >&2
+    echo "[backup-wal] ERROR: refusing backup destination '$BACKUP_DIR' inside $SECRETS_DIR; set STEWARD_BACKUP_DIR=/var/backups/merchant-league" >&2
     exit 1
     ;;
   "$DATA_DIR"|"$DATA_DIR"/*)
-    echo "[backup-wal] ERROR: refusing backup destination inside $DATA_DIR" >&2
+    echo "[backup-wal] ERROR: refusing backup destination '$BACKUP_DIR' inside $DATA_DIR; set STEWARD_BACKUP_DIR=/var/backups/merchant-league" >&2
     exit 1
     ;;
 esac
@@ -70,10 +70,10 @@ esac
 DB="$DATA_DIR/steward.sqlite3"
 if [ ! -f "$DB" ]; then
   if [ -f "$DATA_DIR/meta.json" ] || [ "$REQUIRE_DB" = "1" ]; then
-    echo "[backup-wal] ERROR: missing steward.sqlite3 after bootstrap at $DB" >&2
+    echo "[backup-wal] ERROR: missing steward.sqlite3 after bootstrap at $DB; verify STEWARD_DATA_DIR, check 'systemctl status league-steward.service' / 'journalctl -u league-steward', or restore a snapshot from $BACKUP_DIR per docs/vps-deployment.md Section 8" >&2
     exit 1
   fi
-  echo "[backup-wal] PRE_BOOTSTRAP_NO_DB: skipping backup because database does not exist yet at $DB" >&2
+  echo "[backup-wal] PRE_BOOTSTRAP_NO_DB: skipping backup because database does not exist yet at $DB (run docs/vps-deployment.md Section 6 bootstrap to initialize it, or set REQUIRE_DB=1 to require an existing DB)" >&2
   exit 0
 fi
 
@@ -103,7 +103,7 @@ sqlite3 "$DB" ".timeout 5000" ".backup '$DEST_DB'"
 # Verify SQLite integrity of the backup copy before promoting it.
 INTEGRITY="$(sqlite3 "$DEST_DB" "PRAGMA integrity_check;")"
 if [ "$INTEGRITY" != "ok" ]; then
-  echo "[backup-wal] ERROR: backup SQLite integrity_check failed: $INTEGRITY" >&2
+  echo "[backup-wal] ERROR: backup SQLite integrity_check failed for source $DB: $INTEGRITY (check free space via 'df -h \"$BACKUP_DIR\"', verify source DB health via 'sudo -u merchant-league sqlite3 \"$DB\" \"PRAGMA integrity_check;\"' and 'league-steward status --data-dir \"$DATA_DIR\"', or inspect recent snapshots in $BACKUP_DIR)" >&2
   exit 1
 fi
 

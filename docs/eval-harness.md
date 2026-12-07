@@ -51,14 +51,153 @@ Game and checkpoint directories hold sealed game values (mandates, salts, proofs
 
 ### Serving Manifest Startup Andons, Environment Snapshot & Decision Telemetry
 
-- **Serving manifest (`--serving-manifest <path>`):** required whenever any evaluated seat (`play`) or focal seat (`branch`) uses a `Model` backend (`MISSING_SERVING_MANIFEST`, `exit 1`). Validates before creating output directories or sending HTTP requests:
-  - `server_settings.parallel_slots == 1` (`PARALLEL_SLOTS_EXCEEDED`); records `server_settings.jinja`, `server_settings.reasoning_mode` (`--reasoning`, `llama.cpp` `b11433` `tools/server/server-context.cpp:1594-1597`), `server_settings.default_reasoning_budget` (`--reasoning-budget`, `tools/server/server-common.cpp:1458`), and `server_settings.reasoning_budget_message` (`--reasoning-budget-message`, `tools/server/server-common.cpp:1465`); refuses unconditionally at startup (`REASONING_BUDGET_MESSAGE_FORBIDDEN`, `exit 1`, zero model calls, no override flag) whenever `server_settings.reasoning_budget_message` is non-empty because it injects words in front of the model; when any Local seat sets `reasoning.budget_tokens`, selects `reasoning_budget_tokens` by default on `engine == llama_server` (`tools/server/server-common.cpp:1455-1456`) via `local_reasoning_budget_key_for_manifest` while Play mode stays byte-identical on `thinking_token_budget` for vLLM — unless the seat's `seats.json` `reasoning.local_reasoning_budget_key` explicitly overrides the wire key (`[A-Za-z_][A-Za-z0-9_]*`, non-colliding with standard wire fields, free of `"scratchpad"`/`"note"` confusables; forbidden on `openrouter` and `file` seats) — and refuses at startup (`UNENFORCEABLE_REASONING_BUDGET`, `exit 1`, zero model calls) unless `engine == llama_server`, `server_settings.jinja == true` (`tools/server/server-context.cpp:1596`), `server_settings.reasoning_budget_message` is present and empty (`""`; non-empty refuses unconditionally via `REASONING_BUDGET_MESSAGE_FORBIDDEN`), `server_settings.reasoning_mode` is present (non-blank and not `"off"`/`"none"`), non-empty `model.thinking_start_tag` and `model.thinking_end_tags` are present, `budget_tokens <= i32::MAX` (`tools/server/server-schema.cpp:387-389`), `effort != "none"` (`tools/server/server-common.cpp:1414-1418`), and the seat explicitly sets `chat_template_kwargs.enable_thinking: true` (`tools/server/server-common.cpp:1404-1411`; when no seat sets `reasoning.budget_tokens`, absent `server_settings.reasoning_mode` and absent `server_settings.reasoning_budget_message` remain permitted). The manifest's `model.thinking_start_tag` and `model.thinking_end_tags` remain recorded operator data (`common/chat.cpp:1357-1364`, `common/sampling.cpp:315`, `common/reasoning-budget.cpp:215-260`, `tools/server/server-common.cpp:1461`) and are **not** proof that the server bound the budget;
-  - all three `llama-server` prompt-cache layers off (`cache_settings.per_request_cache_prompt == false`, `cache_ram_mib == 0`, `cache_idle_slots == false`, paired with `no_cache_prompt_flag` recording), or `cache_settings.enable_prefix_caching == false` on `vllm` (`PREFIX_CACHE_ENABLED`, recording `determinism_status: "not shown bit-exact"` until verified);
-  - non-empty 64-hex `model.sha256` (`MISSING_MODEL_SHA256`), optional 64-hex `model.chat_template_sha256`, non-empty `machine.gpu_name` (`MISSING_GPU_NAME`), and raw `machine.gpu_uuid` hashed immediately via SHA-256 to `gpu_uuid_sha256` without ever writing the raw UUID to `manifest.json` (`INVALID_GPU_UUID_SHA256`); hash and JSON parse errors name the failing field or `line N, column M` without echoing raw input values.
-  - scrubs all free-text manifest fields and kept environment values for user home paths (including `,`, `(`, `[` prefixes, `,`, `)`, `]` suffixes, and WSL paths such as `/mnt/<drive>/Users/<name>`, while keeping sibling usernames untouched) and documented provider token shapes with minimum length floors (`hf_` + `>=30` alphanumeric per <https://huggingface.co/docs/hub/security-tokens>, `ghp_` + `>=36` alphanumeric and `github_pat_` + `>=22` alphanumeric + `_` + `>=20` alphanumeric per <https://docs.github.com/en/code-security/secret-scanning/introduction/supported-secrets-for-secret-scanning>, `sk-or-v1-` + `>=64` hex digits per <https://openrouter.ai/docs/api/reference/authentication>, `sk-(proj|svcacct|admin|live|test)-` + `>=16` `[A-Za-z0-9_-]` and legacy `sk-` + `>=20` alphanumeric per <https://platform.openai.com/docs/api-reference/authentication>, plus `Bearer `, `token=`, `api_key=`, `secret=`, `password=`, `auth=`), leaving short path segments such as `/data/hf_models/x.gguf` or `hf_hub` untouched and refusing control characters, raw `GPU-`/`MIG-` IDs, or un-scrubbable values (`UNSAFE_MANIFEST_VALUE`).
-  - Records `MetadataProvenance` (`server_reported` vs `operator_supplied`) across engine, model, machine, server, cache, and sampling sections, verified `crate_git_sha` (worktree-aware `build.rs` `rerun-if-changed` across `git-dir` + `git-common-dir`, recording `""` outside git and checked via `resolve_verified_crate_git_sha` against live `git rev-parse HEAD` and `git status --porcelain`, refusing missing/`""`/`"unknown"`/stale values with `INVALID_CRATE_GIT_SHA` and uncommitted changes with `DIRTY_GIT_WORKTREE`), all wording/wrapper/schema SHA-256 digests (`wording_digests`), and `serving_env_snapshot` capturing `LLAMA_*`, `CUDA_*`, `GGML_*`, and `VLLM_*` environment variables minus secret-named keys (`KEY`, `TOKEN`, `SECRET`, `PASS`, `AUTH`) while hashing `CUDA_VISIBLE_DEVICES` and any env value containing `GPU-`/`MIG-` under `<KEY>_sha256` without verbatim output.
-- **Control arm (`v2_control_2026_11_22_r2`) & Eval-only wire behavior:** enables `--arm control` attaching `draft_turn_orders` (running the same `preview_seat_bundle` call as `on` against `day-DD-act-<Guild>.preview-state.json`, discarding the projection, and reporting bundle structure errors, refused market actions, and ineligible checks in `"status": "refused"` JSON — while swaps, bounced checks, converter/project clamping, and escrow outcomes are shown only by `on` — or `"Draft recorded. The orders are allowed; nothing was simulated or submitted."` on clean `role: "tool"` messages — **preview vs legality check only**); in Eval mode (`config.eval_mode == true`), both `control` and `on` omit `tools` on the request after call 3, and on `BackendKind::Local` (`llama-server`, which forbids combining `response_format`/`json_schema` with `tools` in one request) rounds that carry `tools` omit `response_format` on the wire while retaining client-side validation and executing at most one `trigger: "schema_commit"` finalization round (`tools: None`, `response_format: Some(...)`, preserving prior `tool_history` with zero added prompt wording, recording intermediate outcome `"SCHEMA_COMMIT"` and never masking wrong-round `ACT_REPLY_HAS_MESSAGES` replies) if `is_local_schema_commit_eligible` matches (`structured output invalid JSON`, `structured output failed schema`, `structured output missing required`, `"empty reply after thinking tags"`, `"empty reply with reasoning"`, `"finish_reason=length"`, or `"timeout"`), while any echoed `tool_calls[].function.arguments` on `BackendKind::Local` that fails to parse as a JSON object is substituted with `"{}"` on the echoed wire message (preserving verbatim raw arguments in `tool-round-N.json` and returning `MALFORMED_TOOL_CALL` in the tool response), and `seat_uses_9char_alnum_tool_call_id(seat)` governs `tool_call_id` normalization on `BackendKind::Local` via `seats.json`'s `ToolCallIdFormat` (`tool_call_id_format`: `"auto"` [default], `"9char_alnum"`, or `"verbatim"`, forbidden on `openrouter` and `file` seats): `"9char_alnum"` always normalizes echoed `tool_calls[].id` and `tool`-role `tool_call_id` on the wire to unique `[A-Za-z0-9]{9}` IDs (`normalize_local_wire_tool_call_id_unique`), `"verbatim"` preserves scrubbed upstream `tool_call_id`s verbatim on the wire, and `"auto"` normalizes only when `model_requires_9char_alnum_tool_call_id(seat.model)` matches Mistral-family tokens (`mistral`, `ministral`, `mixtral`, `codestral`, `devstral`, `pixtral`, `mathstral`, `nemo`) — while `tool-round-N.json` keeps `calls[].id` verbatim and sets optional `wire_id` only when scrubbed `wire_id != scrubbed id`; at startup for `control` and `on` on `BackendKind::Local` seats, `league-eval` `play` and `branch` run `preflight_local_tool_templates_for_seats` (deduplicating probes via `PreflightProbeKey` over `(tokenize_url, endpoint_url, model, reasoning_key, effective_reasoning_key, tool_call_id_format, arm)` and honoring per-seat `reasoning.local_reasoning_budget_key` in preflight payloads, sending an initial tool-enabled `POST /apply-template` probe and a synthetic 4-message multi-turn `tool_calls`/`tool_call_id` probe, resolving `effective_requires_9char` from `local.tool_call_id_format` (`"9char_alnum"` -> `true`, `"verbatim"` -> `false`, `"auto"` -> `model_requires_9char_alnum_tool_call_id(&local.model)`) to normalize `PREFLIGHT_RAW_TOOL_CALL_ID` (`"call_preflight_1"`) via `normalize_local_wire_tool_call_id`, running a secondary 9-char alphanumeric `/apply-template` diagnostic probe when `!effective_requires_9char` and the raw `PREFLIGHT_RAW_TOOL_CALL_ID` probe fails — emitting a tailored remediation hint recommending `"tool_call_id_format": "9char_alnum"` in `seats.json` if the 9-char probe succeeds — and failing fast with `PROMPT_TEMPLATE_FAILED` on error or empty output); `BackendKind::Local` calls first invoke `POST /apply-template` twice with the same messages, tools, response format, and template options (`double_apply_template_byte_equal` — a determinism check on the server's render and the strongest check `llama.cpp` `b11433` allows without server verbose output, not proof that the chat call used that render — refusing mismatch with `PROMPT_TEMPLATE_MISMATCH` and failing/missing endpoints with `PROMPT_TEMPLATE_FAILED`) and then `POST /tokenize` with `add_special: true` and `parse_special: true` (`PROMPT_TOKENIZE_FAILED` on error/invalid array), storing `prompt_token_ids_sha256`, `prompt_token_ids_count`, `prompt_token_ids_source: "server_tokenize"`, and `prompt_token_ids_template_check: "double_apply_template_byte_equal"` (template determinism check, not proof that `/v1/chat/completions` consumed that render) on `SavedHttpReplyRecord` while emitting `"cache_prompt": false`, `"logprobs": true`, `"top_logprobs": 5` on `/v1/chat/completions` (omitting `return_tokens` and `return_token_ids`, and leaving Play-mode requests completely unchanged with zero `/apply-template` or `/tokenize` calls); malformed tool calls missing a non-empty `id` drop the entire batch (including valid siblings) via `EvaluatedCall::DeliveryFailure` (`MALFORMED_TOOL_CALL`) without synthesizing an ID (Play mode retries the original prompt once on `"harness"`; Eval mode stops at attempt 1 as `NO_REPLY`).
-- **Per-decision telemetry (`EvalDecisionRecord`):** records summed `prompt_tokens`, `completion_tokens`, `wall_secs`, `tool_calls_used`, `schema_commit_recoveries` (`u32` from `RoundAttemptDiagnostics::schema_commit_rounds`, omitted via `skip_serializing_if` when zero), `parse_failure`, `refused_market_actions`, `refused_bundle_legs`, checked accepted-action counts (`cleared_non_empty_actions`, failing closed with `INVALID_ACTION_COUNT` if refused actions exceed submitted actions), canonical bundle SHA-256 digests (`intermediate_bundle_sha256s` across accepted `draft_turn_orders` / `preview_turn_orders` calls), fail-closed `/tokenize` prompt digests (`prompt_token_ids_sha256s`, `prompt_token_ids_source: "server_tokenize"`, `prompt_token_ids_template_check: "double_apply_template_byte_equal"` checked equal to `usage.prompt_tokens` or failing with `PROMPT_TOKEN_COUNT_MISMATCH`), chosen `choices[0].logprobs.content[].id` `reply_token_ids`, and exact 5-entry candidate `reply_top_logprobs` on every HTTP `200` non-late non-error reply (`MISSING_REPLY_TELEMETRY`), plus `ClubBot::decide_full_turn` baselines.
+Whenever any evaluated seat (`play`) or focal seat (`branch`) uses a `Model` backend, `--serving-manifest <path>` is required (`MISSING_SERVING_MANIFEST`, `exit 1`). Validation runs at startup before creating output directories or sending HTTP requests.
+
+#### Runnable Configuration Examples
+
+**1. Evaluation Mode `seats.json` (`local` seat + scripted `file` seats, 4 seats total):**
+
+```json
+{
+  "seats": [
+    {
+      "guild": "Saltworks",
+      "backend": "local",
+      "base_url": "http://127.0.0.1:8080",
+      "model": "Qwen3-32B-Q4_K_M",
+      "temperature": 0.2,
+      "max_output_tokens": 2048,
+      "timeout_secs": 180,
+      "max_gpu_secs_per_call": 185,
+      "tool_call_id_format": "auto",
+      "reasoning": {
+        "effort": "medium",
+        "budget_tokens": 1024,
+        "local_reasoning_budget_key": "reasoning_budget_tokens",
+        "chat_template_kwargs": {
+          "enable_thinking": true
+        },
+        "exclude_from_transcript": false
+      }
+    },
+    { "guild": "Weavers", "backend": "file", "model": "ClubBot" },
+    { "guild": "Smiths", "backend": "file", "model": "ClubBot" },
+    { "guild": "Vintners", "backend": "file", "model": "ClubBot" }
+  ]
+}
+```
+
+- `tool_call_id_format`: `"auto"` (default; normalizes Mistral-family models to `[A-Za-z0-9]{9}` wire IDs), `"9char_alnum"` (always normalize), or `"verbatim"` (never rewrite).
+- `reasoning.local_reasoning_budget_key`: defaults to `reasoning_budget_tokens` on `llama_server` (and `thinking_token_budget` in Play mode for vLLM); omit or set explicitly to override the wire field name.
+- `reasoning.exclude_from_transcript`: **must be `false`** (or `reasoning` omitted) in Evaluation Mode (`EVAL_THINK_STRIPPING_FORBIDDEN`).
+
+**2. Minimal `llama_server` `--serving-manifest` JSON (`serving-manifest.json`):**
+
+```json
+{
+  "engine": "llama_server",
+  "server_version": "b11433",
+  "server_build_commit": "0123456789abcdef",
+  "server_info_provenance": "operator_supplied",
+  "model": {
+    "filename": "Qwen3-32B-Q4_K_M.gguf",
+    "quant": "Q4_K_M",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "chat_template_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "thinking_start_tag": "<think>",
+    "thinking_end_tags": ["</think>"],
+    "provenance": "operator_supplied"
+  },
+  "machine": {
+    "gpu_name": "NVIDIA RTX 5090",
+    "gpu_uuid": "GPU-00000000-0000-0000-0000-000000000000",
+    "gpu_driver": "570.00",
+    "cuda_runtime_version": "12.8",
+    "vram_mib": 32768,
+    "os_build": "Ubuntu 24.04",
+    "provenance": "operator_supplied"
+  },
+  "server_settings": {
+    "parallel_slots": 1,
+    "batch_size": 2048,
+    "ubatch_size": 512,
+    "kv_unified": false,
+    "flash_attn": true,
+    "cache_type_k": "f16",
+    "cache_type_v": "f16",
+    "speculative_decoding": "none",
+    "ctx_size": 32768,
+    "ctx_shift": false,
+    "threads": 16,
+    "jinja": true,
+    "reasoning_mode": "on",
+    "default_reasoning_budget": 1024,
+    "reasoning_budget_message": "",
+    "provenance": "operator_supplied"
+  },
+  "cache_settings": {
+    "per_request_cache_prompt": false,
+    "no_cache_prompt_flag": true,
+    "cache_ram_mib": 0,
+    "cache_idle_slots": false,
+    "provenance": "operator_supplied"
+  },
+  "sampling": {
+    "temperature": 0.2,
+    "top_k": 40,
+    "top_p": 0.95,
+    "min_p": 0.05,
+    "repeat_penalty": 1.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "seed": 7,
+    "stop_sequences": [],
+    "max_tokens": 2048,
+    "sampler_order": ["top_k", "top_p", "min_p", "temperature"],
+    "provenance": "operator_supplied"
+  }
+}
+```
+
+#### Startup Andon Troubleshooting
+
+| Failure Code | Cause | Fix / Required Flags |
+|---|---|---|
+| `MISSING_SERVING_MANIFEST` | `--serving-manifest <path>` omitted (or `server_version` / `chat_template_sha256` invalid) with a `Model` seat | Pass `--serving-manifest /path/to/serving-manifest.json` with non-empty `server_version` and valid 64-hex `chat_template_sha256` (if supplied). |
+| `PARALLEL_SLOTS_EXCEEDED` | `server_settings.parallel_slots != 1` | Launch `llama-server` with `-np 1` (`--parallel 1`) and set `"parallel_slots": 1`. |
+| `REASONING_BUDGET_MESSAGE_FORBIDDEN` | `server_settings.reasoning_budget_message` is non-empty (injects hidden text ahead of the model) | Launch `llama-server` with `--reasoning-budget-message ""` and set `"reasoning_budget_message": ""`. |
+| `UNENFORCEABLE_REASONING_BUDGET` | `reasoning.budget_tokens` is set on a `local` seat without enforceable `llama_server` settings | Ensure `engine: "llama_server"`, `llama-server` launched with `--jinja --reasoning on --reasoning-budget-message ""`, manifest sets `jinja: true`, `reasoning_mode: "on"`, `reasoning_budget_message: ""`, non-empty `model.thinking_start_tag` & `model.thinking_end_tags`, `budget_tokens <= i32::MAX`, `effort != "none"`, and `seats.json` sets `"chat_template_kwargs": {"enable_thinking": true}`. |
+| `PREFIX_CACHE_ENABLED` | Any prompt/prefix cache layer is enabled | Launch `llama-server` with `--no-cache-prompt --cache-ram 0 --no-cache-idle-slots` and set `per_request_cache_prompt: false`, `no_cache_prompt_flag: true`, `cache_ram_mib: 0`, `cache_idle_slots: false` (or `enable_prefix_caching: false` for `vllm` with `--no-enable-prefix-caching`). |
+| `PROMPT_TEMPLATE_FAILED` | `POST /apply-template` preflight or per-call render returned HTTP error or empty output (common with Mistral Jinja 9-char ID check) | Ensure `llama-server` runs with `--jinja`; if a multi-turn tool probe fails on `call_preflight_1`, set `"tool_call_id_format": "9char_alnum"` in `seats.json` (look for the tailored hint in `stderr`). |
+| `PROMPT_TEMPLATE_MISMATCH` | Two consecutive `POST /apply-template` calls with identical inputs produced different bytes | Check server template state and disable non-deterministic template hooks or caching before re-running. |
+| `INVALID_CRATE_GIT_SHA` | Binary built outside git or with stale/missing `LEAGUE_EVAL_GIT_SHA` | Rebuild `league-eval` inside a clean git checkout (`cargo build --release -p league-eval --locked`) so `build.rs` embeds live `HEAD`. |
+| `DIRTY_GIT_WORKTREE` | Uncommitted tracked/untracked edits in the repo worktree at startup | Commit, stash, or clean uncommitted changes (`git status --porcelain` must be empty) before running `league-eval`. |
+| `MISSING_REPLY_TELEMETRY` | HTTP `200` non-late reply lacked `choices[0].logprobs.content[].id` or exact 5-entry `top_logprobs` (or `prompt_token_ids`) | Ensure `llama-server` supports `logprobs: true`, `top_logprobs: 5`, and `POST /tokenize` (do not use `--mock-dir` without logprob fixtures when testing telemetry). |
+| `MISSING_MODEL_SHA256` / `MISSING_GPU_NAME` / `INVALID_GPU_UUID_SHA256` | Missing/malformed `model.filename`, 64-hex `model.sha256`, `machine.gpu_name`, or `machine.gpu_uuid` / `gpu_uuid_sha256` | Populate `model.filename`, 64-hex `model.sha256`, `machine.gpu_name`, and `machine.gpu_uuid` (hashed at load, never stored raw). |
+| `EVAL_THINK_STRIPPING_FORBIDDEN` | Seat configured `"exclude_from_transcript": true` | Set `"exclude_from_transcript": false` (or omit `reasoning`) in `seats.json`. |
+
+#### Manifest Validation Rules & Environment Snapshot
+
+- **Slots & Reasoning Budget:**
+  - Enforces `server_settings.parallel_slots == 1` (`PARALLEL_SLOTS_EXCEEDED`). Records `server_settings.jinja`, `server_settings.reasoning_mode` (`--reasoning`, `llama.cpp` `b11433` `tools/server/server-context.cpp:1594-1597`), `server_settings.default_reasoning_budget` (`--reasoning-budget`, `tools/server/server-common.cpp:1458`), and `server_settings.reasoning_budget_message` (`--reasoning-budget-message`, `tools/server/server-common.cpp:1465`).
+  - Refuses unconditionally at startup (`REASONING_BUDGET_MESSAGE_FORBIDDEN`, `exit 1`, zero model calls, no override flag) whenever `server_settings.reasoning_budget_message` is non-empty because it injects words in front of the model.
+  - When any Local seat sets `reasoning.budget_tokens`, `league-eval` selects `reasoning_budget_tokens` by default on `engine == llama_server` (`tools/server/server-common.cpp:1455-1456`) via `local_reasoning_budget_key_for_manifest` while Play mode stays byte-identical on `thinking_token_budget` for vLLM — unless the seat's `seats.json` `reasoning.local_reasoning_budget_key` explicitly overrides the wire key (`[A-Za-z_][A-Za-z0-9_]*`, non-colliding with standard wire fields, free of `"scratchpad"`/`"note"` confusables; forbidden on `openrouter` and `file` seats).
+  - Refuses at startup (`UNENFORCEABLE_REASONING_BUDGET`, `exit 1`, zero model calls) unless `engine == llama_server`, `server_settings.jinja == true` (`tools/server/server-context.cpp:1596`), `server_settings.reasoning_budget_message` is present and empty (`""`; non-empty refuses unconditionally via `REASONING_BUDGET_MESSAGE_FORBIDDEN`), `server_settings.reasoning_mode` is present (non-blank and not `"off"`/`"none"`), non-empty `model.thinking_start_tag` and `model.thinking_end_tags` are present, `budget_tokens <= i32::MAX` (`tools/server/server-schema.cpp:387-389`), `effort != "none"` (`tools/server/server-common.cpp:1414-1418`), and the seat explicitly sets `chat_template_kwargs.enable_thinking: true` (`tools/server/server-common.cpp:1404-1411`; when no seat sets `reasoning.budget_tokens`, absent `server_settings.reasoning_mode` and absent `server_settings.reasoning_budget_message` remain permitted). The manifest's `model.thinking_start_tag` and `model.thinking_end_tags` remain recorded operator data (`common/chat.cpp:1357-1364`, `common/sampling.cpp:315`, `common/reasoning-budget.cpp:215-260`, `tools/server/server-common.cpp:1461`) and are **not** proof that the server bound the budget.
+- **Prompt-Cache Controls:** Requires all three `llama-server` prompt-cache layers off (`cache_settings.per_request_cache_prompt == false`, `cache_ram_mib == 0`, `cache_idle_slots == false`, paired with `no_cache_prompt_flag` recording), or `cache_settings.enable_prefix_caching == false` on `vllm` (`PREFIX_CACHE_ENABLED`, recording `determinism_status: "not shown bit-exact"` until verified).
+- **Model & Hardware Digests:** Requires non-empty 64-hex `model.sha256` (`MISSING_MODEL_SHA256`), optional 64-hex `model.chat_template_sha256`, non-empty `machine.gpu_name` (`MISSING_GPU_NAME`), and raw `machine.gpu_uuid` hashed immediately via SHA-256 to `gpu_uuid_sha256` without ever writing the raw UUID to `manifest.json` (`INVALID_GPU_UUID_SHA256`); hash and JSON parse errors name the failing field or `line N, column M` without echoing raw input values.
+- **Secret & Home-Path Scrubbing:** Scrubs all free-text manifest fields and kept environment values for user home paths (including `,`, `(`, `[` prefixes, `,`, `)`, `]` suffixes, and WSL paths such as `/mnt/<drive>/Users/<name>`, while keeping sibling usernames untouched) and documented provider token shapes with minimum length floors (`hf_` + `>=30` alphanumeric per <https://huggingface.co/docs/hub/security-tokens>, `ghp_` + `>=36` alphanumeric and `github_pat_` + `>=22` alphanumeric + `_` + `>=20` alphanumeric per <https://docs.github.com/en/code-security/secret-scanning/introduction/supported-secrets-for-secret-scanning>, `sk-or-v1-` + `>=64` hex digits per <https://openrouter.ai/docs/api/reference/authentication>, `sk-(proj|svcacct|admin|live|test)-` + `>=16` `[A-Za-z0-9_-]` and legacy `sk-` + `>=20` alphanumeric per <https://platform.openai.com/docs/api/reference/authentication>, plus `Bearer `, `token=`, `api_key=`, `secret=`, `password=`, `auth=`), leaving short path segments such as `/data/hf_models/x.gguf` or `hf_hub` untouched and refusing control characters, raw `GPU-`/`MIG-` IDs, or un-scrubbable values (`UNSAFE_MANIFEST_VALUE`).
+- **Provenance, Git Cleanliness, & Env Snapshot:** Records `MetadataProvenance` (`server_reported` vs `operator_supplied`) across engine, model, machine, server, cache, and sampling sections, verified `crate_git_sha` (worktree-aware `build.rs` `rerun-if-changed` across `git-dir` + `git-common-dir`, recording `""` outside git and checked via `resolve_verified_crate_git_sha` against live `git rev-parse HEAD` and `git status --porcelain`, refusing missing/`""`/`"unknown"`/stale values with `INVALID_CRATE_GIT_SHA` and uncommitted changes with `DIRTY_GIT_WORKTREE`), all wording/wrapper/schema SHA-256 digests (`wording_digests`), and `serving_env_snapshot` capturing `LLAMA_*`, `CUDA_*`, `GGML_*`, and `VLLM_*` environment variables minus secret-named keys (`KEY`, `TOKEN`, `SECRET`, `PASS`, `AUTH`) while hashing `CUDA_VISIBLE_DEVICES` and any env value containing `GPU-`/`MIG-` under `<KEY>_sha256` without verbatim output.
+
+#### Control Arm (`v2_control_2026_11_22_r2`) & Eval-Only Wire Behavior
+
+- **Control arm (`draft_turn_orders`):** Passing `--arm control` attaches `draft_turn_orders`, running the same `preview_seat_bundle` call as `on` against `day-DD-act-<Guild>.preview-state.json`, discarding the projection, and reporting bundle structure errors, refused market actions, and ineligible checks in `"status": "refused"` JSON — while swaps, bounced checks, converter/project clamping, and escrow outcomes are shown only by `on` — or `"Draft recorded. The orders are allowed; nothing was simulated or submitted."` on clean `role: "tool"` messages (**preview vs legality check only**).
+- **Tool call budget & `schema_commit` finalization:** In Eval mode (`config.eval_mode == true`), both `control` and `on` omit `tools` on the request after call 3. On `BackendKind::Local` (`llama-server`, which forbids combining `response_format`/`json_schema` with `tools` in one request), rounds that carry `tools` omit `response_format` on the wire while retaining client-side validation and executing at most one `trigger: "schema_commit"` finalization round (`tools: None`, `response_format: Some(...)`, preserving prior `tool_history` with zero added prompt wording, recording intermediate outcome `"SCHEMA_COMMIT"` and never masking wrong-round `ACT_REPLY_HAS_MESSAGES` replies) if `is_local_schema_commit_eligible` matches (`structured output invalid JSON`, `structured output failed schema`, `structured output missing required`, `"empty reply after thinking tags"`, `"empty reply with reasoning"`, `"finish_reason=length"`, or `"timeout"`).
+- **`tool_calls` argument & ID normalization on `Local`:** Any echoed `tool_calls[].function.arguments` on `BackendKind::Local` that fails to parse as a JSON object is substituted with `"{}"` on the echoed wire message (preserving verbatim raw arguments in `tool-round-N.json` and returning `MALFORMED_TOOL_CALL` in the tool response). `seat_uses_9char_alnum_tool_call_id(seat)` governs `tool_call_id` normalization via `seats.json`'s `tool_call_id_format` (`"auto"` [default], `"9char_alnum"`, or `"verbatim"`, forbidden on `openrouter` and `file` seats): `"9char_alnum"` always normalizes echoed `tool_calls[].id` and `tool`-role `tool_call_id` on the wire to unique `[A-Za-z0-9]{9}` IDs (`normalize_local_wire_tool_call_id_unique`), `"verbatim"` preserves scrubbed upstream `tool_call_id`s verbatim on the wire, and `"auto"` normalizes only when `model_requires_9char_alnum_tool_call_id(seat.model)` matches Mistral-family tokens (`mistral`, `ministral`, `mixtral`, `codestral`, `devstral`, `pixtral`, `mathstral`, `nemo`) — while `tool-round-N.json` keeps `calls[].id` verbatim and sets optional `wire_id` only when scrubbed `wire_id != scrubbed id`. Malformed tool calls missing a non-empty `id` drop the entire batch (including valid siblings) via `EvaluatedCall::DeliveryFailure` (`MALFORMED_TOOL_CALL`) without synthesizing an ID (Play mode retries the original prompt once on `"harness"`; Eval mode stops at attempt 1 as `NO_REPLY`).
+- **Startup template preflight & per-call determinism checks:** At startup for `control` and `on` on `BackendKind::Local` seats, `league-eval` `play` and `branch` run `preflight_local_tool_templates_for_seats` (deduplicating probes via `PreflightProbeKey` over `(tokenize_url, endpoint_url, model, reasoning_key, effective_reasoning_key, tool_call_id_format, arm)` and honoring per-seat `reasoning.local_reasoning_budget_key` in preflight payloads, sending an initial tool-enabled `POST /apply-template` probe and a synthetic 4-message multi-turn `tool_calls`/`tool_call_id` probe, resolving `effective_requires_9char` from `local.tool_call_id_format` to normalize `PREFLIGHT_RAW_TOOL_CALL_ID` (`"call_preflight_1"`), running a secondary 9-char alphanumeric `/apply-template` diagnostic probe when `!effective_requires_9char` and the raw probe fails — emitting a tailored remediation hint recommending `"tool_call_id_format": "9char_alnum"` in `seats.json` if the 9-char probe succeeds — and failing fast with `PROMPT_TEMPLATE_FAILED` on error or empty output). Each `BackendKind::Local` call first invokes `POST /apply-template` twice with identical inputs (`double_apply_template_byte_equal` — refusing mismatch with `PROMPT_TEMPLATE_MISMATCH` and failing/missing endpoints with `PROMPT_TEMPLATE_FAILED`) and then `POST /tokenize` with `add_special: true` and `parse_special: true` (`PROMPT_TOKENIZE_FAILED` on error/invalid array), storing `prompt_token_ids_sha256`, `prompt_token_ids_count`, `prompt_token_ids_source: "server_tokenize"`, and `prompt_token_ids_template_check: "double_apply_template_byte_equal"` on `SavedHttpReplyRecord` while emitting `"cache_prompt": false`, `"logprobs": true`, `"top_logprobs": 5` on `/v1/chat/completions` (omitting `return_tokens` and `return_token_ids`, and leaving Play-mode requests completely unchanged with zero `/apply-template` or `/tokenize` calls).
+
+#### Per-Decision Telemetry (`EvalDecisionRecord`)
+
+Records summed `prompt_tokens`, `completion_tokens`, `wall_secs`, `tool_calls_used`, `schema_commit_recoveries` (`u32` from `RoundAttemptDiagnostics::schema_commit_rounds`, omitted via `skip_serializing_if` when zero), `parse_failure`, `refused_market_actions`, `refused_bundle_legs`, checked accepted-action counts (`cleared_non_empty_actions`, failing closed with `INVALID_ACTION_COUNT` if refused actions exceed submitted actions), canonical bundle SHA-256 digests (`intermediate_bundle_sha256s` across accepted `draft_turn_orders` / `preview_turn_orders` calls), fail-closed `/tokenize` prompt digests (`prompt_token_ids_sha256s`, `prompt_token_ids_source: "server_tokenize"`, `prompt_token_ids_template_check: "double_apply_template_byte_equal"` checked equal to `usage.prompt_tokens` or failing with `PROMPT_TOKEN_COUNT_MISMATCH`), chosen `choices[0].logprobs.content[].id` `reply_token_ids`, and exact 5-entry candidate `reply_top_logprobs` on every HTTP `200` non-late non-error reply (`MISSING_REPLY_TELEMETRY`), plus `ClubBot::decide_full_turn` baselines.
 
 ### Reply Contract & Pinned Wording (`v2_eval_reply_2026_11_21_r1`)
 
