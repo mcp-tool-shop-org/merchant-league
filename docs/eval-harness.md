@@ -159,6 +159,80 @@ Whenever any evaluated seat (`play`) or focal seat (`branch`) uses a `Model` bac
 }
 ```
 
+#### Stage 2 Local-Model Serving Profiles and Diagnostics Triage
+
+Stage 2 local-GPU evaluations target `llama-server` (`llama.cpp` `b12969` with `--jinja`) so template rendering, `POST /tokenize` byte accounting, tool calling, and `SCHEMA_COMMIT` GBNF constrained decoding run deterministically without hidden prompt caching or slot sharing.
+
+##### Verified Deterministic Flags (`llama-server b12969 --jinja`)
+
+```bash
+llama-server \
+  -m /path/to/<Model>-Q4_K_M.gguf \
+  -ngl 99 -np 1 -c 24576 -fa on -ctk q8_0 -ctv q8_0 \
+  -b 2048 -ub 512 --cache-ram 0 --no-cache-prompt \
+  --no-cache-idle-slots --no-context-shift --jinja
+```
+
+- **Slot & cache isolation (`-np 1 --cache-ram 0 --no-cache-prompt --no-cache-idle-slots --no-context-shift`):** Matches `server_settings.parallel_slots: 1` (`PARALLEL_SLOTS_EXCEEDED`), `server_settings.ctx_shift: false`, and `cache_settings` (`cache_ram_mib: 0`, `per_request_cache_prompt: false`, `no_cache_prompt_flag: true`, `cache_idle_slots: false`; otherwise refused with `PREFIX_CACHE_ENABLED`).
+- **Context & KV quantization (`-c 24576 -fa on -ctk q8_0 -ctv q8_0 -b 2048 -ub 512`):** Keeps `24k` context windows and multi-round tool transcripts within GPU VRAM while preserving deterministic flash-attention batching.
+- **Template & sampling defaults (`--jinja`):** Required so `POST /apply-template` preflight and `tool_calls` formatting succeed (`PROMPT_TEMPLATE_FAILED` if omitted). Pair with deterministic `serving-manifest.json` `sampling` defaults (`temperature` `0.0`–`0.2`, `top_k: 40`, `top_p: 0.95`, `min_p: 0.05`, `repeat_penalty: 1.0`, fixed `seed`, and `sampler_order: ["top_k", "top_p", "min_p", "temperature"]`). Add `--reasoning on --reasoning-budget-message ""` when serving thinking models with `reasoning.budget_tokens`.
+
+##### Per-Model `seats.json` Profiles & Output Token Sizing
+
+| Model (`Q4_K_M` GGUF) | `tool_call_id_format` | Recommended `max_output_tokens` & Timeouts | Serving Notes |
+|---|---|---|---|
+| `Qwen2.5-7B-Instruct-GGUF` | `"auto"` | `max_output_tokens: 1024`–`2048`, `timeout_secs: 120`, `max_gpu_secs_per_call: 125` | Fast baseline; omit `reasoning` unless evaluating a thinking variant. |
+| `Granite-3.3-8B-Instruct-GGUF` (`granite-3.3-8b-instruct`) | `"auto"` | `max_output_tokens: 1024`–`2048`, `timeout_secs: 120`, `max_gpu_secs_per_call: 125` | Passes `POST /apply-template` tool probes cleanly with `--jinja`. |
+| `Qwen2.5-14B-Instruct-GGUF` | `"auto"` | `max_output_tokens > 1024` (e.g. `2048`), `timeout_secs: 180`–`240`, `max_gpu_secs_per_call >= timeout_secs + 0.05`; optional `tool_round_max_output_tokens` / `schema_commit_max_output_tokens` | Size timeouts and token budgets for `--cache-ram 0` re-prefill across tool rounds (`response_format` omitted) plus `SCHEMA_COMMIT` finalization. |
+| `Mistral-Nemo-Instruct-2407-GGUF` | `"9char_alnum"` | `max_output_tokens: 1024`–`2048`, `timeout_secs: 120`, `max_gpu_secs_per_call: 125` | Pin `"9char_alnum"` explicitly so 4-message multi-turn `POST /apply-template` preflight (`call_preflight_1`) passes regardless of model filename slug. |
+
+Optional per-round output token caps on `"backend": "local"` entries in `seats.json` (`>= 1`; `0` and non-`local` usage are rejected at startup):
+
+- `tool_round_max_output_tokens`: overrides `max_output_tokens` when `tools` are attached on an intermediate tool-calling round (leaves `max_output_tokens` unchanged when omitted).
+- `schema_commit_max_output_tokens`: overrides `max_output_tokens` specifically on `trigger: "schema_commit"` finalization rounds so constrained JSON emission does not clip under `finish_reason == "length"`.
+
+Example `local` seat delta for `Qwen2.5-14B-Instruct-GGUF`:
+
+```json
+{
+  "guild": "Saltworks",
+  "backend": "local",
+  "base_url": "http://127.0.0.1:8080",
+  "model": "Qwen2.5-14B-Instruct-Q4_K_M",
+  "temperature": 0.2,
+  "max_output_tokens": 2048,
+  "tool_round_max_output_tokens": 1024,
+  "schema_commit_max_output_tokens": 2048,
+  "timeout_secs": 180,
+  "max_gpu_secs_per_call": 185,
+  "tool_call_id_format": "auto"
+}
+```
+
+##### Schema `r3` (`SchemaProfile::Discriminated`) & Per-Item `market_actions[i]` Isolation
+
+- **Discriminated `market_actions.items` (`oneOf`) schema (`SchemaProfile::Discriminated`, `r3`):** In `v0.5.2`, `league-eval` pulls `market_actions.items` directly from `league-relay`'s shared `r3` discriminated builder (`--schema-profile discriminated`) as a Draft-07 `oneOf` array (`10` `MarketAction` variants in `talk`, `9` in `silent` omitting `record_intent_pledge` and `create_escrow.condition_hash`). Each branch pins `"action_kind": {"type": "string", "enum": ["<variant>"]}`, exact per-variant `required` fields, variant-scoped `properties`, and `"additionalProperties": false` with zero `$ref` recursion so both `llama-server b12969` GBNF `json_schema_to_grammar` and `league-relay`'s validator reject malformed action shapes during `response_format` and `SCHEMA_COMMIT` rounds, while keeping `bundle` byte-identical to `r2` and `r1`/`r2` sealed history untouched.
+- **Per-item `market_actions[i]` validation isolation (`parse_refused_market_actions` / `invalid_market_actions`):** In `act` rounds, whole-reply guards (`wrong_part_refusals`, `ACT_REPLY_HAS_MESSAGES`, `TALK_REPLY_HAS_ORDERS`, `silent` forbidden keys, invalid `bundle`, missing `market_actions`/`bundle`, and invalid top-level JSON) still refuse the entire reply. Individual malformed elements `market_actions[i]` are isolated into `invalid_market_actions` (`InvalidMarketActionDiagnostic`) rather than wiping valid sibling `market_actions` or valid `bundle` orders, and are recorded via `parse_refused_market_actions` in `EvalDecisionRecord` and `league-eval report`.
+
+##### Report Diagnostics (`ARMS`, `REFUSALS & NO_REPLY BREAKDOWN`, & `LATENCY & TOKEN DIAGNOSTICS`)
+
+Use `league-eval report` text and JSON tables to separate transport/budget failures from schema or game-rule errors:
+
+| Table / Field | Meaning | Root Cause & Tuning Action |
+|---|---|---|
+| `schema_cmt` (`ARMS & VOIDED GAMES`) | `SCHEMA_COMMIT` fallback recoveries (`n_schema_commit_recoveries`) | Model finished tool rounds without valid constrained JSON or timed out before committing. Check `schema_commit_max_output_tokens`, `timeout_secs`, and `SchemaProfile::Discriminated` (`r3`). |
+| `no_reply` (`nr_schema` + `nr_wrong_rnd` + `nr_transport`) | Partition of all valid `no_reply` outcomes | Sum must equal `no_reply`; triage by the three sub-columns below. |
+| `nr_schema` | `no_reply` subset coded `REPLY_SCHEMA_INVALID` / `parse_failure` | Unparseable or schema-invalid final reply; inspect `n_finish_reason_length` and raise `schema_commit_max_output_tokens` / `max_output_tokens`. |
+| `nr_wrong_rnd` | `no_reply` subset with wrong-round payload in discarded reply | Model emitted orders in `talk` or messages in `act` before failing delivery; inspect `--wrapper` instruction compliance. |
+| `nr_transport` | `no_reply` subset from HTTP/transport error, `timeout_secs` (`LATE_DISCARDED`), or blank/thinking-only reply | Raise `timeout_secs` + `max_gpu_secs_per_call` or inspect `llama-server` health and VRAM headroom. |
+| `act_inv` | `ACT_REPLY_INVALID` across all valid outcomes | Malformed `act` envelope, invalid `bundle`, or `silent` forbidden-key violation; inspect `decisions/*.json` (`parse_refused_market_actions` / `invalid_market_actions` vs whole-reply failure). |
+| `talk_inv` | `TALK_REPLY_INVALID` across all valid outcomes | Malformed `talk` envelope or `> 3` messages; inspect `raw_reply` and `n_finish_reason_length`. |
+| `schema_inv` | `REPLY_SCHEMA_INVALID` across all valid outcomes (superset of `nr_schema`) | Check `--jinja` on `llama-server b12969`, `response_format` GBNF compatibility, and output token clipping. |
+| `wrong_part` | `TALK_REPLY_HAS_ORDERS` + `ACT_REPLY_HAS_MESSAGES` across all valid outcomes | Cross-round confusion (preflight stop line `> 5%`); tighten round discipline or exclude non-compliant model. |
+| `msg_rcpt` | `MESSAGE_RECIPIENT_INVALID` count | Unknown or self-addressed `to` guild in `messages[]` (bad message dropped, valid siblings delivered); check guild names in wrapper. |
+| `bundle_rej` | `n_bundle_rejections` / `refused_bundles` | Valid reply envelope whose `SealedOrderBundle` failed engine legality; compare `--arm off`/`control` vs `--arm on` preview usage. |
+| `LATENCY & TOKEN DIAGNOSTICS` (`turn`, `tool_followup`, `schema_commit`, `n_finish_reason_length`) | Per-decision latency (`mean_wall_secs`, `p95_wall_secs`, `mean_wall_secs_delivered`, `mean_wall_secs_no_reply`, `mean_attempts`) plus per-trigger call counts, tokens, latency from `relay/calls.jsonl`, and HTTP `200` `finish_reason == "length"` count | Quantifies `--cache-ram 0` re-prefill overhead on `tool_followup` / `schema_commit` rounds; any `n_finish_reason_length > 0` signals `tool_round_max_output_tokens`, `schema_commit_max_output_tokens`, or `max_output_tokens` truncation. |
+
 #### Startup Andon Troubleshooting
 
 | Failure Code | Cause | Fix / Required Flags |
