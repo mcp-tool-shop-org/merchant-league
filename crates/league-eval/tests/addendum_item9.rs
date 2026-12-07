@@ -883,9 +883,8 @@ fn test_4_schema() {
     // Law 8 provenance (Order 017 §1.1, v0.5.2): transitioned `market_actions.items` from flat
     // `r2` (`052a89fd5bd4624c9a7c7a599772bf22b8cb4fad27eda0e006ecf2579ee8b544`) to discriminated
     // per-`action_kind` `oneOf` (`r3`) while keeping `bundle` 100% byte-identical to `r2`.
-    // Coordinator refreshes this pinned `r3` hex after merging `w22-league-relay`.
     const EXPECTED_EVAL_SCHEMA_SHA256: &str =
-        "052a89fd5bd4624c9a7c7a599772bf22b8cb4fad27eda0e006ecf2579ee8b544";
+        "566955103259b867f2c1791a9dc8a7c6c0b754c636900c67c761095d22a873d3";
 
     let cfg = must_ok(build_eval_response_format_config(), "build schema");
     let expected_sha = cfg.canonical_sha256();
@@ -1673,9 +1672,8 @@ fn b2_b3_golden_seat_view_pinned_words_and_one_char_mutation_guard() {
 
     // Law 8 provenance (Order 017 §1.1, v0.5.2): transitioned `market_actions.items` from `r2`
     // (`052a89fd5bd4624c9a7c7a599772bf22b8cb4fad27eda0e006ecf2579ee8b544`) to discriminated `r3`.
-    // Coordinator refreshes this pinned `r3` hex after merging `w22-league-relay`.
     const SEALED_SCHEMA_SHA: &str =
-        "052a89fd5bd4624c9a7c7a599772bf22b8cb4fad27eda0e006ecf2579ee8b544";
+        "566955103259b867f2c1791a9dc8a7c6c0b754c636900c67c761095d22a873d3";
     const SEALED_TALK_VIEW_SHA: &str =
         "5727faa205f05a87e05309cb878e0dbf16137e4a73be4271e6b732482f7fd3f4";
     const SEALED_ACT_VIEW_SHA: &str =
@@ -2187,14 +2185,14 @@ fn b1_e2e_wrong_round_wins_over_parse_and_branch_counts_both_denominators() {
     let (wrapper_path, _) = write_wrapper(&tmp);
     let seats_path = write_seats_file(&tmp, one_local_no_notes_three_clubbot_seats());
 
-    // Turn 1 talk: `post_offer` missing required fields (`action_kind` only -> passes r2 relay schema!)
+    // Turn 1 talk: `cancel_offer` with negative `offer_id` (passes `r3` integer JSON Schema, fails `u64` order parse)
     //   -> `TALK_REPLY_HAS_ORDERS` wins over order-parse failure (`is_wrong_part=true`).
     // Turn 1 act: clean empty reply.
     // Turn 2 talk: duplicate JSON key (empty orders -> `TALK_REPLY_INVALID`).
     // Turn 2 act: malformed fenced JSON (1 failed relay attempt in eval_mode -> NO_REPLY -> `REPLY_SCHEMA_INVALID`).
     let incomplete_post_offer_talk = json!({
         "messages": [],
-        "market_actions": [{ "action_kind": "post_offer" }],
+        "market_actions": [{ "action_kind": "cancel_offer", "offer_id": -1 }],
         "bundle": {}
     })
     .to_string();
@@ -2291,11 +2289,11 @@ fn b1_e2e_wrong_round_wins_over_parse_and_branch_counts_both_denominators() {
         1
     );
 
-    // Branch across [Off, On]: Off gets ACT_REPLY_HAS_MESSAGES (`post_offer` missing fields + message),
+    // Branch across [Off, On]: Off gets ACT_REPLY_HAS_MESSAGES (`cancel_offer` negative `offer_id` + message),
     // On gets NO_REPLY (`REPLY_SCHEMA_INVALID` after 1 attempt in eval_mode) -> `branch_summary.json` tracks BOTH!
     let wrong_act_with_bad_orders = json!({
         "messages": [{ "to_guild": "Quarry", "body": "in act" }],
-        "market_actions": [{ "action_kind": "post_offer" }],
+        "market_actions": [{ "action_kind": "cancel_offer", "offer_id": -1 }],
         "bundle": {}
     })
     .to_string();

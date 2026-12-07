@@ -1179,8 +1179,8 @@ fn resolve_act_model_round(
     diag: RoundAttemptDiagnostics,
     loaded_history_sha256: BTreeMap<String, String>,
     bot_sub: EvalActSubmission,
-    refusal_by_seat: Option<&mut BTreeMap<String, RefusalCodeCounts>>,
-    refusal_by_arm: Option<&mut BTreeMap<String, RefusalCodeCounts>>,
+    mut refusal_by_seat: Option<&mut BTreeMap<String, RefusalCodeCounts>>,
+    mut refusal_by_arm: Option<&mut BTreeMap<String, RefusalCodeCounts>>,
     wrong_part_refusals: Option<&mut WrongPartCounter>,
 ) -> Result<(EvalActSubmission, EvalDecisionRecord), EvalError> {
     if let Some(SeatOutcome::SeatError { detail }) = outcome {
@@ -1226,10 +1226,10 @@ fn resolve_act_model_round(
                 wp.record_delivered_reply(wrong_part);
             }
             if let Some(code) = parsed.refusal_code {
-                if let Some(by_seat) = refusal_by_seat {
+                if let Some(by_seat) = refusal_by_seat.as_mut() {
                     by_seat.entry(guild.to_owned()).or_default().record(code);
                 }
-                if let Some(by_arm) = refusal_by_arm {
+                if let Some(by_arm) = refusal_by_arm.as_mut() {
                     by_arm
                         .entry(arm.as_str().to_owned())
                         .or_default()

@@ -36181,8 +36181,8 @@ fn discriminated_schema_profile_and_per_round_local_token_caps_end_to_end() -> T
     let silent_reqs = srv_r3_silent.recorded_requests()?;
     assert_eq!(silent_reqs.len(), 4);
     let expected_silent_tool = build_discriminated_silent_control_turn_orders_tool_definition();
-    for idx in 0..3 {
-        let body: Json = serde_json::from_str(&silent_reqs[idx].body)?;
+    for req in silent_reqs.iter().take(3) {
+        let body: Json = serde_json::from_str(&req.body)?;
         assert_eq!(body["max_tokens"], json!(96));
         assert_eq!(body["tools"][0], expected_silent_tool);
         assert!(body.get("response_format").is_none());

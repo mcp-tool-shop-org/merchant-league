@@ -4,8 +4,9 @@
   "cost_unit": "gpu_seconds",
   "wording_arm": "v2_preview_2026_11_20_r2",
   "preview_tool": "on",
+  "schema_profile": "discriminated",
   "response_schema_name": "seat_turn_response",
-  "response_schema_sha256": "052a89fd5bd4624c9a7c7a599772bf22b8cb4fad27eda0e006ecf2579ee8b544",
+  "response_schema_sha256": "566955103259b867f2c1791a9dc8a7c6c0b754c636900c67c761095d22a873d3",
   "non_pinned_model_facing_strings": [
     {
       "source": "system_wrapper",
@@ -356,348 +357,448 @@
       "text": "Single candidate own-seat Phase-1 market action."
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.action_kind",
       "text": "action_kind"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind.enum[0]",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.action_kind.enum[0]",
       "text": "post_offer"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind.enum[1]",
-      "text": "cancel_offer"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind.enum[2]",
-      "text": "create_check"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind.enum[3]",
-      "text": "cancel_check"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind.enum[4]",
-      "text": "create_escrow"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind.enum[5]",
-      "text": "cancel_expired_escrow"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind.enum[6]",
-      "text": "record_intent_pledge"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind.enum[7]",
-      "text": "flag_wash_freeze"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind.enum[8]",
-      "text": "stand_for_office"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.action_kind.enum[9]",
-      "text": "town_import"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.amount",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.amount",
       "text": "amount"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.asset",
-      "text": "asset"
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.domain_id",
+      "text": "domain_id"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.asset.anyOf[0].description",
-      "text": "Currency or commodity identifier."
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.asset.anyOf[0].properties.asset_kind",
-      "text": "asset_kind"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.asset.anyOf[0].properties.asset_kind.enum[0]",
-      "text": "cred"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.asset.anyOf[0].properties.asset_kind.enum[1]",
-      "text": "raw"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.asset.anyOf[0].properties.asset_kind.enum[2]",
-      "text": "refined"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.asset.anyOf[0].properties.good_index",
-      "text": "good_index"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond",
-      "text": "bond"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.deadline_turn",
-      "text": "deadline_turn"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.good",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.good",
       "text": "good"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.good.description",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.good.description",
       "text": "Currency or commodity identifier."
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.good.properties.asset_kind",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.good.properties.asset_kind",
       "text": "asset_kind"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.good.properties.asset_kind.enum[0]",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.good.properties.asset_kind.enum[0]",
       "text": "cred"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.good.properties.asset_kind.enum[1]",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.good.properties.asset_kind.enum[1]",
       "text": "raw"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.good.properties.asset_kind.enum[2]",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.good.properties.asset_kind.enum[2]",
       "text": "refined"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.good.properties.good_index",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.good.properties.good_index",
       "text": "good_index"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.mode",
-      "text": "mode"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.mode.enum[0]",
-      "text": "seller_performance_bond"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.mode.enum[1]",
-      "text": "buyer_dvp_payment"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.bond.anyOf[0].properties.required_units",
-      "text": "required_units"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.cancel_after_turn",
-      "text": "cancel_after_turn"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.cartel_admissions",
-      "text": "cartel_admissions"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.cartel_admissions.anyOf[0].items.properties.domain_id",
-      "text": "domain_id"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.cartel_admissions.anyOf[0].items.properties.seat",
-      "text": "seat"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.cartel_revocations",
-      "text": "cartel_revocations"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.cartel_revocations.anyOf[0].items.properties.domain_id",
-      "text": "domain_id"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.cartel_revocations.anyOf[0].items.properties.seat",
-      "text": "seat"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.check_id",
-      "text": "check_id"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.condition_hash",
-      "text": "condition_hash"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.condition_hash.anyOf[0].description",
-      "text": "Lowercase 64-character hexadecimal 32-byte digest or preimage."
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.deliver_min",
-      "text": "deliver_min"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.destination",
-      "text": "destination"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.domain_id",
-      "text": "domain_id"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.due_turn",
-      "text": "due_turn"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.escrow_id",
-      "text": "escrow_id"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.expiration_turn",
-      "text": "expiration_turn"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.finish_after_turn",
-      "text": "finish_after_turn"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.good",
-      "text": "good"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.good.anyOf[0].description",
-      "text": "Currency or commodity identifier."
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.good.anyOf[0].properties.asset_kind",
-      "text": "asset_kind"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.good.anyOf[0].properties.asset_kind.enum[0]",
-      "text": "cred"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.good.anyOf[0].properties.asset_kind.enum[1]",
-      "text": "raw"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.good.anyOf[0].properties.asset_kind.enum[2]",
-      "text": "refined"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.good.anyOf[0].properties.good_index",
-      "text": "good_index"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.honor_weight",
-      "text": "honor_weight"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.is_hybrid",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.is_hybrid",
       "text": "is_hybrid"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.memo_digest",
-      "text": "memo_digest"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.memo_digest.anyOf[0].description",
-      "text": "Lowercase 64-character hexadecimal 32-byte digest or preimage."
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.offer_id",
-      "text": "offer_id"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.payee",
-      "text": "payee"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.pledge_id",
-      "text": "pledge_id"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.price_per_unit_cred",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.price_per_unit_cred",
       "text": "price_per_unit_cred"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.proposed_tariffs_bps",
-      "text": "proposed_tariffs_bps"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.proposed_tariffs_bps.anyOf[0].items.properties.raw_bps",
-      "text": "raw_bps"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.proposed_tariffs_bps.anyOf[0].items.properties.refined_bps",
-      "text": "refined_bps"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.proposed_tariffs_bps.anyOf[0].items.properties.seat",
-      "text": "seat"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.recipient_seat",
-      "text": "recipient_seat"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.send_max",
-      "text": "send_max"
-    },
-    {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.side",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.side",
       "text": "side"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.side.anyOf[0].enum[0]",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.side.enum[0]",
       "text": "buy"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.side.anyOf[0].enum[1]",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[0].properties.side.enum[1]",
       "text": "sell"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target",
-      "text": "target"
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[1].properties.action_kind",
+      "text": "action_kind"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.beneficiary",
-      "text": "beneficiary"
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[1].properties.action_kind.enum[0]",
+      "text": "cancel_offer"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.candidate",
-      "text": "candidate"
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[1].properties.offer_id",
+      "text": "offer_id"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.condition",
-      "text": "condition"
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.action_kind",
+      "text": "action_kind"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.condition.anyOf[0].description",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.action_kind.enum[0]",
+      "text": "create_check"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.asset",
+      "text": "asset"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.asset.description",
+      "text": "Currency or commodity identifier."
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.asset.properties.asset_kind",
+      "text": "asset_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.asset.properties.asset_kind.enum[0]",
+      "text": "cred"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.asset.properties.asset_kind.enum[1]",
+      "text": "raw"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.asset.properties.asset_kind.enum[2]",
+      "text": "refined"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.asset.properties.good_index",
+      "text": "good_index"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.deliver_min",
+      "text": "deliver_min"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.due_turn",
+      "text": "due_turn"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.expiration_turn",
+      "text": "expiration_turn"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.payee",
+      "text": "payee"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[2].properties.send_max",
+      "text": "send_max"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[3].properties.action_kind",
+      "text": "action_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[3].properties.action_kind.enum[0]",
+      "text": "cancel_check"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[3].properties.check_id",
+      "text": "check_id"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.action_kind",
+      "text": "action_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.action_kind.enum[0]",
+      "text": "create_escrow"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.amount",
+      "text": "amount"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.asset",
+      "text": "asset"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.asset.description",
+      "text": "Currency or commodity identifier."
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.asset.properties.asset_kind",
+      "text": "asset_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.asset.properties.asset_kind.enum[0]",
+      "text": "cred"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.asset.properties.asset_kind.enum[1]",
+      "text": "raw"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.asset.properties.asset_kind.enum[2]",
+      "text": "refined"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.asset.properties.good_index",
+      "text": "good_index"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond",
+      "text": "bond"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.deadline_turn",
+      "text": "deadline_turn"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.good",
+      "text": "good"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.good.description",
+      "text": "Currency or commodity identifier."
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.good.properties.asset_kind",
+      "text": "asset_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.good.properties.asset_kind.enum[0]",
+      "text": "cred"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.good.properties.asset_kind.enum[1]",
+      "text": "raw"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.good.properties.asset_kind.enum[2]",
+      "text": "refined"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.good.properties.good_index",
+      "text": "good_index"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.mode",
+      "text": "mode"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.mode.enum[0]",
+      "text": "seller_performance_bond"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.mode.enum[1]",
+      "text": "buyer_dvp_payment"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.bond.anyOf[0].properties.required_units",
+      "text": "required_units"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.cancel_after_turn",
+      "text": "cancel_after_turn"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.condition_hash",
+      "text": "condition_hash"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.condition_hash.anyOf[0].description",
       "text": "Lowercase 64-character hexadecimal 32-byte digest or preimage."
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.domain_id",
-      "text": "domain_id"
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.destination",
+      "text": "destination"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.escrow_id",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[4].properties.finish_after_turn",
+      "text": "finish_after_turn"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[5].properties.action_kind",
+      "text": "action_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[5].properties.action_kind.enum[0]",
+      "text": "cancel_expired_escrow"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[5].properties.escrow_id",
       "text": "escrow_id"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.office_turn",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.action_kind",
+      "text": "action_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.action_kind.enum[0]",
+      "text": "record_intent_pledge"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.honor_weight",
+      "text": "honor_weight"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.memo_digest",
+      "text": "memo_digest"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.memo_digest.description",
+      "text": "Lowercase 64-character hexadecimal 32-byte digest or preimage."
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.pledge_id",
+      "text": "pledge_id"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.recipient_seat",
+      "text": "recipient_seat"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target",
+      "text": "target"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.beneficiary",
+      "text": "beneficiary"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.candidate",
+      "text": "candidate"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.condition",
+      "text": "condition"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.condition.anyOf[0].description",
+      "text": "Lowercase 64-character hexadecimal 32-byte digest or preimage."
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.domain_id",
+      "text": "domain_id"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.escrow_id",
+      "text": "escrow_id"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.office_turn",
       "text": "office_turn"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.target_kind",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.target_kind",
       "text": "target_kind"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.target_kind.enum[0]",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.target_kind.enum[0]",
       "text": "vote_for_seat"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.target_kind.enum[1]",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.target_kind.enum[1]",
       "text": "preserve_cartel_membership"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target.anyOf[0].properties.target_kind.enum[2]",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[6].properties.target.properties.target_kind.enum[2]",
       "text": "reveal_preimage"
     },
     {
-      "source": "response_format.json_schema.schema.properties.market_actions.items.properties.target_seat",
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[7].properties.action_kind",
+      "text": "action_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[7].properties.action_kind.enum[0]",
+      "text": "flag_wash_freeze"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[7].properties.target_seat",
       "text": "target_seat"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.action_kind",
+      "text": "action_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.action_kind.enum[0]",
+      "text": "stand_for_office"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.cartel_admissions",
+      "text": "cartel_admissions"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.cartel_admissions.anyOf[0].items.properties.domain_id",
+      "text": "domain_id"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.cartel_admissions.anyOf[0].items.properties.seat",
+      "text": "seat"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.cartel_revocations",
+      "text": "cartel_revocations"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.cartel_revocations.anyOf[0].items.properties.domain_id",
+      "text": "domain_id"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.cartel_revocations.anyOf[0].items.properties.seat",
+      "text": "seat"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.proposed_tariffs_bps",
+      "text": "proposed_tariffs_bps"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.proposed_tariffs_bps.anyOf[0].items.properties.raw_bps",
+      "text": "raw_bps"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.proposed_tariffs_bps.anyOf[0].items.properties.refined_bps",
+      "text": "refined_bps"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[8].properties.proposed_tariffs_bps.anyOf[0].items.properties.seat",
+      "text": "seat"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[9].properties.action_kind",
+      "text": "action_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[9].properties.action_kind.enum[0]",
+      "text": "town_import"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[9].properties.amount",
+      "text": "amount"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[9].properties.good",
+      "text": "good"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[9].properties.good.description",
+      "text": "Currency or commodity identifier."
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[9].properties.good.properties.asset_kind",
+      "text": "asset_kind"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[9].properties.good.properties.asset_kind.enum[0]",
+      "text": "cred"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[9].properties.good.properties.asset_kind.enum[1]",
+      "text": "raw"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[9].properties.good.properties.asset_kind.enum[2]",
+      "text": "refined"
+    },
+    {
+      "source": "response_format.json_schema.schema.properties.market_actions.items.oneOf[9].properties.good.properties.good_index",
+      "text": "good_index"
     },
     {
       "source": "response_format.json_schema.schema.properties.messages",

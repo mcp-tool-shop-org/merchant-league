@@ -22,7 +22,7 @@
     "active_relay_wording_arm": "v2_preview_2026_11_20_r2",
     "wrapper_version": "v2_seat_brief_2026_11_21_r3",
     "wrapper_sha256": "66d5665950b2ef9bad177dbcfbe132912fa99f09c328a40866502dbf16d6a06d",
-    "response_schema_sha256": "052a89fd5bd4624c9a7c7a599772bf22b8cb4fad27eda0e006ecf2579ee8b544"
+    "response_schema_sha256": "566955103259b867f2c1791a9dc8a7c6c0b754c636900c67c761095d22a873d3"
   },
   "serving": {
     "engine": {
