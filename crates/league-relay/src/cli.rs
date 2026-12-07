@@ -6,8 +6,9 @@
 use crate::error::{RelayError, ToStructuredError, scrub_structured_error_with_keys};
 use crate::keystore::LocalKeyStore;
 use crate::relay::{
-    GameSetupRecord, MemoryMode, RelayDiagSink, ResponseFormatConfig, Round, SeatOutcome,
-    TurnConfig, TurnSummary, run_turn_with_diag, validate_day, validate_scratchpad_setup,
+    CallLogEntry, GameSetupRecord, MemoryMode, RelayDiagSink, ResponseFormatConfig, Round,
+    SchemaProfile, SeatOutcome, TurnConfig, TurnSummary, run_turn_with_diag, validate_day,
+    validate_scratchpad_setup,
 };
 use crate::remote_table::{
     GameTableLoopbackClient, RemoteTableInfo, build_scrubbed_transcript_bundle, write_atomic_bytes,
@@ -16,9 +17,9 @@ use crate::remote_table::{
 use crate::seats::{SeatBackend, SeatFile, validate_vm_host_allowance};
 use crate::secret::{
     ApiKey, FORBIDDEN_LOCAL_KEY_ENVS, LEAGUE_LOG_LEVEL_ENV, LiveGate, LocalGate, LogLevel,
-    MAX_UNRECORDED_CHARGE_SCAN_BYTES, OPENROUTER_API_KEY_ENV, collect_env_redaction_keys,
-    panic_hook_log_level, redact_secrets, redact_secrets_multi_with_limit,
-    set_panic_hook_log_level, truncate_after_redaction,
+    MAX_REDACTION_SCAN_BYTES, MAX_UNRECORDED_CHARGE_SCAN_BYTES, OPENROUTER_API_KEY_ENV,
+    collect_env_redaction_keys, panic_hook_log_level, redact_secrets,
+    redact_secrets_multi_with_limit, set_panic_hook_log_level, truncate_after_redaction,
 };
 use crate::transport::{
     LocalOpenAiTransport, MockDirTransport, RawHttpResponse, Transport, TransportError,
@@ -28,7 +29,13 @@ use crate::whisper_relay::{
     UnsignedWhisperEnvelope, WhisperRelayCoordinator, WhisperRelayStateSnapshot,
     WhisperTableConfig, batch_to_negotiation_inputs,
 };
-use crate::wording::{PreviewToolMode, wording_slot};
+use crate::wording::{
+    PreviewToolMode, build_control_turn_orders_tool_definition,
+    build_discriminated_control_turn_orders_tool_definition,
+    build_discriminated_preview_turn_orders_tool_definition,
+    build_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
+    control_wording_slot, preview_wording_slot, wording_slot,
+};
 use league_core::{AiPreviewRequest, preview_seat_bundle};
 use league_seat_types::{
     AssetId, ConverterRunOrder, IntentHeader, OfferSide, ProjectDeliveryOrder, SealedOrderBundle,
@@ -87,53 +94,93 @@ impl ErrorFormat {
 }
 
 /// Usage text printed for `--help`.
-pub const USAGE_TEXT: &str = "\
+pub const USAGE_TEXT: &str = concat!(
+    "league-relay ",
+    env!("CARGO_PKG_VERSION"),
+    " - Merchant League seat relay & whisper-tick CLI\n\n\
 Usage:
-  league-relay turn --game-dir <dir> --day <DD> --round <talk|act> --seats <file> [options]
-  league-relay prebook-check --seats <file> --wrapper <path> [--response-schema <path>] [options]
-  league-relay whisper-tick --table-keys <file> --envelopes <file> --out-dir <dir> --table-id <id> --turn <N> --sub-round <K> [options]
-  league-relay [join] --join <table-url> --seat <0..=5> --save-dir <dir> [--preset <season|live-club>] [--allow-loopback-http] [--export-replay[=<file>]] [--export-transcript[=<file>]] [options]
+  league-relay turn --game-dir <dir> --day <DD> --round <talk|act>
+      --seats <file> [options]
+  league-relay prebook-check --seats <file> --wrapper <path>
+      [--response-schema <path>] [options]
+  league-relay whisper-tick --table-keys <file> --envelopes <file>
+      --out-dir <dir> --table-id <id> --turn <N> --sub-round <K>
+      [options]
+  league-relay [join] --join <table-url> --seat <0..=5>
+      --save-dir <dir> [--preset <season|live-club>]
+      [--allow-loopback-http] [--export-replay[=<file>]]
+      [--export-transcript[=<file>]] [options]
 
 Options:
-  --game-dir <dir>                 Game directory containing to-seat/ and relay/ artifacts (`turn`, optional in `whisper-tick` with `--day` + `--batna-file`)
-  --day <DD>                       Two-digit market day identifier (`turn`, or paired with `--game-dir` + `--batna-file` in `whisper-tick`)
+  --game-dir <dir>                 Game directory with to-seat/ and relay/ artifacts (`turn`;
+                                   optional in `whisper-tick` with `--day` + `--batna-file`)
+  --day <DD>                       Two-digit market day (`turn`, or paired with `--game-dir`
+                                   + `--batna-file` in `whisper-tick`)
   --round <talk|act>               Round phase (`turn`)
   --seats <file>                   Path to seats.json config (`turn`, `prebook-check`)
-  --wrapper <path>                 System wrapper markdown sent as role='system' (required on turn 1)
+  --wrapper <path>                 System wrapper markdown sent as role='system' (turn 1)
   --memory-mode <mode>             Prompt memory mode: snapshot (default), emc, or full
-  --response-schema <path>         Optional JSON Schema file sent in response_format (json_schema)
-  --scratchpad                     Require persistent scratchpad notes (requires snapshot mode + schema)
+  --response-schema <path>         Optional JSON Schema sent in response_format (json_schema)
+  --scratchpad                     Require persistent scratchpad notes (snapshot + schema)
   --no-scratchpad                  Disable persistent scratchpad notes for this run
-  --mixed-scratchpad-arm           Permit a deliberate arm mixing scratchpad and no-scratchpad seats
-  --cap-gpu-secs <n>               Cumulative GPU-seconds ceiling for local OpenAI-compatible seats
-  --allow-vm-host <host>           Additional VM-local server address permitted in local seat base_url
-  --live                           Permit live OpenRouter calls (requires OPENROUTER_API_KEY and --cap-credits)
-  --cap-credits <n>                Cumulative credit cap checked against relay/calls.jsonl before each call
-  --mock-dir <dir>                 Run against canned offline responses in <dir>/responses.json
-  --preview-tool <off|control|on>  Select act-round drafting or what-if preview tool (off default)
-  --communication <talk>           Communication mode for Play runs (only 'talk' is permitted; 'silent' is reserved for league-eval)
+  --mixed-scratchpad-arm           Permit mixing scratchpad and no-scratchpad seats
+  --cap-gpu-secs <n>               Cumulative GPU-secs cap for local OpenAI-compat seats
+  --allow-vm-host <host>           Extra VM-local server address allowed in local base_url
+  --live                           Permit live OpenRouter calls (OPENROUTER_API_KEY + cap)
+  --cap-credits <n>                Cumulative credit cap checked in relay/calls.jsonl
+  --mock-dir <dir>                 Run against canned responses in <dir>/responses.json
+  --preview-tool <off|control|on>  Act-round drafting or what-if preview tool (off default;
+                                   prebook-check validates Act-round setup)
+  --schema-profile <flat|discriminated>
+                                   Act-round market_actions schema: flat (default, r2)
+                                   or discriminated (oneOf per action_kind, r3)
+  --communication <talk>           Play communication mode (only 'talk'; 'silent' is for
+                                   league-eval)
   --table-keys <file>              Path to WhisperTableConfig JSON (`whisper-tick`)
-  --envelopes <file>               Path to signed whisper envelopes JSON array/object (`whisper-tick`)
-  --out-dir <dir>                  Output directory for released whisper-tick batches (`whisper-tick`)
-  --table-id <id>                  Non-negative table ID matching table-keys (`whisper-tick`)
+  --envelopes <file>               Path to signed whisper envelopes JSON (`whisper-tick`)
+  --out-dir <dir>                  Output directory for released batches (`whisper-tick`)
+  --table-id <id>                  Non-negative table ID matching table-keys
   --turn <N>                       Turn number >= 1 (`whisper-tick`)
   --sub-round <K>                  Discrete sub-round number >= 1 (`whisper-tick`)
   --state-file <file>              Optional watermark state snapshot JSON (`whisper-tick`)
-  --batna-file <file>              BATNA context JSON when auditing with `--game-dir` + `--day` (`whisper-tick`)
-  --join <table-url>               Join a Game Mode table (https:// or loopback http://) as a disclosed SEAT_AI_SYNDICATE seat
+  --batna-file <file>              BATNA context JSON with `--game-dir` + `--day`
+  --join <table-url>               Join Game Mode table (https:// or loopback http://) as
+                                   a disclosed SEAT_AI_SYNDICATE seat
   --seat <0..=5>                   Seat index to claim when joining a Game Mode table
-  --save-dir <dir>                 Local save/keystore directory for remote --join (.league/ lives inside). On Windows, `--save-dir` should sit inside a user-owned folder because `.league/` inherits its parent folder's permissions.
-  --preset <season|live-club>      Expected turn-pace preset (Season Mode 12h or Live Club 10m turns)
-  --allow-loopback-http            Permit http://localhost in addition to literal 127.0.0.1 / [::1] for local testing
-  --export-replay[=<file>]         Opt-in replay JSON export at season close (`game-<table_id>.replay.json` by default)
-  --export-transcript[=<file>]     Opt-in scrubbed conversation transcript export at season close (off by default)
-  --error-format <text|json>       Error output encoding on stderr: text (default) or json
-  --log-level <level>              Log verbosity: silent, normal (default), verbose, or debug (or LEAGUE_LOG_LEVEL)
+  --save-dir <dir>                 Local save/keystore dir for --join (.league/ inside).
+                                   On Windows, place `--save-dir` inside a user-owned folder
+                                   because `.league/` inherits its parent folder's permissions.
+  --preset <season|live-club>      Expected turn-pace preset (Season 12h / Live Club 10m)
+  --allow-loopback-http            Permit http://localhost alongside 127.0.0.1 / [::1]
+  --export-replay[=<file>]         Opt-in replay JSON export at season close (default:
+                                   `game-<table_id>.replay.json`)
+  --export-transcript[=<file>]     Opt-in scrubbed transcript export at season close
+                                   (off by default)
+  --error-format <text|json>       Error encoding on stderr: text (default) or json
+  --log-level <level>              Log verbosity: silent, normal (default), verbose, debug
+                                   (or LEAGUE_LOG_LEVEL)
   -q, --silent                     Shorthand for --log-level silent
-  -v, --verbose                    Shorthand for --log-level verbose (timings and cap accounting)
-  --debug                          Shorthand for --log-level debug (redacted transport, hash, lock metadata, backtrace)
+  -v, --verbose                    Shorthand for --log-level verbose (timings & caps)
+  --debug                          Shorthand for --log-level debug (redacted transport,
+                                   hash, lock metadata, backtrace)
   -h, --help                       Print this help message
-";
+
+Seats JSON (local overrides):
+  tool_call_id_format                   Local seats only: auto|9char_alnum|verbatim
+                                        (default: auto)
+  reasoning.local_reasoning_budget_key  Optional [A-Za-z_][A-Za-z0-9_]* wire field
+                                        override for budget_tokens
+  tool_round_max_output_tokens          Optional positive max_tokens on tool rounds
+  schema_commit_max_output_tokens       Optional positive max_tokens on SCHEMA_COMMIT
+
+Exit codes:
+  0  ok (EXIT_OK)
+  1  user or configuration error (EXIT_USER_ERROR)
+  2  runtime error (EXIT_RUNTIME_ERROR, incl. PREBOOK_CHECK_FAILED, UNRECORDED_CHARGE,
+     zero-clean turn)
+  3  partial success (EXIT_PARTIAL_SUCCESS: turn recorded with >= 1 clean & >= 1 failed)
+  4  turn lock busy or invalid (EXIT_TURN_LOCKED: TURN_LOCKED)\n"
+);
 
 /// Parsed command-line request.
 #[allow(clippy::large_enum_variant)]
@@ -226,6 +273,8 @@ pub struct PrebookCheckArgs {
     pub allowed_vm_hosts: Vec<String>,
     /// `--preview-tool <off|control|on>`
     pub preview_tool: PreviewToolMode,
+    /// `--schema-profile <flat|discriminated>`
+    pub schema_profile: SchemaProfile,
     /// `--error-format <text|json>`
     pub error_format: ErrorFormat,
     /// Explicit CLI `--log-level` / `-q` / `-v` / `--debug` override, if passed.
@@ -265,6 +314,8 @@ pub struct TurnArgs {
     pub mock_dir: Option<PathBuf>,
     /// `--preview-tool <off|control|on>`
     pub preview_tool: PreviewToolMode,
+    /// `--schema-profile <flat|discriminated>`
+    pub schema_profile: SchemaProfile,
     /// `--error-format <text|json>`
     pub error_format: ErrorFormat,
     /// Explicit CLI `--log-level` / `-q` / `-v` / `--debug` override, if passed.
@@ -573,6 +624,7 @@ where
     let mut allowed_vm_hosts: Vec<String> = Vec::new();
     let mut mock_dir: Option<PathBuf> = None;
     let mut preview_tool = PreviewToolMode::default();
+    let mut schema_profile = SchemaProfile::default();
 
     let mut idx = 1;
     while idx < sub_tokens.len() {
@@ -738,6 +790,11 @@ where
                 preview_tool = PreviewToolMode::parse(val)?;
                 idx += step;
             }
+            "--schema-profile" => {
+                let (val, step) = take_flag_value(flag, inline_val, sub_tokens, idx)?;
+                schema_profile = SchemaProfile::parse(val)?;
+                idx += step;
+            }
             "--communication" => {
                 let (val, step) = take_flag_value(flag, inline_val, sub_tokens, idx)?;
                 parse_communication_cli_flag(val)?;
@@ -788,6 +845,7 @@ where
         allowed_vm_hosts,
         mock_dir,
         preview_tool,
+        schema_profile,
         error_format,
         log_level,
     }))
@@ -994,7 +1052,6 @@ where
             | CliRunOutcome::WhisperTickOk
             | CliRunOutcome::RemoteJoinOk,
         ) => EXIT_OK,
-        Ok(CliRunOutcome::PrebookSeatFailed) => EXIT_RUNTIME_ERROR,
         Err(e) => {
             let exit_code = e.exit_code();
             let scan_limit = e.redaction_scan_limit();
@@ -1039,7 +1096,6 @@ enum CliRunOutcome {
     Help,
     Turn(TurnSummary),
     PrebookOk,
-    PrebookSeatFailed,
     WhisperTickOk,
     RemoteJoinOk,
 }
@@ -1059,6 +1115,7 @@ fn parse_prebook_check_args(
     let mut mixed_scratchpad_arm = false;
     let mut allowed_vm_hosts: Vec<String> = Vec::new();
     let mut preview_tool = PreviewToolMode::default();
+    let mut schema_profile = SchemaProfile::default();
 
     let mut idx = 1;
     while idx < tokens.len() {
@@ -1163,6 +1220,11 @@ fn parse_prebook_check_args(
                 preview_tool = PreviewToolMode::parse(val)?;
                 idx += step;
             }
+            "--schema-profile" => {
+                let (val, step) = take_flag_value(flag, inline_val, tokens, idx)?;
+                schema_profile = SchemaProfile::parse(val)?;
+                idx += step;
+            }
             "--communication" => {
                 let (val, step) = take_flag_value(flag, inline_val, tokens, idx)?;
                 parse_communication_cli_flag(val)?;
@@ -1200,6 +1262,7 @@ fn parse_prebook_check_args(
         mixed_scratchpad_arm,
         allowed_vm_hosts,
         preview_tool,
+        schema_profile,
         error_format,
         log_level,
     }))
@@ -1756,6 +1819,169 @@ fn infer_prebook_vm_hosts(seats_path: &std::path::Path) -> Vec<String> {
     hosts
 }
 
+fn validate_prebook_act_preview_setup(
+    cfg: &TurnConfig,
+    diag_sink: &RelayDiagSink,
+) -> Result<(), RelayError> {
+    if !matches!(
+        cfg.preview_tool,
+        PreviewToolMode::On | PreviewToolMode::Control
+    ) {
+        return Ok(());
+    }
+    let mut act_cfg = cfg.clone();
+    act_cfg.round = Round::Act;
+    validate_scratchpad_setup(&act_cfg)?;
+
+    let (tool_def, budget_sentence) = match (cfg.preview_tool, cfg.schema_profile) {
+        (PreviewToolMode::On, SchemaProfile::Flat) => (
+            build_preview_turn_orders_tool_definition(),
+            preview_wording_slot("preview_call_budget_sentence"),
+        ),
+        (PreviewToolMode::On, SchemaProfile::Discriminated) => (
+            build_discriminated_preview_turn_orders_tool_definition(),
+            preview_wording_slot("preview_call_budget_sentence"),
+        ),
+        (PreviewToolMode::Control, SchemaProfile::Flat) => (
+            build_control_turn_orders_tool_definition(),
+            control_wording_slot("preview_call_budget_sentence"),
+        ),
+        (PreviewToolMode::Control, SchemaProfile::Discriminated) => (
+            build_discriminated_control_turn_orders_tool_definition(),
+            control_wording_slot("preview_call_budget_sentence"),
+        ),
+        (PreviewToolMode::Off, _) => return Ok(()),
+    };
+    let tool_name = tool_def["function"]["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            RelayError::SeatConfig(
+                "Act-round preview tool definition missing non-empty function.name".to_owned(),
+            )
+        })?;
+    if !tool_def["function"]["parameters"].is_object() {
+        return Err(RelayError::SeatConfig(
+            "Act-round preview tool definition missing parameters object".to_owned(),
+        ));
+    }
+    if budget_sentence.trim().is_empty() {
+        return Err(RelayError::SeatConfig(
+            "Act-round preview wording slot 'preview_call_budget_sentence' is empty".to_owned(),
+        ));
+    }
+    let tool_sha256 = canonical_tool_definition_sha256(&tool_def);
+    diag_sink.record(LogLevel::Verbose, || {
+        format!(
+            "prebook_preview_tool_ok mode={} tool_name={tool_name} sha256={tool_sha256}",
+            cfg.preview_tool.as_str()
+        )
+    });
+    Ok(())
+}
+
+fn redact_prebook_temp_paths(raw: &str, temp_root: &std::path::Path) -> String {
+    let mut out = raw.replace(['\r', '\n'], " ");
+    let root_native = temp_root.to_string_lossy();
+    if !root_native.is_empty() {
+        out = out.replace(root_native.as_ref(), "<prebook-temp>");
+        let root_slash = root_native.replace('\\', "/");
+        if root_slash != root_native {
+            out = out.replace(&root_slash, "<prebook-temp>");
+        }
+    }
+    out
+}
+
+fn truncate_concise_detail(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = s.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+fn extract_prebook_call_error_summary(
+    calls_path: &std::path::Path,
+    guild: &str,
+    temp_root: &std::path::Path,
+    redaction_keys: &[ApiKey],
+) -> Option<String> {
+    let raw = fs::read_to_string(calls_path).ok()?;
+    let mut fallback_outcome: Option<String> = None;
+    for line in raw.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<CallLogEntry>(trimmed) else {
+            continue;
+        };
+        if entry.guild != guild {
+            continue;
+        }
+        if let Some(err) = entry
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let cleaned = redact_prebook_temp_paths(err, temp_root);
+            let combined = format!("{}: {cleaned}", entry.outcome);
+            let redacted = redact_secrets_multi_with_limit(
+                &combined,
+                redaction_keys,
+                MAX_REDACTION_SCAN_BYTES,
+            );
+            return Some(truncate_concise_detail(&redacted, 220));
+        }
+        if fallback_outcome.is_none() && entry.outcome != "OK" && !entry.outcome.is_empty() {
+            fallback_outcome = Some(entry.outcome);
+        }
+    }
+    fallback_outcome.map(|o| {
+        let cleaned = redact_prebook_temp_paths(&o, temp_root);
+        let redacted =
+            redact_secrets_multi_with_limit(&cleaned, redaction_keys, MAX_REDACTION_SCAN_BYTES);
+        truncate_concise_detail(&redacted, 220)
+    })
+}
+
+fn format_prebook_seat_failure_detail(
+    guild: &str,
+    outcome: &SeatOutcome,
+    temp_root: &std::path::Path,
+    redaction_keys: &[ApiKey],
+) -> String {
+    let format_call_outcome = |label: &str, calls_path: &std::path::Path| -> String {
+        match extract_prebook_call_error_summary(calls_path, guild, temp_root, redaction_keys) {
+            Some(summary) => format!("{label} ({summary})"),
+            None => format!("{label} (no call error recorded)"),
+        }
+    };
+    let raw = match outcome {
+        SeatOutcome::SeatError { detail } => {
+            format!(
+                "SeatError: {}",
+                redact_prebook_temp_paths(detail, temp_root)
+            )
+        }
+        SeatOutcome::NoReply { calls_path, .. } => format_call_outcome("NoReply", calls_path),
+        SeatOutcome::CapReached { calls_path, .. } => format_call_outcome("CapReached", calls_path),
+        SeatOutcome::CostUnknownRefused { calls_path, .. } => {
+            format_call_outcome("CostUnknownRefused", calls_path)
+        }
+        SeatOutcome::CostOverEstimateRefused { calls_path, .. } => {
+            format_call_outcome("CostOverEstimateRefused", calls_path)
+        }
+        SeatOutcome::Delivered { .. } => "Delivered".to_owned(),
+        SeatOutcome::RelayedByHand => "RelayedByHand".to_owned(),
+    };
+    redact_secrets_multi_with_limit(&raw, redaction_keys, MAX_REDACTION_SCAN_BYTES)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_prebook_check(
     args: PrebookCheckArgs,
@@ -1866,9 +2092,11 @@ fn run_prebook_check(
     .with_allowed_vm_hosts(effective_vm_hosts)
     .with_log_level(log_level)
     .with_preview_tool(args.preview_tool)
+    .with_schema_profile(args.schema_profile)
     .with_extra_redaction_keys(redaction_keys.to_vec());
 
     validate_scratchpad_setup(&cfg)?;
+    validate_prebook_act_preview_setup(&cfg, diag_sink)?;
 
     let turn_res = if seats.has_local_seat() || seats.has_openrouter_seat() {
         let mock_transport = MockDirTransport::load_with_key(&mock_dir, redact_ref)?;
@@ -1892,32 +2120,47 @@ fn run_prebook_check(
         ))
     })?;
 
-    if log_level != LogLevel::Silent {
-        for (seat_spec, report) in seats.seats.iter().zip(summary.reports.iter()) {
-            let backend_label = match seat_spec.backend {
-                SeatBackend::Local(_) => "local",
-                SeatBackend::Openrouter(_) => "openrouter",
-                SeatBackend::File { .. } => "file",
-            };
-            match &report.outcome {
-                SeatOutcome::Delivered { attempts, .. } => {
+    let mut failed_summaries: Vec<String> = Vec::new();
+    for (seat_spec, report) in seats.seats.iter().zip(summary.reports.iter()) {
+        let backend_label = match seat_spec.backend {
+            SeatBackend::Local(_) => "local",
+            SeatBackend::Openrouter(_) => "openrouter",
+            SeatBackend::File { .. } => "file",
+        };
+        match &report.outcome {
+            SeatOutcome::Delivered { attempts, .. } => {
+                if log_level != LogLevel::Silent {
                     let _ = writeln!(
                         stdout,
                         "prebook-check: seat={} backend={backend_label} outcome=OK attempts={attempts}",
                         report.guild
                     );
                 }
-                SeatOutcome::RelayedByHand => {
+            }
+            SeatOutcome::RelayedByHand => {
+                if log_level != LogLevel::Silent {
                     let _ = writeln!(
                         stdout,
                         "prebook-check: seat={} backend={backend_label} outcome=FILE_MANUAL",
                         report.guild
                     );
                 }
-                _ => {
+            }
+            _ => {
+                let failure_detail = format_prebook_seat_failure_detail(
+                    &report.guild,
+                    &report.outcome,
+                    &temp.root,
+                    redaction_keys,
+                );
+                failed_summaries.push(format!(
+                    "seat={} backend={backend_label} ({failure_detail})",
+                    report.guild
+                ));
+                if log_level != LogLevel::Silent {
                     let _ = writeln!(
                         stdout,
-                        "prebook-check: seat={} backend={backend_label} outcome=FAILED",
+                        "prebook-check: seat={} backend={backend_label} outcome=FAILED detail={failure_detail}",
                         report.guild
                     );
                 }
@@ -1939,7 +2182,12 @@ fn run_prebook_check(
         }
         Ok(CliRunOutcome::PrebookOk)
     } else {
-        Ok(CliRunOutcome::PrebookSeatFailed)
+        if failed_summaries.is_empty() {
+            failed_summaries.push("one or more seats did not complete cleanly".to_owned());
+        }
+        Err(RelayError::PrebookCheckFailed {
+            detail: failed_summaries.join("; "),
+        })
     }
 }
 
@@ -2043,6 +2291,7 @@ where
     .with_allowed_vm_hosts(turn_args.allowed_vm_hosts.clone())
     .with_log_level(effective_log_level)
     .with_preview_tool(turn_args.preview_tool)
+    .with_schema_profile(turn_args.schema_profile)
     .with_extra_redaction_keys(redaction_keys.to_vec());
 
     validate_scratchpad_setup(&base_cfg)?;
@@ -3084,6 +3333,17 @@ mod silent_flag_tests {
 
     #[test]
     fn usage_text_and_subcommand_errors_document_all_commands_and_whisper_tick_flags() {
+        assert!(
+            USAGE_TEXT.starts_with(concat!("league-relay ", env!("CARGO_PKG_VERSION"), " - ")),
+            "USAGE_TEXT missing version header: {USAGE_TEXT}"
+        );
+        for line in USAGE_TEXT.lines() {
+            assert!(
+                line.chars().count() <= 96,
+                "USAGE_TEXT line exceeded 96 cols ({}): {line}",
+                line.chars().count()
+            );
+        }
         for flag in [
             "--table-keys",
             "--envelopes",
@@ -3096,11 +3356,39 @@ mod silent_flag_tests {
             "--day",
             "--batna-file",
             "--communication <talk>",
+            "--schema-profile <flat|discriminated>",
             "--export-replay[=<file>]",
+            "Seats JSON (local overrides):",
+            "tool_call_id_format",
+            "auto|9char_alnum|verbatim",
+            "reasoning.local_reasoning_budget_key",
+            "tool_round_max_output_tokens",
+            "schema_commit_max_output_tokens",
+            "prebook-check validates Act-round setup",
+            "Exit codes:",
+            "EXIT_OK",
+            "EXIT_USER_ERROR",
+            "EXIT_RUNTIME_ERROR",
+            "PREBOOK_CHECK_FAILED",
+            "EXIT_PARTIAL_SUCCESS",
+            "EXIT_TURN_LOCKED",
         ] {
             assert!(
                 USAGE_TEXT.contains(flag),
                 "USAGE_TEXT missing expected option `{flag}`"
+            );
+        }
+        for indented in [
+            "\n  league-relay turn ",
+            "\n      --seats <file>",
+            "\n  --game-dir ",
+            "\n                                   optional in `whisper-tick`",
+            "\n  tool_call_id_format ",
+            "\n  0  ok (EXIT_OK)",
+        ] {
+            assert!(
+                USAGE_TEXT.contains(indented),
+                "USAGE_TEXT missing expected indentation `{indented}`"
             );
         }
 
@@ -3404,5 +3692,247 @@ mod silent_flag_tests {
                 "expected `{expected_sub}` in {res:?}"
             );
         }
+    }
+
+    #[test]
+    fn prebook_check_surfaces_seat_failures_in_text_json_and_silent_and_validates_preview_tool() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let seats_path = tmp.path().join("seats.json");
+        let wrapper_path = tmp.path().join("wrapper.md");
+        let bad_schema_path = tmp.path().join("strict_schema.json");
+        let ok_schema_path = tmp.path().join("ok_schema.json");
+
+        std::fs::write(&wrapper_path, "CLEAN PREBOOK WRAPPER\n")
+            .unwrap_or_else(|e| panic!("write wrapper: {e}"));
+        std::fs::write(
+            &seats_path,
+            serde_json::json!({
+                "seats": [{
+                    "guild": "Saltworks",
+                    "backend": "local",
+                    "base_url": "http://127.0.0.1:8000",
+                    "model": "Qwen/Qwen3-14B",
+                    "temperature": 0.2,
+                    "max_output_tokens": 128,
+                    "timeout_secs": 1.0,
+                    "max_gpu_secs_per_call": 1.5
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap_or_else(|e| panic!("write seats: {e}"));
+        // `minItems: 1` causes `synthesize_mock_value_for_schema` (`[]`) to fail schema validation -> `NoReply`.
+        std::fs::write(
+            &bad_schema_path,
+            serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["orders"],
+                "properties": {
+                    "orders": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string" }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap_or_else(|e| panic!("write bad schema: {e}"));
+        std::fs::write(
+            &ok_schema_path,
+            serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["orders"],
+                "properties": {
+                    "orders": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap_or_else(|e| panic!("write ok schema: {e}"));
+
+        // 1. Failing seat in text mode surfaces detail on both stdout and stderr with exit 2.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let rc_text = execute_cli(
+            [
+                "prebook-check",
+                "--seats",
+                seats_path.to_str().unwrap_or_default(),
+                "--wrapper",
+                wrapper_path.to_str().unwrap_or_default(),
+                "--response-schema",
+                bad_schema_path.to_str().unwrap_or_default(),
+            ],
+            |_| None,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(rc_text, EXIT_RUNTIME_ERROR);
+        let out_s = String::from_utf8_lossy(&out);
+        let err_s = String::from_utf8_lossy(&err);
+        assert!(
+            out_s.contains(
+                "prebook-check: seat=Saltworks backend=local outcome=FAILED detail=NoReply"
+            )
+        );
+        assert!(!out_s.contains("calls.jsonl"));
+        assert!(!out_s.contains("league-relay-prebook-"));
+        assert!(out_s.contains("NO_REPLY"));
+        assert!(err_s.contains("PREBOOK_CHECK_FAILED"));
+        assert!(err_s.contains("Saltworks"));
+        assert!(err_s.contains("NoReply"));
+        assert!(!err_s.contains("calls.jsonl"));
+        assert!(!err_s.contains("league-relay-prebook-"));
+        assert!(err_s.contains("NO_REPLY"));
+
+        // 2. Failing seat under `-q` + `--error-format json` suppresses stdout while still printing JSON error to stderr.
+        out.clear();
+        err.clear();
+        let rc_json_silent = execute_cli(
+            [
+                "-q",
+                "--error-format",
+                "json",
+                "prebook-check",
+                "--seats",
+                seats_path.to_str().unwrap_or_default(),
+                "--wrapper",
+                wrapper_path.to_str().unwrap_or_default(),
+                "--response-schema",
+                bad_schema_path.to_str().unwrap_or_default(),
+            ],
+            |_| None,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(rc_json_silent, EXIT_RUNTIME_ERROR);
+        assert!(out.is_empty());
+        let err_json: serde_json::Value = serde_json::from_slice(&err)
+            .unwrap_or_else(|e| panic!("parse json err: {e}: {}", String::from_utf8_lossy(&err)));
+        assert_eq!(err_json["code"], "PREBOOK_CHECK_FAILED");
+        assert!(
+            err_json["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Saltworks")
+                    && m.contains("NoReply")
+                    && m.contains("NO_REPLY")
+                    && !m.contains("calls.jsonl")
+                    && !m.contains("league-relay-prebook-"))
+        );
+
+        // 3. `--preview-tool on` and `control` validate Act-round preview definitions without extra mock replies.
+        for mode in ["on", "control"] {
+            out.clear();
+            err.clear();
+            let rc_ok = execute_cli(
+                [
+                    "-v",
+                    "prebook-check",
+                    "--seats",
+                    seats_path.to_str().unwrap_or_default(),
+                    "--wrapper",
+                    wrapper_path.to_str().unwrap_or_default(),
+                    "--response-schema",
+                    ok_schema_path.to_str().unwrap_or_default(),
+                    "--preview-tool",
+                    mode,
+                ],
+                |_| None,
+                &mut out,
+                &mut err,
+            );
+            assert_eq!(
+                rc_ok,
+                EXIT_OK,
+                "mode={mode} failed: {}",
+                String::from_utf8_lossy(&err)
+            );
+            let verbose_err = String::from_utf8_lossy(&err);
+            assert!(verbose_err.contains(&format!("prebook_preview_tool_ok mode={mode}")));
+        }
+    }
+
+    #[test]
+    fn cli_parses_schema_profile_flag_on_turn_and_prebook_check() {
+        let default_turn = parse_args([
+            "turn",
+            "--game-dir",
+            "g",
+            "--day",
+            "01",
+            "--round",
+            "act",
+            "--seats",
+            "s.json",
+        ])
+        .unwrap_or_else(|e| panic!("default turn parse: {e}"));
+        let CliCommand::Turn(t_def) = default_turn else {
+            panic!("expected Turn");
+        };
+        assert_eq!(t_def.schema_profile, SchemaProfile::Flat);
+
+        let disc_turn = parse_args([
+            "turn",
+            "--game-dir",
+            "g",
+            "--day",
+            "01",
+            "--round",
+            "act",
+            "--seats",
+            "s.json",
+            "--schema-profile",
+            "discriminated",
+        ])
+        .unwrap_or_else(|e| panic!("discriminated turn parse: {e}"));
+        let CliCommand::Turn(t_disc) = disc_turn else {
+            panic!("expected Turn");
+        };
+        assert_eq!(t_disc.schema_profile, SchemaProfile::Discriminated);
+
+        let default_prebook =
+            parse_args(["prebook-check", "--seats", "s.json", "--wrapper", "w.md"])
+                .unwrap_or_else(|e| panic!("default prebook parse: {e}"));
+        let CliCommand::PrebookCheck(p_def) = default_prebook else {
+            panic!("expected PrebookCheck");
+        };
+        assert_eq!(p_def.schema_profile, SchemaProfile::Flat);
+
+        let disc_prebook = parse_args([
+            "prebook-check",
+            "--seats",
+            "s.json",
+            "--wrapper",
+            "w.md",
+            "--schema-profile=discriminated",
+        ])
+        .unwrap_or_else(|e| panic!("discriminated prebook parse: {e}"));
+        let CliCommand::PrebookCheck(p_disc) = disc_prebook else {
+            panic!("expected PrebookCheck");
+        };
+        assert_eq!(p_disc.schema_profile, SchemaProfile::Discriminated);
+
+        let bad_err = parse_args([
+            "turn",
+            "--game-dir",
+            "g",
+            "--day",
+            "01",
+            "--round",
+            "act",
+            "--seats",
+            "s.json",
+            "--schema-profile",
+            "bogus",
+        ])
+        .err()
+        .unwrap_or_else(|| panic!("expected bogus --schema-profile error"));
+        assert!(matches!(bad_err, RelayError::Usage(_)));
     }
 }

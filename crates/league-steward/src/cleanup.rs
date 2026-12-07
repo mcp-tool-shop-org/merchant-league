@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use league_core::Units;
-use league_standalone::client::StandAloneAccount;
+use league_standalone::client::{StandAloneAccount, StandAloneError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -135,6 +135,25 @@ pub struct SeasonCleanupReport {
     pub recycled_accounts: Vec<String>,
     /// Always `0`: `AccountDelete` is intentionally never submitted (`RequireAuth` recycling).
     pub account_deletes_submitted: usize,
+    /// Wave 1/2 objects already absent on ledger (`tecNO_TARGET` / `tecNO_ENTRY`), treated as idempotent skips.
+    #[serde(default)]
+    pub objects_already_absent: usize,
+    /// Non-`tesSUCCESS`, non-`tecNO_TARGET`/`tecNO_ENTRY` cleanup transaction results recorded.
+    #[serde(default)]
+    pub cleanup_failures: Vec<String>,
+}
+
+fn record_cleanup_outcome(
+    tx_kind: &str,
+    engine_result: &str,
+    report: &mut SeasonCleanupReport,
+    success_counter: &mut usize,
+) {
+    match engine_result {
+        "tesSUCCESS" => *success_counter += 1,
+        "tecNO_TARGET" | "tecNO_ENTRY" => report.objects_already_absent += 1,
+        other => report.cleanup_failures.push(format!("{tx_kind}: {other}")),
+    }
 }
 
 /// Compute the sweepable liquid XRP in drops above an account's base reserve, owner-object
@@ -249,6 +268,8 @@ pub fn execute_three_wave_cleanup(
         xrp_swept_drops: 0,
         recycled_accounts: Vec::new(),
         account_deletes_submitted: 0,
+        objects_already_absent: 0,
+        cleanup_failures: Vec::new(),
     };
 
     // --- Wave 1: Open contract closure (`EscrowCancel` + `CheckCancel`) ---
@@ -260,9 +281,14 @@ pub fn execute_three_wave_cleanup(
             "OfferSequence": escrow.offer_sequence
         });
         let receipt = submitter.submit_raw_json_reliable(client, steward, tx, None, None, false)?;
-        if receipt.engine_result == "tesSUCCESS" {
-            report.escrows_canceled += 1;
-        }
+        let mut count = report.escrows_canceled;
+        record_cleanup_outcome(
+            "EscrowCancel",
+            &receipt.engine_result,
+            &mut report,
+            &mut count,
+        );
+        report.escrows_canceled = count;
     }
     for check_id in &plan.check_ids {
         let signer = plan
@@ -276,9 +302,14 @@ pub fn execute_three_wave_cleanup(
             "CheckID": check_id
         });
         let receipt = submitter.submit_raw_json_reliable(client, signer, tx, None, None, false)?;
-        if receipt.engine_result == "tesSUCCESS" {
-            report.checks_canceled += 1;
-        }
+        let mut count = report.checks_canceled;
+        record_cleanup_outcome(
+            "CheckCancel",
+            &receipt.engine_result,
+            &mut report,
+            &mut count,
+        );
+        report.checks_canceled = count;
     }
 
     // --- Wave 2: Identity, Oracle, Domain & Delegation teardown ---
@@ -292,9 +323,14 @@ pub fn execute_three_wave_cleanup(
             "CredentialType": cred_hex
         });
         let receipt = submitter.submit_raw_json_reliable(client, steward, tx, None, None, false)?;
-        if receipt.engine_result == "tesSUCCESS" {
-            report.credentials_deleted += 1;
-        }
+        let mut count = report.credentials_deleted;
+        record_cleanup_outcome(
+            "CredentialDelete",
+            &receipt.engine_result,
+            &mut report,
+            &mut count,
+        );
+        report.credentials_deleted = count;
     }
     for &doc_id in &plan.oracle_document_ids {
         let tx = json!({
@@ -303,9 +339,14 @@ pub fn execute_three_wave_cleanup(
             "OracleDocumentID": doc_id
         });
         let receipt = submitter.submit_raw_json_reliable(client, steward, tx, None, None, false)?;
-        if receipt.engine_result == "tesSUCCESS" {
-            report.oracles_deleted += 1;
-        }
+        let mut count = report.oracles_deleted;
+        record_cleanup_outcome(
+            "OracleDelete",
+            &receipt.engine_result,
+            &mut report,
+            &mut count,
+        );
+        report.oracles_deleted = count;
     }
     for domain_id in &plan.domain_ids {
         let tx = json!({
@@ -314,9 +355,14 @@ pub fn execute_three_wave_cleanup(
             "DomainID": domain_id
         });
         let receipt = submitter.submit_raw_json_reliable(client, steward, tx, None, None, false)?;
-        if receipt.engine_result == "tesSUCCESS" {
-            report.domains_deleted += 1;
-        }
+        let mut count = report.domains_deleted;
+        record_cleanup_outcome(
+            "PermissionedDomainDelete",
+            &receipt.engine_result,
+            &mut report,
+            &mut count,
+        );
+        report.domains_deleted = count;
     }
     for del in &plan.delegations {
         let seat_acc = seat_accounts.get(del.seat_index).ok_or_else(|| {
@@ -333,9 +379,14 @@ pub fn execute_three_wave_cleanup(
         });
         let receipt =
             submitter.submit_raw_json_reliable(client, seat_acc, tx, None, None, false)?;
-        if receipt.engine_result == "tesSUCCESS" {
-            report.delegations_cleared += 1;
-        }
+        let mut count = report.delegations_cleared;
+        record_cleanup_outcome(
+            "DelegateSet",
+            &receipt.engine_result,
+            &mut report,
+            &mut count,
+        );
+        report.delegations_cleared = count;
     }
 
     // --- Wave 3: Zero Steward-issued IOU trust lines via Clawback + sweep excess liquid XRP ---
@@ -345,8 +396,14 @@ pub fn execute_three_wave_cleanup(
         for (currency, milli) in positive_ious {
             let claw_tx =
                 clawback_iou_json(steward.address(), seat_acc.address(), &currency, milli)?;
-            let _ =
+            let receipt =
                 submitter.submit_raw_json_reliable(client, steward, claw_tx, None, None, true)?;
+            if receipt.engine_result != "tesSUCCESS" {
+                return Err(StewardError::StandAlone(StandAloneError::TxFailed {
+                    tx_type: "Clawback".to_owned(),
+                    result: receipt.engine_result,
+                }));
+            }
             report.trustlines_zeroed += 1;
         }
     }
@@ -407,7 +464,14 @@ pub fn execute_three_wave_cleanup(
                 "Destination": plan.treasury_address,
                 "Amount": sweepable.to_string()
             });
-            let _ = submitter.submit_raw_json_reliable(client, acc, sweep_tx, None, None, true)?;
+            let receipt =
+                submitter.submit_raw_json_reliable(client, acc, sweep_tx, None, None, true)?;
+            if receipt.engine_result != "tesSUCCESS" {
+                return Err(StewardError::StandAlone(StandAloneError::TxFailed {
+                    tx_type: "Payment".to_owned(),
+                    result: receipt.engine_result,
+                }));
+            }
             report.xrp_swept_drops = report.xrp_swept_drops.saturating_add(sweepable);
         }
     }
@@ -701,6 +765,8 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("ok plan: {e}"));
         assert_eq!(rep.escrows_canceled, 0); // tecNO_TARGET did not abort or increment!
+        assert_eq!(rep.objects_already_absent, 1);
+        assert!(rep.cleanup_failures.is_empty());
         assert_eq!(rep.xrp_swept_drops, 0);
         assert_eq!(rep.recycled_accounts.len(), 2);
         assert_eq!(rep.account_deletes_submitted, 0);
@@ -912,5 +978,66 @@ mod tests {
                 .unwrap_or_else(|e| panic!("calibrated cleanup: {e}"));
         // 10_000_000 - (2_000_000 base + 4 * 500_000 owner + 2_000_000 buffer + 1_000 headroom) = 3_999_000 drops!
         assert_eq!(rep.xrp_swept_drops, 3_999_000);
+    }
+
+    #[test]
+    fn cleanup_records_non_tes_success_failures_without_masking_errors() {
+        let steward = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("st: {e}"));
+        let seat0 = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("s0: {e}"));
+        let treasury = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("tr: {e}"));
+        let transport =
+            CleanupTransport(RefCell::new(
+                move |method: &str, _params: &Value| match method {
+                    "server_info" => Ok(json!({
+                        "result": {
+                            "status": "success",
+                            "info": {
+                                "network_id": 1,
+                                "complete_ledgers": "1000-50000",
+                                "validated_ledger": { "seq": 50_000 }
+                            }
+                        }
+                    })),
+                    "fee" => Ok(json!({
+                        "result": { "drops": { "base_fee": "10", "open_ledger_fee": "10" } }
+                    })),
+                    "account_lines" => Ok(json!({ "result": { "lines": [] } })),
+                    "account_info" => Ok(json!({
+                        "result": {
+                            "account_data": { "Sequence": 1, "Balance": "3000000", "OwnerCount": 0 }
+                        }
+                    })),
+                    "submit" => Ok(json!({ "result": { "engine_result": "tesSUCCESS" } })),
+                    "tx" => Ok(json!({
+                        "result": {
+                            "validated": true,
+                            "ledger_index": 50_001,
+                            "meta": { "TransactionResult": "tecNO_PERMISSION" }
+                        }
+                    })),
+                    _ => Err(format!("unexpected {method}")),
+                },
+            ));
+        let client = Testnet::with_transport(transport, "https://s.altnet", "https://faucet")
+            .unwrap_or_else(|e| panic!("client: {e}"));
+        let submitter = TestnetSubmitter::new(SubmitPolicy {
+            poll_interval: Duration::ZERO,
+            max_polls_per_attempt: 2,
+            ..SubmitPolicy::default()
+        });
+        let mut plan = SeasonCleanupPlan::new(treasury.address());
+        plan.escrows.push(CleanupEscrowTarget {
+            owner_address: seat0.address().to_owned(),
+            offer_sequence: 11,
+        });
+        let rep =
+            execute_three_wave_cleanup(&client, &submitter, &steward, &[seat0], &[None], &plan)
+                .unwrap_or_else(|e| panic!("cleanup: {e}"));
+        assert_eq!(rep.escrows_canceled, 0);
+        assert_eq!(rep.objects_already_absent, 0);
+        assert_eq!(
+            rep.cleanup_failures,
+            vec!["EscrowCancel: tecNO_PERMISSION".to_owned()]
+        );
     }
 }

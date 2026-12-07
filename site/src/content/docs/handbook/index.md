@@ -15,14 +15,14 @@ Offline **Club Mode** (`league-tui`), automated **Evaluation Mode** (`league-eva
 
 | Page | What it covers |
 | --- | --- |
-| [Getting started](./getting-started/) | Building the workspace, running tests, local Club Mode Docker build, stand-alone `xrpld` suites, and `league-steward` VPS preflight |
-| [The game](./the-game/) | The ring economy, the three phases of a turn, politics, the season and scoring |
-| [Fairness and randomness](./fairness/) | How tables are checked before they are dealt, seed pools, live BLS12-381 `drand quicknet` anchoring and exact replay |
-| [Architecture](./architecture/) | All 13 crates, the Steward settlement and SQLite WAL pipeline, the two modes and quality gates |
-| [Security](./security/) | The Testnet-only guarantee, `.league/` keys, Ed25519 read auth, SSRF-safe `--join`, `MemoData` firewall, VPS secret isolation, and reporting |
-| [Reference](./reference/) | Design documents, VPS runbook, Phase 4a receipts, and `league-tui`, `league-steward`, `league-relay`, `league-eval`, and `league-scorer` CLI reference |
-| [Playing a season](./playing-a-turn/) | Walkthrough of offline hot-seat Club Mode and remote Game Mode (`--join`, `.league/` keystores, Diplomatic Desk, Ledger Proof drawer, `?`/`F1` help, and replay/transcript export) |
-| [VPS Steward operations](./vps-operations/) | Provisioning Ubuntu/Debian behind Caddy 2 Auto-TLS, `preflight`, first-boot bootstrap, `status`/`reconcile`, WAL backups, Phoenix wipe recovery, and 3-wave `cleanup` |
+| [Getting started](/merchant-league/handbook/getting-started/) | Quick-play Club Mode launch, building from source, running checks, local Docker build, stand-alone `xrpld` suites, and `league-steward` VPS preflight |
+| [The game](/merchant-league/handbook/the-game/) | The ring economy, the three phases of a turn, politics, the season and scoring |
+| [Fairness and randomness](/merchant-league/handbook/fairness/) | How tables are checked before they are dealt, seed pools, live BLS12-381 `drand quicknet` anchoring and exact replay |
+| [Architecture](/merchant-league/handbook/architecture/) | All 13 crates, the Steward settlement and SQLite WAL pipeline, the two modes and quality gates |
+| [Security](/merchant-league/handbook/security/) | The Testnet-only guarantee, `.league/` keys, Ed25519 read auth, SSRF-safe `--join`, `MemoData` firewall, VPS secret isolation, and reporting |
+| [Playing a season](/merchant-league/handbook/playing-a-turn/) | Walkthrough of offline hot-seat Club Mode and remote Game Mode (`--join`, `.league/` keystores, Diplomatic Desk, Ledger Proof drawer, `?`/`F1` help, and replay/transcript export) |
+| [VPS Steward operations](/merchant-league/handbook/vps-operations/) | Provisioning Ubuntu/Debian behind Caddy 2 Auto-TLS, `preflight`, first-boot bootstrap, `status`/`reconcile`, WAL backups, Phoenix wipe recovery, and 3-wave `cleanup` |
+| [Reference](/merchant-league/handbook/reference/) | Design documents, VPS runbook, Phase 4a receipts, and `league-tui`, `league-steward`, `league-relay`, `league-eval`, and `league-scorer` CLI reference |
 
 ## Two ways to play
 

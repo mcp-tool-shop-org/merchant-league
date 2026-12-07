@@ -97,10 +97,6 @@ pub fn audit_wash_freeze(
     town_import_premium_bps: Bps,
     wash_round_trip_min_units: Units,
 ) -> bool {
-    if wash_round_trip_min_units <= 0 {
-        return false;
-    }
-
     let mut flows: BTreeMap<(u8, AssetId), (Units, Units)> = BTreeMap::new();
     for fill in prev_turn_fills {
         let Some(good) = fill.good else {
@@ -139,7 +135,86 @@ pub fn audit_wash_freeze(
         }
     }
 
-    flows
-        .values()
-        .any(|&(sent, recv)| sent >= wash_round_trip_min_units && recv >= wash_round_trip_min_units)
+    wash_round_trip_min_units > 0
+        && flows.values().any(|&(sent, recv)| {
+            sent >= wash_round_trip_min_units && recv >= wash_round_trip_min_units
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::DEFAULT_TOWN_IMPORT_PREMIUM_BPS;
+
+    #[test]
+    fn audit_wash_freeze_evaluates_overpriced_peer_fill_when_round_trip_disabled() {
+        let parities = FundamentalParities {
+            cred_per_unit: UNIT_SCALE,
+            raw_per_unit: vec![1_000, 1_000],
+            refined_per_unit: vec![2_000, 2_000],
+        };
+        let import_cost = town_import_cost_cred(
+            UNIT_SCALE,
+            parities.asset_parity(AssetId::Raw(0)),
+            DEFAULT_TOWN_IMPORT_PREMIUM_BPS,
+        )
+        .unwrap_or_else(|e| panic!("import cost failed: {e}"));
+        let fills = vec![FillRecord {
+            turn: 1,
+            kind: FillKind::BatchFill,
+            good: Some(AssetId::Raw(0)),
+            from: Some(0),
+            to: 1,
+            units: 500,
+            net_units: 500,
+            cred_amount: 1_000,
+            unit_price_cred: Some(import_cost + 1),
+        }];
+        assert!(audit_wash_freeze(
+            &fills,
+            0,
+            &parities,
+            DEFAULT_TOWN_IMPORT_PREMIUM_BPS,
+            0,
+        ));
+        assert!(audit_wash_freeze(
+            &fills,
+            1,
+            &parities,
+            DEFAULT_TOWN_IMPORT_PREMIUM_BPS,
+            -1,
+        ));
+
+        let non_overpriced_round_trip = vec![
+            FillRecord {
+                turn: 1,
+                kind: FillKind::BatchFill,
+                good: Some(AssetId::Raw(0)),
+                from: Some(0),
+                to: 1,
+                units: 2_000,
+                net_units: 2_000,
+                cred_amount: 2_000,
+                unit_price_cred: Some(import_cost),
+            },
+            FillRecord {
+                turn: 1,
+                kind: FillKind::BatchFill,
+                good: Some(AssetId::Raw(0)),
+                from: Some(1),
+                to: 0,
+                units: 2_000,
+                net_units: 2_000,
+                cred_amount: 2_000,
+                unit_price_cred: Some(import_cost),
+            },
+        ];
+        assert!(!audit_wash_freeze(
+            &non_overpriced_round_trip,
+            0,
+            &parities,
+            DEFAULT_TOWN_IMPORT_PREMIUM_BPS,
+            0,
+        ));
+    }
 }

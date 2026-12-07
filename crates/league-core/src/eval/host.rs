@@ -13,6 +13,8 @@ use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -702,6 +704,32 @@ impl EvalHost {
             }
         }
 
+        let snap_engine = self.engine.clone();
+        let snap_market_actions = self.current_market_actions.clone();
+        let snap_cancel_lock_at = self.current_cancel_lock_at;
+        let snap_commitments = self.current_commitments.clone();
+        let snap_reveals = self.current_reveals.clone();
+        let snap_recorded_act = self.recorded_act_submissions.clone();
+
+        match self.apply_act_submissions_inner(seat_count, submissions) {
+            Ok(outcome) => Ok(outcome),
+            Err(err) => {
+                self.engine = snap_engine;
+                self.current_market_actions = snap_market_actions;
+                self.current_cancel_lock_at = snap_cancel_lock_at;
+                self.current_commitments = snap_commitments;
+                self.current_reveals = snap_reveals;
+                self.recorded_act_submissions = snap_recorded_act;
+                Err(err)
+            }
+        }
+    }
+
+    fn apply_act_submissions_inner(
+        &mut self,
+        seat_count: u8,
+        submissions: &BTreeMap<u8, EvalActSubmission>,
+    ) -> Result<EvalActApplyOutcome, EngineError> {
         let mut normalized = BTreeMap::new();
         let mut reports = BTreeMap::new();
         for s in 0..seat_count {
@@ -1810,6 +1838,8 @@ fn derive_all_turn_commit_salts(
     Ok(all_turns)
 }
 
+static NEXT_ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
     use std::io::Write as _;
 
@@ -1827,13 +1857,24 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("eval");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-    let mut file = fs::File::create(&tmp_path).map_err(|err| {
-        EngineError::InvalidConfig(format!(
-            "failed to create temp file {}: {err}",
-            tmp_path.display()
-        ))
-    })?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_u128, |d| d.as_nanos());
+    let seq = NEXT_ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(
+        ".{file_name}.{}.{nanos}.{seq}.tmp",
+        std::process::id()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp_path)
+        .map_err(|err| {
+            EngineError::InvalidConfig(format!(
+                "failed to create temp file {}: {err}",
+                tmp_path.display()
+            ))
+        })?;
     if let Err(err) = file
         .write_all(bytes)
         .and_then(|()| file.flush())
@@ -2377,6 +2418,49 @@ mod tests {
         assert!(matches!(non_num_err, EngineError::InvalidConfig(_)));
 
         let _ = &mut host;
+        Ok(())
+    }
+
+    #[test]
+    fn apply_act_submissions_rolls_back_all_mutations_when_salt_lookup_fails()
+    -> Result<(), EngineError> {
+        use crate::types::UNIT_SCALE;
+
+        let mut host = explicit_host(TableId(910_049), 4, 0x23);
+        let seat0_before = host.observe_seat(Seat(0))?.seats[0].clone();
+        let state_before = host.engine.state_digest()?;
+        let mut subs = BTreeMap::new();
+        subs.insert(
+            0,
+            EvalActSubmission {
+                market_actions: vec![MarketAction::PostOffer {
+                    seat: 0,
+                    order: OfferProposal {
+                        side: OfferSide::Buy,
+                        good: AssetId::Raw(1),
+                        amount: UNIT_SCALE,
+                        price_per_unit_cred: 2_000,
+                        domain_id: None,
+                        is_hybrid: false,
+                    },
+                }],
+                pass_b_actions: Vec::new(),
+                bundle: SealedOrderBundle::default(),
+            },
+        );
+        // Remove turn reveal salts so `turn_reveal_salt` fails after Pass A + begin_cancel_lock.
+        host.turn_salts.clear();
+        let err = match host.apply_act_submissions(&subs) {
+            Err(e) => e,
+            Ok(outcome) => panic!("expected failure without salts, got {outcome:?}"),
+        };
+        assert!(matches!(err, EngineError::InvalidSeat(0)));
+        assert_eq!(host.phase(), TurnPhase::TalkAndMarket);
+        assert!(!host.cancel_locked());
+        assert_eq!(host.observe_seat(Seat(0))?.seats[0], seat0_before);
+        assert_eq!(host.engine.state_digest()?, state_before);
+        assert!(host.current_market_actions.is_empty());
+        assert!(host.current_cancel_lock_at.is_none());
         Ok(())
     }
 }

@@ -2,6 +2,8 @@
 Description=Merchant League SQLite WAL & Archivist Online Backup
 Documentation=https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/vps-deployment.md
 After=league-steward.service
+# Optional alerting hook (see docs/vps-deployment.md section 8): add a drop-in override with
+# OnFailure=<your-alert-unit>@%n.service so missed or failed backups page immediately.
 
 [Service]
 Type=oneshot

@@ -8,7 +8,7 @@
 use crate::error::{PreviewStateErrorKind, RelayError};
 use crate::seats::{
     BackendKind, CostUnit, LocalSeat, OpenRouterSeat, ReasoningEffort, SeatBackend, SeatFile,
-    SeatReasoningConfig, validate_local_base_url,
+    SeatReasoningConfig, ToolCallIdFormat, validate_local_base_url,
 };
 use crate::secret::{
     ApiKey, LogLevel, MAX_REDACTION_SCAN_BYTES, MAX_UNRECORDED_CHARGE_SCAN_BYTES, REDACTED_MARKER,
@@ -22,6 +22,10 @@ use crate::transport::{
 use crate::wording::{
     EMC_OLDER_REPLY_EXCERPT_CHARS, EMC_VERBATIM_TURN_WINDOW, MAX_PREVIEW_TOOL_CALLS_PER_TURN,
     MAX_SCRATCHPAD_TOKENS, PreviewToolMode, build_control_turn_orders_tool_definition,
+    build_discriminated_control_turn_orders_tool_definition,
+    build_discriminated_preview_turn_orders_tool_definition,
+    build_discriminated_silent_control_turn_orders_tool_definition,
+    build_discriminated_silent_preview_turn_orders_tool_definition,
     build_preview_turn_orders_tool_definition, build_silent_control_turn_orders_tool_definition,
     build_silent_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
     control_wording_slot, control_wording_template, escape_default_ignorable_code_points,
@@ -2185,6 +2189,10 @@ fn is_false(flag: &bool) -> bool {
     !*flag
 }
 
+fn is_flat_schema_profile(profile: &SchemaProfile) -> bool {
+    *profile == SchemaProfile::Flat
+}
+
 /// Single operator-supplied (non-pinned) string configured for a game that reaches a seated model
 /// (`R4-B1` Must 3 audit record in `relay/setup.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2212,6 +2220,12 @@ pub struct SetupSeatRecord {
     /// Per-seat scratchpad policy recorded for this game (`R2-B1`, `R2-B3`).
     #[serde(default)]
     pub scratchpad: String,
+    /// Optional per-seat `max_tokens` override for tool-bearing rounds (`local` seats only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_round_max_output_tokens: Option<u32>,
+    /// Optional per-seat `max_tokens` override for `SCHEMA_COMMIT` rounds (`local` seats only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_commit_max_output_tokens: Option<u32>,
 }
 
 /// Per-game relay setup record persisted at `<game-dir>/relay/setup.json` (`B4.1` / `C5` / `B-9` / `R2-B1` / `R2-B3` / `R4-B1`).
@@ -2234,6 +2248,9 @@ pub struct GameSetupRecord {
     /// Card 7 what-if preview tool toggle (`off` by default, including pre-Card-7 setups).
     #[serde(default)]
     pub preview_tool: PreviewToolMode,
+    /// Act-round `market_actions.items` schema profile (`flat` default; omitted when `flat`).
+    #[serde(default, skip_serializing_if = "is_flat_schema_profile")]
+    pub schema_profile: SchemaProfile,
     /// Optional structured output schema name if `--response-schema` was configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_schema_name: Option<String>,
@@ -2272,6 +2289,45 @@ pub enum LocalReasoningBudgetKey {
     ReasoningBudgetTokens,
 }
 
+/// Act-round `market_actions.items` JSON Schema profile (`flat` = `r2`, `discriminated` = `r3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SchemaProfile {
+    /// Sealed `r2` flat schema (`default`).
+    #[default]
+    Flat,
+    /// Opt-in `r3` discriminated per-`action_kind` `oneOf` schema.
+    Discriminated,
+}
+
+impl SchemaProfile {
+    /// Parse `"flat"` or `"discriminated"` (case-insensitive CLI flag value).
+    pub fn parse(raw: &str) -> Result<Self, RelayError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "flat" => Ok(Self::Flat),
+            "discriminated" => Ok(Self::Discriminated),
+            _ => Err(RelayError::Usage(
+                "--schema-profile must be 'flat' or 'discriminated'".to_owned(),
+            )),
+        }
+    }
+
+    /// Canonical lowercase string label (`"flat"` or `"discriminated"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::Discriminated => "discriminated",
+        }
+    }
+}
+
+impl fmt::Display for SchemaProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Parameters for one `league-relay turn` invocation.
 #[derive(Debug, Clone)]
 pub struct TurnConfig {
@@ -2307,6 +2363,8 @@ pub struct TurnConfig {
     pub log_level: LogLevel,
     /// Card 7 AI what-if preview tool toggle (`PreviewToolMode::Off` by default).
     pub preview_tool: PreviewToolMode,
+    /// Act-round `market_actions.items` schema profile (`SchemaProfile::Flat` by default).
+    pub schema_profile: SchemaProfile,
     /// Evaluation Mode switch (`false` by default; `league-eval` sets `true`): single HTTP attempt
     /// per round, raw + discarded reply sidecars kept in every arm, and `exclude_from_transcript` banned.
     pub eval_mode: bool,
@@ -2347,6 +2405,7 @@ impl TurnConfig {
             endpoint_url: OPENROUTER_CHAT_COMPLETIONS_URL.to_owned(),
             log_level: LogLevel::default(),
             preview_tool: PreviewToolMode::default(),
+            schema_profile: SchemaProfile::default(),
             eval_mode: false,
             silent_market: false,
             local_reasoning_budget_key: LocalReasoningBudgetKey::default(),
@@ -2399,6 +2458,12 @@ impl TurnConfig {
     /// Configure the act-round order drafting or what-if preview tool toggle (`off` default).
     pub fn with_preview_tool(mut self, preview_tool: PreviewToolMode) -> Self {
         self.preview_tool = preview_tool;
+        self
+    }
+
+    /// Configure the Act-round `market_actions.items` schema profile (`flat` default).
+    pub fn with_schema_profile(mut self, schema_profile: SchemaProfile) -> Self {
+        self.schema_profile = schema_profile;
         self
     }
 
@@ -2516,8 +2581,8 @@ pub struct CallLogEntry {
     /// Wall-clock call duration in milliseconds (`0` when refused or reserved pre-call).
     pub latency_ms: u64,
     /// Call outcome: `"OK"`, `"TOOL_CALL"`, `"SCHEMA_COMMIT"`, `"TOOL_ROUND_STORE_WRITE_FAILED"`,
-    /// `"SEAT_OUTPUT_WRITE_FAILED"`, `"TOKENIZE_UNAVAILABLE"`, `"harness"`, `"NO_REPLY"`,
-    /// `"LATE_DISCARDED"`, `"RESERVED"`, `"CAP_REACHED"`, `"COST_UNKNOWN"`,
+    /// `"SEAT_OUTPUT_WRITE_FAILED"`, `"TOKENIZE_UNAVAILABLE"`, `"PROMPT_PREP_ERROR"`, `"harness"`,
+    /// `"NO_REPLY"`, `"LATE_DISCARDED"`, `"RESERVED"`, `"CAP_REACHED"`, `"COST_UNKNOWN"`,
     /// `"COST_OVER_ESTIMATE"`, or `"LEDGER_ERROR"`.
     pub outcome: String,
     /// Redacted failure or refusal reason when `outcome != "OK"`.
@@ -2710,6 +2775,10 @@ pub struct SavedToolRoundCall {
     pub call_index: usize,
     /// OpenAI tool call identifier echoed back onto the follow-up `role: "tool"` message (or synthesized pinned fallback when missing).
     pub id: String,
+    /// Canonicalized 9-char alphanumeric `tool_call_id` echoed on the wire when local
+    /// Mistral/Tekken normalization rewrote [`Self::id`] (`None` when `wire_id == id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_id: Option<String>,
     /// Tool call type echoed on the wire (`"function"` for standard or filled fallback).
     #[serde(rename = "type")]
     pub kind: String,
@@ -3024,6 +3093,37 @@ struct ChatCompletionRequestWire<'a> {
     top_logprobs: Option<u32>,
 }
 
+fn resolve_local_reasoning_budget_wire_fields(
+    seat_override: Option<&str>,
+    config_default: LocalReasoningBudgetKey,
+    budget: Option<u32>,
+) -> (Option<u32>, Option<u32>, Option<(&str, u32)>) {
+    match seat_override {
+        Some("thinking_token_budget") => (budget, None, None),
+        Some("reasoning_budget_tokens") => (None, budget, None),
+        Some(custom_key) => (None, None, budget.map(|b| (custom_key, b))),
+        None => match config_default {
+            LocalReasoningBudgetKey::ThinkingTokenBudget => (budget, None, None),
+            LocalReasoningBudgetKey::ReasoningBudgetTokens => (None, budget, None),
+        },
+    }
+}
+
+fn encode_wire_with_custom_budget<T: Serialize>(
+    wire: &T,
+    custom_budget: Option<(&str, u32)>,
+) -> Result<String, serde_json::Error> {
+    let Some((key, val)) = custom_budget else {
+        // Preserve exact struct field order and byte-identity when no custom key is used.
+        return serde_json::to_string(wire);
+    };
+    let mut obj = serde_json::to_value(wire)?;
+    if let Some(map) = obj.as_object_mut() {
+        map.insert(key.to_owned(), serde_json::Value::from(val));
+    }
+    serde_json::to_string(&obj)
+}
+
 #[derive(Debug, Deserialize)]
 struct ChatCompletionResponseWire {
     #[serde(default)]
@@ -3040,6 +3140,8 @@ struct ChatCompletionResponseWire {
 struct ChatChoiceWire {
     #[serde(default)]
     message: Option<ChatChoiceMessageWire>,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3943,6 +4045,8 @@ fn build_setup_record(
                 model: Some(l.model.clone()),
                 reasoning: l.reasoning.clone(),
                 scratchpad: pad_plan.status_label.clone(),
+                tool_round_max_output_tokens: l.tool_round_max_output_tokens,
+                schema_commit_max_output_tokens: l.schema_commit_max_output_tokens,
             },
             SeatBackend::Openrouter(o) => SetupSeatRecord {
                 guild: s.guild.clone(),
@@ -3950,6 +4054,8 @@ fn build_setup_record(
                 model: Some(o.model.clone()),
                 reasoning: o.reasoning.clone(),
                 scratchpad: pad_plan.status_label.clone(),
+                tool_round_max_output_tokens: None,
+                schema_commit_max_output_tokens: None,
             },
             SeatBackend::File { model } => SetupSeatRecord {
                 guild: s.guild.clone(),
@@ -3957,18 +4063,32 @@ fn build_setup_record(
                 model: model.clone(),
                 reasoning: None,
                 scratchpad: pad_plan.status_label.clone(),
+                tool_round_max_output_tokens: None,
+                schema_commit_max_output_tokens: None,
             },
         })
         .collect();
     let tool_schema_sha256 = if config.silent_market {
-        match config.preview_tool {
-            PreviewToolMode::Off => None,
-            PreviewToolMode::Control => Some(canonical_tool_definition_sha256(
-                &build_silent_control_turn_orders_tool_definition(),
-            )),
-            PreviewToolMode::On => Some(canonical_tool_definition_sha256(
+        match (config.preview_tool, config.schema_profile) {
+            (PreviewToolMode::Off, _) => None,
+            (PreviewToolMode::Control, SchemaProfile::Flat) => {
+                Some(canonical_tool_definition_sha256(
+                    &build_silent_control_turn_orders_tool_definition(),
+                ))
+            }
+            (PreviewToolMode::Control, SchemaProfile::Discriminated) => {
+                Some(canonical_tool_definition_sha256(
+                    &build_discriminated_silent_control_turn_orders_tool_definition(),
+                ))
+            }
+            (PreviewToolMode::On, SchemaProfile::Flat) => Some(canonical_tool_definition_sha256(
                 &build_silent_preview_turn_orders_tool_definition(),
             )),
+            (PreviewToolMode::On, SchemaProfile::Discriminated) => {
+                Some(canonical_tool_definition_sha256(
+                    &build_discriminated_silent_preview_turn_orders_tool_definition(),
+                ))
+            }
         }
     } else {
         None
@@ -3980,6 +4100,7 @@ fn build_setup_record(
         cost_unit: config.seats.cost_unit(),
         wording_arm: config.preview_tool.wording_arm().to_owned(),
         preview_tool: config.preview_tool,
+        schema_profile: config.schema_profile,
         response_schema_name: config.response_format.as_ref().map(|r| r.name.clone()),
         response_schema_sha256: config
             .response_format
@@ -4121,6 +4242,17 @@ fn ensure_game_setup(
                 desired.response_schema_sha256
             )));
         }
+        if existing.schema_profile != desired.schema_profile {
+            return Err(RelayError::IncompatibleSetup(redact_secrets(
+                &format!(
+                    "{} recorded schema_profile '{}', refusing mid-game change to '{}'",
+                    setup_path.display(),
+                    existing.schema_profile,
+                    desired.schema_profile
+                ),
+                redaction_key,
+            )));
+        }
         if existing.tool_schema_sha256 != desired.tool_schema_sha256 {
             return Err(RelayError::IncompatibleSetup(redact_secrets(
                 &format!(
@@ -4201,6 +4333,7 @@ fn ensure_game_setup(
         if (existing.cost_unit.is_some() || desired.cost_unit.is_none())
             && existing.preview_tool == desired.preview_tool
             && existing.wording_arm == desired.wording_arm
+            && existing.schema_profile == desired.schema_profile
         {
             return Ok(());
         }
@@ -5427,10 +5560,13 @@ struct AutomatedSeatView<'a> {
     model: &'a str,
     temperature: f64,
     max_output_tokens: u32,
+    tool_round_max_output_tokens: Option<u32>,
+    schema_commit_max_output_tokens: Option<u32>,
     timeout: Duration,
     max_per_call_spend: f64,
     cost_unit: CostUnit,
     reasoning: Option<&'a SeatReasoningConfig>,
+    tool_call_id_format: ToolCallIdFormat,
 }
 
 fn validate_wrapper_text_for_label(
@@ -6095,10 +6231,13 @@ fn view_openrouter_seat<'a>(
         model: &seat.model,
         temperature: seat.temperature,
         max_output_tokens: seat.max_output_tokens,
+        tool_round_max_output_tokens: None,
+        schema_commit_max_output_tokens: None,
         timeout: seat.timeout,
         max_per_call_spend: seat.max_cost_per_call,
         cost_unit: CostUnit::Credits,
         reasoning: seat.reasoning.as_ref(),
+        tool_call_id_format: ToolCallIdFormat::Auto,
     }
 }
 
@@ -6111,10 +6250,13 @@ fn view_local_seat(seat: &LocalSeat, keeps_scratchpad: bool) -> AutomatedSeatVie
         model: &seat.model,
         temperature: seat.temperature,
         max_output_tokens: seat.max_output_tokens,
+        tool_round_max_output_tokens: seat.tool_round_max_output_tokens,
+        schema_commit_max_output_tokens: seat.schema_commit_max_output_tokens,
         timeout: seat.timeout,
         max_per_call_spend: seat.max_gpu_secs_per_call,
         cost_unit: CostUnit::GpuSeconds,
         reasoning: seat.reasoning.as_ref(),
+        tool_call_id_format: seat.tool_call_id_format,
     }
 }
 
@@ -6157,11 +6299,145 @@ fn format_emc_compacted_older_turns(
     ))
 }
 
+const LOCAL_WIRE_ID_ALPHABET: &[u8; 62] =
+    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// Returns `true` iff `id` satisfies the strict 9-character ASCII alphanumeric `[A-Za-z0-9]{9}`
+/// contract required by local `llama-server --jinja` templates such as Mistral-Nemo.
+#[must_use]
+pub fn is_valid_local_wire_tool_call_id(id: &str) -> bool {
+    id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn hash_to_base62_9(input: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input);
+    let digest = hasher.finalize();
+    let mut v = u64::from_be_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ]);
+    let mut buf = [b'0'; 9];
+    for idx in (0..9).rev() {
+        let rem = usize::try_from(v % 62).unwrap_or(0);
+        if let Some(&ch) = LOCAL_WIRE_ID_ALPHABET.get(rem) {
+            buf[idx] = ch;
+        }
+        v /= 62;
+    }
+    buf.into_iter().map(|b| b as char).collect()
+}
+
+/// Return `true` when a `BackendKind::Local` model identifier belongs to a Mistral-family
+/// Jinja chat template that enforces `^[A-Za-z0-9]{9}$` on echoed `tool_call_id`s.
+#[must_use]
+pub fn model_requires_9char_alnum_tool_call_id(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    [
+        "mistral",
+        "ministral",
+        "mixtral",
+        "codestral",
+        "devstral",
+        "pixtral",
+        "mathstral",
+        "nemo",
+    ]
+    .iter()
+    .any(|tok| lower.contains(tok))
+}
+
+/// Canonicalize an upstream server `tool_call_id` for `BackendKind::Local` wire requests.
+///
+/// IDs that already satisfy `[A-Za-z0-9]{9}` are returned unchanged; any other ID is mapped
+/// deterministically via domain-separated SHA-256 into `[A-Za-z0-9]{9}`.
+#[must_use]
+pub fn normalize_local_wire_tool_call_id(raw_id: &str) -> String {
+    if is_valid_local_wire_tool_call_id(raw_id) {
+        return raw_id.to_owned();
+    }
+    hash_to_base62_9(format!("merchant-league-local-tool-id:{raw_id}").as_bytes())
+}
+
+fn normalize_local_wire_tool_call_id_unique_with_probes(
+    raw_id: &str,
+    used_wire_ids: &mut HashSet<String>,
+) -> (String, u64) {
+    let mut candidate = normalize_local_wire_tool_call_id(raw_id);
+    let mut probe = 0u64;
+    while !used_wire_ids.insert(candidate.clone()) {
+        probe = probe.saturating_add(1);
+        candidate =
+            hash_to_base62_9(format!("merchant-league-local-tool-id:{raw_id}#{probe}").as_bytes());
+    }
+    (candidate, probe)
+}
+
+/// Canonicalize `raw_id` for `BackendKind::Local` wire requests while ensuring uniqueness
+/// against `used_wire_ids` across multi-round / multi-call tool histories.
+pub fn normalize_local_wire_tool_call_id_unique(
+    raw_id: &str,
+    used_wire_ids: &mut HashSet<String>,
+) -> String {
+    normalize_local_wire_tool_call_id_unique_with_probes(raw_id, used_wire_ids).0
+}
+
+fn seat_uses_9char_alnum_tool_call_id(seat: &AutomatedSeatView<'_>) -> bool {
+    if seat.backend_kind != BackendKind::Local {
+        return false;
+    }
+    match seat.tool_call_id_format {
+        ToolCallIdFormat::Auto => model_requires_9char_alnum_tool_call_id(seat.model),
+        ToolCallIdFormat::Alnum9 => true,
+        ToolCallIdFormat::Verbatim => false,
+    }
+}
+
 struct OwnedToolHistoryMessage {
     role: String,
     content: Option<String>,
     tool_calls: Option<Vec<ChatToolCallWire>>,
     tool_call_id: Option<String>,
+}
+
+fn build_discriminated_orders_response_format_config(
+    preview_tool: PreviewToolMode,
+    silent_market: bool,
+) -> Result<ResponseFormatConfig, RelayError> {
+    let tool_def = match (preview_tool, silent_market) {
+        (PreviewToolMode::Control, false) => {
+            build_discriminated_control_turn_orders_tool_definition()
+        }
+        (PreviewToolMode::Control, true) => {
+            build_discriminated_silent_control_turn_orders_tool_definition()
+        }
+        (PreviewToolMode::Off | PreviewToolMode::On, false) => {
+            build_discriminated_preview_turn_orders_tool_definition()
+        }
+        (PreviewToolMode::Off | PreviewToolMode::On, true) => {
+            build_discriminated_silent_preview_turn_orders_tool_definition()
+        }
+    };
+    let fn_key = preview_wording_slot("schema_kw_function");
+    let params_key = preview_wording_slot("schema_kw_parameters");
+    let desc_key = preview_wording_slot("schema_kw_description");
+    let mut schema_val = tool_def
+        .get(&fn_key)
+        .and_then(|v| v.get(&params_key))
+        .cloned()
+        .ok_or_else(|| {
+            RelayError::Usage(
+                "discriminated tool definition missing function.parameters".to_owned(),
+            )
+        })?;
+    if let Some(obj) = schema_val.as_object_mut() {
+        obj.remove(&desc_key);
+    }
+    let wrapped = serde_json::json!({
+        "name": wording_slot("default_schema_name"),
+        "strict": true,
+        "schema": schema_val,
+    });
+    ResponseFormatConfig::from_json_str(&wrapped.to_string(), None)
 }
 
 #[derive(Clone, Copy)]
@@ -6288,7 +6564,7 @@ fn run_single_automated_seat(
                 format!("{base_system_wire}\n\n{budget_sentence}")
             }
         }
-        None => base_system_wire,
+        None => base_system_wire.clone(),
     };
 
     let older_replies_sec =
@@ -6485,6 +6761,23 @@ fn run_single_automated_seat(
     let effective_response_format = match (&config.response_format, seat.keeps_scratchpad) {
         (Some(rf), true) => Some(rf.clone()),
         (Some(rf), false) => Some(rf.without_scratchpad_property()),
+        (None, _)
+            if config.schema_profile == SchemaProfile::Discriminated
+                && seat.backend_kind == BackendKind::Local
+                && seat_tool_mode.is_some() =>
+        {
+            match build_discriminated_orders_response_format_config(
+                config.preview_tool,
+                config.silent_market,
+            ) {
+                Ok(rf) => Some(rf),
+                Err(e) => {
+                    return SeatOutcome::SeatError {
+                        detail: e.to_string(),
+                    };
+                }
+            }
+        }
         (None, _) => None,
     };
 
@@ -6518,12 +6811,30 @@ fn run_single_automated_seat(
     };
 
     let tools_storage = seat_tool_mode.map(|mode| {
-        vec![match (mode, config.silent_market) {
-            (SeatToolMode::Preview(_), false) => build_preview_turn_orders_tool_definition(),
-            (SeatToolMode::Preview(_), true) => build_silent_preview_turn_orders_tool_definition(),
-            (SeatToolMode::Control { .. }, false) => build_control_turn_orders_tool_definition(),
-            (SeatToolMode::Control { .. }, true) => {
+        vec![match (mode, config.silent_market, config.schema_profile) {
+            (SeatToolMode::Preview(_), false, SchemaProfile::Flat) => {
+                build_preview_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Preview(_), false, SchemaProfile::Discriminated) => {
+                build_discriminated_preview_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Preview(_), true, SchemaProfile::Flat) => {
+                build_silent_preview_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Preview(_), true, SchemaProfile::Discriminated) => {
+                build_discriminated_silent_preview_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Control { .. }, false, SchemaProfile::Flat) => {
+                build_control_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Control { .. }, false, SchemaProfile::Discriminated) => {
+                build_discriminated_control_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Control { .. }, true, SchemaProfile::Flat) => {
                 build_silent_control_turn_orders_tool_definition()
+            }
+            (SeatToolMode::Control { .. }, true, SchemaProfile::Discriminated) => {
+                build_discriminated_silent_control_turn_orders_tool_definition()
             }
         }]
     });
@@ -6532,6 +6843,7 @@ fn run_single_automated_seat(
     let logprobs_wire = eval_local.then_some(true);
     let top_logprobs_wire = eval_local.then_some(5);
     let mut tool_history: Vec<OwnedToolHistoryMessage> = Vec::new();
+    let mut used_local_wire_tool_call_ids: HashSet<String> = HashSet::new();
     let mut preview_calls_used = 0usize;
     let mut tool_round_index = 0usize;
     let mut limit_refusal_sent = false;
@@ -6539,6 +6851,9 @@ fn run_single_automated_seat(
 
     'http_rounds: loop {
         let mut messages = base_messages.clone();
+        if schema_commit_mode && let Some(sys_msg) = messages.first_mut() {
+            sys_msg.content = Some(&base_system_wire);
+        }
         for tm in &tool_history {
             messages.push(ChatMessageWire {
                 role: &tm.role,
@@ -6577,11 +6892,13 @@ fn run_single_automated_seat(
                     },
                 })
         };
-        let (local_thinking_budget, local_reasoning_budget) =
-            match config.local_reasoning_budget_key {
-                LocalReasoningBudgetKey::ThinkingTokenBudget => (local_budget, None),
-                LocalReasoningBudgetKey::ReasoningBudgetTokens => (None, local_budget),
-            };
+        let (local_thinking_budget, local_reasoning_budget, local_custom_budget) =
+            resolve_local_reasoning_budget_wire_fields(
+                seat.reasoning
+                    .and_then(|r| r.local_reasoning_budget_key.as_deref()),
+                config.local_reasoning_budget_key,
+                local_budget,
+            );
         let apply_template_body = if eval_local {
             let tpl_wire = ApplyTemplateRequestWire {
                 messages: &messages,
@@ -6594,7 +6911,7 @@ fn run_single_automated_seat(
                 include_reasoning: local_include_reasoning,
                 tools: request_tools,
             };
-            let Ok(encoded) = serde_json::to_string(&tpl_wire) else {
+            let Ok(encoded) = encode_wire_with_custom_budget(&tpl_wire, local_custom_budget) else {
                 return SeatOutcome::SeatError {
                     detail: "failed to encode apply-template request".to_owned(),
                 };
@@ -6603,11 +6920,20 @@ fn run_single_automated_seat(
         } else {
             None
         };
+        let round_max_tokens = if schema_commit_mode {
+            seat.schema_commit_max_output_tokens
+                .unwrap_or(seat.max_output_tokens)
+        } else if request_tools.is_some() {
+            seat.tool_round_max_output_tokens
+                .unwrap_or(seat.max_output_tokens)
+        } else {
+            seat.max_output_tokens
+        };
         let request_wire = ChatCompletionRequestWire {
             model: seat.model,
             messages,
             temperature: seat.temperature,
-            max_tokens: seat.max_output_tokens,
+            max_tokens: round_max_tokens,
             response_format: response_format_wire,
             reasoning: or_reasoning,
             reasoning_effort: local_effort,
@@ -6620,7 +6946,8 @@ fn run_single_automated_seat(
             logprobs: logprobs_wire,
             top_logprobs: top_logprobs_wire,
         };
-        let Ok(request_body) = serde_json::to_string(&request_wire) else {
+        let Ok(request_body) = encode_wire_with_custom_budget(&request_wire, local_custom_budget)
+        else {
             return SeatOutcome::SeatError {
                 detail: "failed to encode chat-completion request".to_owned(),
             };
@@ -6781,6 +7108,7 @@ fn run_single_automated_seat(
             };
 
             let all_keys = merged_redaction_keys(redaction_key, &config.extra_redaction_keys);
+            let round_started = Instant::now();
 
             let prompt_token_meta = if let Some(ref tpl_body) = apply_template_body {
                 match prepare_eval_local_prompt_telemetry(
@@ -6788,13 +7116,19 @@ fn run_single_automated_seat(
                     seat.endpoint_url,
                     seat.tokenize_url,
                     tpl_body,
+                    round_started,
                     seat.timeout,
                     &all_keys,
+                    guild,
+                    attempt,
+                    trigger,
+                    diag_sink,
                 ) {
                     Ok(meta) => Some(meta),
                     Err(detail) => {
                         return finish_eval_prompt_prep_error(
                             ledger,
+                            calls_path,
                             config,
                             guild,
                             seat,
@@ -6803,7 +7137,10 @@ fn run_single_automated_seat(
                             &request_body_sha256,
                             &reservation_id,
                             detail,
+                            round_started.elapsed(),
                             redaction_key,
+                            &all_keys,
+                            diag_sink,
                         );
                     }
                 }
@@ -6811,6 +7148,14 @@ fn run_single_automated_seat(
                 None
             };
 
+            let pre_call_elapsed = round_started.elapsed();
+            let chat_timeout = seat.timeout.saturating_sub(pre_call_elapsed);
+            let late_grace = compute_late_grace(
+                seat.cost_unit,
+                chat_timeout,
+                pre_call_elapsed,
+                seat.max_per_call_spend,
+            );
             diag_log(diag_sink, LogLevel::Debug, || {
                 format!(
                     "transport=dispatch seat={guild} backend={} endpoint={} attempt={attempt} trigger={trigger} timeout_ms={} reservation_id={reservation_id}",
@@ -6820,17 +7165,21 @@ fn run_single_automated_seat(
                         &all_keys,
                         MAX_REDACTION_SCAN_BYTES
                     ),
-                    seat.timeout.as_millis()
+                    chat_timeout.as_millis()
                 )
             });
 
-            let (call_result, elapsed) = raw_reply_gate::call_with_wall_timeout(
+            let (call_result, _, pre_grace_elapsed) = raw_reply_gate::call_with_wall_timeout(
                 transport,
                 seat.endpoint_url,
                 &request_body,
-                seat.timeout,
+                chat_timeout,
+                late_grace,
                 &all_keys,
             );
+            let elapsed = round_started.elapsed();
+            let pre_grace_wall_secs =
+                pre_grace_elapsed.map(|d| pre_call_elapsed.saturating_add(d).as_secs_f64());
             let latency_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
             let wall_secs = elapsed.as_secs_f64();
             let exclude_thinking = seat.reasoning.map(|r| r.exclude_from_transcript);
@@ -7407,6 +7756,13 @@ fn run_single_automated_seat(
                         wall_secs,
                         seat.max_per_call_spend,
                     );
+                    let record_over_estimate = should_record_over_estimate_for_delivery_failure(
+                        seat.cost_unit,
+                        is_late_reply,
+                        over_estimate,
+                        pre_grace_wall_secs,
+                        seat.max_per_call_spend,
+                    );
                     let is_schema_commit_transition = local_tools_suppressed_response_format
                         && !schema_commit_mode
                         && !is_late_reply
@@ -7417,6 +7773,7 @@ fn run_single_automated_seat(
                             discarded_reply.as_ref(),
                         );
                     let is_final_attempt = config.eval_mode || attempt == 2;
+                    let schema_commit_reason = reason.clone();
                     let planned_outcome = if is_late_reply {
                         "LATE_DISCARDED"
                     } else if over_estimate {
@@ -7504,6 +7861,18 @@ fn run_single_automated_seat(
                             seat.max_per_call_spend, seat.cost_unit
                         )
                     });
+                    if is_schema_commit_transition {
+                        diag_log(diag_sink, LogLevel::Normal, || {
+                            format!(
+                                "schema_commit_transition seat={guild} round_index={tool_round_index} attempt={attempt} trigger_reason={}",
+                                redact_secrets_multi_with_limit(
+                                    &schema_commit_reason,
+                                    &all_keys,
+                                    MAX_REDACTION_SCAN_BYTES
+                                )
+                            )
+                        });
+                    }
                     {
                         let mut guard = ledger.lock().unwrap_or_else(|p| p.into_inner());
                         if let Some(ref err) = store_failure {
@@ -7513,7 +7882,7 @@ fn run_single_automated_seat(
                             &reservation_id,
                             seat.max_per_call_spend,
                             &entry,
-                            over_estimate,
+                            record_over_estimate,
                             redaction_key,
                         ) {
                             return SeatOutcome::SeatError {
@@ -7641,9 +8010,36 @@ fn run_single_automated_seat(
                             };
                             (true, Some(tool_body))
                         };
-                        wire_tool_messages.push((call.id.clone(), result_wire_json.clone()));
+                        let (wire_id, collision_probes) =
+                            if seat_uses_9char_alnum_tool_call_id(seat) {
+                                normalize_local_wire_tool_call_id_unique_with_probes(
+                                    &call.id,
+                                    &mut used_local_wire_tool_call_ids,
+                                )
+                            } else {
+                                (call.id.clone(), 0)
+                            };
+                        if wire_id != call.id {
+                            diag_log(diag_sink, LogLevel::Verbose, || {
+                                let safe_raw = redact_secrets_multi_with_limit(
+                                    &call.id,
+                                    &all_keys,
+                                    MAX_REDACTION_SCAN_BYTES,
+                                );
+                                let safe_wire = redact_secrets_multi_with_limit(
+                                    &wire_id,
+                                    &all_keys,
+                                    MAX_REDACTION_SCAN_BYTES,
+                                );
+                                format!(
+                                    "local_tool_call_id_rewritten seat={guild} round_index={tool_round_index} attempt={attempt} call_index={call_idx} raw_id={safe_raw} wire_id={safe_wire} collision_probes={collision_probes}"
+                                )
+                            });
+                        }
+                        wire_tool_messages.push((wire_id.clone(), result_wire_json.clone()));
 
                         let (scrubbed_id, c_id) = scrub_string_full(&call.id, &all_keys);
+                        let (scrubbed_wire_id, c_wire_id) = scrub_string_full(&wire_id, &all_keys);
                         let (scrubbed_kind, c_kind) = scrub_string_full(&call.kind, &all_keys);
                         let (scrubbed_name, c_name) =
                             scrub_string_full(&call.function.name, &all_keys);
@@ -7652,9 +8048,11 @@ fn run_single_automated_seat(
                         let (scrubbed_raw_call, c_raw) = scrub_json_value_full(call_val, &all_keys);
                         let (scrubbed_res_wire, c_res) =
                             scrub_opt_string_full(result_wire_json, &all_keys);
-                        if c_id || c_kind || c_name || c_args || c_raw || c_res {
+                        if c_id || c_wire_id || c_kind || c_name || c_args || c_raw || c_res {
                             record_redacted = true;
                         }
+                        let recorded_wire_id =
+                            (scrubbed_wire_id != scrubbed_id).then_some(scrubbed_wire_id);
                         let call_json_bytes =
                             serde_json::to_string(&scrubbed_raw_call).unwrap_or_default();
                         received_wire_vals.push(scrubbed_raw_call.clone());
@@ -7664,6 +8062,7 @@ fn run_single_automated_seat(
                         saved_calls.push(SavedToolRoundCall {
                             call_index: call_idx,
                             id: scrubbed_id,
+                            wire_id: recorded_wire_id,
                             kind: scrubbed_kind,
                             name: scrubbed_name,
                             arguments_sha256: sha256_hex(scrubbed_args.as_bytes()),
@@ -7675,6 +8074,7 @@ fn run_single_automated_seat(
                             result_wire_json: scrubbed_res_wire,
                         });
                         let mut echoed_call = call;
+                        echoed_call.id = wire_id;
                         if seat.backend_kind == BackendKind::Local
                             && !matches!(
                                 serde_json::from_str::<serde_json::Value>(
@@ -7879,6 +8279,44 @@ fn run_single_automated_seat(
     }
 }
 
+fn compute_late_grace(
+    cost_unit: CostUnit,
+    chat_timeout: Duration,
+    pre_call_elapsed: Duration,
+    max_per_call_spend: f64,
+) -> Duration {
+    match cost_unit {
+        CostUnit::Credits => {
+            Duration::from_millis(250).max(chat_timeout.min(Duration::from_millis(500)))
+        }
+        CostUnit::GpuSeconds => {
+            let max_spend =
+                Duration::try_from_secs_f64(max_per_call_spend).unwrap_or(Duration::MAX);
+            let remaining_gpu_margin =
+                max_spend.saturating_sub(pre_call_elapsed.saturating_add(chat_timeout));
+            (chat_timeout / 10)
+                .min(remaining_gpu_margin / 2)
+                .min(Duration::from_millis(25))
+        }
+    }
+}
+
+fn should_record_over_estimate_for_delivery_failure(
+    cost_unit: CostUnit,
+    is_late_reply: bool,
+    over_estimate: bool,
+    pre_grace_wall_secs: Option<f64>,
+    max_per_call_spend: f64,
+) -> bool {
+    if !over_estimate {
+        return false;
+    }
+    let late_grace_only_overrun = cost_unit == CostUnit::GpuSeconds
+        && is_late_reply
+        && pre_grace_wall_secs.is_some_and(|w| w <= max_per_call_spend + CAP_EPSILON);
+    !late_grace_only_overrun
+}
+
 fn compute_call_accounting(
     cost_unit: CostUnit,
     usage_cost: Option<f64>,
@@ -8011,19 +8449,36 @@ fn derive_apply_template_url(
     Ok(format!("{origin}/apply-template"))
 }
 
+fn remaining_round_budget(round_started: Instant, total_timeout: Duration) -> Duration {
+    total_timeout.saturating_sub(round_started.elapsed())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prepare_eval_local_prompt_telemetry(
     transport: &dyn Transport,
     endpoint_url: &str,
     tokenize_url: Option<&str>,
     apply_template_body: &str,
-    timeout: Duration,
+    round_started: Instant,
+    total_timeout: Duration,
     redaction_keys: &[ApiKey],
+    guild: &str,
+    attempt: u8,
+    trigger: &str,
+    diag_sink: Option<&RelayDiagSink>,
 ) -> Result<PromptTokenizeMeta, String> {
     let tok_url = tokenize_url
         .ok_or_else(|| "PROMPT_TOKENIZE_FAILED: local seat missing /tokenize URL".to_owned())?;
     let tpl_url = derive_apply_template_url(endpoint_url, Some(tok_url))?;
+    let rem_1 = remaining_round_budget(round_started, total_timeout);
+    if rem_1.is_zero() {
+        return Err(
+            "PROMPT_TEMPLATE_FAILED: first /apply-template call skipped (round timeout budget exhausted)"
+                .to_owned(),
+        );
+    }
     let rendered_1 = transport
-        .apply_template(&tpl_url, apply_template_body, timeout)
+        .apply_template(&tpl_url, apply_template_body, rem_1)
         .map_err(|e| {
             let safe = redact_secrets_multi_with_limit(
                 &e.to_string(),
@@ -8032,8 +8487,15 @@ fn prepare_eval_local_prompt_telemetry(
             );
             format!("PROMPT_TEMPLATE_FAILED: first /apply-template call failed: {safe}")
         })?;
+    let rem_2 = remaining_round_budget(round_started, total_timeout);
+    if rem_2.is_zero() {
+        return Err(
+            "PROMPT_TEMPLATE_FAILED: second /apply-template call skipped (round timeout budget exhausted)"
+                .to_owned(),
+        );
+    }
     let rendered_2 = transport
-        .apply_template(&tpl_url, apply_template_body, timeout)
+        .apply_template(&tpl_url, apply_template_body, rem_2)
         .map_err(|e| {
             let safe = redact_secrets_multi_with_limit(
                 &e.to_string(),
@@ -8048,8 +8510,15 @@ fn prepare_eval_local_prompt_telemetry(
                 .to_owned(),
         );
     }
+    let rem_tok = remaining_round_budget(round_started, total_timeout);
+    if rem_tok.is_zero() {
+        return Err(
+            "PROMPT_TOKENIZE_FAILED: /tokenize call skipped (round timeout budget exhausted)"
+                .to_owned(),
+        );
+    }
     let token_ids = transport
-        .tokenize_prompt(tok_url, &rendered_1, true, true, timeout)
+        .tokenize_prompt(tok_url, &rendered_1, true, true, rem_tok)
         .map_err(|e| {
             let safe = redact_secrets_multi_with_limit(
                 &e.to_string(),
@@ -8063,8 +8532,16 @@ fn prepare_eval_local_prompt_telemetry(
     }
     let token_bytes = serde_json::to_vec(&token_ids)
         .map_err(|e| format!("PROMPT_TOKENIZE_FAILED: failed to serialize token IDs: {e}"))?;
+    let sha256 = sha256_hex(&token_bytes);
+    let prep_elapsed_ms = u64::try_from(round_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    diag_log(diag_sink, LogLevel::Verbose, || {
+        format!(
+            "eval_prompt_prep seat={guild} attempt={attempt} trigger={trigger} prompt_tokens={} prompt_token_ids_sha256={sha256} elapsed_ms={prep_elapsed_ms}",
+            token_ids.len()
+        )
+    });
     Ok(PromptTokenizeMeta {
-        sha256: sha256_hex(&token_bytes),
+        sha256,
         count: token_ids.len(),
         source: PROMPT_TOKEN_IDS_SOURCE_SERVER_TOKENIZE,
         template_check: PROMPT_TEMPLATE_CHECK_DOUBLE_APPLY_EQUAL,
@@ -8074,6 +8551,7 @@ fn prepare_eval_local_prompt_telemetry(
 #[allow(clippy::too_many_arguments)]
 fn finish_eval_prompt_prep_error(
     ledger: &Mutex<CallLedger<'_>>,
+    calls_path: &Path,
     config: &TurnConfig,
     guild: &str,
     seat: &AutomatedSeatView<'_>,
@@ -8082,10 +8560,27 @@ fn finish_eval_prompt_prep_error(
     request_body_sha256: &str,
     reservation_id: &str,
     detail: String,
+    elapsed: Duration,
     redaction_key: Option<&ApiKey>,
+    all_keys: &[ApiKey],
+    diag_sink: Option<&RelayDiagSink>,
 ) -> SeatOutcome {
+    let wall_secs = elapsed.as_secs_f64();
+    let latency_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     let (valid_cost, charged_credits, over_estimate, _) =
-        compute_call_accounting(seat.cost_unit, None, 0.0, seat.max_per_call_spend);
+        compute_call_accounting(seat.cost_unit, None, wall_secs, seat.max_per_call_spend);
+    let outcome = if over_estimate {
+        "COST_OVER_ESTIMATE"
+    } else {
+        "PROMPT_PREP_ERROR"
+    };
+    diag_log(diag_sink, LogLevel::Normal, || {
+        let safe_detail =
+            redact_secrets_multi_with_limit(&detail, all_keys, MAX_REDACTION_SCAN_BYTES);
+        format!(
+            "eval_prompt_prep_failed seat={guild} attempt={attempt} trigger={trigger} outcome={outcome} latency_ms={latency_ms} detail={safe_detail}"
+        )
+    });
     let mut entry = refused_call_entry(
         config,
         guild,
@@ -8094,23 +8589,37 @@ fn finish_eval_prompt_prep_error(
         seat.model,
         request_body_sha256,
         seat.cost_unit,
-        "harness",
+        outcome,
         detail.clone(),
     );
-    entry.wall_secs = Some(0.0);
+    entry.wall_secs = Some(wall_secs);
+    entry.latency_ms = latency_ms;
     entry.cost = valid_cost;
     entry.charged_credits = charged_credits;
     entry.reservation_id = Some(reservation_id.to_owned());
-    let mut guard = ledger.lock().unwrap_or_else(|p| p.into_inner());
-    if let Err(e) = guard.finish_call_and_record(
-        reservation_id,
-        seat.max_per_call_spend,
-        &entry,
-        over_estimate,
-        redaction_key,
-    ) {
-        return SeatOutcome::SeatError {
-            detail: e.to_string(),
+    {
+        let mut guard = ledger.lock().unwrap_or_else(|p| p.into_inner());
+        if let Err(e) = guard.finish_call_and_record(
+            reservation_id,
+            seat.max_per_call_spend,
+            &entry,
+            over_estimate,
+            redaction_key,
+        ) {
+            return SeatOutcome::SeatError {
+                detail: e.to_string(),
+            };
+        }
+        if let Some(lock_err) = &guard.lock_compromised {
+            return SeatOutcome::SeatError {
+                detail: lock_err.to_string(),
+            };
+        }
+    }
+    if over_estimate {
+        return SeatOutcome::CostOverEstimateRefused {
+            calls_path: calls_path.to_path_buf(),
+            request_body_sha256: request_body_sha256.to_owned(),
         };
     }
     SeatOutcome::SeatError { detail }
@@ -8138,10 +8647,22 @@ mod raw_reply_gate {
         url: &str,
         body: &str,
         timeout: Duration,
+        late_grace: Duration,
         redaction_keys: &[ApiKey],
-    ) -> (CallTransportResult, Duration) {
+    ) -> (CallTransportResult, Duration, Option<Duration>) {
+        if timeout.is_zero() {
+            return (
+                CallTransportResult(CallTransportInner::TimedOut),
+                Duration::ZERO,
+                Some(Duration::ZERO),
+            );
+        }
         let start = Instant::now();
         let (tx, rx) = mpsc::channel();
+        // `run_turn` takes non-`'static` `&dyn Transport` under `#![forbid(unsafe_code)]`, so
+        // `std::thread::scope` bounds the worker borrow while cooperative HTTP timeouts in
+        // `LocalOpenAiTransport` and bounded `late_grace` prevent timed-out local calls from
+        // overrunning `max_gpu_secs_per_call`.
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 let res = match catch_unwind(AssertUnwindSafe(|| {
@@ -8165,15 +8686,27 @@ mod raw_reply_gate {
                 let _ = tx.send(res);
             });
 
-            let outcome = match rx.recv_timeout(timeout) {
-                Ok(res) => CallTransportInner::OnTime(res),
-                Err(mpsc::RecvTimeoutError::Timeout) => match rx.recv() {
-                    Ok(Ok(late_resp)) => CallTransportInner::Late(late_resp),
-                    _ => CallTransportInner::TimedOut,
-                },
-                Err(mpsc::RecvTimeoutError::Disconnected) => CallTransportInner::TimedOut,
+            let (outcome, pre_grace_elapsed) = match rx.recv_timeout(timeout) {
+                Ok(res) => (CallTransportInner::OnTime(res), None),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let pre_grace = start.elapsed();
+                    let inner = if late_grace.is_zero() {
+                        CallTransportInner::TimedOut
+                    } else {
+                        match rx.recv_timeout(late_grace) {
+                            Ok(Ok(late_resp)) => CallTransportInner::Late(late_resp),
+                            _ => CallTransportInner::TimedOut,
+                        }
+                    };
+                    (inner, Some(pre_grace))
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => (CallTransportInner::TimedOut, None),
             };
-            (CallTransportResult(outcome), start.elapsed())
+            (
+                CallTransportResult(outcome),
+                start.elapsed(),
+                pre_grace_elapsed,
+            )
         })
     }
 
@@ -9197,6 +9730,110 @@ fn value_matches_json_type(value: &serde_json::Value, expected_type: &str) -> bo
     }
 }
 
+#[derive(Default)]
+struct EvaluatedAnnotations {
+    evaluated_props: HashSet<String>,
+    evaluated_all_props: bool,
+    evaluated_items: HashSet<usize>,
+    evaluated_all_items: bool,
+}
+
+impl EvaluatedAnnotations {
+    fn merge_from(&mut self, other: EvaluatedAnnotations) {
+        if other.evaluated_all_props {
+            self.evaluated_all_props = true;
+        }
+        self.evaluated_props.extend(other.evaluated_props);
+        if other.evaluated_all_items {
+            self.evaluated_all_items = true;
+        }
+        self.evaluated_items.extend(other.evaluated_items);
+    }
+}
+
+fn json_values_schema_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    match (a, b) {
+        (serde_json::Value::Number(na), serde_json::Value::Number(nb)) => {
+            match (na.as_i64(), nb.as_i64()) {
+                (Some(ia), Some(ib)) => ia == ib,
+                _ => match (na.as_u64(), nb.as_u64()) {
+                    (Some(ua), Some(ub)) => ua == ub,
+                    _ => na
+                        .as_f64()
+                        .zip(nb.as_f64())
+                        .is_some_and(|(fa, fb)| fa == fb),
+                },
+            }
+        }
+        (serde_json::Value::Array(aa), serde_json::Value::Array(ab)) => {
+            aa.len() == ab.len()
+                && aa
+                    .iter()
+                    .zip(ab.iter())
+                    .all(|(x, y)| json_values_schema_equal(x, y))
+        }
+        (serde_json::Value::Object(oa), serde_json::Value::Object(ob)) => {
+            oa.len() == ob.len()
+                && oa
+                    .iter()
+                    .all(|(k, va)| ob.get(k).is_some_and(|vb| json_values_schema_equal(va, vb)))
+        }
+        _ => a == b,
+    }
+}
+
+fn schema_number_f64(v: &serde_json::Value) -> Option<f64> {
+    v.as_f64().filter(|x| x.is_finite())
+}
+
+fn number_lt_bound(val: &serde_json::Value, bound: &serde_json::Value) -> bool {
+    if let (Some(vi), Some(bi)) = (val.as_i64(), bound.as_i64()) {
+        return vi < bi;
+    }
+    if let (Some(vu), Some(bu)) = (val.as_u64(), bound.as_u64()) {
+        return vu < bu;
+    }
+    schema_number_f64(val)
+        .zip(schema_number_f64(bound))
+        .is_some_and(|(v, b)| v < b)
+}
+
+fn number_gt_bound(val: &serde_json::Value, bound: &serde_json::Value) -> bool {
+    if let (Some(vi), Some(bi)) = (val.as_i64(), bound.as_i64()) {
+        return vi > bi;
+    }
+    if let (Some(vu), Some(bu)) = (val.as_u64(), bound.as_u64()) {
+        return vu > bu;
+    }
+    schema_number_f64(val)
+        .zip(schema_number_f64(bound))
+        .is_some_and(|(v, b)| v > b)
+}
+
+fn number_le_bound(val: &serde_json::Value, bound: &serde_json::Value) -> bool {
+    if let (Some(vi), Some(bi)) = (val.as_i64(), bound.as_i64()) {
+        return vi <= bi;
+    }
+    if let (Some(vu), Some(bu)) = (val.as_u64(), bound.as_u64()) {
+        return vu <= bu;
+    }
+    schema_number_f64(val)
+        .zip(schema_number_f64(bound))
+        .is_some_and(|(v, b)| v <= b)
+}
+
+fn number_ge_bound(val: &serde_json::Value, bound: &serde_json::Value) -> bool {
+    if let (Some(vi), Some(bi)) = (val.as_i64(), bound.as_i64()) {
+        return vi >= bi;
+    }
+    if let (Some(vu), Some(bu)) = (val.as_u64(), bound.as_u64()) {
+        return vu >= bu;
+    }
+    schema_number_f64(val)
+        .zip(schema_number_f64(bound))
+        .is_some_and(|(v, b)| v >= b)
+}
+
 fn validate_json_value_against_schema(
     value: &serde_json::Value,
     schema: &serde_json::Value,
@@ -9205,19 +9842,33 @@ fn validate_json_value_against_schema(
     active_refs: &mut Vec<String>,
     depth: usize,
 ) -> Result<(), String> {
+    validate_json_value_with_annotations(value, schema, root_schema, path, active_refs, depth)
+        .map(|_| ())
+}
+
+fn validate_json_value_with_annotations(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+    root_schema: &serde_json::Value,
+    path: &str,
+    active_refs: &mut Vec<String>,
+    depth: usize,
+) -> Result<EvaluatedAnnotations, String> {
     if depth > 128 {
         return Err(format!(
             "'{path}' exceeded maximum schema validation recursion depth"
         ));
     }
     let schema_obj = match schema {
-        serde_json::Value::Bool(true) => return Ok(()),
+        serde_json::Value::Bool(true) => return Ok(EvaluatedAnnotations::default()),
         serde_json::Value::Bool(false) => {
             return Err(format!("'{path}' rejected by false schema"));
         }
         serde_json::Value::Object(map) => map,
-        _ => return Ok(()),
+        _ => return Ok(EvaluatedAnnotations::default()),
     };
+
+    let mut annotations = EvaluatedAnnotations::default();
 
     if let Some(ref_val) = schema_obj.get("$ref") {
         let Some(ref_str) = ref_val.as_str() else {
@@ -9229,7 +9880,7 @@ fn validate_json_value_against_schema(
         let target = resolve_local_schema_ref(root_schema, ref_str)
             .ok_or_else(|| format!("'{path}' could not resolve local $ref '{ref_str}'"))?;
         active_refs.push(ref_str.to_owned());
-        let res = validate_json_value_against_schema(
+        let res = validate_json_value_with_annotations(
             value,
             target,
             root_schema,
@@ -9238,20 +9889,27 @@ fn validate_json_value_against_schema(
             depth + 1,
         );
         active_refs.pop();
-        res?;
+        annotations.merge_from(res?);
     }
+
+    let nullable_true = schema_obj
+        .get("nullable")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
 
     match schema_obj.get("type") {
         Some(serde_json::Value::String(expected_type)) => {
-            if !value_matches_json_type(value, expected_type) {
+            if !(nullable_true && value.is_null()) && !value_matches_json_type(value, expected_type)
+            {
                 return Err(format!("'{path}' expected JSON type '{expected_type}'"));
             }
         }
         Some(serde_json::Value::Array(type_list)) => {
-            let matches_any = type_list
-                .iter()
-                .filter_map(|v| v.as_str())
-                .any(|t| value_matches_json_type(value, t));
+            let matches_any = (nullable_true && value.is_null())
+                || type_list
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .any(|t| value_matches_json_type(value, t));
             if !matches_any {
                 return Err(format!("'{path}' did not match any expected JSON type"));
             }
@@ -9260,28 +9918,150 @@ fn validate_json_value_against_schema(
     }
 
     if let Some(expected_const) = schema_obj.get("const")
-        && value != expected_const
+        && !json_values_schema_equal(value, expected_const)
     {
         return Err(format!("'{path}' value does not match schema const"));
     }
 
     if let Some(allowed) = schema_obj.get("enum").and_then(|v| v.as_array())
-        && !allowed.contains(value)
+        && !allowed
+            .iter()
+            .any(|cand| json_values_schema_equal(value, cand))
     {
         return Err(format!("'{path}' value not in schema enum"));
     }
 
-    if let Some(s) = value.as_str()
-        && let Some(pat) = schema_obj.get("pattern").and_then(|v| v.as_str())
-    {
-        let matched = schema_regex_matches(pat, s)
-            .map_err(|e| format!("'{path}' invalid schema regex '{pat}': {e}"))?;
-        if !matched {
-            return Err(format!("'{path}' string did not match pattern '{pat}'"));
+    if value.is_number() {
+        if let Some(min_v) = schema_obj.get("minimum") {
+            let exclusive_flag = schema_obj
+                .get("exclusiveMinimum")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            if exclusive_flag {
+                if number_le_bound(value, min_v) {
+                    return Err(format!(
+                        "'{path}' number must be strictly greater than minimum {min_v}"
+                    ));
+                }
+            } else if number_lt_bound(value, min_v) {
+                return Err(format!("'{path}' number is less than minimum {min_v}"));
+            }
+        }
+        if let Some(ex_min_v) = schema_obj.get("exclusiveMinimum").filter(|v| v.is_number())
+            && number_le_bound(value, ex_min_v)
+        {
+            return Err(format!(
+                "'{path}' number must be strictly greater than exclusiveMinimum {ex_min_v}"
+            ));
+        }
+        if let Some(max_v) = schema_obj.get("maximum") {
+            let exclusive_flag = schema_obj
+                .get("exclusiveMaximum")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            if exclusive_flag {
+                if number_ge_bound(value, max_v) {
+                    return Err(format!(
+                        "'{path}' number must be strictly less than maximum {max_v}"
+                    ));
+                }
+            } else if number_gt_bound(value, max_v) {
+                return Err(format!("'{path}' number exceeds maximum {max_v}"));
+            }
+        }
+        if let Some(ex_max_v) = schema_obj.get("exclusiveMaximum").filter(|v| v.is_number())
+            && number_ge_bound(value, ex_max_v)
+        {
+            return Err(format!(
+                "'{path}' number must be strictly less than exclusiveMaximum {ex_max_v}"
+            ));
+        }
+        if let Some(mo_val) = schema_obj.get("multipleOf") {
+            let matches_mult = if let (Some(vi), Some(di)) = (value.as_i64(), mo_val.as_i64()) {
+                di > 0 && vi % di == 0
+            } else if let (Some(vu), Some(du)) = (value.as_u64(), mo_val.as_u64()) {
+                du > 0 && vu % du == 0
+            } else if let (Some(vf), Some(df)) =
+                (schema_number_f64(value), schema_number_f64(mo_val))
+            {
+                if df > 0.0 {
+                    let q = vf / df;
+                    q.is_finite() && (q - q.round()).abs() <= 1e-9 * q.abs().max(1.0)
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+            if !matches_mult {
+                return Err(format!("'{path}' number is not a multipleOf {mo_val}"));
+            }
+        }
+    }
+
+    if let Some(s) = value.as_str() {
+        let char_len = u64::try_from(s.chars().count()).unwrap_or(u64::MAX);
+        if let Some(min_len) = schema_obj
+            .get("minLength")
+            .and_then(serde_json::Value::as_u64)
+            && char_len < min_len
+        {
+            return Err(format!(
+                "'{path}' string length {char_len} is shorter than minLength {min_len}"
+            ));
+        }
+        if let Some(max_len) = schema_obj
+            .get("maxLength")
+            .and_then(serde_json::Value::as_u64)
+            && char_len > max_len
+        {
+            return Err(format!(
+                "'{path}' string length {char_len} exceeds maxLength {max_len}"
+            ));
+        }
+        if let Some(pat) = schema_obj.get("pattern").and_then(|v| v.as_str()) {
+            let matched = schema_regex_matches(pat, s)
+                .map_err(|e| format!("'{path}' invalid schema regex '{pat}': {e}"))?;
+            if !matched {
+                return Err(format!("'{path}' string did not match pattern '{pat}'"));
+            }
         }
     }
 
     if let Some(arr) = value.as_array() {
+        let arr_len = u64::try_from(arr.len()).unwrap_or(u64::MAX);
+        if let Some(min_items) = schema_obj
+            .get("minItems")
+            .and_then(serde_json::Value::as_u64)
+            && arr_len < min_items
+        {
+            return Err(format!(
+                "'{path}' array length {arr_len} is less than minItems {min_items}"
+            ));
+        }
+        if let Some(max_items) = schema_obj
+            .get("maxItems")
+            .and_then(serde_json::Value::as_u64)
+            && arr_len > max_items
+        {
+            return Err(format!(
+                "'{path}' array length {arr_len} exceeds maxItems {max_items}"
+            ));
+        }
+        if schema_obj
+            .get("uniqueItems")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            for (i, left) in arr.iter().enumerate() {
+                for right in arr.iter().skip(i + 1) {
+                    if json_values_schema_equal(left, right) {
+                        return Err(format!("'{path}' array violates uniqueItems constraint"));
+                    }
+                }
+            }
+        }
+
         let mut items_start = 0usize;
         if let Some(prefix_arr) = schema_obj.get("prefixItems").and_then(|v| v.as_array()) {
             for (idx, item_schema) in prefix_arr.iter().enumerate() {
@@ -9296,6 +10076,7 @@ fn validate_json_value_against_schema(
                         &mut child_refs,
                         depth + 1,
                     )?;
+                    annotations.evaluated_items.insert(idx);
                 }
             }
             items_start = prefix_arr.len();
@@ -9315,6 +10096,7 @@ fn validate_json_value_against_schema(
                                 &mut child_refs,
                                 depth + 1,
                             )?;
+                            annotations.evaluated_items.insert(idx);
                         }
                     }
                     if let Some(add_items_schema) = schema_obj.get("additionalItems") {
@@ -9329,6 +10111,7 @@ fn validate_json_value_against_schema(
                                 &mut child_refs,
                                 depth + 1,
                             )?;
+                            annotations.evaluated_items.insert(idx);
                         }
                     }
                 }
@@ -9344,13 +10127,75 @@ fn validate_json_value_against_schema(
                             &mut child_refs,
                             depth + 1,
                         )?;
+                        annotations.evaluated_items.insert(idx);
+                    }
+                    if items_start == 0 {
+                        annotations.evaluated_all_items = true;
                     }
                 }
             }
         }
+        if let Some(contains_schema) = schema_obj.get("contains") {
+            let mut matched_indices = Vec::new();
+            for (idx, elem) in arr.iter().enumerate() {
+                let elem_path = format!("{path}[{idx}]");
+                let mut child_refs = Vec::new();
+                if validate_json_value_against_schema(
+                    elem,
+                    contains_schema,
+                    root_schema,
+                    &elem_path,
+                    &mut child_refs,
+                    depth + 1,
+                )
+                .is_ok()
+                {
+                    matched_indices.push(idx);
+                }
+            }
+            let min_contains = schema_obj
+                .get("minContains")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1);
+            let match_count = u64::try_from(matched_indices.len()).unwrap_or(u64::MAX);
+            if match_count < min_contains {
+                return Err(format!(
+                    "'{path}' matched contains {match_count} times, fewer than {min_contains}"
+                ));
+            }
+            if let Some(max_contains) = schema_obj
+                .get("maxContains")
+                .and_then(serde_json::Value::as_u64)
+                && match_count > max_contains
+            {
+                return Err(format!(
+                    "'{path}' matched contains {match_count} times, exceeding maxContains {max_contains}"
+                ));
+            }
+            annotations.evaluated_items.extend(matched_indices);
+        }
     }
 
     if let Some(obj) = value.as_object() {
+        let obj_len = u64::try_from(obj.len()).unwrap_or(u64::MAX);
+        if let Some(min_props) = schema_obj
+            .get("minProperties")
+            .and_then(serde_json::Value::as_u64)
+            && obj_len < min_props
+        {
+            return Err(format!(
+                "'{path}' object has {obj_len} properties, fewer than minProperties {min_props}"
+            ));
+        }
+        if let Some(max_props) = schema_obj
+            .get("maxProperties")
+            .and_then(serde_json::Value::as_u64)
+            && obj_len > max_props
+        {
+            return Err(format!(
+                "'{path}' object has {obj_len} properties, exceeding maxProperties {max_props}"
+            ));
+        }
         if let Some(req_list) = schema_obj.get("required").and_then(|v| v.as_array()) {
             for req_key in req_list.iter().filter_map(|v| v.as_str()) {
                 if !obj.contains_key(req_key) {
@@ -9382,14 +10227,16 @@ fn validate_json_value_against_schema(
         {
             for (trigger_key, dep_schema) in dep_schema_map {
                 if obj.contains_key(trigger_key) {
-                    validate_json_value_against_schema(
+                    let mut dep_refs = active_refs.clone();
+                    let dep_ann = validate_json_value_with_annotations(
                         value,
                         dep_schema,
                         root_schema,
                         path,
-                        active_refs,
+                        &mut dep_refs,
                         depth + 1,
                     )?;
+                    annotations.merge_from(dep_ann);
                 }
             }
         }
@@ -9427,6 +10274,7 @@ fn validate_json_value_against_schema(
                     &mut child_refs,
                     depth + 1,
                 )?;
+                annotations.evaluated_props.insert(k.clone());
             }
             if let Some(pat_map) = pat_props_opt {
                 for (pat, sub_schema) in pat_map {
@@ -9444,6 +10292,7 @@ fn validate_json_value_against_schema(
                             &mut child_refs,
                             depth + 1,
                         )?;
+                        annotations.evaluated_props.insert(k.clone());
                     }
                 }
             }
@@ -9452,7 +10301,10 @@ fn validate_json_value_against_schema(
                     Some(serde_json::Value::Bool(false)) => {
                         return Err(format!("'{path}' contains disallowed property '{k}'"));
                     }
-                    Some(serde_json::Value::Bool(true)) | None => {}
+                    Some(serde_json::Value::Bool(true)) => {
+                        annotations.evaluated_props.insert(k.clone());
+                    }
+                    None => {}
                     Some(add_schema) => {
                         let mut child_refs = Vec::new();
                         validate_json_value_against_schema(
@@ -9463,18 +10315,246 @@ fn validate_json_value_against_schema(
                             &mut child_refs,
                             depth + 1,
                         )?;
+                        annotations.evaluated_props.insert(k.clone());
                     }
                 }
             }
         }
+        if matches!(
+            add_props_opt,
+            Some(serde_json::Value::Bool(_)) | Some(serde_json::Value::Object(_))
+        ) {
+            annotations.evaluated_all_props = true;
+        }
     }
-    Ok(())
+
+    if let Some(all_of) = schema_obj.get("allOf").and_then(|v| v.as_array()) {
+        for sub_schema in all_of {
+            let mut sub_refs = active_refs.clone();
+            let sub_ann = validate_json_value_with_annotations(
+                value,
+                sub_schema,
+                root_schema,
+                path,
+                &mut sub_refs,
+                depth + 1,
+            )?;
+            annotations.merge_from(sub_ann);
+        }
+    }
+
+    if let Some(any_of) = schema_obj.get("anyOf").and_then(|v| v.as_array())
+        && !any_of.is_empty()
+    {
+        let mut matched_any = false;
+        let mut first_err = None;
+        for sub_schema in any_of {
+            let mut sub_refs = active_refs.clone();
+            match validate_json_value_with_annotations(
+                value,
+                sub_schema,
+                root_schema,
+                path,
+                &mut sub_refs,
+                depth + 1,
+            ) {
+                Ok(sub_ann) => {
+                    matched_any = true;
+                    annotations.merge_from(sub_ann);
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if !matched_any {
+            return Err(format!(
+                "'{path}' did not match anyOf schema branch ({})",
+                first_err.unwrap_or_else(|| "no branches matched".to_owned())
+            ));
+        }
+    }
+
+    if let Some(one_of) = schema_obj.get("oneOf").and_then(|v| v.as_array()) {
+        let mut matched_ann: Option<EvaluatedAnnotations> = None;
+        let mut match_count = 0usize;
+        let mut first_err = None;
+        for sub_schema in one_of {
+            let mut sub_refs = active_refs.clone();
+            match validate_json_value_with_annotations(
+                value,
+                sub_schema,
+                root_schema,
+                path,
+                &mut sub_refs,
+                depth + 1,
+            ) {
+                Ok(sub_ann) => {
+                    match_count += 1;
+                    if match_count == 1 {
+                        matched_ann = Some(sub_ann);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if match_count != 1 {
+            return Err(format!(
+                "'{path}' expected exactly 1 matching oneOf branch, matched {match_count}{}",
+                if match_count == 0 {
+                    format!(
+                        " ({})",
+                        first_err.unwrap_or_else(|| "no branches matched".to_owned())
+                    )
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        if let Some(sub_ann) = matched_ann {
+            annotations.merge_from(sub_ann);
+        }
+    }
+
+    if let Some(not_schema) = schema_obj.get("not") {
+        let mut sub_refs = active_refs.clone();
+        if validate_json_value_with_annotations(
+            value,
+            not_schema,
+            root_schema,
+            path,
+            &mut sub_refs,
+            depth + 1,
+        )
+        .is_ok()
+        {
+            return Err(format!("'{path}' matched forbidden 'not' schema"));
+        }
+    }
+
+    if let Some(if_schema) = schema_obj.get("if") {
+        let mut if_refs = active_refs.clone();
+        match validate_json_value_with_annotations(
+            value,
+            if_schema,
+            root_schema,
+            path,
+            &mut if_refs,
+            depth + 1,
+        ) {
+            Ok(if_ann) => {
+                annotations.merge_from(if_ann);
+                if let Some(then_schema) = schema_obj.get("then") {
+                    let mut then_refs = active_refs.clone();
+                    let then_ann = validate_json_value_with_annotations(
+                        value,
+                        then_schema,
+                        root_schema,
+                        path,
+                        &mut then_refs,
+                        depth + 1,
+                    )?;
+                    annotations.merge_from(then_ann);
+                }
+            }
+            Err(_) => {
+                if let Some(else_schema) = schema_obj.get("else") {
+                    let mut else_refs = active_refs.clone();
+                    let else_ann = validate_json_value_with_annotations(
+                        value,
+                        else_schema,
+                        root_schema,
+                        path,
+                        &mut else_refs,
+                        depth + 1,
+                    )?;
+                    annotations.merge_from(else_ann);
+                }
+            }
+        }
+    }
+
+    if let Some(arr) = value.as_array()
+        && let Some(uneval_items_schema) = schema_obj.get("unevaluatedItems")
+    {
+        if !annotations.evaluated_all_items {
+            for (idx, elem) in arr.iter().enumerate() {
+                if annotations.evaluated_items.contains(&idx) {
+                    continue;
+                }
+                match uneval_items_schema {
+                    serde_json::Value::Bool(false) => {
+                        return Err(format!("'{path}' contains unevaluated item at index {idx}"));
+                    }
+                    serde_json::Value::Bool(true) => {}
+                    sub_schema => {
+                        let elem_path = format!("{path}[{idx}]");
+                        let mut child_refs = Vec::new();
+                        validate_json_value_against_schema(
+                            elem,
+                            sub_schema,
+                            root_schema,
+                            &elem_path,
+                            &mut child_refs,
+                            depth + 1,
+                        )?;
+                    }
+                }
+                annotations.evaluated_items.insert(idx);
+            }
+        }
+        annotations.evaluated_all_items = true;
+    }
+
+    if let Some(obj) = value.as_object()
+        && let Some(uneval_props_schema) = schema_obj.get("unevaluatedProperties")
+    {
+        if !annotations.evaluated_all_props {
+            for (k, child_val) in obj {
+                if annotations.evaluated_props.contains(k) {
+                    continue;
+                }
+                match uneval_props_schema {
+                    serde_json::Value::Bool(false) => {
+                        return Err(format!("'{path}' contains unevaluated property '{k}'"));
+                    }
+                    serde_json::Value::Bool(true) => {}
+                    sub_schema => {
+                        let child_path = format!("{path}.{k}");
+                        let mut child_refs = Vec::new();
+                        validate_json_value_against_schema(
+                            child_val,
+                            sub_schema,
+                            root_schema,
+                            &child_path,
+                            &mut child_refs,
+                            depth + 1,
+                        )?;
+                    }
+                }
+                annotations.evaluated_props.insert(k.clone());
+            }
+        }
+        annotations.evaluated_all_props = true;
+    }
+
+    Ok(annotations)
 }
 
 fn is_local_schema_commit_eligible(reason: &str) -> bool {
     reason.starts_with("structured output invalid JSON")
         || reason.starts_with("structured output failed schema")
         || reason.starts_with("structured output missing required")
+        || reason.starts_with("empty reply after thinking tags")
+        || reason.starts_with("empty reply with reasoning")
+        || reason.contains("finish_reason=length")
+        || reason == "timeout"
 }
 
 fn discarded_reply_has_wrong_round_act_messages(
@@ -9666,14 +10746,34 @@ fn evaluate_call_result(
         };
     }
 
-    let msg_opt = parsed.choices.into_iter().next().and_then(|c| c.message);
-    let (raw_content_opt, raw_reasoning_opt, raw_tool_calls_opt) = match msg_opt {
-        Some(m) => (m.content, m.reasoning.or(m.reasoning_content), m.tool_calls),
-        None => (None, None, None),
-    };
+    let (raw_content_opt, raw_reasoning_opt, raw_tool_calls_opt, finish_reason_opt) =
+        match parsed.choices.into_iter().next() {
+            Some(c) => {
+                let fr = c.finish_reason.filter(|s| !s.trim().is_empty());
+                match c.message {
+                    Some(m) => (
+                        m.content,
+                        m.reasoning.or(m.reasoning_content),
+                        m.tool_calls,
+                        fr,
+                    ),
+                    None => (None, None, None, fr),
+                }
+            }
+            None => (None, None, None, None),
+        };
+    let clean_finish_reason = finish_reason_opt.map(|fr| {
+        redact_secrets_multi_with_limit(fr.trim(), redaction_keys, MAX_REDACTION_SCAN_BYTES)
+    });
+    let non_stop_finish_reason = clean_finish_reason
+        .as_deref()
+        .filter(|fr| !fr.eq_ignore_ascii_case("stop"));
 
     let persisted_reasoning = match exclude_thinking {
-        Some(false) => raw_reasoning_opt.filter(|r| !r.trim().is_empty()),
+        Some(false) => raw_reasoning_opt
+            .as_ref()
+            .filter(|r| !r.trim().is_empty())
+            .cloned(),
         _ => None,
     };
 
@@ -9715,8 +10815,16 @@ fn evaluate_call_result(
             if let Some(rf) = response_format
                 && let Err(schema_err) = validate_structured_reply(&content, rf)
             {
+                let reason = if let Some(fr) = non_stop_finish_reason {
+                    let suffix = truncate_after_redaction(&format!(" (finish_reason={fr})"), 48);
+                    let budget = 200_usize.saturating_sub(suffix.chars().count());
+                    let head = redact_multi_and_truncate(&schema_err, redaction_keys, budget);
+                    format!("{head}{suffix}")
+                } else {
+                    redact_multi_and_truncate(&schema_err, redaction_keys, 200)
+                };
                 return EvaluatedCall::DeliveryFailure {
-                    reason: redact_multi_and_truncate(&schema_err, redaction_keys, 200),
+                    reason,
                     model_returned,
                     usage,
                     is_late_reply: false,
@@ -9736,17 +10844,40 @@ fn evaluate_call_result(
                 usage,
             }
         }
-        _ => EvaluatedCall::DeliveryFailure {
-            reason: "empty reply".to_owned(),
-            model_returned,
-            usage,
-            is_late_reply: false,
-            discarded_reply: build_discarded_reply(
-                raw_content_opt,
-                persisted_reasoning,
-                raw_tool_calls_opt,
-            ),
-        },
+        _ => {
+            let had_stripped_thinking = raw_content_opt
+                .as_ref()
+                .zip(processed_content.as_ref())
+                .is_some_and(|(raw, stripped)| {
+                    !raw.trim().is_empty() && stripped.trim().is_empty()
+                });
+            let had_reasoning = raw_reasoning_opt
+                .as_ref()
+                .is_some_and(|r| !r.trim().is_empty())
+                || usage.effective_reasoning_tokens().is_some_and(|n| n > 0);
+            let mut reason = if had_stripped_thinking {
+                "empty reply after thinking tags".to_owned()
+            } else if had_reasoning {
+                "empty reply with reasoning".to_owned()
+            } else {
+                "empty reply".to_owned()
+            };
+            if let Some(fr) = non_stop_finish_reason {
+                let suffix = truncate_after_redaction(&format!(" (finish_reason={fr})"), 48);
+                reason.push_str(&suffix);
+            }
+            EvaluatedCall::DeliveryFailure {
+                reason,
+                model_returned,
+                usage,
+                is_late_reply: false,
+                discarded_reply: build_discarded_reply(
+                    raw_content_opt,
+                    persisted_reasoning,
+                    raw_tool_calls_opt,
+                ),
+            }
+        }
     }
 }
 
@@ -10725,6 +11856,550 @@ mod stage_a_tests {
                 schema: bad_ref_schema,
             };
             assert!(validate_structured_reply("{}", &rf).is_err());
+        }
+    }
+
+    #[test]
+    fn schema_validator_enforces_combinators_conditionals_and_bounds() {
+        let rf = ResponseFormatConfig::from_json_str(
+            &serde_json::json!({
+                "name": "draft2020_complete",
+                "strict": true,
+                "schema": {
+                    "type": "object",
+                    "required": ["choice", "score", "code", "tags", "meta"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "choice": {
+                            "oneOf": [
+                                { "type": "string", "minLength": 2, "maxLength": 4 },
+                                { "type": "integer", "minimum": 10, "maximum": 20 }
+                            ]
+                        },
+                        "score": {
+                            "type": "number",
+                            "exclusiveMinimum": 0.0,
+                            "exclusiveMaximum": 10.0,
+                            "multipleOf": 0.5
+                        },
+                        "code": {
+                            "allOf": [
+                                { "type": "string", "pattern": "^[a-z]+$" },
+                                { "not": { "const": "forbidden" } }
+                            ]
+                        },
+                        "tags": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 4,
+                            "uniqueItems": true,
+                            "prefixItems": [{ "type": "string" }],
+                            "items": { "type": "integer" },
+                            "contains": { "type": "integer", "minimum": 5 },
+                            "minContains": 1,
+                            "maxContains": 1
+                        },
+                        "meta": {
+                            "type": "object",
+                            "minProperties": 2,
+                            "maxProperties": 2,
+                            "properties": { "kind": { "enum": ["a", "b"] } },
+                            "if": { "properties": { "kind": { "const": "a" } } },
+                            "then": { "required": ["x"] },
+                            "else": { "required": ["y"] },
+                            "anyOf": [
+                                { "properties": { "x": { "type": "integer" } } },
+                                { "properties": { "y": { "type": "string" } } }
+                            ],
+                            "unevaluatedProperties": false
+                        },
+                        "opt": { "type": "string", "nullable": true }
+                    }
+                }
+            })
+            .to_string(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("from_json_str: {e}"));
+
+        assert!(
+            validate_structured_reply(
+                r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1},"opt":null}"#,
+                &rf
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_structured_reply(
+                r#"{"choice":15,"score":9.5,"code":"ok","tags":["é",5,1],"meta":{"kind":"b","y":"z"}}"#,
+                &rf
+            )
+            .is_ok()
+        );
+
+        for invalid in [
+            r#"{"choice":"x","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":9,"score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":0.0,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":10.0,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.3,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"forbidden","tags":["head",7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7,7],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",1],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",5,6],"meta":{"kind":"a","x":1}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","y":"wrong"}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1,"extra":true}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a"}}"#,
+            r#"{"choice":"ok","score":2.5,"code":"abc","tags":["head",7],"meta":{"kind":"a","x":1},"opt":null,"e1":1}"#,
+        ] {
+            assert!(
+                validate_structured_reply(invalid, &rf).is_err(),
+                "expected invalid doc rejected: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_tool_call_id_normalization_and_schema_commit_eligibility() {
+        use super::{
+            is_local_schema_commit_eligible, is_valid_local_wire_tool_call_id,
+            normalize_local_wire_tool_call_id, normalize_local_wire_tool_call_id_unique,
+        };
+        use std::collections::HashSet;
+
+        assert!(is_valid_local_wire_tool_call_id("AbC123xyz"));
+        assert!(!is_valid_local_wire_tool_call_id("rw_1"));
+        assert!(!is_valid_local_wire_tool_call_id("call_ok_1"));
+
+        let mut used = HashSet::new();
+        let a = normalize_local_wire_tool_call_id_unique("rw_1", &mut used);
+        let b = normalize_local_wire_tool_call_id_unique("rw_1", &mut used);
+        let c = normalize_local_wire_tool_call_id_unique("AbC123xyz", &mut used);
+        assert!(is_valid_local_wire_tool_call_id(&a));
+        assert!(is_valid_local_wire_tool_call_id(&b));
+        assert_ne!(a, b);
+        assert_eq!(c, "AbC123xyz");
+        assert_eq!(a, normalize_local_wire_tool_call_id("rw_1"));
+
+        assert!(is_local_schema_commit_eligible(
+            "empty reply after thinking tags"
+        ));
+        assert!(is_local_schema_commit_eligible(
+            "empty reply with reasoning (finish_reason=length)"
+        ));
+        assert!(is_local_schema_commit_eligible(
+            "structured output invalid JSON (EOF) (finish_reason=length)"
+        ));
+        assert!(is_local_schema_commit_eligible("timeout"));
+        assert!(!is_local_schema_commit_eligible("empty reply"));
+    }
+
+    #[test]
+    fn gpu_late_grace_bounds_and_late_discarded_over_estimate_predicate() {
+        use super::{compute_late_grace, should_record_over_estimate_for_delivery_failure};
+        use crate::seats::CostUnit;
+        use std::time::Duration;
+
+        assert_eq!(
+            compute_late_grace(
+                CostUnit::Credits,
+                Duration::from_millis(30),
+                Duration::ZERO,
+                0.01
+            ),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            compute_late_grace(
+                CostUnit::Credits,
+                Duration::from_millis(400),
+                Duration::ZERO,
+                0.01
+            ),
+            Duration::from_millis(400)
+        );
+        assert_eq!(
+            compute_late_grace(
+                CostUnit::GpuSeconds,
+                Duration::from_millis(150),
+                Duration::from_millis(100),
+                0.30
+            ),
+            Duration::from_millis(15)
+        );
+        assert_eq!(
+            compute_late_grace(
+                CostUnit::GpuSeconds,
+                Duration::from_millis(2000),
+                Duration::ZERO,
+                4.0
+            ),
+            Duration::from_millis(25)
+        );
+        assert_eq!(
+            compute_late_grace(
+                CostUnit::GpuSeconds,
+                Duration::from_millis(30),
+                Duration::ZERO,
+                0.08
+            ),
+            Duration::from_millis(3)
+        );
+
+        assert!(!should_record_over_estimate_for_delivery_failure(
+            CostUnit::GpuSeconds,
+            true,
+            true,
+            Some(0.26),
+            0.30,
+        ));
+        assert!(should_record_over_estimate_for_delivery_failure(
+            CostUnit::GpuSeconds,
+            true,
+            true,
+            Some(0.32),
+            0.30,
+        ));
+        assert!(should_record_over_estimate_for_delivery_failure(
+            CostUnit::GpuSeconds,
+            false,
+            true,
+            Some(0.26),
+            0.30,
+        ));
+        assert!(should_record_over_estimate_for_delivery_failure(
+            CostUnit::Credits,
+            true,
+            true,
+            Some(0.05),
+            0.01,
+        ));
+    }
+
+    #[test]
+    fn tool_call_id_format_override_budget_key_override_and_saved_wire_id_serde() {
+        use super::{
+            AutomatedSeatView, ChatCompletionRequestWire, ChatMessageWire, LocalReasoningBudgetKey,
+            SavedToolRoundCall, ToolCallIdFormat, encode_wire_with_custom_budget,
+            normalize_local_wire_tool_call_id_unique_with_probes,
+            resolve_local_reasoning_budget_wire_fields, seat_uses_9char_alnum_tool_call_id,
+        };
+        use crate::seats::{BackendKind, CostUnit};
+        use std::collections::HashSet;
+        use std::time::Duration;
+
+        let mk_view = |model: &'static str, fmt: ToolCallIdFormat| AutomatedSeatView {
+            backend_kind: BackendKind::Local,
+            endpoint_url: "http://127.0.0.1:8000/v1/chat/completions",
+            tokenize_url: Some("http://127.0.0.1:8000/tokenize"),
+            keeps_scratchpad: false,
+            model,
+            temperature: 0.2,
+            max_output_tokens: 128,
+            tool_round_max_output_tokens: None,
+            schema_commit_max_output_tokens: None,
+            timeout: Duration::from_secs(5),
+            max_per_call_spend: 10.0,
+            cost_unit: CostUnit::GpuSeconds,
+            reasoning: None,
+            tool_call_id_format: fmt,
+        };
+
+        assert!(!seat_uses_9char_alnum_tool_call_id(&mk_view(
+            "custom/tekken-v1",
+            ToolCallIdFormat::Auto
+        )));
+        assert!(seat_uses_9char_alnum_tool_call_id(&mk_view(
+            "custom/tekken-v1",
+            ToolCallIdFormat::Alnum9
+        )));
+        assert!(!seat_uses_9char_alnum_tool_call_id(&mk_view(
+            "mistralai/Mistral-Nemo-Instruct-2407",
+            ToolCallIdFormat::Verbatim
+        )));
+
+        let mut used = HashSet::new();
+        let (first_id, first_probes) =
+            normalize_local_wire_tool_call_id_unique_with_probes("call_abc_1", &mut used);
+        let (second_id, second_probes) =
+            normalize_local_wire_tool_call_id_unique_with_probes("call_abc_1", &mut used);
+        assert_ne!(first_id, second_id);
+        assert_eq!(first_probes, 0);
+        assert_eq!(second_probes, 1);
+
+        assert_eq!(
+            resolve_local_reasoning_budget_wire_fields(
+                Some("reasoning_budget_tokens"),
+                LocalReasoningBudgetKey::ThinkingTokenBudget,
+                Some(256)
+            ),
+            (None, Some(256), None)
+        );
+        assert_eq!(
+            resolve_local_reasoning_budget_wire_fields(
+                Some("thinking_token_budget"),
+                LocalReasoningBudgetKey::ReasoningBudgetTokens,
+                Some(256)
+            ),
+            (Some(256), None, None)
+        );
+        assert_eq!(
+            resolve_local_reasoning_budget_wire_fields(
+                Some("custom_thinking_cap"),
+                LocalReasoningBudgetKey::ThinkingTokenBudget,
+                Some(128)
+            ),
+            (None, None, Some(("custom_thinking_cap", 128)))
+        );
+
+        let wire = ChatCompletionRequestWire {
+            model: "Qwen/Qwen3-14B",
+            messages: vec![ChatMessageWire {
+                role: "user",
+                content: Some("hi"),
+                tool_calls: None,
+                tool_call_id: None,
+            }],
+            temperature: 0.2,
+            max_tokens: 64,
+            response_format: None,
+            reasoning: None,
+            reasoning_effort: None,
+            thinking_token_budget: None,
+            reasoning_budget_tokens: None,
+            chat_template_kwargs: None,
+            include_reasoning: None,
+            tools: None,
+            cache_prompt: None,
+            logprobs: None,
+            top_logprobs: None,
+        };
+        let encoded_custom =
+            encode_wire_with_custom_budget(&wire, Some(("custom_thinking_cap", 128)))
+                .unwrap_or_default();
+        assert!(encoded_custom.contains("\"custom_thinking_cap\":128"));
+
+        let omitted_call = SavedToolRoundCall {
+            call_index: 0,
+            id: "call_1".to_owned(),
+            wire_id: None,
+            kind: "function".to_owned(),
+            name: "preview_turn_orders".to_owned(),
+            arguments: "{}".to_owned(),
+            raw_received_call: serde_json::json!({}),
+            call_sha256: "a".repeat(64),
+            arguments_sha256: "b".repeat(64),
+            tool_result_sent: true,
+            result_wire_json: Some("{}".to_owned()),
+            result_sha256: Some("c".repeat(64)),
+        };
+        let omitted_json = serde_json::to_string(&omitted_call).unwrap_or_default();
+        assert!(!omitted_json.contains("\"wire_id\""));
+
+        let rewritten_call = SavedToolRoundCall {
+            wire_id: Some("AbC123xyz".to_owned()),
+            ..omitted_call
+        };
+        let rewritten_json = serde_json::to_string(&rewritten_call).unwrap_or_default();
+        assert!(rewritten_json.contains("\"wire_id\":\"AbC123xyz\""));
+    }
+
+    #[test]
+    fn discriminated_r3_schema_validates_variants_and_rejects_stubs_and_sibling_keys() {
+        use super::{build_discriminated_orders_response_format_config, validate_structured_reply};
+        use crate::wording::{PreviewToolMode, build_discriminated_market_action_items_schema};
+
+        let talk_rf = build_discriminated_orders_response_format_config(PreviewToolMode::On, false)
+            .unwrap_or_else(|e| panic!("talk r3 response_format: {e}"));
+        let silent_rf =
+            build_discriminated_orders_response_format_config(PreviewToolMode::Control, true)
+                .unwrap_or_else(|e| panic!("silent r3 response_format: {e}"));
+
+        // Also validate directly wrapping `build_discriminated_market_action_items_schema` via `from_json_str`.
+        for silent in [false, true] {
+            let items = build_discriminated_market_action_items_schema(silent);
+            let direct_schema = serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "market_actions": {
+                        "type": "array",
+                        "items": items
+                    },
+                    "bundle": { "type": "object" }
+                },
+                "required": ["market_actions", "bundle"],
+                "additionalProperties": false
+            });
+            let parsed_direct =
+                ResponseFormatConfig::from_json_str(&direct_schema.to_string(), None);
+            assert!(
+                parsed_direct.is_ok(),
+                "ResponseFormatConfig::from_json_str failed for silent={silent}: {:?}",
+                parsed_direct.err()
+            );
+        }
+
+        let hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let valid_talk_actions = vec![
+            serde_json::json!({
+                "action_kind": "post_offer",
+                "side": "buy",
+                "good": { "asset_kind": "raw", "good_index": 0 },
+                "amount": 1000,
+                "price_per_unit_cred": 2500,
+                "domain_id": null,
+                "is_hybrid": false
+            }),
+            serde_json::json!({
+                "action_kind": "cancel_offer",
+                "offer_id": 12
+            }),
+            serde_json::json!({
+                "action_kind": "create_check",
+                "payee": 1,
+                "asset": { "asset_kind": "cred", "good_index": null },
+                "send_max": 5000,
+                "deliver_min": 1000,
+                "due_turn": 2,
+                "expiration_turn": 5
+            }),
+            serde_json::json!({
+                "action_kind": "cancel_check",
+                "check_id": 7
+            }),
+            serde_json::json!({
+                "action_kind": "create_escrow",
+                "destination": 2,
+                "asset": { "asset_kind": "cred" },
+                "amount": 3000,
+                "finish_after_turn": 3,
+                "cancel_after_turn": 6,
+                "condition_hash": hex64,
+                "bond": null
+            }),
+            serde_json::json!({
+                "action_kind": "cancel_expired_escrow",
+                "escrow_id": 9
+            }),
+            serde_json::json!({
+                "action_kind": "record_intent_pledge",
+                "pledge_id": 4,
+                "recipient_seat": 1,
+                "target": {
+                    "target_kind": "vote_for_seat",
+                    "office_turn": 4,
+                    "candidate": 2
+                },
+                "honor_weight": 50,
+                "memo_digest": hex64
+            }),
+            serde_json::json!({
+                "action_kind": "flag_wash_freeze",
+                "target_seat": 3
+            }),
+            serde_json::json!({
+                "action_kind": "stand_for_office",
+                "proposed_tariffs_bps": [{ "seat": 1, "raw_bps": 100, "refined_bps": 200 }],
+                "cartel_admissions": null,
+                "cartel_revocations": null
+            }),
+            serde_json::json!({
+                "action_kind": "town_import",
+                "good": { "asset_kind": "refined", "good_index": 0 },
+                "amount": 500
+            }),
+        ];
+        let talk_reply = serde_json::json!({
+            "market_actions": valid_talk_actions,
+            "bundle": {}
+        });
+        assert!(
+            validate_structured_reply(&talk_reply.to_string(), &talk_rf).is_ok(),
+            "expected all 10 talk variants to validate cleanly"
+        );
+
+        let valid_silent_reply = serde_json::json!({
+            "market_actions": [
+                {
+                    "action_kind": "create_escrow",
+                    "destination": 2,
+                    "asset": { "asset_kind": "cred" },
+                    "amount": 3000,
+                    "cancel_after_turn": 6
+                },
+                {
+                    "action_kind": "town_import",
+                    "good": { "asset_kind": "raw", "good_index": 1 },
+                    "amount": 250
+                }
+            ],
+            "bundle": {}
+        });
+        assert!(validate_structured_reply(&valid_silent_reply.to_string(), &silent_rf).is_ok());
+
+        for bad_item in [
+            serde_json::json!({
+                "action_kind": "post_offer",
+                "side": "sell",
+                "target_seat": 0
+            }),
+            serde_json::json!({
+                "action_kind": "post_offer",
+                "side": "buy",
+                "good": { "asset_kind": "raw", "good_index": 0 },
+                "amount": 100,
+                "price_per_unit_cred": 1200,
+                "offer_id": null
+            }),
+            serde_json::json!({
+                "action_kind": "cancel_offer",
+                "offer_id": 1,
+                "target_seat": 0
+            }),
+            serde_json::json!({
+                "action_kind": "post_offer",
+                "side": null,
+                "good": { "asset_kind": "raw", "good_index": 0 },
+                "amount": 100,
+                "price_per_unit_cred": 1200
+            }),
+        ] {
+            let bad_doc = serde_json::json!({
+                "market_actions": [bad_item],
+                "bundle": {}
+            });
+            assert!(
+                validate_structured_reply(&bad_doc.to_string(), &talk_rf).is_err(),
+                "expected talk r3 schema to reject {bad_doc}"
+            );
+        }
+
+        for bad_silent_item in [
+            serde_json::json!({
+                "action_kind": "record_intent_pledge",
+                "pledge_id": 1,
+                "recipient_seat": 2,
+                "target": { "target_kind": "vote_for_seat", "office_turn": 4, "candidate": 2 },
+                "honor_weight": 10,
+                "memo_digest": hex64
+            }),
+            serde_json::json!({
+                "action_kind": "create_escrow",
+                "destination": 2,
+                "asset": { "asset_kind": "cred" },
+                "amount": 3000,
+                "cancel_after_turn": 6,
+                "condition_hash": hex64
+            }),
+        ] {
+            let bad_silent_doc = serde_json::json!({
+                "market_actions": [bad_silent_item],
+                "bundle": {}
+            });
+            assert!(
+                validate_structured_reply(&bad_silent_doc.to_string(), &silent_rf).is_err(),
+                "expected silent r3 schema to reject {bad_silent_doc}"
+            );
         }
     }
 }

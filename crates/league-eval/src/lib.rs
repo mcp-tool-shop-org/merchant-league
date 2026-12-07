@@ -50,7 +50,9 @@ pub use driver::{
     run_play_with_transport, run_play_with_transport_and_git_sha, seat_keeps_notes,
     validate_eval_seats_file, validate_eval_seats_for_communication,
 };
-pub use error::{EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR, EXIT_USER_ERROR, EvalError};
+pub use error::{
+    EXIT_OK, EXIT_PARTIAL_SUCCESS, EXIT_RUNTIME_ERROR, EXIT_TURN_LOCKED, EXIT_USER_ERROR, EvalError,
+};
 pub use freeze_gate::{
     CountDistribution, DESCRIPTIVE_ONLY_INFERENTIAL_STATUS, FreezeOptions, JoinOptions, JoinReport,
     JoinedDecisionRow, JoinedDecisionsFile, PerArmSummaryFile, PerArmSummaryRow,
@@ -73,17 +75,17 @@ pub use records::{
     count_bundle_legs, extract_wrapper_metadata, summarize_branch_outcomes,
 };
 pub use reply::{
-    InvalidRecipientDiagnostic, ParsedActReply, ParsedEvalMessage, ParsedTalkReply,
-    ReplyRefusalCode, parse_eval_act_reply, parse_eval_act_reply_for_communication,
-    parse_eval_silent_act_reply, parse_eval_talk_reply,
+    InvalidMarketActionDiagnostic, InvalidRecipientDiagnostic, ParsedActReply, ParsedEvalMessage,
+    ParsedTalkReply, ReplyRefusalCode, parse_eval_act_reply,
+    parse_eval_act_reply_for_communication, parse_eval_silent_act_reply, parse_eval_talk_reply,
 };
 pub use report::{
     DEFAULT_REPORT_BOOTSTRAP_SAMPLES, DEFAULT_REPORT_BOOTSTRAP_SEED, DEFAULT_REPORT_CI_LEVEL,
     EXACT_SIGN_FLIP_MAX_SEEDS, EvalBranchReport, EvalReportResult, REPORT_BOOTSTRAP_RNG_DOMAIN,
     REPORT_SCHEMA_VERSION, REPORT_SIGN_FLIP_RNG_DOMAIN, ReportArmSummary, ReportOptions,
     ReportOutputFormat, ReportPairwiseContrast, SeedBlockCoverageSummary,
-    SeedBlockRotationCoverage, SeedClusterDiff, compute_pairwise_contrast_from_seed_diffs,
-    render_report_text, run_report,
+    SeedBlockRotationCoverage, SeedClusterDiff, TriggerCallDiagnostics,
+    compute_pairwise_contrast_from_seed_diffs, render_report_text, run_report,
 };
 pub use schema::{
     build_eval_response_format_config, build_eval_response_format_value,

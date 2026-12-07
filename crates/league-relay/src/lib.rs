@@ -30,10 +30,12 @@ pub use keystore::{
 pub use relay::{
     CallLogEntry, GameSetupRecord, LocalReasoningBudgetKey, MemoryMode, NonPinnedModelFacingString,
     ResponseFormatConfig, Round, SavedDiscardedReplyRecord, SavedHttpReplyRecord,
-    SavedToolRoundCall, SavedToolRoundRecord, SeatOutcome, SeatReport, SetupSeatRecord,
-    TranscriptEntry, TurnConfig, TurnSummary, discarded_reply_file_path, http_reply_file_path,
-    prepend_wrapper, run_turn, sha256_hex, tool_round_file_path, validate_day,
-    validate_scratchpad_setup,
+    SavedToolRoundCall, SavedToolRoundRecord, SchemaProfile, SeatOutcome, SeatReport,
+    SetupSeatRecord, TranscriptEntry, TurnConfig, TurnSummary, discarded_reply_file_path,
+    http_reply_file_path, is_valid_local_wire_tool_call_id,
+    model_requires_9char_alnum_tool_call_id, normalize_local_wire_tool_call_id,
+    normalize_local_wire_tool_call_id_unique, prepend_wrapper, run_turn, sha256_hex,
+    tool_round_file_path, validate_day, validate_scratchpad_setup,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub use relay::{
@@ -61,10 +63,10 @@ pub use remote_table::{
 };
 pub use seats::{
     BackendKind, CostUnit, LOCAL_TIMEOUT_MARGIN_SECS, LocalSeat, OpenRouterSeat, ReasoningEffort,
-    SeatBackend, SeatFile, SeatReasoningConfig, SeatSpec, normalize_allowed_vm_hosts,
-    validate_local_apply_template_url, validate_local_base_url, validate_local_endpoints,
-    validate_local_tokenize_url, validate_pinned_local_model, validate_pinned_openrouter_slug,
-    validate_vm_host_allowance,
+    SeatBackend, SeatFile, SeatReasoningConfig, SeatSpec, ToolCallIdFormat,
+    normalize_allowed_vm_hosts, validate_local_apply_template_url, validate_local_base_url,
+    validate_local_endpoints, validate_local_tokenize_url, validate_pinned_local_model,
+    validate_pinned_openrouter_slug, validate_vm_host_allowance,
 };
 pub use secret::{
     ApiKey, FORBIDDEN_LOCAL_KEY_ENVS, LEAGUE_LOG_LEVEL_ENV, LiveGate, LocalGate, LogLevel,
@@ -100,8 +102,13 @@ pub use wording::{
     MODEL_FACING_WORDING, NegotiationInputs, PREVIEW_ARM_WORDING, PREVIEW_ARM_WORDING_R1,
     PREVIEW_ARM_WORDING_R2, PREVIEW_WORDING_ARM, PREVIEW_WORDING_ARM_R1, PREVIEW_WORDING_ARM_R2,
     PreviewToolMode, SanitizedWhisper, UntrustedWhisper, WordingEntry,
-    build_control_turn_orders_tool_definition, build_preview_turn_orders_tool_definition,
-    build_silent_control_turn_orders_tool_definition,
+    build_control_turn_orders_tool_definition,
+    build_discriminated_control_turn_orders_tool_definition,
+    build_discriminated_market_action_items_schema,
+    build_discriminated_preview_turn_orders_tool_definition,
+    build_discriminated_silent_control_turn_orders_tool_definition,
+    build_discriminated_silent_preview_turn_orders_tool_definition,
+    build_preview_turn_orders_tool_definition, build_silent_control_turn_orders_tool_definition,
     build_silent_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
     cap_words_and_chars, control_r1_wording_slot, control_r1_wording_template,
     control_wording_slot, control_wording_template, escape_default_ignorable_code_points,

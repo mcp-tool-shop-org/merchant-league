@@ -18,7 +18,9 @@
 # checked joined. "pay out" is caught even in "pay out of your purse"; game
 # copy says "pay from".
 #
-# Third-party licence files under crates/ are skipped, because their text
+# Third-party licence files under crates/ (and vendored crates under repo-root
+# vendor/, such as vendor/xrpl-rust/LICENSE and vendor/xrpl-rust/LICENSE-rippled,
+# which also live outside player-facing roots) are skipped, because their text
 # must stay verbatim (ISC asks that its notice appear unchanged in every
 # copy) and they are not player-facing. Only these exact names are skipped:
 # LICENSE, LICENSE.md, LICENSE.txt, LICENSE-MIT, LICENSE-APACHE,
@@ -35,37 +37,52 @@
 # score, cards and every other file under docs/ are checked, as is the
 # README.
 set -euo pipefail
+for arg in "$@"; do
+  case "$arg" in
+    --help|-h)
+      cat <<'EOF'
+Usage: bash scripts/check-copy.sh [--help|-h]
+
+Scan crates/, docs/, site/src/, README.md, and SECURITY.md for disallowed real-currency phrasing.
+Exits 0 if clean, 1 if violations are found.
+EOF
+      exit 0
+      ;;
+  esac
+done
 cd "$(dirname "$0")/.."
 
 sep='[[:space:]_-]'
+wb='(^|[^[:alnum:]_])'
+we='($|[^[:alnum:]_])'
 money='(money|cash|prizes?|rewards?|xrp|dollars?|euros?)'
 
 banned=(
-  "\bbuy[_-]ins?\b"                                                    # buy-in, buy_in
-  "\b(xrp|[0-9]+)${sep}+buy${sep}+in\b"                                # a 50 XRP buy in
-  "\bbuy${sep}+in${sep}+(fee|to${sep}+join|price|cost)"                # buy in to join, buy in fee
-  "\bcash(es|ed|ing)?${sep}*outs?\b"                                   # cash out, cashed  out, cashout
-  "\bcash${sep}+prizes?\b"
-  "\bfor${sep}+cash\b"
-  "\b(pay|pays|paying|paid)${sep}*outs?\b"                             # payout, pays out, paid_out
-  "\binvest(s|ed|ing|ment|ments|or|ors)?\b"                            # invest, investor
-  "\bwallet${sep}*values?\b"                                           # wallet value, walletValue
-  "\bwithdr(aw|aws|awing|awn|ew)${sep}+([a-z]+${sep}+)?(funds|money|xrp|winnings)\b"  # withdraw your funds
-  "\bdeposit(s|ed|ing)?${sep}+([a-z]+${sep}+)?(funds|money|xrp)\b"     # deposit XRP
-  "\bwager(s|ed|ing)?\b"
-  "\bjackpots?\b"
-  "\breal${sep}*money\b"                                               # real money (disclaimers excepted)
-  "\breal${sep}+profits?\b"                                           # real profit: banned under the ruling
-  "\bprize${sep}+money\b"
-  "\b(earn|earns|earned|earning|make|makes|made|making|win|wins|won|winning)${sep}+(real${sep}+)?money\b"
-  "\b(earn|earns|earned|earning|make|makes|made|making|win|wins|won|winning)${sep}+real${sep}+${money}\b"
+  "${wb}buy[_-]ins?${we}"                                                    # buy-in, buy_in
+  "${wb}(xrp|[0-9]+)${sep}+buy${sep}+in${we}"                                # a 50 XRP buy in
+  "${wb}buy${sep}+in${sep}+(fee|to${sep}+join|price|cost)"                   # buy in to join, buy in fee
+  "${wb}cash(es|ed|ing)?${sep}*outs?${we}"                                   # cash out, cashed  out, cashout
+  "${wb}cash${sep}+prizes?${we}"
+  "${wb}for${sep}+cash${we}"
+  "${wb}(pay|pays|paying|paid)${sep}*outs?${we}"                             # payout, pays out, paid_out
+  "${wb}invest(s|ed|ing|ment|ments|or|ors)?${we}"                            # invest, investor
+  "${wb}wallet${sep}*values?${we}"                                           # wallet value, walletValue
+  "${wb}withdr(aw|aws|awing|awn|ew)${sep}+([a-z]+${sep}+)?(funds|money|xrp|winnings)${we}"  # withdraw your funds
+  "${wb}deposit(s|ed|ing)?${sep}+([a-z]+${sep}+)?(funds|money|xrp)${we}"     # deposit XRP
+  "${wb}wager(s|ed|ing)?${we}"
+  "${wb}jackpots?${we}"
+  "${wb}real${sep}*money${we}"                                               # real money (disclaimers excepted)
+  "${wb}real${sep}+profits?${we}"                                           # real profit: banned under the ruling
+  "${wb}prize${sep}+money${we}"
+  "${wb}(earn|earns|earned|earning|make|makes|made|making|win|wins|won|winning)${sep}+(real${sep}+)?money${we}"
+  "${wb}(earn|earns|earned|earning|make|makes|made|making|win|wins|won|winning)${sep}+real${sep}+${money}${we}"
   "\\\$${sep}*[0-9]"                                                   # \$5
   # A currency code only next to an amount: XRPL test data uses USD as an
   # ordinary ledger currency code ("currency": "USD"), which isn't a price.
-  "\b[0-9]+${sep}*(usd|eur|gbp)\b"                                     # 5 USD
-  "\b(usd|eur|gbp)${sep}*[0-9]"                                        # USD 5
-  "[0-9]${sep}*(dollars?|euros?)\b"                                    # 5 dollars
-  "\b(for|into|to)${sep}+(dollars|euros|usd|eur|gbp)\b"               # sell marks for dollars, for USD
+  "${wb}[0-9]+${sep}*(usd|eur|gbp)${we}"                                     # 5 USD
+  "${wb}(usd|eur|gbp)${sep}*[0-9]"                                        # USD 5
+  "[0-9]${sep}*(dollars?|euros?)${we}"                                    # 5 dollars
+  "${wb}(for|into|to)${sep}+(dollars|euros|usd|eur|gbp)${we}"               # sell marks for dollars, for USD
   # Alternation, not a bracket: where grep reads bytes, a bracket of
   # multi-byte symbols would match any of their bytes, such as the first
   # byte of an ellipsis.
@@ -74,38 +91,119 @@ banned=(
 pattern=$(IFS='|'; echo "${banned[*]}")
 
 # Saying there is no real money: no, not, never, without, not for.
-disclaimer="\b(no|not|never|without)(${sep}+for)?${sep}+real${sep}*money\b"
+disclaimer="${wb}(no|not|never|without)(${sep}+for)?${sep}+real${sep}*money${we}"
 
 # The files: the crates, the docs, the site's source (site/src: the landing
 # page and the handbook), the README and SECURITY.md, less the licence files
 # and the recorded play.
-licence='^crates/(.*/)?(LICENSE|LICENSE\.md|LICENSE\.txt|LICENSE-MIT|LICENSE-APACHE|LICENSE-xrpl\.js|LICENSE-rippled)$'
+licence='^(crates|vendor)/(.*/)?(LICENSE|LICENSE\.md|LICENSE\.txt|LICENSE-MIT|LICENSE-APACHE|LICENSE-xrpl\.js|LICENSE-rippled)$'
 recorded='^docs/paper-test/game-[0-9]{2}/(log|metrics)\.md$'
-all=$( { find crates docs site/src -type f 2>/dev/null; [ -f README.md ] && echo README.md; [ -f SECURITY.md ] && echo SECURITY.md; } | sort)
-skip=$( {
-  printf '%s\n' "$all" | grep -E "$licence" | grep -viE '\.rs$' || true
-  printf '%s\n' "$all" | grep -E "$recorded" || true
-} | grep -v '^$' || true)
-files=$(printf '%s\n' "$all" | grep -vxF -e "$skip" -e '' || true)
-[ -z "$skip" ] && files=$all
+
+tmp_dir=$(mktemp -d)
+trap 'rm -rf "$tmp_dir"' EXIT
+
+roots=()
+for d in crates docs site/src; do
+  [ -d "$d" ] && roots+=("$d")
+done
+if [ "${#roots[@]}" -eq 0 ]; then
+  echo "[check-copy] FAIL: no target directories (crates/, docs/, site/src/) found." >&2
+  exit 1
+fi
+
+{
+  find "${roots[@]}" -type f -print0
+  [ -f README.md ] && printf '%s\0' README.md
+  [ -f SECURITY.md ] && printf '%s\0' SECURITY.md
+} > "$tmp_dir/all.nul"
+
+: > "$tmp_dir/files.nul"
+while IFS= read -r -d '' f; do
+  [ -z "$f" ] && continue
+  if [[ "$f" =~ $licence ]] && [[ ! "$f" =~ \.[rR][sS]$ ]]; then
+    continue
+  fi
+  if [[ "$f" =~ $recorded ]]; then
+    continue
+  fi
+  printf '%s\0' "$f" >> "$tmp_dir/files.nul"
+done < "$tmp_dir/all.nul"
+
+if [ ! -s "$tmp_dir/files.nul" ]; then
+  echo "[check-copy] FAIL: no candidate files matched for scanning." >&2
+  exit 1
+fi
+
 # Text files only.
-text=$(printf '%s\n' "$files" | xargs -d '\n' grep -lI '' 2>/dev/null || true)
+xargs -0 bash -c '
+  [ "$#" -eq 0 ] && exit 0
+  rc=0
+  out=$(grep -lI -- "" "$@") || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "[check-copy] ERROR: text-file grep exited with code $rc" >&2
+    exit 255
+  fi
+  if [ -n "$out" ]; then
+    while IFS= read -r match; do
+      [ -n "$match" ] && printf "%s\0" "$match"
+    done <<< "$out"
+  fi
+' _ < "$tmp_dir/files.nul" > "$tmp_dir/text.nul"
 
-candidates=$(
-  {
-    # Each line, then each pair of adjacent lines joined with a space.
-    printf '%s\n' "$text" | xargs -d '\n' grep -nHiE "$pattern" 2>/dev/null || true
-    printf '%s\n' "$text" | xargs -d '\n' awk 'FNR > 1 { print FILENAME ":" FNR - 1 ":" prev " " $0 } { prev = $0 }' 2>/dev/null \
-      | grep -iE "$pattern" || true
-  }
+if [ ! -s "$tmp_dir/text.nul" ]; then
+  echo "[check-copy] FAIL: zero readable text files found." >&2
+  exit 1
+fi
+
+{
+  # Each line, then each pair of adjacent lines joined with a space.
+  xargs -0 bash -c '
+    pat=$1; shift
+    [ "$#" -eq 0 ] && exit 0
+    rc=0
+    grep -nHiE -e "$pat" -- "$@" || rc=$?
+    if [ "$rc" -gt 1 ]; then
+      echo "[check-copy] ERROR: line grep exited with code $rc" >&2
+      exit 255
+    fi
+  ' _ "$pattern" < "$tmp_dir/text.nul"
+  xargs -0 awk 'FNR > 1 { print FILENAME ":" FNR - 1 ":" prev " " $0 } { prev = $0 }' < "$tmp_dir/text.nul" \
+    | {
+      rc=0
+      grep -iE -e "$pattern" || rc=$?
+      if [ "$rc" -gt 1 ]; then
+        echo "[check-copy] ERROR: adjacent-line grep exited with code $rc" >&2
+        exit 2
+      fi
+    }
+} > "$tmp_dir/candidates.txt"
+
+hits=$(
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    # Drop the disclaimers, then see whether anything banned is left.
+    rest=$(printf '%s\n' "$line" | awk -v pat="$disclaimer" '{
+      s = tolower($0)
+      out = ""
+      while (match(s, pat)) {
+        m = substr(s, RSTART, RLENGTH)
+        lead = (substr(m, 1, 1) ~ /[^[:alnum:]_]/) ? substr(m, 1, 1) : ""
+        trail = (length(m) > 1 && substr(m, length(m), 1) ~ /[^[:alnum:]_]/) ? substr(m, length(m), 1) : ""
+        out = out substr(s, 1, RSTART - 1) lead
+        s = trail substr(s, RSTART + RLENGTH)
+      }
+      print out s
+    }') || exit $?
+    rc=0
+    printf '%s\n' "$rest" | grep -qiE -e "$pattern" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      printf '%s\n' "$line"
+    elif [ "$rc" -gt 1 ]; then
+      echo "[check-copy] ERROR: disclaimer-filtered grep exited with code $rc" >&2
+      exit "$rc"
+    fi
+  done < "$tmp_dir/candidates.txt" | sort -u
 )
-
-hits=$(printf '%s\n' "$candidates" | while IFS= read -r line; do
-  [ -z "$line" ] && continue
-  # Drop the disclaimers, then see whether anything banned is left.
-  rest=$(printf '%s' "$line" | sed -E "s/$disclaimer//Ig")
-  if printf '%s' "$rest" | grep -qiE "$pattern"; then printf '%s\n' "$line"; fi
-done | sort -u)
 
 if [ -n "$hits" ]; then
   echo "[check-copy] FAIL: real-money language in player-facing text. Use game words instead."

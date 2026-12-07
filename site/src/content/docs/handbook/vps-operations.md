@@ -2,7 +2,7 @@
 title: VPS Steward operations
 description: Provision, bootstrap, monitor, reconcile, back up, and recycle a live Merchant League Game Mode table on Linux behind Caddy 2 Auto-TLS.
 sidebar:
-  order: 8
+  order: 7
 ---
 
 :::caution[Testnet only]
@@ -16,7 +16,7 @@ Remote seats (`league-tui --join` / `league-relay --join`)
         │  HTTPS :443 (TLS 1.2/1.3, HSTS, 64 KiB body cap, X-Game-Signature redacted in logs)
         ▼
    Caddy 2 (:80 redirect, :443 Auto-TLS)
-        │  Loopback HTTP 127.0.0.1:8470 only (180 s read timeout for live XRPL sweeps)
+        │  Loopback HTTP 127.0.0.1:8470 only (180 s Caddy request read timeout; systemd startup allows 300s)
         ▼
 league-steward serve (systemd sandboxed as `merchant-league:merchant-league`)
   ├── /var/lib/merchant-league/    (0750: steward.sqlite3 WAL, archivist.json, reserve-pool.json, meta.json)
@@ -79,13 +79,13 @@ sudo -u merchant-league bash -c '
   set +a
   /usr/local/bin/league-steward serve --stop-file "$STOP_FILE" &
   PID=$!
-  /usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}" --retries 180 --retry-delay-ms 1000
+  /usr/local/bin/league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}" --retries 240 --retry-delay-ms 1000
   touch "$STOP_FILE"
   wait "$PID"
 '
 ```
 
-Then enable and start the daemon, Caddy 2, and the hourly WAL backup timer:
+`league-steward.service` uses the same `--retries 240 --retry-delay-ms 1000` (`240 s` readiness window) inside `TimeoutStartSec=300s` so slow Testnet initialization or wipe recovery is never cut short. Then enable and start the daemon, Caddy 2, and the hourly WAL backup timer:
 
 ```bash
 sudo systemctl enable --now league-steward.service
@@ -95,22 +95,69 @@ sudo systemctl enable --now league-steward-backup.timer
 
 ## 4. Health checks, SQLite WAL status & crash reconciliation
 
-- **Public readiness probe (`GET /v1/healthz`):** `curl -fsS "https://<your-domain>/v1/healthz"` (or `league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}"`) returns secret-free JSON (`status`, `network_id`, `table_id`, `turn`, `phase`, `completed`, `seats_joined`, `seat_count`) and stays responsive even while background XRPL settlement retries transient network errors.
+- **Public readiness probe (`GET /v1/healthz`):** `curl -fsS "https://<your-domain>/v1/healthz"` (or `league-steward healthcheck --url "http://127.0.0.1:${STEWARD_PORT:-8470}"`) returns secret-free JSON (`status`, `network_id`, `table_id`, `turn`, `phase`, `completed`, `seats_joined`, `seat_count`, `degraded`, `consecutive_poll_errors`, and optional `last_poll_error`) and stays responsive even while background XRPL settlement retries transient network errors.
 - **Offline SQLite WAL inspection:** `sudo -u merchant-league /usr/local/bin/league-steward status --data-dir /var/lib/merchant-league` prints persisted table metadata, `tx_intents`, and `wal_warnings`.
-- **5-step ledger reconciliation (`reconcile`):** If `serve` halts fail-closed on an interrupted in-flight transaction (`NeedsAction`), inspect the live SQLite + XRPL state read-only first, then apply idempotent resubmission / Step-5 turn completion once verified:
+- **5-step ledger reconciliation (`reconcile`):** If `serve` halts fail-closed on an interrupted in-flight transaction (`NeedsAction`), confirm `league-steward.service` is stopped so SQLite WAL has a single writer, inspect the live SQLite + XRPL state read-only first, then apply idempotent resubmission / Step-5 turn completion before restarting:
   ```bash
+  sudo systemctl stop league-steward.service
   sudo -u merchant-league /usr/local/bin/league-steward reconcile \
     --data-dir /var/lib/merchant-league \
     --keyring-file /etc/merchant-league/keyring.json \
     --treasury-file /etc/merchant-league/treasury.json
+
+  # Once verified, apply idempotent ResubmitExistingBlob / Step-5 TurnCompleted recovery:
+  sudo -u merchant-league /usr/local/bin/league-steward reconcile \
+    --data-dir /var/lib/merchant-league \
+    --keyring-file /etc/merchant-league/keyring.json \
+    --treasury-file /etc/merchant-league/treasury.json \
+    --apply
+
+  sudo systemctl start league-steward.service
+  curl -fsS "https://<your-domain>/v1/healthz"
   ```
-  Pass `--apply` to execute safe `ResubmitExistingBlob` / Step-5 `TurnCompleted` completion before restarting `league-steward.service`.
 - **Graceful drain (`--stop-file` / `SIGTERM`):** `systemctl stop league-steward.service` (or touching `--stop-file`) finishes any active poll step cleanly and checkpoints the SQLite WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) before exiting.
 
 ## 5. Backups, restore & automatic 3-Wave Phoenix wipe recovery
 
-- **Hourly online WAL backups:** `league-steward-backup.timer` writes verified snapshots to `/var/backups/merchant-league/steward-<UTC>/` (14-day default retention). Always verify `test -f "$BACKUP_SRC/steward.sqlite3"` and `sqlite3 "$BACKUP_SRC/steward.sqlite3" "PRAGMA integrity_check;" == "ok"` before stopping `league-steward.service` and restoring `/var/lib/merchant-league/`. Keep encrypted backups of `/etc/merchant-league/{keyring,treasury}.json` strictly separate.
-- **Automatic Testnet wipe recovery (3-Wave Phoenix):** Whenever the public XRPL Testnet resets (`WIPE_AUTHORITY_MISSING`, `WIPE_LEDGER_REWIND`, or `WIPE_GENESIS_CHANGED`), `league-steward serve` automatically rehydrates Authority flags, tickets, domains, credentials, Standing Regent delegations, trust lines, exact milli-unit balances, open escrows/checks, and `OracleSet` prices from `archivist.json` + `keyring.json` with zero turn-timer resets. If the Master Treasury itself was wiped, re-run `sudo -u merchant-league /usr/local/bin/league-steward preflight --treasury-file /etc/merchant-league/treasury.json --prewarm-xrp 400` first so `treasury.json` retains `0600` `merchant-league` ownership.
+- **Hourly online WAL backups:** `league-steward-backup.timer` writes verified snapshots to `/var/backups/merchant-league/steward-<UTC>/` (`14`-day default retention; `STEWARD_BACKUP_RETENTION_DAYS=14`, keeping at least `5` newest snapshots). Keep encrypted backups of `/etc/merchant-league/{keyring,treasury}.json` strictly separate.
+- **Restoring from a WAL backup:**
+  1. Verify the snapshot files and SQLite integrity before touching the live data directory:
+     ```bash
+     BACKUP_SRC="/var/backups/merchant-league/steward-<STAMP>"
+     sudo -u merchant-league test -f "$BACKUP_SRC/steward.sqlite3" \
+       && [ "$(sudo -u merchant-league sqlite3 "$BACKUP_SRC/steward.sqlite3" "PRAGMA integrity_check;")" = "ok" ]
+     ls -la "$BACKUP_SRC"
+     ```
+  2. Stop `league-steward-backup.timer` (waiting for any active backup job to finish) **before** stopping `league-steward.service` so an hourly snapshot cannot race with file replacement:
+     ```bash
+     sudo systemctl stop league-steward-backup.timer
+     while systemctl is-active --quiet league-steward-backup.service; do sleep 1; done
+     sudo systemctl stop league-steward.service
+     ```
+  3. Remove or archive stale `steward.sqlite3`, `steward.sqlite3-wal`, `steward.sqlite3-shm`, and stale JSON sidecars (`archivist.json`, `reserve-pool.json`, `meta.json`) in `/var/lib/merchant-league/`, then restore the verified snapshot files while keeping `merchant-league:merchant-league` ownership (`0750` dir / `0640` files):
+     ```bash
+     sudo -u merchant-league rm -f \
+       /var/lib/merchant-league/steward.sqlite3* \
+       /var/lib/merchant-league/archivist.json \
+       /var/lib/merchant-league/reserve-pool.json \
+       /var/lib/merchant-league/meta.json
+     sudo -u merchant-league cp -p "$BACKUP_SRC"/* /var/lib/merchant-league/
+     ```
+  4. Verify persisted state with `status` and read-only `reconcile`:
+     ```bash
+     sudo -u merchant-league /usr/local/bin/league-steward status --data-dir /var/lib/merchant-league
+     sudo -u merchant-league /usr/local/bin/league-steward reconcile \
+       --data-dir /var/lib/merchant-league \
+       --keyring-file /etc/merchant-league/keyring.json \
+       --treasury-file /etc/merchant-league/treasury.json
+     ```
+  5. Restart the service and backup timer, and confirm `/v1/healthz`:
+     ```bash
+     sudo systemctl start league-steward.service
+     curl -fsS "https://<your-domain>/v1/healthz"
+     sudo systemctl start league-steward-backup.timer
+     ```
+- **Automatic Testnet wipe recovery (3-Wave Phoenix):** Whenever the public XRPL Testnet resets (`WIPE_AUTHORITY_MISSING`, `WIPE_LEDGER_REWIND`, or `WIPE_GENESIS_CHANGED`), `league-steward serve` automatically rehydrates Authority flags, tickets, domains, credentials, Standing Regent delegations, trust lines, exact milli-unit balances, open escrows/checks, and `OracleSet` prices from `archivist.json` + `keyring.json` with zero turn-timer resets. Rehydration takes over a minute on Testnet (`~92 s` in qualification; `league-steward.service` allows `TimeoutStartSec=300s` with `healthcheck --retries 240 --retry-delay-ms 1000`), so allow the full `300s` / `240`-retry window to complete rather than killing an active restart. If the Master Treasury itself was wiped, re-run `sudo -u merchant-league /usr/local/bin/league-steward preflight --treasury-file /etc/merchant-league/treasury.json --prewarm-xrp 400` first so `treasury.json` retains `0600` `merchant-league` ownership.
 
 ## 6. End-of-season 3-Wave cleanup & account recycling
 
@@ -125,6 +172,24 @@ sudo -u merchant-league /usr/local/bin/league-steward cleanup \
   --dry-run
 ```
 
-Re-run without `--dry-run` (optionally adjusting `--recycle-buffer-xrp <u64>`) to cancel expired escrows/checks (Wave 1), delete credentials/oracles/domains/delegations (Wave 2), claw back IOU balances and sweep excess XRP back to the Master Treasury (Wave 3). To start the next season on those recycled accounts, archive the files inside `/var/lib/merchant-league/` (keeping the `0750` directory in place), increment `STEWARD_TABLE_ID` in `/etc/merchant-league/league-steward.env`, and run `sudo systemctl start league-steward.service` directly.
+Re-run without `--dry-run` (optionally adjusting `--recycle-buffer-xrp <u64>`) to cancel expired escrows/checks (Wave 1), delete credentials/oracles/domains/delegations (Wave 2), and claw back IOU balances while sweeping excess XRP back to the Master Treasury (Wave 3), then archive the completed table files before starting the next season:
+
+```bash
+sudo -u merchant-league /usr/local/bin/league-steward cleanup \
+  --data-dir /var/lib/merchant-league \
+  --keyring-file /etc/merchant-league/keyring.json \
+  --treasury-file /etc/merchant-league/treasury.json \
+  --recycle-buffer-xrp 2
+
+# Archive completed table files (keeping /var/lib/merchant-league/ at 0750 and /etc/merchant-league/keyring.json intact)
+ARCHIVE_DIR="/var/backups/merchant-league/archive-table-$(date -u +%Y%m%dT%H%M%SZ)"
+sudo -u merchant-league mkdir -p "$ARCHIVE_DIR"
+sudo -u merchant-league mv /var/lib/merchant-league/steward.sqlite3* \
+  /var/lib/merchant-league/archivist.json \
+  /var/lib/merchant-league/reserve-pool.json \
+  /var/lib/merchant-league/meta.json "$ARCHIVE_DIR"/
+```
+
+Once `/var/lib/merchant-league/` is archived, increment `STEWARD_TABLE_ID` in `/etc/merchant-league/league-steward.env` and run `sudo systemctl start league-steward.service` directly to start the next season on those recycled accounts.
 
 See [`docs/vps-deployment.md`](https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/vps-deployment.md) and the [Reference](../reference/) page for complete flag tables.

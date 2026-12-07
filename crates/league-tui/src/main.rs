@@ -723,6 +723,26 @@ where
         .map_err(|err| io::Error::other(err.to_string()))
 }
 
+fn emit_mid_season_autosave_exit_diag(
+    session: &host::TuiHostSession,
+    diag_sink: &mut host::TuiDiagnosticSink,
+) {
+    if let Some(save_path) = session.mid_season_autosave_save_path() {
+        let safe_path = scrub_secret_text(&save_path.display().to_string());
+        let resume_arg = if safe_path.chars().any(char::is_whitespace) {
+            format!("\"{safe_path}\"")
+        } else {
+            safe_path.clone()
+        };
+        diag_sink.emit(
+            host::LogLevel::Normal,
+            &format!(
+                "autosaved checkpoint: {safe_path}; resume with: league-tui --resume {resume_arg}"
+            ),
+        );
+    }
+}
+
 fn run_session_loop_with_sink<B, E>(
     terminal: &mut Terminal<B>,
     session: &mut host::TuiHostSession,
@@ -750,6 +770,17 @@ where
             last_summary = summary;
         }
         if session.quit_requested() {
+            if let Err(err) = session.flush_autosave_on_exit() {
+                diag_sink.emit(
+                    host::LogLevel::Normal,
+                    &format!(
+                        "warn club autosave on quit failed [{}]: {}",
+                        err.code, err.message
+                    ),
+                );
+            } else {
+                emit_mid_season_autosave_exit_diag(session, diag_sink);
+            }
             diag_sink.emit(
                 host::LogLevel::Normal,
                 &format!(
@@ -796,6 +827,17 @@ where
             .map_err(|err| host::TuiError::TerminalIo(scrub_secret_text(&err.to_string())))?
         {
             None => {
+                if let Err(err) = session.flush_autosave_on_exit() {
+                    diag_sink.emit(
+                        host::LogLevel::Normal,
+                        &format!(
+                            "warn club autosave on stream end failed [{}]: {}",
+                            err.code, err.message
+                        ),
+                    );
+                } else {
+                    emit_mid_season_autosave_exit_diag(session, diag_sink);
+                }
                 diag_sink.emit(
                     host::LogLevel::Normal,
                     &format!(
@@ -7188,6 +7230,9 @@ mod tests {
         if let Err(e) = session.configure_diplomacy(Some(&dir), Some(&relay_url), None) {
             panic!("configure_diplomacy: {e}");
         }
+        if let Err(e) = session.advance_bots_without_curtain() {
+            panic!("advance_bots_without_curtain: {e}");
+        }
         inbox_hits.store(0, Ordering::SeqCst);
 
         let mut terminal = match Terminal::new(TestBackend::new(100, 30)) {
@@ -7217,6 +7262,19 @@ mod tests {
             panic!("run_session_loop down: {e}");
         }
         assert_eq!(inbox_hits.load(Ordering::SeqCst), 1);
+        let stalled_view = session
+            .build_current_view(ViewportSize::new(100, 30))
+            .unwrap_or_else(|e| panic!("stalled view: {e}"));
+        let stalled_alert = stalled_view
+            .status_line
+            .as_ref()
+            .and_then(|s| s.alert.as_ref())
+            .map(league_seat_types::ViewRow::plain_text)
+            .unwrap_or_default();
+        assert!(
+            stalled_alert.contains("WHISPER RELAY STALLED"),
+            "stalled_alert={stalled_alert}"
+        );
 
         // Pass 2: relay comes back up; once 500ms initial backoff elapses, Tick recovers cleanly.
         relay_down.store(false, Ordering::SeqCst);
@@ -7234,6 +7292,19 @@ mod tests {
             panic!("run_session_loop recover: {e}");
         }
         assert_eq!(inbox_hits.load(Ordering::SeqCst), 2);
+        let recovered_view = session
+            .build_current_view(ViewportSize::new(100, 30))
+            .unwrap_or_else(|e| panic!("recovered view: {e}"));
+        let recovered_alert = recovered_view
+            .status_line
+            .as_ref()
+            .and_then(|s| s.alert.as_ref())
+            .map(league_seat_types::ViewRow::plain_text)
+            .unwrap_or_default();
+        assert!(
+            recovered_alert.contains("Reconnected"),
+            "recovered_alert={recovered_alert}"
+        );
 
         let mut stderr_buf = Vec::new();
         sink.flush_after_restore(&mut stderr_buf);
@@ -7565,5 +7636,156 @@ mod tests {
                 line.chars().count()
             );
         }
+    }
+
+    #[test]
+    fn club_session_loop_flushes_autosave_on_quit_and_eof_and_surfaces_save_errors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crossterm::event::KeyEventKind;
+        use league_core::Seat;
+        use league_seat_types::{BundleDraftAction, SeatIntent};
+
+        let key_ev = |code: KeyCode, mods: KeyModifiers| {
+            let mut k = KeyEvent::new(code, mods);
+            k.kind = KeyEventKind::Press;
+            Event::Key(k)
+        };
+        let dir =
+            std::env::temp_dir().join(format!("ml_loop_exit_autosave_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+
+        let ring = default_dev_ring_table()?;
+        let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
+        let vp = ViewportSize::new(100, 30);
+        let lift_curtain =
+            |sess: &mut host::TuiHostSession| -> Result<(), Box<dyn std::error::Error>> {
+                sess.advance_clock(host::CURTAIN_LIFT_DEAD_TIME);
+                sess.handle_key_event(
+                    league_seat_types::SeatKeyEvent::new(
+                        league_seat_types::SeatKeyCode::Char(' '),
+                        league_seat_types::SeatKeyModifiers::NONE,
+                    ),
+                    vp,
+                )
+                .map_err(|e| e.to_string())?;
+                sess.handle_key_event(
+                    league_seat_types::SeatKeyEvent::new(
+                        league_seat_types::SeatKeyCode::Enter,
+                        league_seat_types::SeatKeyModifiers::NONE,
+                    ),
+                    vp,
+                )
+                .map_err(|e| e.to_string())?;
+                sess.advance_clock(host::CURTAIN_LIFT_DEAD_TIME);
+                Ok(())
+            };
+
+        // 1. Quit (`q`) inside `run_session_loop_with_sink` flushes SubPassB notes + pending bundle.
+        let (save_q, seal_q) = default_save_paths(&dir, TableId(88_961));
+        {
+            let mut sess = host::TuiHostSession::from_ring_table(&ring, TableId(88_961), &[0], 11)?;
+            sess.enable_autosave(save_q.clone(), seal_q.clone());
+            sess.apply_seat_intent(Seat(0), SeatIntent::lock_and_hand_off())
+                .map_err(|e| e.to_string())?;
+            lift_curtain(&mut sess)?;
+            sess.apply_seat_intent(
+                Seat(0),
+                SeatIntent::update_bundle(BundleDraftAction::SetDebtRepaymentCred(412)),
+            )
+            .map_err(|e| e.to_string())?;
+            let mut steps = vec![key_ev(KeyCode::Char('n'), KeyModifiers::NONE)];
+            for ch in "LOOP_QUIT_NOTE".chars() {
+                steps.push(key_ev(KeyCode::Char(ch), KeyModifiers::NONE));
+            }
+            steps.push(key_ev(KeyCode::Enter, KeyModifiers::NONE));
+            steps.push(key_ev(KeyCode::Char('q'), KeyModifiers::NONE));
+            let mut events = ScriptedSessionEvents::from_events(steps);
+            let mut sink = host::TuiDiagnosticSink::new(host::LogLevel::Normal, None);
+            run_session_loop_with_sink(&mut terminal, &mut sess, &mut events, &mut sink)?;
+            assert!(sess.quit_requested());
+            assert!(sess.terminal_tui_error().is_none());
+            let mut q_diag = Vec::new();
+            sink.flush_after_restore(&mut q_diag);
+            let q_diag_txt = String::from_utf8(q_diag)?;
+            let expected_save_q = save_q.display().to_string();
+            assert!(
+                q_diag_txt.contains(&expected_save_q) && q_diag_txt.contains("league-tui --resume"),
+                "expected mid-season autosave resume hint on quit: {q_diag_txt}"
+            );
+        }
+        let mut resumed_q = host::TuiHostSession::read_save_and_seal(&save_q, &seal_q, None)
+            .map_err(|e| e.to_string())?;
+        lift_curtain(&mut resumed_q)?;
+        assert_eq!(
+            resumed_q
+                .pending_bundle(Seat(0))
+                .map(|b| b.debt_repayment_cred),
+            Some(412)
+        );
+        assert_eq!(
+            resumed_q.seat_ui_state(Seat(0)).map(|s| s.notes_draft()),
+            Some("LOOP_QUIT_NOTE")
+        );
+
+        // 2. Stream EOF (`None`) inside `run_session_loop_with_sink` also flushes SubPassB state.
+        let (save_eof, seal_eof) = default_save_paths(&dir, TableId(88_962));
+        {
+            let mut sess = host::TuiHostSession::from_ring_table(&ring, TableId(88_962), &[0], 12)?;
+            sess.enable_autosave(save_eof.clone(), seal_eof.clone());
+            sess.apply_seat_intent(Seat(0), SeatIntent::lock_and_hand_off())
+                .map_err(|e| e.to_string())?;
+            lift_curtain(&mut sess)?;
+            sess.apply_seat_intent(
+                Seat(0),
+                SeatIntent::update_bundle(BundleDraftAction::SetDebtRepaymentCred(623)),
+            )
+            .map_err(|e| e.to_string())?;
+            let mut events = ScriptedSessionEvents::from_events([]);
+            let mut sink = host::TuiDiagnosticSink::new(host::LogLevel::Normal, None);
+            run_session_loop_with_sink(&mut terminal, &mut sess, &mut events, &mut sink)?;
+            assert!(sess.terminal_tui_error().is_none());
+            let mut eof_diag = Vec::new();
+            sink.flush_after_restore(&mut eof_diag);
+            let eof_diag_txt = String::from_utf8(eof_diag)?;
+            let expected_save_eof = save_eof.display().to_string();
+            assert!(
+                eof_diag_txt.contains(&expected_save_eof)
+                    && eof_diag_txt.contains("league-tui --resume"),
+                "expected mid-season autosave resume hint on stream end: {eof_diag_txt}"
+            );
+        }
+        let resumed_eof = host::TuiHostSession::read_save_and_seal(&save_eof, &seal_eof, None)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            resumed_eof
+                .pending_bundle(Seat(0))
+                .map(|b| b.debt_repayment_cred),
+            Some(623)
+        );
+
+        // 3. Autosave failure on quit surfaces through `diag_sink` and `terminal_tui_error()`.
+        let blocker = dir.join("not_a_dir");
+        std::fs::write(&blocker, b"blocked")?;
+        let mut sess_err = host::TuiHostSession::from_ring_table(&ring, TableId(88_963), &[0], 13)?;
+        sess_err.enable_autosave(
+            blocker.join("club-88963.save.json"),
+            blocker.join("club-88963.seal"),
+        );
+        let mut err_events =
+            ScriptedSessionEvents::from_events([key_ev(KeyCode::Char('q'), KeyModifiers::NONE)]);
+        let mut err_buf = Vec::new();
+        let mut err_sink = host::TuiDiagnosticSink::new(host::LogLevel::Normal, None);
+        run_session_loop_with_sink(&mut terminal, &mut sess_err, &mut err_events, &mut err_sink)?;
+        err_sink.flush_after_restore(&mut err_buf);
+        let diag_text = String::from_utf8(err_buf)?;
+        assert!(diag_text.contains("TUI_AUTOSAVE_FAILED"));
+        let tui_err = sess_err
+            .terminal_tui_error()
+            .ok_or("autosave failure on quit must populate terminal_tui_error")?;
+        assert_eq!(tui_err.exit_code(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

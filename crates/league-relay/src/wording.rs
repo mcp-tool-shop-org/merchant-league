@@ -2347,12 +2347,373 @@ pub fn build_silent_control_turn_orders_tool_definition() -> serde_json::Value {
     strip_silent_communication_from_tool_definition(build_control_turn_orders_tool_definition())
 }
 
+/// Build the `r3` discriminated per-`action_kind` `oneOf` JSON Schema for `market_actions.items`.
+///
+/// Pulls every key name, enum value, and description string strictly from
+/// [`PREVIEW_ARM_WORDING`]. In `silent` mode, omits `record_intent_pledge` and removes
+/// `condition_hash` from `create_escrow` (9 branches instead of 10).
+#[must_use]
+pub fn build_discriminated_market_action_items_schema(silent: bool) -> serde_json::Value {
+    let entries = PREVIEW_ARM_WORDING;
+    let hex_str = || schema_prim_from(entries, "schema_ty_string", Some("desc_hex64"));
+    let u_int = || schema_prim_from(entries, "schema_ty_integer", None);
+    let opt_int = || schema_nullable_from(entries, u_int());
+    let action_kind = |val_slot: &str| schema_enum_str_from(entries, &[val_slot]);
+
+    let mut branches = Vec::with_capacity(if silent { 9 } else { 10 });
+
+    branches.push(schema_obj_from(
+        entries,
+        vec![
+            ("key_action_kind", action_kind("val_action_post_offer")),
+            (
+                "key_side",
+                schema_enum_str_from(entries, &["val_side_buy", "val_side_sell"]),
+            ),
+            ("key_good", schema_asset_from(entries)),
+            ("key_amount", u_int()),
+            ("key_price_per_unit_cred", u_int()),
+            ("key_domain_id", opt_int()),
+            (
+                "key_is_hybrid",
+                schema_nullable_from(
+                    entries,
+                    schema_prim_from(entries, "schema_ty_boolean", None),
+                ),
+            ),
+        ],
+        &[
+            "key_action_kind",
+            "key_side",
+            "key_good",
+            "key_amount",
+            "key_price_per_unit_cred",
+        ],
+        None,
+    ));
+
+    branches.push(schema_obj_from(
+        entries,
+        vec![
+            ("key_action_kind", action_kind("val_action_cancel_offer")),
+            ("key_offer_id", u_int()),
+        ],
+        &["key_action_kind", "key_offer_id"],
+        None,
+    ));
+
+    branches.push(schema_obj_from(
+        entries,
+        vec![
+            ("key_action_kind", action_kind("val_action_create_check")),
+            ("key_payee", u_int()),
+            ("key_asset", schema_asset_from(entries)),
+            ("key_send_max", u_int()),
+            ("key_deliver_min", u_int()),
+            ("key_due_turn", u_int()),
+            ("key_expiration_turn", u_int()),
+        ],
+        &[
+            "key_action_kind",
+            "key_payee",
+            "key_asset",
+            "key_send_max",
+            "key_deliver_min",
+            "key_due_turn",
+            "key_expiration_turn",
+        ],
+        None,
+    ));
+
+    branches.push(schema_obj_from(
+        entries,
+        vec![
+            ("key_action_kind", action_kind("val_action_cancel_check")),
+            ("key_check_id", u_int()),
+        ],
+        &["key_action_kind", "key_check_id"],
+        None,
+    ));
+
+    let mut create_escrow_props = vec![
+        ("key_action_kind", action_kind("val_action_create_escrow")),
+        ("key_destination", u_int()),
+        ("key_asset", schema_asset_from(entries)),
+        ("key_amount", u_int()),
+        ("key_finish_after_turn", opt_int()),
+        ("key_cancel_after_turn", u_int()),
+    ];
+    if !silent {
+        create_escrow_props.push((
+            "key_condition_hash",
+            schema_nullable_from(entries, hex_str()),
+        ));
+    }
+    create_escrow_props.push(("key_bond", schema_bond_opt_from(entries)));
+    branches.push(schema_obj_from(
+        entries,
+        create_escrow_props,
+        &[
+            "key_action_kind",
+            "key_destination",
+            "key_asset",
+            "key_amount",
+            "key_cancel_after_turn",
+        ],
+        None,
+    ));
+
+    branches.push(schema_obj_from(
+        entries,
+        vec![
+            (
+                "key_action_kind",
+                action_kind("val_action_cancel_expired_escrow"),
+            ),
+            ("key_escrow_id", u_int()),
+        ],
+        &["key_action_kind", "key_escrow_id"],
+        None,
+    ));
+
+    if !silent {
+        branches.push(schema_obj_from(
+            entries,
+            vec![
+                (
+                    "key_action_kind",
+                    action_kind("val_action_record_intent_pledge"),
+                ),
+                ("key_pledge_id", u_int()),
+                ("key_recipient_seat", u_int()),
+                ("key_target", schema_intent_target_from(entries)),
+                ("key_honor_weight", u_int()),
+                ("key_memo_digest", hex_str()),
+            ],
+            &[
+                "key_action_kind",
+                "key_pledge_id",
+                "key_recipient_seat",
+                "key_target",
+                "key_honor_weight",
+                "key_memo_digest",
+            ],
+            None,
+        ));
+    }
+
+    branches.push(schema_obj_from(
+        entries,
+        vec![
+            (
+                "key_action_kind",
+                action_kind("val_action_flag_wash_freeze"),
+            ),
+            ("key_target_seat", u_int()),
+        ],
+        &["key_action_kind", "key_target_seat"],
+        None,
+    ));
+
+    branches.push(schema_obj_from(
+        entries,
+        vec![
+            (
+                "key_action_kind",
+                action_kind("val_action_stand_for_office"),
+            ),
+            (
+                "key_proposed_tariffs_bps",
+                schema_nullable_from(
+                    entries,
+                    schema_array_from(
+                        entries,
+                        schema_obj_from(
+                            entries,
+                            vec![
+                                ("wire_key_seat", u_int()),
+                                ("key_raw_bps", u_int()),
+                                ("key_refined_bps", u_int()),
+                            ],
+                            &["wire_key_seat", "key_raw_bps", "key_refined_bps"],
+                            None,
+                        ),
+                        None,
+                    ),
+                ),
+            ),
+            (
+                "key_cartel_admissions",
+                schema_nullable_from(
+                    entries,
+                    schema_array_from(
+                        entries,
+                        schema_obj_from(
+                            entries,
+                            vec![("key_domain_id", u_int()), ("wire_key_seat", u_int())],
+                            &["key_domain_id", "wire_key_seat"],
+                            None,
+                        ),
+                        None,
+                    ),
+                ),
+            ),
+            (
+                "key_cartel_revocations",
+                schema_nullable_from(
+                    entries,
+                    schema_array_from(
+                        entries,
+                        schema_obj_from(
+                            entries,
+                            vec![("key_domain_id", u_int()), ("wire_key_seat", u_int())],
+                            &["key_domain_id", "wire_key_seat"],
+                            None,
+                        ),
+                        None,
+                    ),
+                ),
+            ),
+        ],
+        &["key_action_kind"],
+        None,
+    ));
+
+    branches.push(schema_obj_from(
+        entries,
+        vec![
+            ("key_action_kind", action_kind("val_action_town_import")),
+            ("key_good", schema_asset_from(entries)),
+            ("key_amount", u_int()),
+        ],
+        &["key_action_kind", "key_good", "key_amount"],
+        None,
+    ));
+
+    let mut item_obj = serde_json::Map::new();
+    item_obj.insert(
+        jkey_from(entries, "schema_kw_description"),
+        jstr_from(entries, "desc_market_action_item"),
+    );
+    item_obj.insert("oneOf".to_owned(), serde_json::Value::Array(branches));
+    serde_json::Value::Object(item_obj)
+}
+
+fn replace_market_action_items_schema(
+    mut tool_def: serde_json::Value,
+    silent: bool,
+) -> serde_json::Value {
+    let fn_key = preview_wording_slot("schema_kw_function");
+    let params_key = preview_wording_slot("schema_kw_parameters");
+    let props_key = preview_wording_slot("schema_kw_properties");
+    let items_key = preview_wording_slot("schema_kw_items");
+    let k_ma = preview_wording_slot("key_market_actions");
+    if let Some(ma_obj) = tool_def
+        .get_mut(&fn_key)
+        .and_then(|v| v.get_mut(&params_key))
+        .and_then(|v| v.get_mut(&props_key))
+        .and_then(|v| v.get_mut(&k_ma))
+        .and_then(|v| v.as_object_mut())
+    {
+        ma_obj.insert(
+            items_key,
+            build_discriminated_market_action_items_schema(silent),
+        );
+    }
+    tool_def
+}
+
+/// Build the `r3` discriminated OpenAI-format function tool definition for `preview_turn_orders`.
+///
+/// Clones [`build_preview_turn_orders_tool_definition`] and replaces only
+/// `function.parameters.properties.market_actions.items` with
+/// [`build_discriminated_market_action_items_schema`]`(false)`.
+#[must_use]
+pub fn build_discriminated_preview_turn_orders_tool_definition() -> serde_json::Value {
+    replace_market_action_items_schema(build_preview_turn_orders_tool_definition(), false)
+}
+
+/// Build the `r3` discriminated OpenAI-format function tool definition for `draft_turn_orders`.
+///
+/// Clones [`build_control_turn_orders_tool_definition`] and replaces only
+/// `function.parameters.properties.market_actions.items` with
+/// [`build_discriminated_market_action_items_schema`]`(false)`.
+#[must_use]
+pub fn build_discriminated_control_turn_orders_tool_definition() -> serde_json::Value {
+    replace_market_action_items_schema(build_control_turn_orders_tool_definition(), false)
+}
+
+/// Build the silent-market `r3` discriminated OpenAI-format function tool definition for
+/// `preview_turn_orders`.
+///
+/// Clones [`build_silent_preview_turn_orders_tool_definition`] and replaces only
+/// `function.parameters.properties.market_actions.items` with
+/// [`build_discriminated_market_action_items_schema`]`(true)`.
+#[must_use]
+pub fn build_discriminated_silent_preview_turn_orders_tool_definition() -> serde_json::Value {
+    replace_market_action_items_schema(build_silent_preview_turn_orders_tool_definition(), true)
+}
+
+/// Build the silent-market `r3` discriminated OpenAI-format function tool definition for
+/// `draft_turn_orders`.
+///
+/// Clones [`build_silent_control_turn_orders_tool_definition`] and replaces only
+/// `function.parameters.properties.market_actions.items` with
+/// [`build_discriminated_market_action_items_schema`]`(true)`.
+#[must_use]
+pub fn build_discriminated_silent_control_turn_orders_tool_definition() -> serde_json::Value {
+    replace_market_action_items_schema(build_silent_control_turn_orders_tool_definition(), true)
+}
+
 /// Compute the canonical lowercase hex SHA-256 digest of a tool definition JSON value.
 #[must_use]
 pub fn canonical_tool_definition_sha256(tool_def: &serde_json::Value) -> String {
     let bytes = serde_json::to_vec(tool_def).unwrap_or_default();
     crate::relay::sha256_hex(&bytes)
 }
+
+const MARKET_ACTION_SCHEMA_KEYS: &[&str] = &[
+    "key_action_kind",
+    "key_side",
+    "key_good",
+    "key_asset",
+    "key_amount",
+    "key_price_per_unit_cred",
+    "key_domain_id",
+    "key_is_hybrid",
+    "key_offer_id",
+    "key_check_id",
+    "key_escrow_id",
+    "key_payee",
+    "key_send_max",
+    "key_deliver_min",
+    "key_due_turn",
+    "key_expiration_turn",
+    "key_destination",
+    "key_finish_after_turn",
+    "key_cancel_after_turn",
+    "key_condition_hash",
+    "key_bond",
+    "key_pledge_id",
+    "key_recipient_seat",
+    "key_target",
+    "key_honor_weight",
+    "key_memo_digest",
+    "key_target_seat",
+    "key_proposed_tariffs_bps",
+    "key_cartel_admissions",
+    "key_cartel_revocations",
+];
+
+const INTENT_TARGET_SCHEMA_KEYS: &[&str] = &[
+    "key_target_kind",
+    "key_office_turn",
+    "key_candidate",
+    "key_domain_id",
+    "key_beneficiary",
+    "key_escrow_id",
+    "key_condition",
+];
 
 fn reject_unknown_keys(
     obj: &serde_json::Map<String, serde_json::Value>,
@@ -2365,6 +2726,30 @@ fn reject_unknown_keys(
         {
             return Err(());
         }
+    }
+    Ok(())
+}
+
+fn reject_unknown_or_non_null_sibling_keys(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    variant_allowed: &[&str],
+    all_schema_keys: &[&str],
+) -> Result<(), ()> {
+    for (k, v) in obj {
+        if variant_allowed
+            .iter()
+            .any(|slot| preview_wording_template(slot) == k)
+        {
+            continue;
+        }
+        if v.is_null()
+            && all_schema_keys
+                .iter()
+                .any(|slot| preview_wording_template(slot) == k)
+        {
+            continue;
+        }
+        return Err(());
     }
     Ok(())
 }
@@ -2490,31 +2875,39 @@ fn parse_bond_opt(v: &serde_json::Value) -> Result<Option<BondProposal>, ()> {
 
 fn parse_intent_target(v: &serde_json::Value) -> Result<IntentTarget, ()> {
     let obj = v.as_object().ok_or(())?;
-    reject_unknown_keys(
-        obj,
-        &[
-            "key_target_kind",
-            "key_office_turn",
-            "key_candidate",
-            "key_domain_id",
-            "key_beneficiary",
-            "key_escrow_id",
-            "key_condition",
-        ],
-    )?;
     let kind = req_field(obj, "key_target_kind")?.as_str().ok_or(())?;
     if kind == preview_wording_template("val_target_vote_for_seat") {
+        reject_unknown_or_non_null_sibling_keys(
+            obj,
+            &["key_target_kind", "key_office_turn", "key_candidate"],
+            INTENT_TARGET_SCHEMA_KEYS,
+        )?;
         Ok(IntentTarget::VoteForSeat {
             office_turn: parse_u8_val(req_field(obj, "key_office_turn")?)?,
             candidate: parse_u8_val(req_field(obj, "key_candidate")?)?,
         })
     } else if kind == preview_wording_template("val_target_preserve_cartel") {
+        reject_unknown_or_non_null_sibling_keys(
+            obj,
+            &[
+                "key_target_kind",
+                "key_office_turn",
+                "key_domain_id",
+                "key_beneficiary",
+            ],
+            INTENT_TARGET_SCHEMA_KEYS,
+        )?;
         Ok(IntentTarget::PreserveCartelMembership {
             office_turn: parse_u8_val(req_field(obj, "key_office_turn")?)?,
             domain_id: parse_u8_val(req_field(obj, "key_domain_id")?)?,
             beneficiary: parse_u8_val(req_field(obj, "key_beneficiary")?)?,
         })
     } else if kind == preview_wording_template("val_target_reveal_preimage") {
+        reject_unknown_or_non_null_sibling_keys(
+            obj,
+            &["key_target_kind", "key_escrow_id", "key_condition"],
+            INTENT_TARGET_SCHEMA_KEYS,
+        )?;
         Ok(IntentTarget::RevealPreimage {
             escrow_id: parse_u64_val(req_field(obj, "key_escrow_id")?)?,
             condition: CommitmentHash(parse_hex32(req_field(obj, "key_condition")?)?),
@@ -2528,7 +2921,7 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
     let obj = v.as_object().ok_or(())?;
     let kind = req_field(obj, "key_action_kind")?.as_str().ok_or(())?;
     if kind == preview_wording_template("val_action_post_offer") {
-        reject_unknown_keys(
+        reject_unknown_or_non_null_sibling_keys(
             obj,
             &[
                 "key_action_kind",
@@ -2539,6 +2932,7 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
                 "key_domain_id",
                 "key_is_hybrid",
             ],
+            MARKET_ACTION_SCHEMA_KEYS,
         )?;
         let side_str = req_field(obj, "key_side")?.as_str().ok_or(())?;
         let side = if side_str == preview_wording_template("val_side_buy") {
@@ -2567,13 +2961,17 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
             },
         })
     } else if kind == preview_wording_template("val_action_cancel_offer") {
-        reject_unknown_keys(obj, &["key_action_kind", "key_offer_id"])?;
+        reject_unknown_or_non_null_sibling_keys(
+            obj,
+            &["key_action_kind", "key_offer_id"],
+            MARKET_ACTION_SCHEMA_KEYS,
+        )?;
         Ok(MarketAction::CancelOffer {
             seat: asking_seat,
             offer_id: parse_u64_val(req_field(obj, "key_offer_id")?)?,
         })
     } else if kind == preview_wording_template("val_action_create_check") {
-        reject_unknown_keys(
+        reject_unknown_or_non_null_sibling_keys(
             obj,
             &[
                 "key_action_kind",
@@ -2584,6 +2982,7 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
                 "key_due_turn",
                 "key_expiration_turn",
             ],
+            MARKET_ACTION_SCHEMA_KEYS,
         )?;
         Ok(MarketAction::CreateCheck {
             seat: asking_seat,
@@ -2597,13 +2996,17 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
             },
         })
     } else if kind == preview_wording_template("val_action_cancel_check") {
-        reject_unknown_keys(obj, &["key_action_kind", "key_check_id"])?;
+        reject_unknown_or_non_null_sibling_keys(
+            obj,
+            &["key_action_kind", "key_check_id"],
+            MARKET_ACTION_SCHEMA_KEYS,
+        )?;
         Ok(MarketAction::CancelCheck {
             seat: asking_seat,
             check_id: parse_u64_val(req_field(obj, "key_check_id")?)?,
         })
     } else if kind == preview_wording_template("val_action_create_escrow") {
-        reject_unknown_keys(
+        reject_unknown_or_non_null_sibling_keys(
             obj,
             &[
                 "key_action_kind",
@@ -2615,6 +3018,7 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
                 "key_condition_hash",
                 "key_bond",
             ],
+            MARKET_ACTION_SCHEMA_KEYS,
         )?;
         let finish_after_turn = opt_non_null_field(obj, "key_finish_after_turn")
             .map(parse_u8_val)
@@ -2640,13 +3044,17 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
             },
         })
     } else if kind == preview_wording_template("val_action_cancel_expired_escrow") {
-        reject_unknown_keys(obj, &["key_action_kind", "key_escrow_id"])?;
+        reject_unknown_or_non_null_sibling_keys(
+            obj,
+            &["key_action_kind", "key_escrow_id"],
+            MARKET_ACTION_SCHEMA_KEYS,
+        )?;
         Ok(MarketAction::CancelExpiredEscrow {
             seat: asking_seat,
             escrow_id: parse_u64_val(req_field(obj, "key_escrow_id")?)?,
         })
     } else if kind == preview_wording_template("val_action_record_intent_pledge") {
-        reject_unknown_keys(
+        reject_unknown_or_non_null_sibling_keys(
             obj,
             &[
                 "key_action_kind",
@@ -2656,6 +3064,7 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
                 "key_honor_weight",
                 "key_memo_digest",
             ],
+            MARKET_ACTION_SCHEMA_KEYS,
         )?;
         Ok(MarketAction::RecordIntentPledge {
             seat: asking_seat,
@@ -2669,13 +3078,17 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
             },
         })
     } else if kind == preview_wording_template("val_action_flag_wash_freeze") {
-        reject_unknown_keys(obj, &["key_action_kind", "key_target_seat"])?;
+        reject_unknown_or_non_null_sibling_keys(
+            obj,
+            &["key_action_kind", "key_target_seat"],
+            MARKET_ACTION_SCHEMA_KEYS,
+        )?;
         Ok(MarketAction::FlagWashFreeze {
             inspector: asking_seat,
             target_seat: parse_u8_val(req_field(obj, "key_target_seat")?)?,
         })
     } else if kind == preview_wording_template("val_action_stand_for_office") {
-        reject_unknown_keys(
+        reject_unknown_or_non_null_sibling_keys(
             obj,
             &[
                 "key_action_kind",
@@ -2683,6 +3096,7 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
                 "key_cartel_admissions",
                 "key_cartel_revocations",
             ],
+            MARKET_ACTION_SCHEMA_KEYS,
         )?;
         let mut proposed_tariffs_bps = Vec::new();
         if let Some(tv) = opt_non_null_field(obj, "key_proposed_tariffs_bps") {
@@ -2721,7 +3135,11 @@ fn parse_market_action(v: &serde_json::Value, asking_seat: u8) -> Result<MarketA
             },
         })
     } else if kind == preview_wording_template("val_action_town_import") {
-        reject_unknown_keys(obj, &["key_action_kind", "key_good", "key_amount"])?;
+        reject_unknown_or_non_null_sibling_keys(
+            obj,
+            &["key_action_kind", "key_good", "key_amount"],
+            MARKET_ACTION_SCHEMA_KEYS,
+        )?;
         Ok(MarketAction::TownImport {
             seat: asking_seat,
             good: parse_asset_val(req_field(obj, "key_good")?)?,
@@ -3834,4 +4252,248 @@ pub fn execute_silent_control_tool_call(
         render_control_malformed_tool_call_wire_json,
         false,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_padded_declared_sibling_keys_parse_while_silent_and_unknown_stay_blocked() {
+        let padded_offer = serde_json::json!({
+            "market_actions": [{
+                "action_kind": "post_offer",
+                "side": "buy",
+                "good": { "asset_kind": "raw", "good_index": 0 },
+                "amount": 100,
+                "price_per_unit_cred": 1200,
+                "domain_id": null,
+                "is_hybrid": null,
+                "asset": null,
+                "offer_id": null,
+                "check_id": null,
+                "escrow_id": null,
+                "payee": null,
+                "send_max": null,
+                "deliver_min": null,
+                "due_turn": null,
+                "expiration_turn": null,
+                "destination": null,
+                "finish_after_turn": null,
+                "cancel_after_turn": null,
+                "condition_hash": null,
+                "bond": null,
+                "pledge_id": null,
+                "recipient_seat": null,
+                "target": null,
+                "honor_weight": null,
+                "memo_digest": null,
+                "target_seat": null,
+                "proposed_tariffs_bps": null,
+                "cartel_admissions": null,
+                "cartel_revocations": null
+            }],
+            "bundle": {
+                "converter_runs": null,
+                "project_deliveries": null,
+                "atomic_swaps": null,
+                "contract_deliveries": null,
+                "dual_escrows": null,
+                "debt_repayment_cred": null,
+                "escrow_finishes": null,
+                "check_cashes": null,
+                "council_vote": null,
+                "charter_bids": null
+            }
+        });
+        assert!(parse_preview_tool_arguments(&padded_offer.to_string(), 0).is_some());
+        assert!(
+            parse_silent_preview_tool_arguments(&padded_offer.to_string(), 0).is_none(),
+            "silent parser must keep blocking null communication keys"
+        );
+
+        let silent_safe_padded = serde_json::json!({
+            "market_actions": [{
+                "action_kind": "post_offer",
+                "side": "buy",
+                "good": { "asset_kind": "raw", "good_index": 0 },
+                "amount": 100,
+                "price_per_unit_cred": 1200,
+                "offer_id": null,
+                "escrow_id": null,
+                "bond": null,
+                "target_seat": null
+            }],
+            "bundle": {}
+        });
+        assert!(parse_silent_preview_tool_arguments(&silent_safe_padded.to_string(), 0).is_some());
+
+        let non_null_wrong_sibling = serde_json::json!({
+            "market_actions": [{
+                "action_kind": "post_offer",
+                "side": "buy",
+                "good": { "asset_kind": "raw", "good_index": 0 },
+                "amount": 100,
+                "price_per_unit_cred": 1200,
+                "offer_id": 7
+            }],
+            "bundle": {}
+        });
+        assert!(parse_preview_tool_arguments(&non_null_wrong_sibling.to_string(), 0).is_none());
+
+        let unknown_null_key = serde_json::json!({
+            "market_actions": [{
+                "action_kind": "post_offer",
+                "side": "buy",
+                "good": { "asset_kind": "raw", "good_index": 0 },
+                "amount": 100,
+                "price_per_unit_cred": 1200,
+                "assumptions": null
+            }],
+            "bundle": {}
+        });
+        assert!(parse_preview_tool_arguments(&unknown_null_key.to_string(), 0).is_none());
+
+        let padded_pledge_target = serde_json::json!({
+            "market_actions": [{
+                "action_kind": "record_intent_pledge",
+                "pledge_id": 1,
+                "recipient_seat": 1,
+                "target": {
+                    "target_kind": "vote_for_seat",
+                    "office_turn": 4,
+                    "candidate": 2,
+                    "domain_id": null,
+                    "beneficiary": null,
+                    "escrow_id": null,
+                    "condition": null
+                },
+                "honor_weight": 50,
+                "memo_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }],
+            "bundle": {}
+        });
+        assert!(parse_preview_tool_arguments(&padded_pledge_target.to_string(), 0).is_some());
+    }
+
+    #[test]
+    fn discriminated_market_action_schema_matches_talk_and_silent_contracts() {
+        let talk_items = build_discriminated_market_action_items_schema(false);
+        let silent_items = build_discriminated_market_action_items_schema(true);
+
+        assert_eq!(
+            talk_items.get("description").and_then(|v| v.as_str()),
+            Some(preview_wording_template("desc_market_action_item"))
+        );
+        assert_eq!(
+            silent_items.get("description").and_then(|v| v.as_str()),
+            Some(preview_wording_template("desc_market_action_item"))
+        );
+
+        let Some(talk_branches) = talk_items.get("oneOf").and_then(|v| v.as_array()) else {
+            panic!("talk items missing oneOf array");
+        };
+        let Some(silent_branches) = silent_items.get("oneOf").and_then(|v| v.as_array()) else {
+            panic!("silent items missing oneOf array");
+        };
+        assert_eq!(talk_branches.len(), 10);
+        assert_eq!(silent_branches.len(), 9);
+        assert!(!talk_items.to_string().contains("$ref"));
+        assert!(!silent_items.to_string().contains("$ref"));
+
+        let mut talk_kinds = Vec::new();
+        for branch in talk_branches {
+            assert_eq!(branch.get("type").and_then(|v| v.as_str()), Some("object"));
+            assert_eq!(
+                branch.get("additionalProperties").and_then(|v| v.as_bool()),
+                Some(false)
+            );
+            let req = branch
+                .get("required")
+                .and_then(|v| v.as_array())
+                .unwrap_or_else(|| panic!("branch missing required array"));
+            assert!(req.iter().any(|v| v.as_str() == Some("action_kind")));
+            let kind_enum = branch["properties"]["action_kind"]["enum"]
+                .as_array()
+                .unwrap_or_else(|| panic!("branch missing action_kind enum"));
+            assert_eq!(kind_enum.len(), 1);
+            let kind_str = kind_enum[0]
+                .as_str()
+                .unwrap_or_else(|| panic!("action_kind enum must be string"));
+            talk_kinds.push(kind_str.to_owned());
+        }
+        assert_eq!(
+            talk_kinds,
+            vec![
+                "post_offer",
+                "cancel_offer",
+                "create_check",
+                "cancel_check",
+                "create_escrow",
+                "cancel_expired_escrow",
+                "record_intent_pledge",
+                "flag_wash_freeze",
+                "stand_for_office",
+                "town_import",
+            ]
+        );
+
+        let silent_json = silent_items.to_string();
+        assert!(!silent_json.contains("record_intent_pledge"));
+        assert!(!silent_json.contains("condition_hash"));
+        assert!(!silent_json.contains("recipient_seat"));
+
+        for (r2, r3, silent) in [
+            (
+                build_preview_turn_orders_tool_definition(),
+                build_discriminated_preview_turn_orders_tool_definition(),
+                false,
+            ),
+            (
+                build_control_turn_orders_tool_definition(),
+                build_discriminated_control_turn_orders_tool_definition(),
+                false,
+            ),
+            (
+                build_silent_preview_turn_orders_tool_definition(),
+                build_discriminated_silent_preview_turn_orders_tool_definition(),
+                true,
+            ),
+            (
+                build_silent_control_turn_orders_tool_definition(),
+                build_discriminated_silent_control_turn_orders_tool_definition(),
+                true,
+            ),
+        ] {
+            let r2_props = &r2["function"]["parameters"]["properties"];
+            let r3_props = &r3["function"]["parameters"]["properties"];
+            assert_eq!(r3_props["bundle"], r2_props["bundle"]);
+            assert_eq!(
+                r3_props["market_actions"]["items"],
+                build_discriminated_market_action_items_schema(silent)
+            );
+            assert_eq!(r3["function"]["name"], r2["function"]["name"]);
+            assert_eq!(r3["function"]["description"], r2["function"]["description"]);
+        }
+
+        let clean_variant_only = serde_json::json!({
+            "market_actions": [
+                {
+                    "action_kind": "post_offer",
+                    "side": "sell",
+                    "good": { "asset_kind": "refined", "good_index": 1 },
+                    "amount": 500,
+                    "price_per_unit_cred": 900
+                },
+                {
+                    "action_kind": "town_import",
+                    "good": { "asset_kind": "raw", "good_index": 2 },
+                    "amount": 200
+                }
+            ],
+            "bundle": {}
+        });
+        assert!(parse_preview_tool_arguments(&clean_variant_only.to_string(), 0).is_some());
+        assert!(parse_silent_preview_tool_arguments(&clean_variant_only.to_string(), 0).is_some());
+    }
 }

@@ -31,6 +31,9 @@ use crate::{
 /// Minimum base transaction fee in drops for standard stand-alone transactions.
 pub const BASE_FEE_DROPS: &str = "10";
 
+const MAX_STANDALONE_UREQ_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_STANDALONE_UREQ_ERROR_BODY_BYTES: u64 = 4096;
+
 /// Synchronous `ureq` transport bounded by a per-request global timeout.
 #[derive(Debug, Clone)]
 pub struct TimedUreq {
@@ -42,6 +45,7 @@ impl TimedUreq {
     #[must_use]
     pub fn new(timeout: Duration) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
+            .max_redirects(0)
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
             .build()
@@ -52,14 +56,33 @@ impl TimedUreq {
 
 impl Transport for TimedUreq {
     fn post(&self, url: &str, body: &Value) -> Result<Value, String> {
-        let response = self
+        let mut response = self
             .agent
             .post(url)
             .send_json(body)
             .map_err(|err| format!("http post failed: {err}"))?;
         let status = response.status();
+        let status_code = status.as_u16();
+        if status_code >= 400 {
+            let snippet = response
+                .body_mut()
+                .with_config()
+                .limit(MAX_STANDALONE_UREQ_ERROR_BODY_BYTES)
+                .lossy_utf8(true)
+                .read_to_string()
+                .unwrap_or_default();
+            let preview: String = snippet.chars().take(200).collect();
+            let detail = preview.trim();
+            return Err(if detail.is_empty() {
+                format!("http status {status_code}")
+            } else {
+                format!("http status {status_code}: {detail}")
+            });
+        }
         let parsed: Value = response
-            .into_body()
+            .body_mut()
+            .with_config()
+            .limit(MAX_STANDALONE_UREQ_RESPONSE_BYTES)
             .read_json()
             .map_err(|err| format!("invalid json reply (status {status}): {err}"))?;
         Ok(parsed)
@@ -1737,5 +1760,68 @@ mod tests {
         assert_eq!(reqs.len(), 3);
         assert_eq!(reqs[2].1["params"][0]["marker"], "cursor-2");
         assert_eq!(reqs[2].1["params"][0]["limit"], 400);
+    }
+
+    #[test]
+    fn timed_ureq_reports_http_error_status_and_reads_ok_json()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let handle = std::thread::spawn(move || {
+            for idx in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut reader = BufReader::new(&stream);
+                    let mut content_len = 0_usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    if content_len > 0 {
+                        let mut body_in = vec![0u8; content_len];
+                        let _ = reader.read_exact(&mut body_in);
+                    }
+                    let (status_line, content_type, body): (&str, &str, &[u8]) = if idx == 0 {
+                        (
+                            "503 Service Unavailable",
+                            "text/html",
+                            b"<html>unavailable</html>",
+                        )
+                    } else {
+                        ("200 OK", "application/json", br#"{"result":{"ok":true}}"#)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let client = TimedUreq::new(Duration::from_secs(5));
+        let url = format!("http://{addr}/");
+        let err = client
+            .post(&url, &json!({"method": "ping"}))
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("http status 503"), "got `{err}`");
+        assert!(err.contains("unavailable"), "got `{err}`");
+
+        let ok_reply = client.post(&url, &json!({"method": "ping"}))?;
+        assert_eq!(ok_reply["result"]["ok"], json!(true));
+        let _ = handle.join();
+        Ok(())
     }
 }

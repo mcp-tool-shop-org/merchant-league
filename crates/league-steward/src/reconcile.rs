@@ -656,6 +656,12 @@ fn reconcile_validated_hit(
         payload_json: header_json.to_string(),
     };
 
+    if intent.tx_kind == "Batch" && intent.inner_hashes.is_empty() {
+        return Err(StewardError::Storage(format!(
+            "turn {} step {} Batch intent has empty inner_hashes",
+            intent.turn, intent.step_idx
+        )));
+    }
     let is_batch = intent.tx_kind == "Batch" || !intent.inner_hashes.is_empty();
     if !is_batch {
         if hit.engine_result == "tesSUCCESS" {
@@ -3204,5 +3210,63 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn reconcile_validated_hit_rejects_batch_intent_with_empty_inner_hashes() {
+        let root = temp_dir("batch_empty_inners");
+        let db_path = root.join("batch_empty.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+        let outer_hash = "E1".repeat(32);
+        let mut intent = XrplTxIntentRow {
+            turn: 1,
+            step_idx: 0,
+            tx_kind: "Batch".to_owned(),
+            tickets: TxIntentTickets::default(),
+            precomputed_outer_hash: outer_hash.clone(),
+            inner_hashes: Vec::new(),
+            candidate_outer_hashes: vec![outer_hash.clone()],
+            reverted_outer_hashes: Vec::new(),
+            signed_blob: "00".to_owned(),
+            submitted_at_ledger_a: 100,
+            last_ledger_seq: 120,
+            fee_drops: 120,
+            status: TxIntentStatus::Submitted,
+        };
+        must(store.upsert_tx_intent(&intent), "upsert empty batch intent");
+
+        let rpc = ScriptedRpc(RefCell::new(
+            |_url: &str, method: &str, _params: &Value| match method {
+                "server_info" => Ok(testnet_info(110, "100-110")),
+                "ledger" => Ok(json!({
+                    "result": {
+                        "status": "success",
+                        "ledger": { "ledger_index": 105, "close_time": 815_000_000, "ledger_hash": "AA".repeat(32) }
+                    }
+                })),
+                other => Err(format!("unexpected rpc {other}")),
+            },
+        ));
+        let client = must(
+            Testnet::with_transport(rpc, "https://s.altnet", "https://faucet"),
+            "testnet client",
+        );
+        let hit = ValidatedCandidateHit {
+            outer_hash,
+            ledger_index: 105,
+            engine_result: "tesSUCCESS".to_owned(),
+            raw_tx_reply: json!({
+                "validated": true,
+                "ledger_index": 105,
+                "meta": { "TransactionResult": "tesSUCCESS" }
+            }),
+        };
+        let err = match reconcile_validated_hit(&client, &store, &mut intent, hit) {
+            Err(e) => e,
+            Ok(_) => panic!("Batch intent with empty inner_hashes must be rejected"),
+        };
+        assert!(matches!(err, StewardError::Storage(_)), "{err}");
+        assert_eq!(intent.status, TxIntentStatus::Submitted);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

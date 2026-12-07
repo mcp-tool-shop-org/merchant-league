@@ -15,7 +15,7 @@ use league_relay::{
 use crate::blind_builder::{BuildBlindInputsOptions, run_build_blind_inputs};
 use crate::driver::{
     BranchOptions, NoopTransport, PlayOptions, run_branch_with_communication_and_git_sha,
-    run_play_with_communication_and_git_sha, validate_eval_seats_file,
+    run_play_with_communication_and_git_sha, validate_eval_seats_for_communication,
 };
 use crate::freeze_gate::{
     FreezeOptions, JoinOptions, run_freeze_with_communication_and_provenance, run_join,
@@ -57,8 +57,22 @@ COMMANDS:
                       or joining
   join                Enforce the freeze gate and join blind scores with `arm_map/`
                       (descriptive only)
-  report              Summarize branch runs with paired seed-level sign-flip p-values,
-                      studentized cluster CIs, and voided-game counts
+  report              Summarize branch runs (`ARMS & VOIDED GAMES`, `REFUSALS & NO_REPLY BREAKDOWN`,
+                      `schema_cmt`, `--joined` mechanisms, voided games, paired sign-flip p-values,
+                      studentized cluster CIs, and 5 contrast metrics)
+
+GLOBAL OPTIONS:
+  --error-format <text|json>  Stderr error format (default: `text`; accepts `--error-format <val>`
+                              or `--error-format=<val>`, before or after `<COMMAND>`)
+  --help | -h                 Print help text (`<COMMAND> --help` for per-subcommand details)
+  --version | -V              Print `league-eval` version
+
+EXIT CODES:
+  0  Clean completion (`EXIT_OK`)
+  1  Usage, config, or gate refusal (`EXIT_USER_ERROR`)
+  2  Runtime, I/O, or telemetry error (`EXIT_RUNTIME_ERROR`)
+  3  Partial success or cap/budget reached (`EXIT_PARTIAL_SUCCESS`)
+  4  Turn lock active or compromised (`EXIT_TURN_LOCKED`)
 
 Run `league-eval <COMMAND> --help` for per-subcommand flags, defaults, and multi-value syntax.
 ";
@@ -72,7 +86,7 @@ USAGE:
 
 REQUIRED:
   --game-dir <dir>              Game directory to create or resume
-  --seats <file>                4-seat JSON configuration file
+  --seats <file>                4-seat JSON configuration file (`local` model or `file` baseline)
   --wrapper <file>              Pinned seat-brief markdown wrapper (`r3` talk / `silent_r1` silent)
   --arm <off|control|on>        Evaluation preview arm
   --seed <u64>                  Table layout seed
@@ -85,15 +99,27 @@ OPTIONS:
   --table-id <u64>              Table identifier (default: `1`)
   --turns <1..=32>              Maximum turns to play (default: `32`)
   --memory-mode <mode>          Memory policy: `snapshot` | `emc` | `full` (default: `snapshot`)
-  --mock-dir <dir>              Offline mock fixture directory instead of HTTP transport
-  --live                        Authorize live transport calls (default: `false`)
-  --cap-credits <f64>           Credit budget cap for live API calls
-  --cap-gpu-secs <f64>          GPU seconds cap for `--live` local/VM inference
+  --mock-dir <dir>              Offline mock fixture directory for `local` model seats
+  --live                        Authorize live `local` inference; requires `--cap-gpu-secs`
+                                (default: `false`; `file` baselines run without `--live`)
+  --cap-credits <f64>           Unsupported in Eval Mode (`openrouter` seats are rejected with
+                                `UNSUPPORTED_EVAL_MODEL_BACKEND`)
+  --cap-gpu-secs <f64>          GPU seconds cap required with `--live` for `local` model seats
   --allow-vm-host <host>        Non-loopback local host allowance
                                 (repeatable: pass flag multiple times)
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-eval` version
+
+MODES & OUTPUTS:
+  Eval Mode model seats require `backend: \"local\"` (`--live --cap-gpu-secs <f64>` or
+  `--mock-dir <dir>`); `file` baselines run offline.
+  Writes under `--game-dir`: `setup.json`, `manifest.json`, `eval-<table_id>.{save.json,seal}`,
+  `checkpoints/`, `to-seat/`, `decisions/`, `receipts/`, `relay/calls.jsonl`, and on final turn
+  `eval-<table_id>.replay.json`, `scoreboard.json`, `metrics.json`.
+
+EXIT CODES:
+  0 ok, 1 usage/config, 2 runtime/telemetry, 3 cap/budget, 4 turn lock
 ";
 
 const BRANCH_HELP_TEXT: &str = "\
@@ -122,15 +148,27 @@ OPTIONS:
                                 duplicates (default: `off,control,on`)
   --memory-mode <mode>          Memory policy matching source `setup.json`:
                                 `snapshot` | `emc` | `full` (default: `snapshot`)
-  --mock-dir <dir>              Offline mock fixture directory instead of HTTP transport
-  --live                        Authorize live transport calls (default: `false`)
-  --cap-credits <f64>           Credit budget cap for live API calls
-  --cap-gpu-secs <f64>          GPU seconds cap for `--live` local/VM inference
+  --mock-dir <dir>              Offline mock fixture directory for `local` model seats
+  --live                        Authorize live `local` inference; requires `--cap-gpu-secs`
+                                (default: `false`; `file` baselines run without `--live`)
+  --cap-credits <f64>           Unsupported in Eval Mode (`openrouter` seats are rejected with
+                                `UNSUPPORTED_EVAL_MODEL_BACKEND`)
+  --cap-gpu-secs <f64>          GPU seconds cap required with `--live` for `local` model seats
   --allow-vm-host <host>        Non-loopback local host allowance
                                 (repeatable: pass flag multiple times)
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-eval` version
+
+MODES & OUTPUTS:
+  Eval Mode model seats require `backend: \"local\"` (`--live --cap-gpu-secs <f64>` or
+  `--mock-dir <dir>`); `file` baselines run offline.
+  Writes under `--out`: `branch_summary.json`, `manifest.json`, and per-arm `<arm>/` dirs
+  (under `item-NNN-day-DD-<guild>/` when using `--list`) with `decision.json`, `receipt.json`,
+  `outcome.json`, `manifest.json`, `to-seat/`, and `relay/`.
+
+EXIT CODES:
+  0 ok, 1 usage/config, 2 runtime/telemetry, 3 cap/budget, 4 turn lock
 ";
 
 const SELECT_HELP_TEXT: &str = "\
@@ -152,6 +190,9 @@ OPTIONS:
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-eval` version
+
+EXIT CODES:
+  0 ok, 1 usage/config, 2 runtime/telemetry, 3 cap/budget, 4 turn lock
 ";
 
 const SEED_BLOCK_HELP_TEXT: &str = "\
@@ -181,6 +222,9 @@ OPTIONS:
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-eval` version
+
+EXIT CODES:
+  0 ok, 1 usage/config, 2 runtime/telemetry, 3 cap/budget, 4 turn lock
 ";
 
 const BUILD_BLIND_INPUTS_HELP_TEXT: &str = "\
@@ -205,6 +249,9 @@ OPTIONS:
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-eval` version
+
+EXIT CODES:
+  0 ok, 1 usage/config, 2 runtime/telemetry, 3 cap/budget, 4 turn lock
 ";
 
 const VERIFY_CHECKPOINTS_HELP_TEXT: &str = "\
@@ -224,6 +271,14 @@ OPTIONS:
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-eval` version
+
+SIDE EFFECTS & GATES:
+  Requires a clean git worktree whose HEAD matches `crate_git_sha` (`DIRTY_GIT_WORKTREE` /
+  `INVALID_CRATE_GIT_SHA` otherwise). After verification passes, sets all verified `.save.json`
+  and `.seal` files in `--checkpoints` and `--out` to read-only.
+
+EXIT CODES:
+  0 ok, 1 usage/config, 2 runtime/telemetry, 3 cap/budget, 4 turn lock
 ";
 
 const FREEZE_HELP_TEXT: &str = "\
@@ -255,6 +310,9 @@ OPTIONS:
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-eval` version
+
+EXIT CODES:
+  0 ok, 1 usage/config, 2 runtime/telemetry, 3 cap/budget, 4 turn lock
 ";
 
 const JOIN_HELP_TEXT: &str = "\
@@ -269,7 +327,8 @@ REQUIRED:
   --arm-map <dir>               Disjoint `arm_map/` directory written by `build-blind-inputs`
   --scores <dir>                Directory containing `<state_id>.json` or
                                 `scores/<state_id>.json` from `league-scorer`
-  --out <dir>                   Output directory for descriptive joined tables
+  --out <dir>                   Output directory receiving `joined_decisions.json` and
+                                `per_arm_summary.json`
   --verified-checkpoints <file> Preflight `verified_checkpoints.json` matching `scorer_freeze.json`
 
 OPTIONS:
@@ -279,6 +338,9 @@ OPTIONS:
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-eval` version
+
+EXIT CODES:
+  0 ok, 1 usage/config, 2 runtime/telemetry, 3 cap/budget, 4 turn lock
 ";
 
 const REPORT_HELP_TEXT: &str = "\
@@ -307,6 +369,25 @@ OPTIONS:
   --error-format[=text|json]    Stderr error format (default: `text`)
   --help | -h                   Print this subcommand help
   --version | -V                Print `league-eval` version
+
+OUTPUTS & METRICS (`report.txt` / `report.json`):
+  ARMS & VOIDED GAMES           `valid`, `voided`, `vgames`, `no_reply`, `refusals`, `bundle_rej`,
+                                `schema_cmt` (`n_schema_commit_recoveries`), `mean_pbrs`, `mean_ev`,
+                                `score_norm`
+  REFUSALS & NO_REPLY BREAKDOWN `no_reply` sub-reasons (`nr_schema`, `nr_wrong_rnd`,
+                                `nr_transport`) and per-code refusals (`act_inv`, `talk_inv`,
+                                `schema_inv`, `wrong_part`, `msg_rcpt`, `ma_inv`, `bundle_rej`)
+  LATENCY & TOKEN DIAGNOSTICS   Decision `wall_mean`, `wall_p95`, `wall_ok`, `wall_nr`, `attempts`,
+                                `prompt_tok`, `comp_tok`, `len_clip` (`finish_reason==length`), and
+                                per-trigger `calls.jsonl` breakdowns when present
+  JOINED SCORING & MECHANISMS   With `--joined`: `prescr`, `mean_regret`, `pct_rank`,
+                                `rev_gain_ev`, `reason_ch`, `honour`
+  PAIRWISE SEED-CLUSTER CONTRASTS
+                                Five contrast metrics: `pbrs_delta`, `ev_total_equity`,
+                                `score_norm`, `regret_equity`, `sensitivity_indep_percentile`
+
+EXIT CODES:
+  0 ok, 1 usage/config, 2 runtime/telemetry, 3 cap/budget, 4 turn lock
 ";
 
 fn subcommand_help_text(cmd: &str) -> Option<&'static str> {
@@ -695,6 +776,7 @@ fn cmd_play(
 
     let manifest = execute_with_transport(
         &opts.seats_path,
+        communication,
         opts.live,
         opts.cap_credits,
         opts.cap_gpu_secs,
@@ -880,6 +962,7 @@ fn cmd_branch(
 
     let outcomes = execute_with_transport(
         &opts.seats_path,
+        communication,
         opts.live,
         opts.cap_credits,
         opts.cap_gpu_secs,
@@ -1628,6 +1711,7 @@ fn parse_memory_mode(raw: &str) -> Result<MemoryMode, EvalError> {
 #[allow(clippy::too_many_arguments)]
 fn execute_with_transport<F, T>(
     seats_path: &Path,
+    communication: CommunicationMode,
     live: bool,
     cap_credits: Option<f64>,
     cap_gpu_secs: Option<f64>,
@@ -1655,7 +1739,7 @@ where
     }
 
     let seats = SeatFile::load_with_allowed_hosts(seats_path, redact_ref, allowed_vm_hosts)?;
-    validate_eval_seats_file(&seats)?;
+    validate_eval_seats_for_communication(&seats, communication)?;
 
     if let Some(dir) = mock_dir {
         let mock = MockDirTransport::load_with_key(dir, redact_ref)?;
@@ -1698,6 +1782,11 @@ mod tests {
         assert_eq!(execute_cli(["--help".into()], &mut out, &mut err), 0);
         let top_help = String::from_utf8_lossy(&out).into_owned();
         assert!(top_help.contains("league-eval <COMMAND> --help"));
+        assert!(top_help.contains("EXIT CODES:"));
+        assert!(top_help.contains("--error-format <text|json>"));
+        assert!(top_help.contains("REFUSALS & NO_REPLY BREAKDOWN"));
+        assert!(top_help.contains("schema_cmt"));
+        assert!(top_help.contains("contrast metrics"));
         for line in top_help.lines() {
             assert!(
                 line.chars().count() <= 100,
@@ -1720,6 +1809,9 @@ mod tests {
                     "--memory-mode",
                     "default: `snapshot`",
                     "repeatable",
+                    "backend: \"local\"",
+                    "UNSUPPORTED_EVAL_MODEL_BACKEND",
+                    "EXIT CODES:",
                 ],
             ),
             (
@@ -1731,6 +1823,10 @@ mod tests {
                     "default: `off,control,on`",
                     "comma-separated and/or repeatable",
                     "--memory-mode",
+                    "backend: \"local\"",
+                    "UNSUPPORTED_EVAL_MODEL_BACKEND",
+                    "branch_summary.json",
+                    "EXIT CODES:",
                 ],
             ),
             (
@@ -1742,6 +1838,7 @@ mod tests {
                     "default: `6`",
                     "--strata",
                     "default: `2,2,2`",
+                    "EXIT CODES:",
                 ],
             ),
             (
@@ -1757,6 +1854,7 @@ mod tests {
                     "default: `32`",
                     "--init-turn0",
                     "--bot-tie-seed",
+                    "EXIT CODES:",
                 ],
             ),
             (
@@ -1768,9 +1866,20 @@ mod tests {
                     "--out-blind",
                     "--out-arm-map",
                     "--out-checkpoints",
+                    "EXIT CODES:",
                 ],
             ),
-            ("verify-checkpoints", &["--checkpoints", "--out", "--blind"]),
+            (
+                "verify-checkpoints",
+                &[
+                    "--checkpoints",
+                    "--out",
+                    "--blind",
+                    "crate_git_sha",
+                    "read-only",
+                    "EXIT CODES:",
+                ],
+            ),
             (
                 "freeze",
                 &[
@@ -1778,6 +1887,7 @@ mod tests {
                     "--control-wording-arm",
                     "repeatable only",
                     "--communication",
+                    "EXIT CODES:",
                 ],
             ),
             (
@@ -1789,6 +1899,9 @@ mod tests {
                     "--verified-checkpoints",
                     "--source-game",
                     "repeatable only",
+                    "joined_decisions.json",
+                    "per_arm_summary.json",
+                    "EXIT CODES:",
                 ],
             ),
             (
@@ -1804,6 +1917,14 @@ mod tests {
                     "default: `10000`",
                     "--format",
                     "default: `text`",
+                    "REFUSALS & NO_REPLY BREAKDOWN",
+                    "ma_inv",
+                    "LATENCY & TOKEN DIAGNOSTICS",
+                    "len_clip",
+                    "schema_cmt",
+                    "JOINED SCORING & MECHANISMS",
+                    "sensitivity_indep_percentile",
+                    "EXIT CODES:",
                 ],
             ),
         ];
@@ -1912,5 +2033,120 @@ mod tests {
                 "expected INVALID_USAGE for {argv:?}, got: {err_s}"
             );
         }
+    }
+
+    #[test]
+    fn silent_mode_tit_for_tat_baseline_fails_fast_before_transport_gates() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "ml_eval_cli_silent_tft_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            panic!("mkdir: {e}");
+        }
+        let seats_path = dir.join("seats.json");
+        let seats_json = r#"{
+            "seats": [
+                {
+                    "guild": "Foundry",
+                    "backend": "local",
+                    "base_url": "http://127.0.0.1:18080/v1",
+                    "model": "Qwen/Qwen3-32B",
+                    "temperature": 0.0,
+                    "max_output_tokens": 512,
+                    "timeout_secs": 5.0,
+                    "max_gpu_secs_per_call": 10.0,
+                    "scratchpad": false
+                },
+                { "guild": "Quarry", "backend": "file", "model": "tit-for-tat" },
+                { "guild": "Harbor", "backend": "file", "model": "ClubBot" },
+                { "guild": "Mint", "backend": "file", "model": "ClubBot" }
+            ]
+        }"#;
+        if let Err(e) = std::fs::write(&seats_path, seats_json) {
+            panic!("write seats: {e}");
+        }
+        let wrapper_path = dir.join("wrapper.md");
+        if let Err(e) = std::fs::write(&wrapper_path, "dummy") {
+            panic!("write wrapper: {e}");
+        }
+        let seats_s = seats_path.to_string_lossy().into_owned();
+        let wrapper_s = wrapper_path.to_string_lossy().into_owned();
+        let game_s = dir.join("game").to_string_lossy().into_owned();
+        let out_s = dir.join("branch_out").to_string_lossy().into_owned();
+        let missing_mock_s = dir
+            .join("does_not_exist_mock")
+            .to_string_lossy()
+            .into_owned();
+        let missing_ckpt_s = dir
+            .join("missing_ckpt_prefix")
+            .to_string_lossy()
+            .into_owned();
+
+        let cases: &[Vec<&str>] = &[
+            vec![
+                "play",
+                "--communication",
+                "silent",
+                "--game-dir",
+                &game_s,
+                "--seats",
+                &seats_s,
+                "--wrapper",
+                &wrapper_s,
+                "--arm",
+                "off",
+                "--seed",
+                "7",
+            ],
+            vec![
+                "play",
+                "--communication",
+                "silent",
+                "--game-dir",
+                &game_s,
+                "--seats",
+                &seats_s,
+                "--wrapper",
+                &wrapper_s,
+                "--arm",
+                "off",
+                "--seed",
+                "7",
+                "--mock-dir",
+                &missing_mock_s,
+            ],
+            vec![
+                "branch",
+                "--communication",
+                "silent",
+                "--checkpoint",
+                &missing_ckpt_s,
+                "--seat",
+                "0",
+                "--seats",
+                &seats_s,
+                "--wrapper",
+                &wrapper_s,
+                "--out",
+                &out_s,
+            ],
+        ];
+        for argv in cases {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = execute_cli(argv.iter().copied().map(OsString::from), &mut out, &mut err);
+            let err_str = String::from_utf8_lossy(&err).into_owned();
+            assert_eq!(code, 1, "expected exit 1 for {argv:?}, stderr: {err_str}");
+            assert!(
+                err_str.contains("BASELINE_REQUIRES_TALK"),
+                "expected BASELINE_REQUIRES_TALK before LocalGate/MockDir for {argv:?}, got: {err_str}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

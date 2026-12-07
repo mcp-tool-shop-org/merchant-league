@@ -44,6 +44,9 @@ pub struct MirroredNativeEscrow {
     pub finish_after_ripple: Option<u64>,
     /// Current-node Ripple-epoch `CancelAfter`.
     pub cancel_after_ripple: u64,
+    /// Validated `EscrowCreate` transaction hash on the active node, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_tx_hash: Option<String>,
 }
 
 /// Mirrored live native `CheckCreate` object tracked for Phoenix remapping.
@@ -65,6 +68,9 @@ pub struct MirroredNativeCheck {
     pub expiration_turn: u8,
     /// Current-node 64-hex `CheckID` ledger index.
     pub xrpl_check_id: String,
+    /// Validated `CheckCreate` transaction hash on the active node, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_tx_hash: Option<String>,
 }
 
 /// Mirrored mid-turn 1-drop `PREIMAGE-SHA-256` Phase-2 commit escrow.
@@ -230,6 +236,9 @@ pub enum ArchivistEvent {
         next_window: Option<StewardTurnWindow>,
         /// Active cartel `PermissionedDomain` map (`domain_id -> 64-hex DomainID`).
         cartel_domain_ids: BTreeMap<u8, String>,
+        /// Per-domain active `CARTEL_<domain_id>` credentialed seat sets after Sweep.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        cartel_member_credentials: BTreeMap<u8, BTreeSet<u8>>,
         /// Newly awarded charters on this turn (Turn `6k`).
         awarded_charters: Vec<MirroredCharter>,
         /// Verified `BatchV1_1` outer envelopes submitted during Sweep.
@@ -261,6 +270,12 @@ pub enum ArchivistEvent {
         remapped_check_ids: BTreeMap<u64, String>,
         /// Remapped mid-turn commit escrow sequences (`seat -> new_xrpl_sequence`).
         remapped_commit_sequences: BTreeMap<u8, u32>,
+        /// Optional remapped native `EscrowCreate` transaction hashes on the new node.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        remapped_escrow_create_hashes: BTreeMap<u64, String>,
+        /// Optional remapped native `CheckCreate` transaction hashes on the new node.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        remapped_check_create_hashes: BTreeMap<u64, String>,
         /// Updated [`StewardTurnWindow`] anchored on the fresh ledger's `close_time`.
         new_window: StewardTurnWindow,
         /// Total `BatchV1_1` outer batches verified across Waves 1–3.
@@ -306,7 +321,9 @@ pub struct MaterializedArchivistState {
     pub table_domain_id: String,
     /// Active cartel `PermissionedDomain` IDs (`domain_id -> 64-hex`).
     pub cartel_domain_ids: BTreeMap<u8, String>,
-    /// Active Syndicate Charters (`expires_turn > current_turn`).
+    /// Per-domain active `CARTEL_<domain_id>` credentialed seat sets (`domain_id -> {seat}`).
+    pub cartel_member_credentials: BTreeMap<u8, BTreeSet<u8>>,
+    /// Active Syndicate Charters (`expires_turn >= current_turn`).
     pub active_charters: Vec<MirroredCharter>,
     /// Last synchronized `CreditTier` per seat.
     pub last_credit_tiers: Vec<CreditTier>,
@@ -350,11 +367,30 @@ pub struct MaterializedArchivistState {
     pub total_post_lock_cancel_refusals: usize,
 }
 
+/// Supported JSON format version for [`ArchivistMirror`] envelopes.
+pub const ARCHIVIST_MIRROR_FORMAT_VERSION: u32 = 1;
+
+const fn default_archivist_format_version_v1() -> u32 {
+    ARCHIVIST_MIRROR_FORMAT_VERSION
+}
+
 /// Append-only, SHA-256 hash-chained Archivist state mirror (`docs/design-v2.md` §7.2).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchivistMirror {
+    #[serde(default = "default_archivist_format_version_v1")]
+    format_version: u32,
     events: Vec<ArchivistEvent>,
     chain_tip_digest: [u8; 32],
+}
+
+impl Default for ArchivistMirror {
+    fn default() -> Self {
+        Self {
+            format_version: ARCHIVIST_MIRROR_FORMAT_VERSION,
+            events: Vec::new(),
+            chain_tip_digest: [0u8; 32],
+        }
+    }
 }
 
 impl ArchivistMirror {
@@ -362,6 +398,12 @@ impl ArchivistMirror {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Declared JSON envelope `format_version` (`1`).
+    #[must_use]
+    pub const fn format_version(&self) -> u32 {
+        self.format_version
     }
 
     /// Borrow the ordered slice of recorded [`ArchivistEvent`]s.
@@ -399,6 +441,9 @@ impl ArchivistMirror {
 
     /// Recompute the rolling SHA-256 hash chain from event `0` and reject any tampering.
     pub fn verify_hash_chain(&self) -> Result<(), StewardError> {
+        if self.format_version != ARCHIVIST_MIRROR_FORMAT_VERSION {
+            return Err(unsupported_archivist_format_version(self.format_version));
+        }
         let mut tip = [0u8; 32];
         for (idx, event) in self.events.iter().enumerate() {
             tip = compute_next_chain_tip(tip, idx as u64, event)?;
@@ -424,6 +469,9 @@ impl ArchivistMirror {
         let mirror: Self = serde_json::from_slice(bytes).map_err(|err| {
             StewardError::ArchivistIntegrity(format!("archivist deserialize failed: {err}"))
         })?;
+        if mirror.format_version != ARCHIVIST_MIRROR_FORMAT_VERSION {
+            return Err(unsupported_archivist_format_version(mirror.format_version));
+        }
         mirror.verify_hash_chain()?;
         Ok(mirror)
     }
@@ -495,6 +543,7 @@ impl ArchivistMirror {
             authority_flags: *authority_flags,
             table_domain_id: table_domain_id.clone(),
             cartel_domain_ids: BTreeMap::new(),
+            cartel_member_credentials: BTreeMap::new(),
             active_charters: Vec::new(),
             last_observed_ledger: *initial_ledger_index,
             turn_span_ripple_secs: *turn_span_ripple_secs,
@@ -640,6 +689,7 @@ fn apply_event(
             settled_ledger_index,
             next_window,
             cartel_domain_ids,
+            cartel_member_credentials,
             awarded_charters,
             batch_count,
             batch_inner_legs_verified,
@@ -680,8 +730,18 @@ fn apply_event(
             st.last_credit_tiers = state_now.seats.iter().map(|s| s.credit_tier).collect();
             st.last_identities = state_now.seats.iter().map(|s| s.identity).collect();
             st.cartel_domain_ids = cartel_domain_ids.clone();
+            st.cartel_member_credentials =
+                if cartel_member_credentials.is_empty() && !state_now.domains.is_empty() {
+                    state_now
+                        .domains
+                        .iter()
+                        .map(|d| (d.domain_id, d.members.clone()))
+                        .collect()
+                } else {
+                    cartel_member_credentials.clone()
+                };
             st.active_charters
-                .retain(|ch| ch.expires_turn > state_now.turn);
+                .retain(|ch| ch.expires_turn >= state_now.turn);
             for ch in awarded_charters {
                 st.active_charters.retain(|old| old.role != ch.role);
                 st.active_charters.push(ch.clone());
@@ -718,6 +778,8 @@ fn apply_event(
             remapped_escrow_sequences,
             remapped_check_ids,
             remapped_commit_sequences,
+            remapped_escrow_create_hashes,
+            remapped_check_create_hashes,
             new_window,
             wave_batches_verified,
             wave_inner_legs_verified,
@@ -725,15 +787,24 @@ fn apply_event(
         } => {
             st.table_domain_id = new_table_domain_id.clone();
             st.cartel_domain_ids = remapped_cartel_domains.clone();
-            for (eid, new_seq) in remapped_escrow_sequences {
-                if let Some(esc) = st.native_escrows.get_mut(eid) {
+            st.cartel_member_credentials = st
+                .engine
+                .state()
+                .domains
+                .iter()
+                .map(|d| (d.domain_id, d.members.clone()))
+                .collect();
+            for (eid, esc) in st.native_escrows.iter_mut() {
+                if let Some(new_seq) = remapped_escrow_sequences.get(eid) {
                     esc.xrpl_sequence = *new_seq;
                 }
+                esc.create_tx_hash = remapped_escrow_create_hashes.get(eid).cloned();
             }
-            for (cid, new_check_id) in remapped_check_ids {
-                if let Some(chk) = st.native_checks.get_mut(cid) {
+            for (cid, chk) in st.native_checks.iter_mut() {
+                if let Some(new_check_id) = remapped_check_ids.get(cid) {
                     chk.xrpl_check_id = new_check_id.clone();
                 }
+                chk.create_tx_hash = remapped_check_create_hashes.get(cid).cloned();
             }
             for (seat, new_seq) in remapped_commit_sequences {
                 if let Some(ce) = st.active_commit_escrows.get_mut(seat) {
@@ -827,10 +898,22 @@ fn compute_next_chain_tip(
     Ok(hasher.finalize().into())
 }
 
+fn unsupported_archivist_format_version(found: u32) -> StewardError {
+    let guidance = if found == 0 {
+        "inspect or restore archivist.json from a valid backup or SQLite ArchivistSnapshot"
+    } else {
+        "upgrade league-steward to a release supporting this archivist format_version"
+    };
+    StewardError::ArchivistIntegrity(format!(
+        "unsupported archivist format_version {found} (supported: {ARCHIVIST_MIRROR_FORMAT_VERSION}); {guidance}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use league_core::{
-        DRAND_QUICKNET_GENESIS_UNIX, DrandSchedule, TableId, UNIT_SCALE, compute_mandate_commitment,
+        DRAND_QUICKNET_GENESIS_UNIX, DrandSchedule, TableId, ToStructuredError, UNIT_SCALE,
+        compute_mandate_commitment,
     };
 
     use super::*;
@@ -1062,6 +1145,7 @@ mod tests {
                 due_turn: 2,
                 expiration_turn: 5,
                 xrpl_check_id: "11".repeat(32),
+                create_tx_hash: None,
             }),
             closed_native_check_id: None,
             batches_verified_delta: 0,
@@ -1113,6 +1197,8 @@ mod tests {
             remapped_escrow_sequences: BTreeMap::from([(99_u64, 42_u32)]),
             remapped_check_ids: BTreeMap::from([(99_u64, "DD".repeat(32))]),
             remapped_commit_sequences: BTreeMap::from([(0_u8, 43_u32)]),
+            remapped_escrow_create_hashes: BTreeMap::new(),
+            remapped_check_create_hashes: BTreeMap::new(),
             new_window: sample_window(1),
             wave_batches_verified: 4,
             wave_inner_legs_verified: 16,
@@ -1162,5 +1248,56 @@ mod tests {
         );
         assert_eq!(mat.window, anchored_window);
         assert_eq!(mat.last_observed_ledger, 42);
+    }
+
+    #[test]
+    fn archivist_mirror_format_version_compat_and_rejection() {
+        let mut mirror = ArchivistMirror::new();
+        assert_eq!(mirror.format_version(), ARCHIVIST_MIRROR_FORMAT_VERSION);
+        let _ = mirror.append(sample_bootstrap_event());
+        let bytes = mirror
+            .to_json_bytes()
+            .unwrap_or_else(|e| panic!("serialize: {e}"));
+        let mut val: serde_json::Value =
+            serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("json: {e}"));
+        assert_eq!(
+            val.get("format_version")
+                .and_then(serde_json::Value::as_u64),
+            Some(u64::from(ARCHIVIST_MIRROR_FORMAT_VERSION))
+        );
+
+        // Legacy payload without `format_version` defaults cleanly to v1 and verifies hash chain.
+        if let Some(obj) = val.as_object_mut() {
+            obj.remove("format_version");
+        }
+        let legacy_bytes = serde_json::to_vec(&val).unwrap_or_else(|e| panic!("ser legacy: {e}"));
+        let legacy = ArchivistMirror::from_json_slice(&legacy_bytes)
+            .unwrap_or_else(|e| panic!("load legacy: {e}"));
+        assert_eq!(legacy.format_version(), ARCHIVIST_MIRROR_FORMAT_VERSION);
+
+        // Version 0 and newer unsupported versions fail cleanly.
+        for bad_ver in [0_u32, ARCHIVIST_MIRROR_FORMAT_VERSION + 1] {
+            let mut bad_val = val.clone();
+            bad_val["format_version"] = serde_json::json!(bad_ver);
+            let bad_bytes = serde_json::to_vec(&bad_val).unwrap_or_else(|e| panic!("ser bad: {e}"));
+            let err = ArchivistMirror::from_json_slice(&bad_bytes).err();
+            assert!(
+                matches!(err, Some(StewardError::ArchivistIntegrity(ref msg)) if msg.contains("format_version")),
+                "expected format_version rejection for v{bad_ver}, got {err:?}"
+            );
+            let se = err
+                .unwrap_or_else(|| panic!("expected format_version error"))
+                .to_structured_error();
+            assert_eq!(se.code, "STEWARD_ARCHIVIST_INTEGRITY");
+            if bad_ver == 0 {
+                assert!(se.hint.contains("restore"), "hint={}", se.hint);
+            } else {
+                assert!(
+                    se.hint.contains("upgrade league-steward"),
+                    "hint={}",
+                    se.hint
+                );
+            }
+        }
     }
 }

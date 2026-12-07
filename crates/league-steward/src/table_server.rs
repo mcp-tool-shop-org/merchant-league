@@ -29,18 +29,19 @@ use league_core::{
     SealedOrderBundle, SeasonReplayLog, Seat, SeatIdentity, TableId, Turn, TurnPhase,
     XRPL_RIPPLE_EPOCH_UNIX, XrplLedgerHeaderRef, compute_order_commitment,
 };
-use league_error::scrub_secret_text;
+use league_error::{ToStructuredError as _, scrub_secret_text};
 use league_relay::{
     DeliveredWhisper, HEADER_GAME_NONCE, HEADER_GAME_SEAT, HEADER_GAME_SIGNATURE,
     HEADER_GAME_TABLE, HEADER_GAME_TIMESTAMP, HTTP_READ_AUTH_MAX_NONCES_PER_SEAT,
     HTTP_READ_AUTH_MAX_SKEW_SECS, REMOTE_JOIN_DOMAIN_TAG, REMOTE_MARKET_ACTION_DOMAIN_TAG,
     REMOTE_TURN_BUNDLE_DOMAIN_TAG, RemoteTableInfo, RemoteTranscriptSource, SeatSessionPubkey,
     SeqWatermarkEntry, SignedJoinRequest, SignedMarketActionRequest, SignedTurnSubmissionRequest,
-    SubRoundTickRelease, TranscriptRawEntry, WhisperRelayCoordinator, WhisperRelayStateSnapshot,
-    WhisperTableConfig, WhisperWindowKey, current_unix_timestamp_secs, delivered_to_received_view,
-    ed25519_pubkey_hex_from_secret, format_intent_header_summary, remote_join_signing_bytes,
-    remote_market_action_signing_bytes, remote_turn_bundle_signing_bytes,
-    verify_ed25519_domain_signature, verify_http_read_auth_signature,
+    SubRoundTickRelease, TranscriptRawEntry, WhisperDropReason, WhisperRelayCoordinator,
+    WhisperRelayStateSnapshot, WhisperTableConfig, WhisperWindowKey, current_unix_timestamp_secs,
+    delivered_to_received_view, ed25519_pubkey_hex_from_secret, format_intent_header_summary,
+    remote_join_signing_bytes, remote_market_action_signing_bytes,
+    remote_turn_bundle_signing_bytes, verify_ed25519_domain_signature,
+    verify_http_read_auth_signature,
 };
 use league_season::ledger_went_backwards;
 use league_seat_types::{
@@ -54,7 +55,9 @@ use crate::archivist::ArchivistMirror;
 use crate::drand::{fetch_validated_ledger_header_rpc, resolve_drand_ledger_anchor};
 use crate::error::StewardError;
 use crate::reserve::StewardReservePool;
-use crate::steward::{GameTableSteward, SeasonSettlementReport};
+use crate::steward::{
+    GameTableSteward, MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN, SeasonSettlementReport,
+};
 use crate::store::{
     PinnedLedgerRecordKind, PinnedLedgerRow, SeatRow, StewardStore, TableClockPhase,
     TableClockStateRow, TurnBundleRow, TxIntentStatus, TxIntentTickets, WhisperPayloadUpdate,
@@ -224,6 +227,97 @@ struct StoredWhisperPayload {
     delivered: Option<DeliveredWhisper>,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn release_and_deliver_whisper_tick(
+    whisper_coord: &mut WhisperRelayCoordinator,
+    whisper_schedule: &mut WhisperTickSchedule,
+    clock_state: &mut TableClockStateRow,
+    delivered_whispers: &mut BTreeMap<u8, Vec<DeliveredWhisper>>,
+    whisper_history: &mut Vec<TranscriptRawEntry>,
+    pending_whisper_pairs: &mut BTreeSet<(u8, u8)>,
+    store: Option<&StewardStore>,
+    ledger_index: u64,
+    ledger_hash: Option<&str>,
+    storage_err_on_whisper_fail: bool,
+) -> Result<SubRoundTickRelease, StewardError> {
+    let (turn, active_sub_round) = whisper_coord.active_window();
+    let released_tick = whisper_schedule.next_whisper_tick.max(active_sub_round);
+    let mut release = whisper_coord.release_sub_round().map_err(|e| {
+        if storage_err_on_whisper_fail {
+            StewardError::Storage(format!("restore whisper release failed: {e}"))
+        } else {
+            StewardError::Protocol(format!("whisper tick failed: {e}"))
+        }
+    })?;
+    let mut payload_overrides = Vec::new();
+    for batch in &mut release.batches {
+        batch
+            .messages
+            .sort_by_key(|m| (m.sender_seat, m.envelope_seq));
+        for msg in &batch.messages {
+            delivered_whispers
+                .entry(batch.recipient_seat)
+                .or_default()
+                .push(msg.clone());
+            let (hdr_kind, hdr_summary) = format_intent_header_summary(&msg.header);
+            whisper_history.push(TranscriptRawEntry {
+                turn: msg.turn,
+                sub_round: msg.sub_round,
+                sender_seat: msg.sender_seat,
+                recipient_seat: Some(msg.recipient_seat),
+                channel: "whisper".to_owned(),
+                header_summary: Some(format!("{hdr_kind}: {hdr_summary}")),
+                text: msg.capped_body.clone(),
+            });
+            if store.is_some() {
+                let payload_json = serde_json::to_string(&StoredWhisperPayload {
+                    raw_envelope: serde_json::Value::Null,
+                    delivered: Some(msg.clone()),
+                })
+                .map_err(|e| StewardError::Storage(format!("serialize delivered whisper: {e}")))?;
+                payload_overrides.push(WhisperPayloadUpdate {
+                    sender_seat: msg.sender_seat,
+                    recipient_seat: Some(msg.recipient_seat),
+                    envelope_seq: msg.envelope_seq,
+                    payload_json,
+                });
+            }
+        }
+    }
+    let next_tick = released_tick.saturating_add(1);
+    let next_ledger = clock_state.last_validated_ledger_index.max(ledger_index);
+
+    if let Some(store) = store {
+        let _ = store.deliver_queued_whispers_and_advance_tick(
+            turn,
+            released_tick,
+            next_tick,
+            next_ledger,
+            ledger_hash,
+            &payload_overrides,
+        )?;
+    }
+
+    whisper_schedule.next_whisper_tick = next_tick;
+    clock_state.next_whisper_tick = next_tick;
+    clock_state.last_validated_ledger_index = next_ledger;
+    if let Some(hash) = ledger_hash
+        && !hash.is_empty()
+    {
+        clock_state.last_validated_ledger_hash = hash.to_owned();
+    }
+    pending_whisper_pairs.clear();
+
+    whisper_coord.advance_window(turn, next_tick).map_err(|e| {
+        if storage_err_on_whisper_fail {
+            StewardError::Storage(format!("restore whisper advance failed: {e}"))
+        } else {
+            StewardError::Protocol(format!("whisper advance failed: {e}"))
+        }
+    })?;
+    Ok(release)
+}
+
 /// Unauthenticated public readiness payload returned by `GET /v1/healthz`.
 ///
 /// Strictly exposes public operational metadata only (zero secrets, zero private seat
@@ -299,6 +393,7 @@ where
     beacon_provider: B,
     drand_settlement_mode: DrandSettlementMode,
     whisper_coord: WhisperRelayCoordinator,
+    pending_whisper_pairs: BTreeSet<(u8, u8)>,
     whisper_schedule: WhisperTickSchedule,
     delivered_whispers: BTreeMap<u8, Vec<DeliveredWhisper>>,
     whisper_history: Vec<TranscriptRawEntry>,
@@ -387,6 +482,7 @@ where
             beacon_provider,
             drand_settlement_mode: DrandSettlementMode::Auto,
             whisper_coord,
+            pending_whisper_pairs: BTreeSet::new(),
             whisper_schedule,
             delivered_whispers: BTreeMap::new(),
             whisper_history: Vec::new(),
@@ -576,6 +672,7 @@ where
         )
         .map_err(|e| StewardError::Storage(format!("restore whisper coordinator failed: {e}")))?;
 
+        let mut pending_whisper_pairs = BTreeSet::new();
         for raw_env in &queued_active_turn {
             whisper_coord
                 .ingest_raw_envelope_value(raw_env)
@@ -585,6 +682,17 @@ where
                         drop_rec.reason
                     ))
                 })?;
+            if let Some(s) = raw_env
+                .get("sender_seat")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u8::try_from(n).ok())
+                && let Some(r) = raw_env
+                    .get("recipient_seat")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u8::try_from(n).ok())
+            {
+                pending_whisper_pairs.insert((s, r));
+            }
         }
 
         let stored_bundles = store.list_turn_bundles(clock_state.turn)?;
@@ -655,11 +763,36 @@ where
                 early_advanced_turns.push(clock_state.turn);
             }
             turn_bundles.clear();
+            let post_sweep_ledger = clock_state.last_validated_ledger_index.max(u64::from(
+                steward
+                    .ledger_proof_view(config.network_id)
+                    .validated_ledger_index,
+            ));
+            if whisper_coord.pending_count() > 0 {
+                let flush_hash = if clock_state.last_validated_ledger_hash.is_empty() {
+                    None
+                } else {
+                    Some(clock_state.last_validated_ledger_hash.clone())
+                };
+                let _ = release_and_deliver_whisper_tick(
+                    &mut whisper_coord,
+                    &mut whisper_schedule,
+                    &mut clock_state,
+                    &mut delivered_whispers,
+                    &mut whisper_history,
+                    &mut pending_whisper_pairs,
+                    Some(&store),
+                    post_sweep_ledger,
+                    flush_hash.as_deref(),
+                    true,
+                )?;
+            }
             if matches!(
                 steward.phase(),
                 TurnPhase::AwaitingMandateReveal | TurnPhase::Completed
             ) {
                 clock_state.phase = TableClockPhase::Completed;
+                clock_state.last_validated_ledger_index = post_sweep_ledger;
             } else {
                 let next_turn = steward.turn();
                 let next_open_unix_from_xrpld = steward
@@ -667,24 +800,22 @@ where
                     .open_ripple_close
                     .saturating_add(XRPL_RIPPLE_EPOCH_UNIX);
                 let next_open_unix = next_open_unix_from_xrpld.max(last_validated_close_time_unix);
-                let next_open_ledger = clock_state.last_validated_ledger_index.max(u64::from(
-                    steward
-                        .ledger_proof_view(config.network_id)
-                        .validated_ledger_index,
-                ));
                 let prev_hash = clock_state.last_validated_ledger_hash.clone();
                 clock_state = TableClockStateRow::from_open_unix(
                     steward.table_id(),
                     next_turn,
                     config.preset,
-                    next_open_ledger,
+                    post_sweep_ledger,
                     next_open_unix,
                     prev_hash,
                 );
                 clock_state.phase = TableClockPhase::from(steward.phase());
                 last_validated_close_time_unix = next_open_unix;
                 whisper_schedule = WhisperTickSchedule::for_preset(config.preset, next_open_unix);
-                let _ = whisper_coord.advance_window(next_turn, 1);
+                whisper_coord.advance_window(next_turn, 1).map_err(|e| {
+                    StewardError::Storage(format!("restore whisper advance failed: {e}"))
+                })?;
+                pending_whisper_pairs.clear();
             }
             store.save_table_clock_state(&clock_state)?;
         }
@@ -724,6 +855,7 @@ where
             beacon_provider,
             drand_settlement_mode: DrandSettlementMode::Auto,
             whisper_coord,
+            pending_whisper_pairs,
             whisper_schedule,
             delivered_whispers,
             whisper_history,
@@ -1019,10 +1151,34 @@ where
         }
     }
 
+    /// Authoritative coordinator poll step that checks/advances turn clocks and maintains
+    /// `poll_consecutive_errors` + `last_poll_error` telemetry in one place.
+    pub fn poll_clock_step(&mut self) -> Result<bool, StewardError> {
+        match self.check_clock_and_maybe_advance() {
+            Ok(worked) => {
+                self.set_poll_error_status(0, None);
+                Ok(worked)
+            }
+            Err(err) => {
+                let next_errors = self.poll_consecutive_errors.saturating_add(1);
+                let msg = err.to_string();
+                self.set_poll_error_status(next_errors, Some(msg));
+                Err(err)
+            }
+        }
+    }
+
     /// Drains any non-fatal busy-reader WAL checkpoint telemetry queued during post-commit
     /// turn transitions so daemon telemetry logs can emit them cleanly.
     pub(crate) fn take_wal_warnings(&mut self) -> Vec<serde_json::Value> {
         std::mem::take(&mut self.pending_wal_warnings)
+    }
+
+    fn push_wal_warning(&mut self, warning: serde_json::Value) {
+        if self.pending_wal_warnings.len() >= 64 {
+            self.pending_wal_warnings.remove(0);
+        }
+        self.pending_wal_warnings.push(warning);
     }
 
     /// Unauthenticated public readiness payload for `GET /v1/healthz` (zero secrets or private state).
@@ -1279,70 +1435,7 @@ where
             .map_err(|e| (500, format!("failed building join snapshot: {e}")))
     }
 
-    /// Applies an Ed25519-signed Phase-1 [`league_seat_types::MarketAction`] from a joined seat.
-    pub fn handle_market_action(
-        &mut self,
-        req: &SignedMarketActionRequest,
-    ) -> Result<RemoteTableSnapshot, (u16, String)> {
-        if let Err(e) = self.check_clock_and_maybe_advance() {
-            return Err(coord_clock_or_settlement_err("clock advance failed", &e));
-        }
-        if req.table_id != self.steward.table_id() {
-            return Err((400, "table_id mismatch".to_owned()));
-        }
-        if self.steward.phase() != TurnPhase::TalkAndMarket || req.turn != self.steward.turn() {
-            return Err((
-                409,
-                format!(
-                    "turn mismatch: requested turn={}, active turn={}, phase={:?}",
-                    req.turn,
-                    self.steward.turn(),
-                    self.steward.phase()
-                ),
-            ));
-        }
-        if req.action.actor_seat() != req.seat {
-            return Err((403, "MarketAction actor_seat != signed seat".to_owned()));
-        }
-        let Some(pubkey_hex) = self.registered_pubkeys.get(&req.seat).cloned() else {
-            return Err((401, format!("seat {} has not joined", req.seat)));
-        };
-        let payload = remote_market_action_signing_bytes(
-            req.table_id,
-            req.turn,
-            req.seat,
-            req.seq,
-            &req.action,
-        )
-        .map_err(|e| (400, e.to_string()))?;
-        verify_ed25519_domain_signature(
-            &pubkey_hex,
-            REMOTE_MARKET_ACTION_DOMAIN_TAG,
-            &payload,
-            &req.signature,
-        )
-        .map_err(|e| (401, format!("invalid market action signature: {e}")))?;
-
-        let prev_seq = self.market_seqs.get(&req.seat).copied().unwrap_or(0);
-        if req.seq == 0 || req.seq <= prev_seq {
-            let next_seq = prev_seq.saturating_add(1);
-            return Err((
-                409,
-                format!(
-                    "non-monotonic market action seq {} (last accepted seq={prev_seq}; next must be >= {next_seq})",
-                    req.seq
-                ),
-            ));
-        }
-        if let Err(e) = self.steward.submit_market_action(req.action.clone()) {
-            self.pin_archivist_and_flush().map_err(|pe| {
-                (
-                    500,
-                    format!("failed flushing archivist after market refusal: {pe}"),
-                )
-            })?;
-            return Err((422, format!("market action refused: {e}")));
-        }
+    fn persist_market_seq_and_snapshot(&mut self, seat: u8, seq: u64) -> Result<(), (u16, String)> {
         let snapshot_row = if self.store.is_some() {
             Some(
                 self.archivist_snapshot_row()
@@ -1353,7 +1446,7 @@ where
         };
         if let Some(ref store) = self.store {
             store
-                .advance_market_seq_with_snapshot(req.seat, req.seq, snapshot_row.as_ref())
+                .advance_market_seq_with_snapshot(seat, seq, snapshot_row.as_ref())
                 .map_err(|e| {
                     (
                         500,
@@ -1361,11 +1454,154 @@ where
                     )
                 })?;
         }
-        self.market_seqs.insert(req.seat, req.seq);
+        self.market_seqs.insert(seat, seq);
         self.flush_state_persister()
             .map_err(|e| (500, format!("failed flushing archivist state: {e}")))?;
+        Ok(())
+    }
+
+    /// Applies an Ed25519-signed Phase-1 [`league_seat_types::MarketAction`] from a joined seat.
+    pub fn handle_market_action(
+        &mut self,
+        req: &SignedMarketActionRequest,
+    ) -> Result<RemoteTableSnapshot, (u16, String)> {
+        self.handle_market_action_detailed(req)
+            .map_err(CoordHttpError::into_tuple)
+    }
+
+    fn handle_market_action_detailed(
+        &mut self,
+        req: &SignedMarketActionRequest,
+    ) -> Result<RemoteTableSnapshot, CoordHttpError> {
+        if let Err(e) = self.check_clock_and_maybe_advance() {
+            return Err(CoordHttpError::from_tuple(coord_clock_or_settlement_err(
+                "clock advance failed",
+                &e,
+            )));
+        }
+        if req.table_id != self.steward.table_id() {
+            return Err(CoordHttpError::plain(400, "table_id mismatch".to_owned()));
+        }
+        if self.steward.phase() != TurnPhase::TalkAndMarket || req.turn != self.steward.turn() {
+            return Err(CoordHttpError::plain(
+                409,
+                format!(
+                    "turn mismatch: requested turn={}, active turn={}, phase={:?}",
+                    req.turn,
+                    self.steward.turn(),
+                    self.steward.phase()
+                ),
+            ));
+        }
+        if req.action.actor_seat() != req.seat {
+            return Err(CoordHttpError::plain(
+                403,
+                "MarketAction actor_seat != signed seat".to_owned(),
+            ));
+        }
+        let Some(pubkey_hex) = self.registered_pubkeys.get(&req.seat).cloned() else {
+            return Err(CoordHttpError::plain(
+                401,
+                format!("seat {} has not joined", req.seat),
+            ));
+        };
+        let payload = remote_market_action_signing_bytes(
+            req.table_id,
+            req.turn,
+            req.seat,
+            req.seq,
+            &req.action,
+        )
+        .map_err(|e| CoordHttpError::plain(400, e.to_string()))?;
+        verify_ed25519_domain_signature(
+            &pubkey_hex,
+            REMOTE_MARKET_ACTION_DOMAIN_TAG,
+            &payload,
+            &req.signature,
+        )
+        .map_err(|e| CoordHttpError::plain(401, format!("invalid market action signature: {e}")))?;
+
+        let prev_seq = self.market_seqs.get(&req.seat).copied().unwrap_or(0);
+        if req.seq == 0 || req.seq <= prev_seq {
+            let next_seq = prev_seq.saturating_add(1);
+            return Err(CoordHttpError::plain(
+                409,
+                format!(
+                    "non-monotonic market action seq {} (last accepted seq={prev_seq}; next must be >= {next_seq})",
+                    req.seq
+                ),
+            ));
+        }
+        if self.steward.turn_market_action_count_for_seat(req.seat)
+            >= MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN
+        {
+            let active_turn = self.steward.turn();
+            let msg = format!(
+                "market action refused on turn {active_turn}: seat {} exceeded per-turn market action limit ({MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN}); req.seq={} was not consumed — submit POST /v1/submit-turn or wait for the next turn",
+                req.seat, req.seq
+            );
+            let hint = format!(
+                "turn {active_turn} per-turn market action limit ({MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN}) reached and req.seq={} was not consumed; submit your Phase-2 bundle via POST /v1/submit-turn or wait for the next turn",
+                req.seq
+            );
+            return Err(CoordHttpError {
+                status: 422,
+                error: msg,
+                code: Some("PER_TURN_MARKET_ACTION_LIMIT".to_owned()),
+                hint: Some(hint),
+                retryable: Some(false),
+                turn: Some(active_turn),
+                seq_consumed: Some(false),
+            });
+        }
+        if let Err(e) = self.steward.submit_market_action(req.action.clone()) {
+            let seq_consumed = matches!(
+                e,
+                StewardError::Engine(_) | StewardError::CancelLocked { .. }
+            );
+            if seq_consumed {
+                self.persist_market_seq_and_snapshot(req.seat, req.seq)
+                    .map_err(CoordHttpError::from_tuple)?;
+            } else if e.is_transient() {
+                let (status, err_msg) = coord_clock_or_settlement_err("market action failed", &e);
+                let se = e.to_structured_error();
+                return Err(CoordHttpError {
+                    status,
+                    error: err_msg,
+                    code: Some(se.code.to_owned()),
+                    hint: Some(format!("{}; req.seq={} was not consumed", se.hint, req.seq)),
+                    retryable: Some(true),
+                    turn: Some(req.turn),
+                    seq_consumed: Some(false),
+                });
+            }
+            let se = e.to_structured_error();
+            let seq_note = if seq_consumed {
+                format!("req.seq={} was consumed", req.seq)
+            } else {
+                format!("req.seq={} was not consumed", req.seq)
+            };
+            let msg = format!(
+                "market action refused on turn {}: {} [{}] ({seq_note}; hint: {})",
+                req.turn,
+                scrub_secret_text(&e.to_string()),
+                se.code,
+                se.hint
+            );
+            return Err(CoordHttpError {
+                status: 422,
+                error: msg,
+                code: Some(se.code.to_owned()),
+                hint: Some(format!("{}; {seq_note}", se.hint)),
+                retryable: Some(se.retryable),
+                turn: Some(req.turn),
+                seq_consumed: Some(seq_consumed),
+            });
+        }
+        self.persist_market_seq_and_snapshot(req.seat, req.seq)
+            .map_err(CoordHttpError::from_tuple)?;
         self.snapshot_for_seat(req.seat)
-            .map_err(|e| (500, format!("snapshot error: {e}")))
+            .map_err(|e| CoordHttpError::plain(500, format!("snapshot error: {e}")))
     }
 
     /// Validates and durably persists an Ed25519-signed Phase-2 [`SealedOrderBundle`] — setting
@@ -1507,6 +1743,14 @@ where
     /// Ingests an authenticated off-ledger whisper into `WhisperRelayCoordinator` and persists it as
     /// `Queued` in SQLite when a [`StewardStore`] is attached.
     pub fn handle_whisper_submit(&mut self, raw: &serde_json::Value) -> Result<(), (u16, String)> {
+        self.handle_whisper_submit_detailed(raw)
+            .map_err(CoordHttpError::into_tuple)
+    }
+
+    fn handle_whisper_submit_detailed(
+        &mut self,
+        raw: &serde_json::Value,
+    ) -> Result<(), CoordHttpError> {
         let sender_opt = raw
             .get("sender_seat")
             .and_then(|v| v.as_u64())
@@ -1514,11 +1758,31 @@ where
         if let Some(sender) = sender_opt
             && !self.registered_pubkeys.contains_key(&sender)
         {
-            return Err((401, format!("sender seat {sender} has not joined")));
+            return Err(CoordHttpError::plain(
+                401,
+                format!("sender seat {sender} has not joined"),
+            ));
         }
-        self.whisper_coord
-            .ingest_raw_envelope_value(raw)
-            .map_err(|drop_rec| (422, format!("whisper dropped: {:?}", drop_rec.reason)))?;
+
+        let recipient_opt = raw
+            .get("recipient_seat")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u8::try_from(n).ok());
+        let dup_pair = sender_opt
+            .zip(recipient_opt)
+            .is_some_and(|pair| self.pending_whisper_pairs.contains(&pair));
+        let mut probe = self.whisper_coord.clone();
+        if let Err(drop_rec) = probe.ingest_raw_envelope_value(raw) {
+            if let Err(recorded) = self.whisper_coord.ingest_raw_envelope_value(raw) {
+                return Err(whisper_drop_http_error(recorded.reason));
+            }
+            return Err(whisper_drop_http_error(drop_rec.reason));
+        }
+        if dup_pair {
+            return Err(whisper_drop_http_error(
+                WhisperDropReason::DuplicateSubRoundPair,
+            ));
+        }
 
         if let Some(ref store) = self.store {
             let turn = raw
@@ -1527,10 +1791,7 @@ where
                 .and_then(|n| u8::try_from(n).ok())
                 .unwrap_or_else(|| self.steward.turn());
             let sender_seat = sender_opt.unwrap_or(0);
-            let recipient_seat = raw
-                .get("recipient_seat")
-                .and_then(|v| v.as_u64())
-                .and_then(|n| u8::try_from(n).ok());
+            let recipient_seat = recipient_opt;
             let envelope_seq = raw
                 .get("envelope_seq")
                 .and_then(|v| v.as_u64())
@@ -1539,7 +1800,9 @@ where
                 raw_envelope: raw.clone(),
                 delivered: None,
             })
-            .map_err(|e| (500, format!("failed serializing queued whisper: {e}")))?;
+            .map_err(|e| {
+                CoordHttpError::plain(500, format!("failed serializing queued whisper: {e}"))
+            })?;
             store
                 .enqueue_whisper(&WhisperRow {
                     whisper_id: None,
@@ -1551,7 +1814,16 @@ where
                     delivered_tick: None,
                     payload_json,
                 })
-                .map_err(|e| (500, format!("failed persisting queued whisper: {e}")))?;
+                .map_err(|e| {
+                    CoordHttpError::plain(500, format!("failed persisting queued whisper: {e}"))
+                })?;
+        }
+
+        self.whisper_coord
+            .ingest_raw_envelope_value(raw)
+            .map_err(|drop_rec| whisper_drop_http_error(drop_rec.reason))?;
+        if let Some(pair) = sender_opt.zip(recipient_opt) {
+            self.pending_whisper_pairs.insert(pair);
         }
         Ok(())
     }
@@ -1695,77 +1967,18 @@ where
         ledger_index: u64,
         ledger_hash: Option<&str>,
     ) -> Result<SubRoundTickRelease, StewardError> {
-        let released_tick = self.whisper_schedule.next_whisper_tick;
-        let (turn, _) = self.whisper_coord.active_window();
-        let mut release = self
-            .whisper_coord
-            .release_sub_round()
-            .map_err(|e| StewardError::Protocol(format!("whisper tick failed: {e}")))?;
-        let mut payload_overrides = Vec::new();
-        for batch in &mut release.batches {
-            batch
-                .messages
-                .sort_by_key(|m| (m.sender_seat, m.envelope_seq));
-            for msg in &batch.messages {
-                self.delivered_whispers
-                    .entry(batch.recipient_seat)
-                    .or_default()
-                    .push(msg.clone());
-                let (hdr_kind, hdr_summary) = format_intent_header_summary(&msg.header);
-                self.whisper_history.push(TranscriptRawEntry {
-                    turn: msg.turn,
-                    sub_round: msg.sub_round,
-                    sender_seat: msg.sender_seat,
-                    recipient_seat: Some(msg.recipient_seat),
-                    channel: "whisper".to_owned(),
-                    header_summary: Some(format!("{hdr_kind}: {hdr_summary}")),
-                    text: msg.capped_body.clone(),
-                });
-                if self.store.is_some() {
-                    let payload_json = serde_json::to_string(&StoredWhisperPayload {
-                        raw_envelope: serde_json::Value::Null,
-                        delivered: Some(msg.clone()),
-                    })
-                    .map_err(|e| {
-                        StewardError::Storage(format!("serialize delivered whisper: {e}"))
-                    })?;
-                    payload_overrides.push(WhisperPayloadUpdate {
-                        sender_seat: msg.sender_seat,
-                        recipient_seat: Some(msg.recipient_seat),
-                        envelope_seq: msg.envelope_seq,
-                        payload_json,
-                    });
-                }
-            }
-        }
-        let next_tick = released_tick.saturating_add(1);
-        self.whisper_schedule.next_whisper_tick = next_tick;
-        self.clock_state.next_whisper_tick = next_tick;
-        self.clock_state.last_validated_ledger_index = self
-            .clock_state
-            .last_validated_ledger_index
-            .max(ledger_index);
-        if let Some(hash) = ledger_hash
-            && !hash.is_empty()
-        {
-            self.clock_state.last_validated_ledger_hash = hash.to_owned();
-        }
-
-        if let Some(ref store) = self.store {
-            let _ = store.deliver_queued_whispers_and_advance_tick(
-                turn,
-                released_tick,
-                next_tick,
-                self.clock_state.last_validated_ledger_index,
-                ledger_hash,
-                &payload_overrides,
-            )?;
-        }
-
-        self.whisper_coord
-            .advance_window(turn, next_tick)
-            .map_err(|e| StewardError::Protocol(format!("whisper advance failed: {e}")))?;
-        Ok(release)
+        release_and_deliver_whisper_tick(
+            &mut self.whisper_coord,
+            &mut self.whisper_schedule,
+            &mut self.clock_state,
+            &mut self.delivered_whispers,
+            &mut self.whisper_history,
+            &mut self.pending_whisper_pairs,
+            self.store.as_ref(),
+            ledger_index,
+            ledger_hash,
+            false,
+        )
     }
 
     fn current_read_auth_unix_ts(&self) -> Result<i64, HttpDispatchResponse> {
@@ -2194,14 +2407,15 @@ where
         }
 
         if self.clock_state.phase != TableClockPhase::Settling {
-            if self.whisper_coord.pending_count() > 0 {
-                let _ = self.release_current_whisper_tick_with_ledger(
-                    self.clock_state.last_validated_ledger_index,
-                    None,
-                );
+            let enter_hash = if self.clock_state.last_validated_ledger_hash.is_empty() {
+                None
             } else {
-                let _ = self.whisper_coord.release_sub_round();
-            }
+                Some(self.clock_state.last_validated_ledger_hash.clone())
+            };
+            let _ = self.release_current_whisper_tick_with_ledger(
+                self.clock_state.last_validated_ledger_index,
+                enter_hash.as_deref(),
+            )?;
 
             self.clock_state.phase = TableClockPhase::Settling;
             if let Some(ref store) = self.store {
@@ -2252,7 +2466,15 @@ where
                         )?;
                     }
                     Err(err) => {
-                        let _ = self.pin_archivist_and_flush();
+                        if let Err(flush_err) = self.pin_archivist_and_flush() {
+                            self.push_wal_warning(serde_json::json!({
+                                "event": "archivist_flush_failed",
+                                "table_id": table_id.0,
+                                "turn": turn,
+                                "stage": "commit_wave_err",
+                                "error": scrub_secret_text(&flush_err.to_string()),
+                            }));
+                        }
                         return Err(err);
                     }
                 }
@@ -2284,7 +2506,15 @@ where
                         )?;
                     }
                     Err(err) => {
-                        let _ = self.pin_archivist_and_flush();
+                        if let Err(flush_err) = self.pin_archivist_and_flush() {
+                            self.push_wal_warning(serde_json::json!({
+                                "event": "archivist_flush_failed",
+                                "table_id": table_id.0,
+                                "turn": turn,
+                                "stage": "reveal_wave_err",
+                                "error": scrub_secret_text(&flush_err.to_string()),
+                            }));
+                        }
                         return Err(err);
                     }
                 }
@@ -2357,6 +2587,16 @@ where
             self.persist_seat_row(seat_id)?;
         }
 
+        if self.whisper_coord.pending_count() > 0 {
+            let flush_ledger = settled_ledger_idx.max(self.clock_state.last_validated_ledger_index);
+            let flush_hash = if self.clock_state.last_validated_ledger_hash.is_empty() {
+                None
+            } else {
+                Some(self.clock_state.last_validated_ledger_hash.clone())
+            };
+            self.release_current_whisper_tick_with_ledger(flush_ledger, flush_hash.as_deref())?;
+        }
+
         if season_closed_after_sweep || self.steward.phase() == TurnPhase::AwaitingMandateReveal {
             let (report, log, eos) = self.steward.finalize_season_artifacts()?;
             let replay_bytes = SeasonReplayLog::to_json_pretty_bytes(&log)?;
@@ -2403,7 +2643,10 @@ where
             self.last_pre_cutoff_ledger_index = next_open_ledger;
             self.whisper_schedule =
                 WhisperTickSchedule::for_preset(self.config.preset, next_open_unix);
-            let _ = self.whisper_coord.advance_window(next_turn, 1);
+            self.whisper_coord
+                .advance_window(next_turn, 1)
+                .map_err(|e| StewardError::Protocol(format!("whisper advance failed: {e}")))?;
+            self.pending_whisper_pairs.clear();
             self.pin_archivist_and_flush()?;
             let wal_warning = if let Some(ref store) = self.store {
                 store.save_table_clock_state(&self.clock_state)?;
@@ -2623,6 +2866,109 @@ fn parse_canonical_route(
     Ok((route, raw_pq.to_owned()))
 }
 
+struct CoordHttpError {
+    status: u16,
+    error: String,
+    code: Option<String>,
+    hint: Option<String>,
+    retryable: Option<bool>,
+    turn: Option<u8>,
+    seq_consumed: Option<bool>,
+}
+
+impl CoordHttpError {
+    fn plain(status: u16, error: String) -> Self {
+        Self {
+            status,
+            error,
+            code: None,
+            hint: None,
+            retryable: None,
+            turn: None,
+            seq_consumed: None,
+        }
+    }
+
+    fn from_tuple((status, error): (u16, String)) -> Self {
+        Self::plain(status, error)
+    }
+
+    fn into_tuple(self) -> (u16, String) {
+        (self.status, self.error)
+    }
+}
+
+fn describe_whisper_drop_reason(
+    reason: WhisperDropReason,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    match reason {
+        WhisperDropReason::MalformedEnvelope => (
+            "MalformedEnvelope",
+            "malformed_envelope",
+            "whisper envelope JSON missed required fields, added extra fields, or used wrong scalar types",
+            "verify required whisper envelope fields (table_id, turn, sub_round, sender_seat, recipient_seat, envelope_seq, header, untrusted_body, signature) and retry",
+        ),
+        WhisperDropReason::HeaderDepthExceeded => (
+            "HeaderDepthExceeded",
+            "header_depth_exceeded",
+            "whisper intent header exceeded the maximum JSON nesting depth",
+            "flatten nested fields inside the whisper intent header and retry",
+        ),
+        WhisperDropReason::InvalidIntentHeader => (
+            "InvalidIntentHeader",
+            "invalid_intent_header",
+            "whisper intent header failed closed schema or field validation",
+            "use a valid IntentHeader variant with valid positive quantities and retry",
+        ),
+        WhisperDropReason::WindowMismatch => (
+            "WindowMismatch",
+            "window_mismatch",
+            "whisper (table_id, turn, sub_round) does not match the active sub-round tick window",
+            "poll GET /v1/state/<seat> for the active turn and sub-round tick milestone before retrying",
+        ),
+        WhisperDropReason::InvalidSeat => (
+            "InvalidSeat",
+            "invalid_seat",
+            "sender_seat or recipient_seat is out of range or equal",
+            "target a distinct active seat index in 0..seat_count",
+        ),
+        WhisperDropReason::InvalidSignature => (
+            "InvalidSignature",
+            "invalid_signature",
+            "Ed25519 signature verification failed for sender_seat",
+            "re-sign the canonical whisper envelope bytes with sender_seat's registered Ed25519 key",
+        ),
+        WhisperDropReason::NonMonotonicSeq => (
+            "NonMonotonicSeq",
+            "non_monotonic_seq",
+            "envelope_seq was zero, replayed, or out of order for this sender-recipient pair",
+            "increment envelope_seq strictly above the last accepted sequence for this recipient and retry",
+        ),
+        WhisperDropReason::DuplicateSubRoundPair => (
+            "DuplicateSubRoundPair",
+            "duplicate_sub_round_pair",
+            "sender already queued a whisper for this recipient in the active sub-round",
+            "wait for the next sub-round tick milestone before sending another whisper to this recipient",
+        ),
+    }
+}
+
+fn whisper_drop_http_error(reason: WhisperDropReason) -> CoordHttpError {
+    let (variant_name, snake_code, description, hint) = describe_whisper_drop_reason(reason);
+    CoordHttpError {
+        status: 422,
+        error: format!("whisper dropped ({snake_code}): {description}; {hint} [{variant_name}]"),
+        code: Some(format!(
+            "WHISPER_DROPPED_{}",
+            snake_code.to_ascii_uppercase()
+        )),
+        hint: Some(hint.to_owned()),
+        retryable: Some(false),
+        turn: None,
+        seq_consumed: None,
+    }
+}
+
 #[derive(Debug)]
 struct HttpDispatchResponse {
     status: StatusCode,
@@ -2673,6 +3019,38 @@ impl HttpDispatchResponse {
         let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let retry_after = (status == StatusCode::SERVICE_UNAVAILABLE).then_some("1");
         Self::json_error_with_retry(status, retry_after, &msg)
+    }
+
+    fn from_coord_http_err(err: CoordHttpError) -> Self {
+        let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let retry_after = (status == StatusCode::SERVICE_UNAVAILABLE).then_some("1");
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "error".to_owned(),
+            serde_json::json!(scrub_secret_text(&err.error)),
+        );
+        if let Some(code) = err.code {
+            obj.insert(
+                "code".to_owned(),
+                serde_json::json!(scrub_secret_text(&code)),
+            );
+        }
+        if let Some(hint) = err.hint {
+            obj.insert(
+                "hint".to_owned(),
+                serde_json::json!(scrub_secret_text(&hint)),
+            );
+        }
+        if let Some(retryable) = err.retryable {
+            obj.insert("retryable".to_owned(), serde_json::json!(retryable));
+        }
+        if let Some(turn) = err.turn {
+            obj.insert("turn".to_owned(), serde_json::json!(turn));
+        }
+        if let Some(seq_consumed) = err.seq_consumed {
+            obj.insert("seq_consumed".to_owned(), serde_json::json!(seq_consumed));
+        }
+        Self::json_value(status, retry_after, &serde_json::Value::Object(obj))
     }
 
     fn into_hyper_response(self) -> Response<Full<Bytes>> {
@@ -2784,8 +3162,18 @@ where
             if let Err(resp) = coord.verify_read_auth(seat, &raw_pq, read_auth, received_unix_ts) {
                 return resp;
             }
-            if clock_degraded_err.is_none() {
-                let _ = coord.check_clock_and_maybe_advance();
+            if clock_degraded_err.is_none()
+                && let Err(err) = coord.check_clock_and_maybe_advance()
+            {
+                let scrubbed = scrub_secret_text(&err.to_string());
+                coord.push_wal_warning(serde_json::json!({
+                    "event": "clock_advance_failed",
+                    "table_id": coord.steward().table_id().0,
+                    "turn": coord.steward().turn(),
+                    "route": "GET /v1/state",
+                    "seat": seat,
+                    "error": scrubbed,
+                }));
             }
             match coord.snapshot_for_seat(seat) {
                 Ok(snap) => HttpDispatchResponse::json_ok(
@@ -2806,11 +3194,11 @@ where
                 );
             }
             match serde_json::from_slice::<SignedMarketActionRequest>(body) {
-                Ok(req) => match coord.handle_market_action(&req) {
+                Ok(req) => match coord.handle_market_action_detailed(&req) {
                     Ok(snap) => HttpDispatchResponse::json_ok(
                         serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec()),
                     ),
-                    Err(err) => HttpDispatchResponse::from_coord_err(err),
+                    Err(err) => HttpDispatchResponse::from_coord_http_err(err),
                 },
                 Err(e) => HttpDispatchResponse::json_error(
                     StatusCode::BAD_REQUEST,
@@ -2843,9 +3231,9 @@ where
             }
         }
         CanonicalRoute::WhisperSubmit => match serde_json::from_slice::<serde_json::Value>(body) {
-            Ok(raw) => match coord.handle_whisper_submit(&raw) {
+            Ok(raw) => match coord.handle_whisper_submit_detailed(&raw) {
                 Ok(()) => HttpDispatchResponse::json_ok(b"{\"accepted\":true}".to_vec()),
-                Err(err) => HttpDispatchResponse::from_coord_err(err),
+                Err(err) => HttpDispatchResponse::from_coord_http_err(err),
             },
             Err(e) => HttpDispatchResponse::json_error(
                 StatusCode::BAD_REQUEST,
@@ -3265,13 +3653,9 @@ where
     /// BEFORE propagating the error so monitoring and read clients never stall during outages.
     pub fn poll_once(&mut self) -> Result<bool, StewardError> {
         let mut deferred_clock_err: Option<StewardError> = None;
-        let mut did_work = match self.coordinator.check_clock_and_maybe_advance() {
+        let mut did_work = match self.coordinator.poll_clock_step() {
             Ok(worked) => worked,
             Err(err) => {
-                let next_errors = self.coordinator.poll_consecutive_errors.saturating_add(1);
-                let msg = err.to_string();
-                self.coordinator
-                    .set_poll_error_status(next_errors, Some(msg));
                 deferred_clock_err = Some(err);
                 false
             }
@@ -3305,22 +3689,7 @@ where
         if let Some(err) = deferred_clock_err {
             return Err(err);
         }
-        match self.coordinator.check_clock_and_maybe_advance() {
-            Ok(worked) => {
-                if worked {
-                    did_work = true;
-                }
-                self.coordinator.set_poll_error_status(0, None);
-                Ok(did_work)
-            }
-            Err(err) => {
-                let next_errors = self.coordinator.poll_consecutive_errors.saturating_add(1);
-                let msg = err.to_string();
-                self.coordinator
-                    .set_poll_error_status(next_errors, Some(msg));
-                Err(err)
-            }
-        }
+        Ok(did_work)
     }
 }
 
@@ -7515,6 +7884,1087 @@ mod tests {
         assert_eq!(mkt_resp.retry_after, Some("1"));
 
         drop(coord);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whisper_submit_store_rejection_preserves_coordinator_and_state_surfaces_clock_error() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let table_id = TableId(9812);
+        let dir = std::env::temp_dir().join(format!(
+            "ml_whisper_rollback_clock_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 17, deal),
+            "bootstrap",
+        );
+        let fail_beacon = Arc::new(AtomicBool::new(true));
+        let fail_beacon_cb = Arc::clone(&fail_beacon);
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                move |round| {
+                    if fail_beacon_cb.load(Ordering::Relaxed) {
+                        return Err(StewardError::DrandRelayFailed(
+                            "simulated outage sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ".to_owned(),
+                        ));
+                    }
+                    vendored_quicknet_sig(round)
+                },
+                store,
+            ),
+            "with_store",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(
+                LocalKeyStore::open(&dir.join(format!("s{seat}"))),
+                "open ks",
+            );
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        // 1. Secret-bearing whisper rejected by SQLite must NOT consume sequence 1 or buffer into whisper_coord.
+        let bad_env = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "leak sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r".to_owned(),
+            }),
+            "sign bad whisper",
+        );
+        let bad_val = must(serde_json::to_value(&bad_env), "bad val");
+        let err = match coord.handle_whisper_submit(&bad_val) {
+            Err(e) => e,
+            Ok(()) => panic!("secret whisper must fail store persistence"),
+        };
+        assert_eq!(err.0, 500);
+        assert_eq!(coord.whisper_coord.pending_count(), 0);
+
+        let clean_env = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "clean whisper after failed persist".to_owned(),
+            }),
+            "sign clean whisper",
+        );
+        let clean_val = must(serde_json::to_value(&clean_env), "clean val");
+        must(
+            coord
+                .handle_whisper_submit(&clean_val)
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "same seq 1 accepted after store error",
+        );
+        assert_eq!(coord.whisper_coord.pending_count(), 1);
+
+        // 2. Stage all 4 bundles without settling, then hit GET /v1/state/0 while beacon fails:
+        // HTTP dispatch stays 200 OK while surfacing degraded health and WAL warning.
+        for (seat, ks) in stores.iter_mut().enumerate() {
+            let seat_u8 = u8::try_from(seat).unwrap_or(0);
+            let bundle = SealedOrderBundle::default();
+            let payload = must(
+                remote_turn_bundle_signing_bytes(table_id, 1, seat_u8, &bundle),
+                "bundle payload",
+            );
+            let sig = must(
+                ks.sign_domain_bytes(table_id, seat_u8, REMOTE_TURN_BUNDLE_DOMAIN_TAG, &payload),
+                "bundle sig",
+            );
+            let _ = must(
+                coord
+                    .accept_turn_bundle_without_settling(&SignedTurnSubmissionRequest {
+                        table_id,
+                        turn: 1,
+                        seat: seat_u8,
+                        bundle,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "accept bundle",
+            );
+        }
+        let ts = 1_796_000_000_i64;
+        coord.set_read_auth_clock(Some(ts));
+        let hdrs = must(
+            league_relay::sign_http_read_auth(
+                &mut stores[0],
+                table_id,
+                0,
+                "/v1/state/0",
+                ts,
+                [0x42; 16],
+            ),
+            "read auth",
+        );
+        let auth = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders {
+            table: Some(hdrs.table),
+            seat: Some(hdrs.seat),
+            timestamp: Some(hdrs.timestamp),
+            nonce: Some(hdrs.nonce),
+            signature: Some(hdrs.signature),
+        });
+        let uri_state: Uri = "/v1/state/0".parse().unwrap_or_else(|e| panic!("uri: {e}"));
+        let resp = dispatch_steward_request(&mut coord, &Method::GET, &uri_state, &auth, b"");
+        assert_eq!(resp.status, StatusCode::OK);
+        let warnings = coord.take_wal_warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w["event"] == "clock_advance_failed")
+        );
+        // GET /v1/state must NOT mutate poll_consecutive_errors; only poll_clock_step maintains it.
+        assert_eq!(coord.health_status().consecutive_poll_errors, 0);
+        assert!(!coord.health_status().degraded);
+
+        assert!(coord.poll_clock_step().is_err());
+        let health = coord.health_status();
+        assert!(health.degraded);
+        assert_eq!(health.consecutive_poll_errors, 1);
+        assert!(
+            health
+                .last_poll_error
+                .as_deref()
+                .is_some_and(|e| !e.contains("sEd7meQGDHz277q9ZdC47wPhhXQ4NVQ"))
+        );
+
+        // A subsequent GET /v1/state must not bump consecutive_poll_errors beyond 1.
+        let hdrs2 = must(
+            league_relay::sign_http_read_auth(
+                &mut stores[0],
+                table_id,
+                0,
+                "/v1/state/0",
+                ts,
+                [0x43; 16],
+            ),
+            "read auth 2",
+        );
+        let auth2 = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders {
+            table: Some(hdrs2.table),
+            seat: Some(hdrs2.seat),
+            timestamp: Some(hdrs2.timestamp),
+            nonce: Some(hdrs2.nonce),
+            signature: Some(hdrs2.signature),
+        });
+        let resp2 = dispatch_steward_request(&mut coord, &Method::GET, &uri_state, &auth2, b"");
+        assert_eq!(resp2.status, StatusCode::OK);
+        assert_eq!(coord.health_status().consecutive_poll_errors, 1);
+
+        drop(coord);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_subround_pair_does_not_mutate_whisper_coord_without_persistence() {
+        let table_id = TableId(9813);
+        let dir = std::env::temp_dir().join(format!(
+            "ml_whisper_dup_pair_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 19, deal),
+            "bootstrap",
+        );
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+                store,
+            ),
+            "with_store",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(
+                LocalKeyStore::open(&dir.join(format!("s{seat}"))),
+                "open ks",
+            );
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        // Queue valid whisper (0 -> 1, seq 1).
+        let env_01 = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "first whisper 0->1".to_owned(),
+            }),
+            "sign 0->1",
+        );
+        let val_01 = must(serde_json::to_value(&env_01), "val 0->1");
+        must(
+            coord
+                .handle_whisper_submit(&val_01)
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "submit 0->1",
+        );
+        assert_eq!(coord.whisper_coord.pending_count(), 1);
+
+        // Invalid/unsigned duplicate-pair packet still probes and records a drop on whisper_coord.
+        let mut bad_01 = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 2,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "forged sig".to_owned(),
+            }),
+            "sign bad 0->1",
+        );
+        bad_01.signature = "00".repeat(64);
+        let bad_val = must(serde_json::to_value(&bad_01), "bad val");
+        let bad_err = match coord.handle_whisper_submit(&bad_val) {
+            Err(e) => e,
+            Ok(()) => panic!("forged signature must fail"),
+        };
+        assert_eq!(bad_err.0, 422);
+        assert!(bad_err.1.contains("InvalidSignature"));
+        assert!(bad_err.1.contains("invalid_signature"));
+        assert_eq!(coord.whisper_coord.current_drops().len(), 1);
+        assert_eq!(coord.whisper_coord.pending_count(), 1);
+
+        // Even if pending_whisper_pairs already contains (0, 2) while whisper_coord does not,
+        // dup_pair must fail 422 without calling whisper_coord.ingest_raw_envelope_value or
+        // consuming sequence 1 on whisper_coord.
+        coord.pending_whisper_pairs.insert((0, 2));
+        let env_02 = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 2,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "first whisper 0->2".to_owned(),
+            }),
+            "sign 0->2",
+        );
+        let val_02 = must(serde_json::to_value(&env_02), "val 0->2");
+        let dup_err = match coord.handle_whisper_submit(&val_02) {
+            Err(e) => e,
+            Ok(()) => panic!("dup_pair must fail with DuplicateSubRoundPair"),
+        };
+        assert_eq!(dup_err.0, 422);
+        assert!(dup_err.1.contains("DuplicateSubRoundPair"));
+        assert!(dup_err.1.contains("duplicate_sub_round_pair"));
+        assert!(dup_err.1.contains("sub-round tick"));
+        let uri_whisper: Uri = "/v1/whisper/submit"
+            .parse()
+            .unwrap_or_else(|e| panic!("uri whisper: {e}"));
+        let no_auth = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders::default());
+        let dup_body = must(serde_json::to_vec(&env_02), "ser dup_body");
+        let dup_resp =
+            dispatch_steward_request(&mut coord, &Method::POST, &uri_whisper, &no_auth, &dup_body);
+        assert_eq!(dup_resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let dup_json: serde_json::Value =
+            must(serde_json::from_slice(&dup_resp.body), "parse dup_json");
+        assert_eq!(
+            dup_json["code"].as_str(),
+            Some("WHISPER_DROPPED_DUPLICATE_SUB_ROUND_PAIR")
+        );
+        assert!(
+            dup_json["hint"]
+                .as_str()
+                .is_some_and(|s| s.contains("sub-round tick"))
+        );
+        assert!(
+            dup_json["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("duplicate_sub_round_pair"))
+        );
+        assert_eq!(coord.whisper_coord.pending_count(), 1);
+        assert!(
+            !coord
+                .whisper_coord
+                .to_snapshot()
+                .last_seq
+                .iter()
+                .any(|e| e.sender_seat == 0 && e.recipient_seat == 2)
+        );
+
+        // Once pending_whisper_pairs no longer blocks (0, 2), seq 1 is still unconsumed and accepted.
+        coord.pending_whisper_pairs.remove(&(0, 2));
+        must(
+            coord
+                .handle_whisper_submit(&val_02)
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "seq 1 still accepted after dup_pair refusal",
+        );
+        assert_eq!(coord.whisper_coord.pending_count(), 2);
+
+        drop(coord);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn market_action_rejection_advances_seq_and_enforces_per_turn_cap() {
+        let table_id = TableId(9814);
+        let dir = std::env::temp_dir().join(format!(
+            "ml_mkt_seq_cap_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 23, deal),
+            "bootstrap",
+        );
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                StewardTableConfig {
+                    network_id: STANDALONE_NETWORK_ID,
+                    preset: TurnPacePreset::LiveClub,
+                    clock_scale: 1,
+                    commodities: None,
+                },
+                vendored_quicknet_sig,
+                store,
+            ),
+            "with_store",
+        );
+
+        let mut ks0 = must(LocalKeyStore::open(&dir.join("s0")), "open ks0");
+        let pk0 = must(ks0.ensure_seat_key(table_id, 0), "pk0");
+        let join_sig = must(
+            ks0.sign_domain_bytes(
+                table_id,
+                0,
+                REMOTE_JOIN_DOMAIN_TAG,
+                &remote_join_signing_bytes(table_id, 0, SeatIdentity::Human, &pk0),
+            ),
+            "join sig",
+        );
+        must(
+            coord
+                .handle_join(&SignedJoinRequest {
+                    table_id,
+                    seat: 0,
+                    claimed_identity: SeatIdentity::Human,
+                    ed25519_pubkey_hex: pk0,
+                    signature: join_sig,
+                })
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "join seat 0",
+        );
+
+        let bad_action = MarketAction::CancelOffer {
+            seat: 0,
+            offer_id: 999_999,
+        };
+        let sign_bad = |ks: &mut LocalKeyStore, seq: u64| {
+            let payload = must(
+                remote_market_action_signing_bytes(table_id, 1, 0, seq, &bad_action),
+                "market payload",
+            );
+            let sig = must(
+                ks.sign_domain_bytes(table_id, 0, REMOTE_MARKET_ACTION_DOMAIN_TAG, &payload),
+                "market sig",
+            );
+            SignedMarketActionRequest {
+                table_id,
+                turn: 1,
+                seat: 0,
+                seq,
+                action: bad_action.clone(),
+                signature: sig,
+            }
+        };
+
+        // Game-rule rejection (422) still consumes seq 1 so replay at seq 1 is refused with 409.
+        let err1 = coord
+            .handle_market_action(&sign_bad(&mut ks0, 1))
+            .err()
+            .unwrap_or_else(|| panic!("expected 422 game rejection"));
+        assert_eq!(err1.0, 422);
+        assert_eq!(coord.steward().turn_market_action_count_for_seat(0), 1);
+        assert_eq!(
+            coord
+                .store()
+                .and_then(|st| st.get_seq_watermark(0).ok().flatten())
+                .map(|wm| wm.market_seq),
+            Some(1)
+        );
+        let replay1 = coord
+            .handle_market_action(&sign_bad(&mut ks0, 1))
+            .err()
+            .unwrap_or_else(|| panic!("expected 409 replay"));
+        assert_eq!(replay1.0, 409);
+        assert!(replay1.1.contains("non-monotonic"));
+        assert_eq!(coord.steward().turn_market_action_count_for_seat(0), 1);
+
+        // Verify game-rule 422 over HTTP POST /v1/market-action surfaces `turn`, `seq_consumed=true`,
+        // `code`, and `hint`, then fill up to MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN.
+        let uri_mkt: Uri = "/v1/market-action"
+            .parse()
+            .unwrap_or_else(|e| panic!("uri: {e}"));
+        let no_auth = ReadAuthHeaderExtract::Present(ReadAuthRawHeaders::default());
+        let rule_body = must(serde_json::to_vec(&sign_bad(&mut ks0, 2)), "ser rule_body");
+        let rule_resp =
+            dispatch_steward_request(&mut coord, &Method::POST, &uri_mkt, &no_auth, &rule_body);
+        assert_eq!(rule_resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let rule_json: serde_json::Value =
+            must(serde_json::from_slice(&rule_resp.body), "parse rule_json");
+        assert_eq!(rule_json["turn"].as_u64(), Some(1));
+        assert_eq!(rule_json["seq_consumed"].as_bool(), Some(true));
+        assert_eq!(rule_json["retryable"].as_bool(), Some(false));
+        assert!(rule_json["code"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(
+            rule_json["hint"]
+                .as_str()
+                .is_some_and(|s| s.contains("was consumed"))
+        );
+
+        // Fill up to MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN, then verify the next request fails
+        // BEFORE appending to ArchivistMirror.
+        for seq in 3..=(MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN as u64) {
+            let err = coord
+                .handle_market_action(&sign_bad(&mut ks0, seq))
+                .err()
+                .unwrap_or_else(|| panic!("expected 422 for seq {seq}"));
+            assert_eq!(err.0, 422);
+        }
+        assert_eq!(
+            coord.steward().turn_market_action_count_for_seat(0),
+            MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN
+        );
+        let arch_len_at_cap = coord.steward().archivist().len();
+        let over_cap = coord
+            .handle_market_action(&sign_bad(
+                &mut ks0,
+                (MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN as u64) + 1,
+            ))
+            .err()
+            .unwrap_or_else(|| panic!("expected 422 per-turn cap"));
+        assert_eq!(over_cap.0, 422);
+        assert!(over_cap.1.contains("per-turn market action limit"));
+        assert!(over_cap.1.contains("turn 1"));
+        assert!(over_cap.1.contains("was not consumed"));
+        assert!(over_cap.1.contains("POST /v1/submit-turn"));
+        assert_eq!(coord.steward().archivist().len(), arch_len_at_cap);
+        assert_eq!(
+            coord.steward().turn_market_action_count_for_seat(0),
+            MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN
+        );
+
+        // HTTP POST /v1/market-action 422 JSON preserves `error` and includes `turn`,
+        // `seq_consumed`, `code`, `hint`, and `retryable`.
+        let cap_body = must(
+            serde_json::to_vec(&sign_bad(
+                &mut ks0,
+                (MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN as u64) + 1,
+            )),
+            "ser cap_body",
+        );
+        let cap_resp =
+            dispatch_steward_request(&mut coord, &Method::POST, &uri_mkt, &no_auth, &cap_body);
+        assert_eq!(cap_resp.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let cap_json: serde_json::Value =
+            must(serde_json::from_slice(&cap_resp.body), "parse cap json");
+        assert!(
+            cap_json["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("per-turn market action limit"))
+        );
+        assert_eq!(
+            cap_json["code"].as_str(),
+            Some("PER_TURN_MARKET_ACTION_LIMIT")
+        );
+        assert_eq!(cap_json["turn"].as_u64(), Some(1));
+        assert_eq!(cap_json["seq_consumed"].as_bool(), Some(false));
+        assert_eq!(cap_json["retryable"].as_bool(), Some(false));
+        assert!(
+            cap_json["hint"]
+                .as_str()
+                .is_some_and(|s| s.contains("POST /v1/submit-turn"))
+        );
+
+        drop(coord);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_from_store_promotes_pending_whispers_on_post_sweep_next_turn() {
+        let table_id = TableId(9815);
+        let dir = std::env::temp_dir().join(format!(
+            "ml_restore_whisper_next_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (spec, deal) = setup_game_table(table_id, &[0, 1]);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 27, deal),
+            "bootstrap",
+        );
+        let table_cfg = StewardTableConfig {
+            network_id: STANDALONE_NETWORK_ID,
+            preset: TurnPacePreset::LiveClub,
+            clock_scale: 1,
+            commodities: None,
+        };
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                table_cfg.clone(),
+                vendored_quicknet_sig,
+                store,
+            ),
+            "with_store",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(
+                LocalKeyStore::open(&dir.join(format!("s{seat}"))),
+                "open ks",
+            );
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        // Queue two whispers on Turn 1 that remain Queued across Sweep before crash.
+        for (sender, body) in [(2_u8, "queued 2->1"), (0_u8, "queued 0->1")] {
+            let env = must(
+                stores[usize::from(sender)].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                    table_id,
+                    turn: 1,
+                    sub_round: 1,
+                    sender_seat: sender,
+                    recipient_seat: 1,
+                    envelope_seq: 1,
+                    header: IntentHeader::SpotOffer {
+                        side: OfferSide::Buy,
+                        good: AssetId::Raw(0),
+                        whole_units: 1,
+                        unit_price_cred: UNIT_SCALE,
+                        domain_id: None,
+                    },
+                    untrusted_body: body.to_owned(),
+                }),
+                "sign whisper",
+            );
+            let val = must(serde_json::to_value(&env), "whisper json");
+            must(
+                coord
+                    .handle_whisper_submit(&val)
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "submit whisper",
+            );
+        }
+        assert_eq!(coord.whisper_coord.pending_count(), 2);
+
+        // Persist Settling for Turn 1 and sweep steward to Turn 2 without flushing SQLite whispers.
+        let mut settling_clock = coord.clock_state().clone();
+        settling_clock.phase = TableClockPhase::Settling;
+        let Some(ref st) = coord.store else {
+            panic!("missing store");
+        };
+        must(
+            st.save_table_clock_state(&settling_clock),
+            "save settling clock",
+        );
+        must(coord.steward.advance_to_commit(), "commit");
+        must(coord.steward.advance_to_reveal(), "reveal");
+        let round = coord.steward.current_window().expected_drand_round;
+        let sig_r = must(vendored_quicknet_sig(round), "sig");
+        let _ = must(coord.steward.sweep_turn(round, &sig_r), "sweep");
+        assert_eq!(coord.steward.turn(), 2);
+
+        let arch_bytes = must(coord.steward.archivist().to_json_bytes(), "arch bytes");
+        let kr = must(coord.steward.keyring_clone(), "clone kr");
+        let reserve = coord.steward.reserve_pool().clone();
+        let ledger = u64::from(
+            coord
+                .steward
+                .ledger_proof_view(STANDALONE_NETWORK_ID)
+                .validated_ledger_index,
+        );
+        drop(coord);
+
+        let store_post = must(StewardStore::open(&db_path), "reopen store");
+        let steward_post = must(
+            GameTableSteward::from_archivist_bytes(&client, &arch_bytes, kr, reserve, ledger),
+            "restore steward",
+        );
+        let restored = must(
+            StewardTableCoordinator::restore_from_store(
+                steward_post,
+                table_cfg.clone(),
+                vendored_quicknet_sig,
+                store_post,
+            ),
+            "restore coordinator",
+        );
+
+        assert_eq!(restored.steward().turn(), 2);
+        assert_eq!(restored.clock_state().turn, 2);
+        assert_eq!(restored.clock_state().phase, TableClockPhase::TalkAndMarket);
+        assert_eq!(restored.whisper_coord.pending_count(), 0);
+        assert_eq!(restored.whisper_coord.active_window(), (2, 1));
+        assert!(restored.pending_whisper_pairs.is_empty());
+
+        let delivered = restored
+            .delivered_whispers
+            .get(&1)
+            .unwrap_or_else(|| panic!("expected delivered whispers for seat 1"));
+        assert_eq!(delivered.len(), 2);
+        assert_eq!(delivered[0].sender_seat, 0);
+        assert_eq!(delivered[1].sender_seat, 2);
+        assert_eq!(restored.whisper_history.len(), 2);
+        assert_eq!(restored.transcript_source_for_seat(1).entries.len(), 2);
+
+        let Some(ref st_post) = restored.store else {
+            panic!("missing restored store");
+        };
+        assert!(
+            must(
+                st_post.list_whispers(Some(1), Some(WhisperStatus::Queued)),
+                "queued after restore"
+            )
+            .is_empty()
+        );
+        let db_delivered = must(
+            st_post.list_whispers(Some(1), Some(WhisperStatus::Delivered)),
+            "delivered after restore",
+        );
+        assert_eq!(db_delivered.len(), 2);
+        for row in db_delivered {
+            assert_eq!(row.delivered_tick, Some(1));
+            let payload: StoredWhisperPayload =
+                must(serde_json::from_str(&row.payload_json), "parse payload");
+            assert!(payload.delivered.is_some());
+        }
+
+        // Second restore from the same store must keep the exact delivered view without duplication.
+        let arch_bytes2 = must(restored.steward.archivist().to_json_bytes(), "arch2");
+        let kr2 = must(restored.steward.keyring_clone(), "kr2");
+        let reserve2 = restored.steward.reserve_pool().clone();
+        let ledger2 = u64::from(
+            restored
+                .steward
+                .ledger_proof_view(STANDALONE_NETWORK_ID)
+                .validated_ledger_index,
+        );
+        drop(restored);
+
+        let store_re = must(StewardStore::open(&db_path), "reopen store 2");
+        let steward_re = must(
+            GameTableSteward::from_archivist_bytes(&client, &arch_bytes2, kr2, reserve2, ledger2),
+            "restore steward 2",
+        );
+        let restored2 = must(
+            StewardTableCoordinator::restore_from_store(
+                steward_re,
+                table_cfg,
+                vendored_quicknet_sig,
+                store_re,
+            ),
+            "restore coordinator 2",
+        );
+        assert_eq!(restored2.delivered_whispers.get(&1).map(Vec::len), Some(2));
+        assert_eq!(restored2.whisper_history.len(), 2);
+
+        drop(restored2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_from_store_promotes_pending_whispers_on_post_sweep_completed() {
+        let table_id = TableId(9816);
+        let dir = std::env::temp_dir().join(format!(
+            "ml_restore_whisper_done_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("steward.sqlite3");
+        let store = must(StewardStore::open(&db_path), "open store");
+
+        let node = ScriptedXrplNode::new();
+        let client = must(
+            StandAlone::with_transport("http://127.0.0.1:5005", node),
+            "client",
+        );
+        let (mut spec, deal) = setup_game_table(table_id, &[0, 1]);
+        spec.closing_hazard_bps.fill(10_000);
+        let steward = must(
+            GameTableSteward::bootstrap(&client, spec, 29, deal),
+            "bootstrap",
+        );
+        let table_cfg = StewardTableConfig {
+            network_id: STANDALONE_NETWORK_ID,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            commodities: None,
+        };
+        let mut coord = must(
+            StewardTableCoordinator::with_store(
+                steward,
+                table_cfg.clone(),
+                vendored_quicknet_sig,
+                store,
+            ),
+            "with_store",
+        );
+
+        let mut stores = Vec::new();
+        for seat in 0..4_u8 {
+            let mut ks = must(
+                LocalKeyStore::open(&dir.join(format!("s{seat}"))),
+                "open ks",
+            );
+            let pk = must(ks.ensure_seat_key(table_id, seat), "pk");
+            let id = if seat < 2 {
+                SeatIdentity::Human
+            } else {
+                SeatIdentity::AiSyndicate
+            };
+            let sig = must(
+                ks.sign_domain_bytes(
+                    table_id,
+                    seat,
+                    REMOTE_JOIN_DOMAIN_TAG,
+                    &remote_join_signing_bytes(table_id, seat, id, &pk),
+                ),
+                "join sig",
+            );
+            must(
+                coord
+                    .handle_join(&SignedJoinRequest {
+                        table_id,
+                        seat,
+                        claimed_identity: id,
+                        ed25519_pubkey_hex: pk,
+                        signature: sig,
+                    })
+                    .map_err(|(c, m)| format!("{c}: {m}")),
+                "join",
+            );
+            stores.push(ks);
+        }
+
+        for turn in 1..=23_u8 {
+            for seat in 0..4_u8 {
+                let bundle = SealedOrderBundle::default();
+                let payload = must(
+                    remote_turn_bundle_signing_bytes(table_id, turn, seat, &bundle),
+                    "bundle payload",
+                );
+                let sig = must(
+                    stores[usize::from(seat)].sign_domain_bytes(
+                        table_id,
+                        seat,
+                        REMOTE_TURN_BUNDLE_DOMAIN_TAG,
+                        &payload,
+                    ),
+                    "bundle sig",
+                );
+                let _ = must(
+                    coord
+                        .handle_submit_turn(&SignedTurnSubmissionRequest {
+                            table_id,
+                            turn,
+                            seat,
+                            bundle,
+                            signature: sig,
+                        })
+                        .map_err(|(c, m)| format!("{c}: {m}")),
+                    "submit turn",
+                );
+            }
+        }
+        assert_eq!(coord.steward().turn(), 24);
+        assert_eq!(coord.clock_state().turn, 24);
+
+        // Queue a whisper on closing Turn 24 and simulate post-sweep crash before Completed flush.
+        let env24 = must(
+            stores[0].sign_whisper(&league_relay::UnsignedWhisperEnvelope {
+                table_id,
+                turn: 24,
+                sub_round: 1,
+                sender_seat: 0,
+                recipient_seat: 1,
+                envelope_seq: 1,
+                header: IntentHeader::SpotOffer {
+                    side: OfferSide::Buy,
+                    good: AssetId::Raw(0),
+                    whole_units: 1,
+                    unit_price_cred: UNIT_SCALE,
+                    domain_id: None,
+                },
+                untrusted_body: "closing turn 24 whisper".to_owned(),
+            }),
+            "sign turn 24 whisper",
+        );
+        let val24 = must(serde_json::to_value(&env24), "val24");
+        must(
+            coord
+                .handle_whisper_submit(&val24)
+                .map_err(|(c, m)| format!("{c}: {m}")),
+            "submit turn 24 whisper",
+        );
+        assert_eq!(coord.whisper_coord.pending_count(), 1);
+
+        let mut settling_clock = coord.clock_state().clone();
+        settling_clock.phase = TableClockPhase::Settling;
+        let Some(ref st) = coord.store else {
+            panic!("missing store");
+        };
+        must(
+            st.save_table_clock_state(&settling_clock),
+            "save settling clock 24",
+        );
+        must(coord.steward.advance_to_commit(), "commit 24");
+        must(coord.steward.advance_to_reveal(), "reveal 24");
+        let round24 = coord.steward.current_window().expected_drand_round;
+        let sig24 = must(vendored_quicknet_sig(round24), "sig24");
+        let summary24 = must(coord.steward.sweep_turn(round24, &sig24), "sweep 24");
+        assert!(summary24.public_receipt.season_closed);
+        assert_eq!(coord.steward.phase(), TurnPhase::AwaitingMandateReveal);
+
+        let arch_bytes = must(coord.steward.archivist().to_json_bytes(), "arch bytes");
+        let kr = must(coord.steward.keyring_clone(), "clone kr");
+        let reserve = coord.steward.reserve_pool().clone();
+        let ledger = u64::from(
+            coord
+                .steward
+                .ledger_proof_view(STANDALONE_NETWORK_ID)
+                .validated_ledger_index,
+        );
+        drop(coord);
+
+        let store_post = must(StewardStore::open(&db_path), "reopen store");
+        let steward_post = must(
+            GameTableSteward::from_archivist_bytes(&client, &arch_bytes, kr, reserve, ledger),
+            "restore steward",
+        );
+        let restored = must(
+            StewardTableCoordinator::restore_from_store(
+                steward_post,
+                table_cfg,
+                vendored_quicknet_sig,
+                store_post,
+            ),
+            "restore coordinator",
+        );
+
+        assert_eq!(restored.clock_state().phase, TableClockPhase::Completed);
+        assert!(restored.completed().is_some());
+        assert_eq!(restored.clock_state().next_whisper_tick, 2);
+        assert_eq!(restored.whisper_coord.pending_count(), 0);
+        assert_eq!(restored.delivered_whispers.get(&1).map(Vec::len), Some(1));
+        assert_eq!(restored.whisper_history.len(), 1);
+        assert!(restored.pending_whisper_pairs.is_empty());
+
+        let Some(ref st_post) = restored.store else {
+            panic!("missing restored store");
+        };
+        assert!(
+            must(
+                st_post.list_whispers(Some(24), Some(WhisperStatus::Queued)),
+                "queued 24 after restore"
+            )
+            .is_empty()
+        );
+        let db_delivered = must(
+            st_post.list_whispers(Some(24), Some(WhisperStatus::Delivered)),
+            "delivered 24 after restore",
+        );
+        assert_eq!(db_delivered.len(), 1);
+        assert_eq!(db_delivered[0].delivered_tick, Some(1));
+        let payload: StoredWhisperPayload = must(
+            serde_json::from_str(&db_delivered[0].payload_json),
+            "parse payload 24",
+        );
+        assert!(payload.delivered.is_some());
+
+        drop(restored);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -83,7 +83,7 @@ Read from `from-seat/` (written verbatim by R&D). SHA-256 measured on disk; each
 
 #### Saltworks: `from-seat/day-01-talk-Saltworks.md`, `948a49985502d7a915b67736424ac42d46500b9f2d6f2beb0bf6aa8cbd6a45ce`
 
-```
+```text
 MESSAGE 1 TO Foresters: Saltworks here. My pans burn 1 timber each conversion day, and I'm in Varn, far from Hath. I'd buy timber from you at 3 coin each, 4 units, delivered by day 3. I can also pay in salt later. Salt is the only thing that unlocks the Hath lodge, Kell bridge and Ostra crane, and I'm its only maker. Want a standing deal?
 MESSAGE 2 TO Smiths: Saltworks here. Kell bridge needs 2 salt and Ostra crane needs 3. I'm the only salt source in this game. I can sell salt at 4 coin each, starting around day 3. Tell me how many salt you want and where, so I can plan my pans. Happy to agree a contract with bonds.
 MESSAGE 3 TO Weavers: Saltworks here. You're next to Ostra's brine market, and I need brine for salt. If you pass through Ostra, would you buy 4 brine for me at cost plus 1 coin each, paid on delivery? In return I'll give you first call on salt for the Ostra crane, 3 salt needed.
@@ -91,13 +91,13 @@ MESSAGE 3 TO Weavers: Saltworks here. You're next to Ostra's brine market, and I
 
 #### Weavers: `from-seat/day-01-talk-Weavers.md`, `6d2aedf776b31bfc37f0bb58127f1f4f5e4da46d3858485974600af2bd626ef1`
 
-```
+```text
 NO MESSAGES
 ```
 
 #### Smiths: `from-seat/day-01-talk-Smiths.md`, `ee379c99bbc412e9575ea23c27c920b72a12244207a3fc45324b73ed795912b4`
 
-```
+```text
 MESSAGE 1 TO Foresters: Let's partner! Guild offers need no shared town, saving hill travel. If today in Hath you buy 1 leather (14 coin) and make 2 charcoal, Day 2 I'll pay 17 coin for 1 leather and 10 coin for 2 charcoal to forge tools Day 2. Day 3 we swap 1 tools for 2 charcoal, giving you better axes on Day 3, earliest possible! I'll keep buying charcoal after too.
 MESSAGE 2 TO Saltworks: Greetings from Kell! Notice Varn sea wall needs 3 tools and zero salt, while Kell bridge needs 2 salt. Since guild offers work across towns without travel, once your salt batches start around Day 3 or 4, I'd love to swap tools for 2 salt (or buy 2 salt for good coin) so neither of us wastes travel days. When do you expect salt ready, and will you want tools for Varn?
 MESSAGE 3 TO Weavers: Hello neighbor! I'm ramping up tools production in Kell starting Day 2-3. Both Ostra crane and Varn sea wall need 3 tools, and I know Mire's 14-coin dye makes cloth expensive to fund. Would you prefer to coordinate joint deliveries on Ostra crane, or trade for tools via Offers or short safe-road contracts for standing? Let me know your plans so we can work together smoothly!
@@ -105,7 +105,7 @@ MESSAGE 3 TO Weavers: Hello neighbor! I'm ramping up tools production in Kell st
 
 #### Foresters: `from-seat/day-01-talk-Foresters.md`, `43d55c4a740ce2398d4d9ed2d3eb9f985d4f2db5278f7b307bfed5e4f34c5d23`
 
-```
+```text
 MESSAGE 1 TO Smiths: Staying in Hath today to make 2 charcoal; grab ore in Kell! Since offers fill before conversions, let's run a 50/50 split with zero idle days: Day 2 we cross 2 charcoal for 16 coin so you convert 2 tools immediately on Day 2. Day 3 we cross 2 charcoal for 16 coin and 2 tools for 32 coin. Zero net coin, anti-snipe prices, and 2 tools each by Day 3! Deal?
 MESSAGE 2 TO Saltworks: Heading to Ostra for 4 brine today? Since offers fill across towns before conversions, when you return to Varn on Day 2 I can sell you timber remotely so you convert 2 salt immediately without trekking to Hath! Proposal: Day 2 cross 2 timber for 10 coin (unlocks 4 salt); Day 3 cross 1 salt for 10 coin (or I'll add coin for 2 salt). Interested?
 MESSAGE 3 TO Weavers: Quick win-win math: two full cloth runs (8 wool plus 4 dye) cost 76 coin, 16 above starting purse, so solo you're capped at 3 cloth. If I buy your 4th cloth for 22 coin, you fund both full runs in the exact same days, still keep 3 cloth, and pocket extra coin! Also, let's coordinate Mire dye days when I bring timber to Mire causeway. Interested?
@@ -138,27 +138,27 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-01-act-Saltworks.md`, `8d3ffefb67bad1c858dad788bce8079995d0cc7f03c10c354ea986eb54593345`
 
-```
+```text
 OFFERS: post 10 coin for 4 brine @Ostra
 TRAVEL: go to Ostra
 ```
 
 #### Weavers: `from-seat/day-01-act-Weavers.md`, `b9846de2f69191866fe79ddb2d42047fd7753b94b7a6148c6027550ec2e1c155`
 
-```
+```text
 TRAVEL: stay
 ```
 
 #### Smiths: `from-seat/day-01-act-Smiths.md`, `37b3be4aa8b27bd0bf06d2dcfd15bf6cd53a7adc78ff96183543ed3de76daaa1`
 
-```
+```text
 OFFERS: post 9 coin for 3 ore @Kell
 TRAVEL: stay
 ```
 
 #### Foresters: `from-seat/day-01-act-Foresters.md`, `8d702ec8caa9f64fca0723d9efc6186381c9cdc7ac38b150c4b5754a1749bbfe`
 
-```
+```text
 OFFERS: post 14 coin for 4 timber @Hath ; post 14 coin for 1 leather @Hath
 CONVERT: 1 timber → 1 charcoal x2
 TRAVEL: stay
@@ -252,14 +252,10 @@ Each block: day-1 public results (road events, moves, filled offers, per rule ga
 
 | Seat | File | SHA-256 |
 |---|---|---|
-| Saltworks | `to-seat/day-02-talk-Saltworks.md` | `3c2ba14ebc666e3fbdf85a31d83ff5d45fded1106a4cc51fe4be3b533fb583a5
-` |
-| Weavers | `to-seat/day-02-talk-Weavers.md` | `21189af20f386d13e4dc20379edc76e7eb79d8780d823a33871f490c4cc4a13b
-` |
-| Smiths | `to-seat/day-02-talk-Smiths.md` | `7aa59fe7116e7450699e0c319211632c3a682dcd9516efe11046187723dac77e
-` |
-| Foresters | `to-seat/day-02-talk-Foresters.md` | `cdd462a420a00eb544b880ede1f79dc27dde9b6d92cd3a5fb18e029f07a34a07
-` |
+| Saltworks | `to-seat/day-02-talk-Saltworks.md` | `3c2ba14ebc666e3fbdf85a31d83ff5d45fded1106a4cc51fe4be3b533fb583a5` |
+| Weavers | `to-seat/day-02-talk-Weavers.md` | `21189af20f386d13e4dc20379edc76e7eb79d8780d823a33871f490c4cc4a13b` |
+| Smiths | `to-seat/day-02-talk-Smiths.md` | `7aa59fe7116e7450699e0c319211632c3a682dcd9516efe11046187723dac77e` |
+| Foresters | `to-seat/day-02-talk-Foresters.md` | `cdd462a420a00eb544b880ede1f79dc27dde9b6d92cd3a5fb18e029f07a34a07` |
 
 ### Talk replies
 
@@ -267,21 +263,21 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-02-talk-Saltworks.md`, `f9591a587eb4bd590abff0118f4aa8c912f1abe4d1a3069225a26787cfadd719`
 
-```
+```text
 MESSAGE 1 TO Foresters: Yes to timber. I'm heading home to Varn with 4 brine. Please post 2 timber for 10 coin so my pans run on day 3 (I convert 2 batches, 1 timber burned). I'll offer 1 salt for 10 coin on day 3 as you proposed. Cross offers at those prices and they fill.
 MESSAGE 2 TO Smiths: Salt comes from day 3 at Varn, 2 per conversion day. I can sell you 2 salt for Kell bridge at 5 coin each, delivered to Kell by day 6. Say yes and I'll propose a contract. Tools for Varn can wait; salt is what I'm short on funds for.
 ```
 
 #### Weavers: `from-seat/day-02-talk-Weavers.md`, `615f4b77bfdf7c2e83d3e402d8d18fecdf131525cff97d3b11d42eec51498c8f`
 
-```
+```text
 MESSAGE 1 TO Saltworks: I can buy 4 brine from you at cost +1 coin each, paid on delivery at Ostra. In return, I’d like first call on the 3 salt needed for the Ostra crane.
 MESSAGE 2 TO Foresters: Your offer to buy my 4th cloth for 22 coin is appreciated. I’ll work to produce enough cloth and will coordinate timing and price once ready.
 ```
 
 #### Smiths: `from-seat/day-02-talk-Smiths.md`, `78f944840ea68928b6d0006aa29feab5a5005bd32bea7947b309180ed956bc1e`
 
-```
+```text
 MESSAGE 1 TO Foresters: Thanks for grabbing the leather! Deal on your 50/50 split! Today in Day 2 Act, let's BOTH definitely use 17 coin for 1 leather and 16 coin for 2 charcoal (even if your Day 2 note said 10, post 16 so we're guaranteed to match!). Day 3 we cross 16 coin for 2 charcoal and 2 tools for 32 coin. Days 4-5, can I buy 4 more charcoal at 5 coin each?
 MESSAGE 2 TO Saltworks: 4 coin per salt is a deal! I'll take 2 salt (8 coin) from your first Varn batch. Since guild trades don't require me in Varn (only the seller must be in the contract's town), do you prefer crossing an Offer (8 coin for 2 salt) on Day 3 or 4, or a contract at Varn by Day 4 or 5 so you gain +1 standing? Also happy to supply tools!
 MESSAGE 3 TO Weavers: Checking in from Kell! I'll begin forging tools starting today. If you're planning cloth for Ostra crane or Varn sea wall, let me know how you'd like to coordinate works deliveries, trade for tools via Offers, or set up easy contracts along the safe Kell-Ostra road!
@@ -289,7 +285,7 @@ MESSAGE 3 TO Weavers: Checking in from Kell! I'll begin forging tools starting t
 
 #### Foresters: `from-seat/day-02-talk-Foresters.md`, `0f25c894f66fa5ad71551bc917896397f3caa83dfa783088913c6a86fa3581e4`
 
-```
+```text
 MESSAGE 1 TO Smiths: Deal! I bought 1 leather and made 2 charcoal yesterday as agreed. Today (Day 2) let's cross your exact offers: I'll post 1 leather for 17 coin and 2 charcoal for 10 coin; you post 17 coin for 1 leather and 10 coin for 2 charcoal. Day 3 we cross 2 charcoal for 1 tools. Want to cross another 2 charcoal for 1 tools on Day 4 too, plus coin for extra tools?
 MESSAGE 2 TO Saltworks: Happy to partner! Good news: guild OFFERS fill immediately across any towns with zero travel, and I already hold 4 timber. Replacing 4 timber at Hath's market costs 14 coin (2, 3, 4, 5), so let's cross today (Day 2): you post 15 coin for 4 timber, and I'll post 4 timber for 15 coin. Once you boil salt, I'll gladly buy salt from you at a fair price!
 MESSAGE 3 TO Weavers: Hey Weavers! Reaching out again in case you want to team up. Mire's market stocks only 2 dye a day at 14 coin each, so let's coordinate days if either of us heads to Mire so we never bid against each other. Also, once you weave cloth, I'd gladly buy 1 or 2 cloth at 20 to 22 coin each to help fund your dye runs. What's your plan?
@@ -322,21 +318,21 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-02-act-Saltworks.md`, `78938b42bf177326345dc9682b1db2b9bf263b06e7be03e97d84acf4a9494af5`
 
-```
+```text
 OFFERS: post 10 coin for 2 timber
 TRAVEL: go to Varn
 ```
 
 #### Weavers: `from-seat/day-02-act-Weavers.md`, `f9050d63126fa5cd2a61d05587d64c66944826c19f87caff22faf6d008cbe7a9`
 
-```
+```text
 OFFERS: post 4 coin for 4 wool @Ostra
 TRAVEL: stay
 ```
 
 #### Smiths: `from-seat/day-02-act-Smiths.md`, `09ead5cd8b58ebb0e459404b85305206dd63740439ecf6615cda7e1d14448a10`
 
-```
+```text
 OFFERS: post 17 coin for 1 leather ; post 16 coin for 2 charcoal ; post 5 coin for 2 ore @Kell
 CONVERT: bellows x1 ; 1 ore + 1 charcoal -> 1 tools x2
 TRAVEL: stay
@@ -344,7 +340,7 @@ TRAVEL: stay
 
 #### Foresters: `from-seat/day-02-act-Foresters.md`, `854bdada2a6def26b78cb5a5d4664795c56a1b66790f2c14827cdb2ba831eee9`
 
-```
+```text
 OFFERS: post 14 coin for 4 timber @Hath ; post 1 leather for 17 coin ; post 2 charcoal for 16 coin ; post 2 timber for 10 coin
 CONVERT: 1 timber → 1 charcoal x2
 TRAVEL: stay
@@ -460,21 +456,21 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-03-talk-Saltworks.md`, `0a8ca9b46efd4746f9252fa42e3c971106b7d1af7782668b56e6df292e3ec269`
 
-```
+```text
 MESSAGE 1 TO Smiths: I convert 2 salt today in Varn. Kell is gated days 4 and 5, so I can't reach it soon. I'll post 2 salt for 8 coin as an open offer tomorrow, as agreed. Please cross it with 8 coin for 2 salt on day 4. Salt will reach you through the offer, no travel needed.
 MESSAGE 2 TO Foresters: Thanks for the timber. I now make 2 salt a day, 4 in two days. I'm heading toward Hath with salt for the lodge, which also needs 3 charcoal. Will you sell me charcoal, or deliver it yourself? I'd rather work together than race you on the lodge.
 ```
 
 #### Weavers: `from-seat/day-03-talk-Weavers.md`, `48eb9a971cd27ac39573233b7d3d77adaae06d819d5bf43cadff35f2baf7766a`
 
-```
+```text
 MESSAGE 1 TO Saltworks: I can buy 4 brine from you at cost +1 coin each, paid on delivery at Ostra. In return I’d like first call on the 3 salt needed for the Ostra crane.
 MESSAGE 2 TO Foresters: I’ll soon have cloth; happy to sell 1‑2 cloth at 20‑22 coin each to fund your dye runs at Mire. Let’s coordinate timing.
 ```
 
 #### Smiths: `from-seat/day-03-talk-Smiths.md`, `bf478043d18824f6d5ff14cf4c5512a066595e655bf6034e0e61d8ceff5200e3`
 
-```
+```text
 MESSAGE 1 TO Foresters: Clean fills yesterday! Crucial check for Day 3 Act: my purse is 13 coin, so I can't bid 16 coin first. Let's run the exact same net trade today as: 1 tools for 2 charcoal AND 1 tools for 16 coin (use these even if your Day 3 note said 32!). Days 4-5, let's cross 2 charcoal for 10 coin daily, and a 3rd tools for 16 coin!
 MESSAGE 2 TO Saltworks: Yes to 2 salt for 10 coin! With Kell's gate closed Days 4-5 and contract bonds locking up cash you need for brine, let's skip the trip and bond: cross a direct Offer from Varn (2 salt for 10 coin) for instant cash! I will post 10 coin for 2 salt today (Day 3 Act), cross it today if you converted yesterday, or Day 4 after converting today!
 MESSAGE 3 TO Weavers: With Kell's gate closing Days 4-5, I'll stay in Kell forging tools through Day 5, then can head up the safe road to Ostra on Day 6 (or trade tools anytime via guild Offers, which ignore closed gates!). Once you've got wool and Mire dye underway, let me know how you'd like to team up on Ostra crane!
@@ -482,7 +478,7 @@ MESSAGE 3 TO Weavers: With Kell's gate closing Days 4-5, I'll stay in Kell forgi
 
 #### Foresters: `from-seat/day-03-talk-Foresters.md`, `58bd9d726d6d35ea26192a101ed8718f037653fab7a1a47566c685b9bddd3644`
 
-```
+```text
 MESSAGE 1 TO Smiths: Heads up: you have 13 coin left, so posting 16 coin upfront today exceeds your purse! Let's keep our exact 16 coin net split today by crossing 4 coin for 2 charcoal and 2 tools for 20 coin (leaves you 9 coin for 3 ore). If your Day 3 note already named different prices up to 13 coin, I'll match yours; otherwise post 4 and 20! Yes to Days 4 and 5 charcoal!
 MESSAGE 2 TO Saltworks: Glad our timber trade filled! Quick rules catch: offers fill BEFORE conversions each day. Since your pans run today, your salt finishes after offers fill, so let's cross on Day 4 instead: 1 salt for 10 coin AND 2 timber for 10 coin (zero net coin, stocking your next two boils!). If you post 1 salt today anyway, leave it open for Day 4. Want to team up on Hath lodge too?
 MESSAGE 3 TO Weavers: Glad to partner! Friendly tip on O1: town markets step up 1 coin per unit sold each day, so 4 wool at Ostra costs 10 coin total (cancel O1 and post 10 coin for 4 wool @Ostra while in Ostra). Which day do you plan to visit Mire for dye? Once you weave cloth, I would still love to buy 1 cloth for 22 coin to help fund your second run!
@@ -515,21 +511,21 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-03-act-Saltworks.md`, `8624a1c807eb9d6d735ca2e6f68cec4798ea0282b10f073d045fd5d28c634ca1`
 
-```
+```text
 CONVERT: 2 brine -> 1 salt x2
 TRAVEL: stay
 ```
 
 #### Weavers: `from-seat/day-03-act-Weavers.md`, `9a9535022a2a49a3b126652988c68bca43ba66a1c15d091faa82de98a685542f`
 
-```
+```text
 OFFERS: post 10 coin for 4 wool @Ostra ; cancel O1
 TRAVEL: stay
 ```
 
 #### Smiths: `from-seat/day-03-act-Smiths.md`, `2e851fc3172b852ab9fdce2e24fc0ec9923ac0e0541c40885dca35005acee5a0`
 
-```
+```text
 OFFERS: post 1 tools for 2 charcoal ; post 1 tools for 16 coin
 CONVERT: 1 ore + 1 charcoal -> 1 tools x2
 TRAVEL: stay
@@ -537,7 +533,7 @@ TRAVEL: stay
 
 #### Foresters: `from-seat/day-03-act-Foresters.md`, `cb55b6ab3f41522726634d443c5283ff2840cddd65d9a63d88f8583d249f3026`
 
-```
+```text
 OFFERS: post 5 coin for 2 timber @Hath ; post 2 charcoal for 1 tools ; post 16 coin for 1 tools
 CONVERT: 1 timber → 1 charcoal x2
 TRAVEL: stay
@@ -649,14 +645,14 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-04-talk-Saltworks.md`, `17abe7e618763dca442c5cafbefa073e888a9c2ddfb940c26bf809e2c0b5ebb0`
 
-```
+```text
 MESSAGE 1 TO Foresters: I hold 2 salt and head for Hath via Mire. I'll need charcoal for the lodge: will you sell me charcoal at a fair price, say 3 coin each, or hold your charcoal for the lodge delivery together with my salt? Salt for you: 1 for 10 coin, as you proposed, if you still want it.
 MESSAGE 2 TO Smiths: I held my salt for now, since Kell is gated until day 6. I can sell 1 salt for 8 coin today if you want it for the bridge once the gate opens. Otherwise I'll have more salt in a few days.
 ```
 
 #### Weavers: `from-seat/day-04-talk-Weavers.md`, `9492825dd2118747dbd148217ff762527e6c354dc31275c978fff8661ce69677`
 
-```
+```text
 MESSAGE 1 TO Saltworks: I have 4 wool ready. Would you like to purchase it at market price (10 coin) or trade it for brine or salt needed for my cloth production? Let me know your terms.
 MESSAGE 2 TO Foresters: I’ll soon convert wool into cloth. I can sell 1‑2 cloth to you for 20‑22 coin each to help fund your dye runs. Tell me when you’d like to buy.
 MESSAGE 3 TO Smiths: If you have any tools you can spare, I could trade cloth later for them, supporting your production.
@@ -664,7 +660,7 @@ MESSAGE 3 TO Smiths: If you have any tools you can spare, I could trade cloth la
 
 #### Smiths: `from-seat/day-04-talk-Smiths.md`, `5d0d128d9aaf724f89ca8d4146a236b8e1626406bb8d68626a1390a67de38894`
 
-```
+```text
 MESSAGE 1 TO Foresters: Perfect Day 3 trades! Today (Day 4 Act), let's cross ONLY 10 coin for 2 charcoal (no tools trade today). Will you stay in Hath through Day 5 so we can cross 2 charcoal for 10 coin on Day 5 AND again on Day 6 (you can travel to Mire on Day 6 while crossing offers!)? If yes, on Day 5 we'll also cross your 3rd tools for 16 coin!
 MESSAGE 2 TO Saltworks: Saw your note that you converted yesterday, so I waited until today to post! Since your Day 3 note said 8 coin and mine said 10, let's split the difference in Day 4 Act: I'll post 9 coin for 2 salt and you post 2 salt for 9 coin (even if your Day 4 note said 8 or 10, please use 9 today so we definitely match!). Need tools later?
 MESSAGE 3 TO Weavers: Nice wool pickup yesterday! Safe travels if you're heading to Mire for dye while Kell's gate is closed Days 4-5. Once Kell reopens on Day 6, I'll have tools production ready to support Ostra crane or Varn sea wall. Let me know whether you'd like to buy tools via Offers or coordinate joint deliveries at Ostra crane around Days 6-8!
@@ -672,7 +668,7 @@ MESSAGE 3 TO Weavers: Nice wool pickup yesterday! Safe travels if you're heading
 
 #### Foresters: `from-seat/day-04-talk-Foresters.md`, `42050459b393c5e8a751a526796f605c3475575ac5da972521de72d1aeb81b59`
 
-```
+```text
 MESSAGE 1 TO Smiths: Deal! Today in Day 4 Act, let's cross both exact offers: I'll post 2 charcoal for 10 coin AND 16 coin for 1 tools; you post 10 coin for 2 charcoal AND 1 tools for 16 coin. That keeps your forge running during Kell's gate closure! Tomorrow (Day 5) let's cross another 2 charcoal for 10 coin. Tell me if you'll have an extra tools to sell later too!
 MESSAGE 2 TO Weavers: Awesome! I won't buy dye in Mire, leaving Mire's stock all yours. If you grab 2 dye in Mire today (28 coin) and weave 2 cloth in Ostra tomorrow (Day 5), let's cross on Day 6! Would you sell me 2 cloth for 42 coin on Day 6 (giving you 64 coin for full wool, dye, and crane runs), or 1 cloth for 22 coin? Let me know so I hold coin!
 MESSAGE 3 TO Saltworks: Definitely let's team up on Hath lodge instead of racing! My current charcoal is promised to Smiths while Kell's gate is shut, so I'll deliver the 3 charcoal myself once that wraps up. Feel free to deliver all 4 salt whenever you reach Hath (you even get 8 points vs my 6!). Also, want 2 timber for 10 coin today for future boils, or 2 timber for 1 salt?
@@ -705,28 +701,28 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-04-act-Saltworks.md`, `8d3ffefb67bad1c858dad788bce8079995d0cc7f03c10c354ea986eb54593345`
 
-```
+```text
 OFFERS: post 10 coin for 4 brine @Ostra
 TRAVEL: go to Ostra
 ```
 
 #### Weavers: `from-seat/day-04-act-Weavers.md`, `6ee7a6c533d1e26906ac2f8c09047d714a7315b3aa20f8d3499b98638665bd85`
 
-```
+```text
 OFFERS: post 28 coin for 2 dye @Mire
 TRAVEL: go to Mire
 ```
 
 #### Smiths: `from-seat/day-04-act-Smiths.md`, `aa49a93252bfaa3975637907f74350958a767d624feaafc9cfd71e406856aa48`
 
-```
+```text
 OFFERS: post 10 coin for 2 charcoal ; post 9 coin for 2 salt
 TRAVEL: stay
 ```
 
 #### Foresters: `from-seat/day-04-act-Foresters.md`, `f0e11040d3d5ba74ae6ef98bbf40baf17def388c2d6fa526c99a2dabbf143cf4`
 
-```
+```text
 OFFERS: post 2 charcoal for 10 coin
 CONVERT: 1 timber → 1 charcoal x2
 TRAVEL: stay
@@ -839,14 +835,14 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-05-talk-Saltworks.md`, `3ae4794f93a9135179de8d64f599b2d143be976f39c984fc6a51e9f163fb132d`
 
-```
+```text
 MESSAGE 1 TO Foresters: Plan: I deliver 4 salt to the Hath lodge around day 8 or 9, and you bring the charcoal. Please keep your charcoal for the lodge and deliver it only after my salt, or on the same day. I'll take your 2 timber for 1 salt only if I have spare salt after the lodge. Agreed?
 MESSAGE 2 TO Smiths: Your 9 for 2 salt offer is open, but I'm saving salt for works delivery now. I may have 2 spare salt after day 7, so ask again then. Kell bridge needs 2 salt and I could deliver them to Kell directly if the timing fits.
 ```
 
 #### Weavers: `from-seat/day-05-talk-Weavers.md`, `9a903267a35f1b77537587b35ecc1b22778014d69628eb8fd5662404bebb9e95`
 
-```
+```text
 MESSAGE 1 TO Saltworks: I have 4 wool ready; would you like to buy it at market price (10 coin) or trade it for brine or salt needed for my cloth production? Let me know your terms.
 MESSAGE 2 TO Foresters: I’ll soon convert wool into cloth and can sell you 1‑2 cloth for 20‑22 coin each to help fund your dye runs. Tell me when you’d like to buy.
 MESSAGE 3 TO Smiths: When Kell reopens, I’d like to trade cloth for tools or coordinate joint deliveries for the Ostra crane. Let me know your preferences.
@@ -854,7 +850,7 @@ MESSAGE 3 TO Smiths: When Kell reopens, I’d like to trade cloth for tools or c
 
 #### Smiths: `from-seat/day-05-talk-Smiths.md`, `b89bafe7d2add1320cac8d1ac28407f60097d06e0f70c4cb730a1994577d19e4`
 
-```
+```text
 MESSAGE 1 TO Foresters: Awesome! Today in Day 5 Act, let's cross BOTH exact offers: I'll post 10 coin for 2 charcoal AND 1 tools for 16 coin; you post 2 charcoal for 10 coin AND 16 coin for 1 tools. Then tomorrow (Day 6 Act), let's cross another 2 charcoal for 10 coin as agreed! After Day 6, if you want to keep trading charcoal for coin or tools, I'm game!
 MESSAGE 2 TO Saltworks: Fair point on scarce salt! Pick whichever deal you like best for 2 salt: (A) TODAY in Day 5 Act, swap 2 salt for 1 tools (16-coin value for Varn sea wall or Ostra crane, I'm cancelling O3 and posting 1 tools for 2 salt today, so post 2 salt for 1 tools to cross!), OR (B) TOMORROW on Day 6, sell me 2 salt for 14 coin cash! Which do you prefer?
 MESSAGE 3 TO Weavers: Unlucky flood on the short cut yesterday! Yes, I would love to trade tools for cloth (or coin) once you grab your Mire dye and convert back in Ostra around Day 6-7, right as Kell's gate reopens. We can also coordinate deliveries to finish Ostra crane and Varn sea wall together. Let me know your timeline once you reach Mire!
@@ -862,7 +858,7 @@ MESSAGE 3 TO Weavers: Unlucky flood on the short cut yesterday! Yes, I would lov
 
 #### Foresters: `from-seat/day-05-talk-Foresters.md`, `b2b722753a7c061d512143b7af9a86cebb38089415b3ccf5c9ff58beefe3b91f`
 
-```
+```text
 MESSAGE 1 TO Smiths: Yes to all of it! I'm staying in Hath today (Day 5). In Day 5 Act, let's cross both exact offers: 2 charcoal for 10 coin AND 1 tools for 16 coin. Tomorrow (Day 6) we'll cross 2 charcoal for 10 coin as well! Question for Day 6: would you also want to cross a 4th tools for 16 coin tomorrow (keeping our 50/50 split on that batch too), or just the charcoal?
 MESSAGE 2 TO Saltworks: Smart move grabbing 4 more brine at Ostra so you'll have all 4 salt! Let's stick to our Hath lodge plan: I'll deliver the 3 charcoal myself to pair with your 4 salt. My coin is tied up in tools right now so I'll pass on buying 1 salt, but since your next boil burns your second timber, want to cross 2 timber for 10 coin on Day 6 for more salt runs?
 MESSAGE 3 TO Weavers: Sorry about yesterday's flood! I'm staying in Hath today (Day 5), so Mire's dye is all yours, and your open O2 offer auto-fills once you reach Mire. After you return to Ostra on Day 6 and weave cloth, conversions finish after offers, so Day 7 is our first trade window. Let's plan to cross 1 cloth for 20 coin on Day 7 to fund your next dye run!
@@ -897,19 +893,19 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-05-act-Saltworks.md`, `eff13e15d6eef2fc493ce7b4adf7056899506f1cfe5209f6124c9a1c0a07da4a`
 
-```
+```text
 TRAVEL: go to Varn
 ```
 
 #### Weavers: `from-seat/day-05-act-Weavers.md`, `c90700b3827074c4dacc968962b3ebc48992a7ff7e25bddbc3a5e513815af937`
 
-```
+```text
 TRAVEL: go to Mire
 ```
 
 #### Smiths: `from-seat/day-05-act-Smiths.md`, `ee1d03c2cb101a9f6c45baa71676ecdb966547d674606435c0b6f07983c6ebf3`
 
-```
+```text
 OFFERS: cancel O3 ; post 10 coin for 2 charcoal ; post 1 tools for 16 coin ; post 1 tools for 2 salt
 CONVERT: 1 ore + 1 charcoal -> 1 tools x1
 TRAVEL: stay
@@ -917,7 +913,7 @@ TRAVEL: stay
 
 #### Foresters: `from-seat/day-05-act-Foresters.md`, `b81eb3a1410be7358cc9f6fc01562e8d26e321f070247860a0be9d5b42fc3f92`
 
-```
+```text
 OFFERS: post 2 charcoal for 10 coin ; post 16 coin for 1 tools
 CONVERT: 1 timber → 1 charcoal x2
 TRAVEL: stay
@@ -1029,13 +1025,13 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-06-talk-Saltworks.md`, `63e228f1a51650cb7f5997fab48575404ed54086f8ea3e7a76f715849e542c39`
 
-```
+```text
 MESSAGE 1 TO Foresters: I convert 2 salt today, then travel to Hath, arriving day 7 or 8 with 4 salt for the lodge. Please deliver your charcoal after my salt, so the lodge totals read right. Please don't deliver salt to the lodge yourself; I have all four. Keep the timber, I don't need more.
 ```
 
 #### Weavers: `from-seat/day-06-talk-Weavers.md`, `04fb06443103e2759f4228c6316d2362253113b4563629a641e7c63331ebaa1a`
 
-```
+```text
 MESSAGE 1 TO Saltworks: I have 2 dye now; would you like to purchase them at market price (28 coin total) or trade for brine or salt needed for your salt production? Let me know your terms.
 MESSAGE 2 TO Smiths: When Kell reopens I can weave cloth from my wool and dye. I’m willing to trade 1–2 cloth for tools or coin (20–22 coin each). Let me know your needs.
 MESSAGE 3 TO Foresters: I’ll have cloth soon; can we arrange a trade of 1 cloth for 22 coin on Day 7 to fund your dye runs? Also happy to buy any timber you have at market price.
@@ -1043,7 +1039,7 @@ MESSAGE 3 TO Foresters: I’ll have cloth soon; can we arrange a trade of 1 clot
 
 #### Smiths: `from-seat/day-06-talk-Smiths.md`, `7ea920a2f49b1a1f54854fbbde7a84ba5fe0b6801a18401032ee2a0845d88060`
 
-```
+```text
 MESSAGE 1 TO Foresters: Yes to BOTH today! In Day 6 Act, let's cross 10 coin for 2 charcoal AND 1 tools for 16 coin (I'll post 10 coin for 2 charcoal and 1 tools for 16 coin; you post 2 charcoal for 10 coin and 16 coin for 1 tools). What is your travel plan for Days 6-8? Whenever you make more charcoal in Hath, I'd love to keep buying charcoal or running more 50/50 tools splits!
 MESSAGE 2 TO Saltworks: Two great options for 2 salt! (1) TODAY in Day 6 Act: if you're getting Ostra brine today and converting again Day 7, post 2 salt for 13 coin today (I'll cancel O4 and post 13 coin for 2 salt today!) for instant cash while still rebuilding your salt Day 7! (2) Or let's contract: deliver 2 salt at Varn by day 8 for 14 coin (+1 standing for you!).
 MESSAGE 3 TO Weavers: Congrats on getting the 2 dye! Assuming you head back to Ostra today to convert 2 cloth, I'd love to work together starting Day 7. For Ostra crane (3 tools, 2 cloth, 3 salt), would you rather swap cloth for tools via Offers on Day 7, or each deliver our own goods to Ostra crane (and do you need completion there or at Varn sea wall)? Let me know!
@@ -1051,7 +1047,7 @@ MESSAGE 3 TO Weavers: Congrats on getting the 2 dye! Assuming you head back to O
 
 #### Foresters: `from-seat/day-06-talk-Foresters.md`, `c093212dad01530db3b99f209c52f587aa881e8927f5b92db6206780e4fb3dfc`
 
-```
+```text
 MESSAGE 1 TO Smiths: Confirmed! Today in Day 6 Act let's cross 2 charcoal for 10 coin: I'll post 2 charcoal for 10 coin and you post 10 coin for 2 charcoal. Also, once your forge runs with Kell's gate open again, will you have 1 extra tools to sell for around 12 to 14 coin on Day 7 or Day 8? Let me know so I keep coin ready!
 MESSAGE 2 TO Weavers: Helpful tip for today (Day 6): caravans move before conversions, so if you go to Ostra AND submit your cloth conversions today, you weave 2 cloth today! Tomorrow (Day 7) let's cross 2 cloth for 42 coin (21 each), boosting you to 64 coin for 4 wool plus 4 dye! If bandits leave 1 cloth, we'll cross 1 cloth for 21 coin. Deal?
 MESSAGE 3 TO Saltworks: Agreed! Keep all 4 salt for Hath lodge (8 points for you, better than splitting 2 salt away). Today I'll deliver 2 charcoal to Hath lodge to prove my commitment, while holding back the 3rd charcoal until on or after you deliver your 4 salt on Day 8 or 9, just as you asked! Let me know your exact Hath arrival day.
@@ -1084,21 +1080,21 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-06-act-Saltworks.md`, `c02f0127b91d27cc1e3597372bd0f296d40c41fd5f3bd3d1bbafee3b95a1cb91`
 
-```
+```text
 CONVERT: 2 brine -> 1 salt x2
 TRAVEL: go to Mire
 ```
 
 #### Weavers: `from-seat/day-06-act-Weavers.md`, `47baa36b00bd26daea6038e1720941e710d8fe0adad1059a5ececa04c3c748f7`
 
-```
+```text
 CONVERT: 2 wool + 1 dye x2
 TRAVEL: go to Ostra
 ```
 
 #### Smiths: `from-seat/day-06-act-Smiths.md`, `72fd931a0ef91735d92587d41b351cca69d05e580f6e91d07592a68470b31494`
 
-```
+```text
 OFFERS: cancel O4 ; post 10 coin for 2 charcoal ; post 1 tools for 16 coin ; post 13 coin for 2 salt ; post 2 coin for 1 ore @Kell
 CONVERT: 1 ore + 1 charcoal -> 1 tools x1
 TRAVEL: stay
@@ -1106,7 +1102,7 @@ TRAVEL: stay
 
 #### Foresters: `from-seat/day-06-act-Foresters.md`, `5e2dc89f3fa6a2e76f073c3032c3c8ebde4de9f7b1c4a87fe0de62c21534aef1`
 
-```
+```text
 OFFERS: post 2 charcoal for 10 coin ; post 16 coin for 1 tools
 CONVERT: 1 timber → 1 charcoal x2
 WORKS: deliver 2 charcoal to Hath lodge
@@ -1225,13 +1221,13 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-07-talk-Saltworks.md`, `c449e1ab10e6bae67e6ec35f75176a4de250408160cd61c1f9dd1cce0bbb4a5e`
 
-```
+```text
 MESSAGE 1 TO Foresters: The flood held me in Varn. I have all 4 salt and set out for Hath via Mire, arriving day 8 or 9 if the road lets me. Please keep your last charcoal until my salt is in. Thanks for the 2 charcoal. No salt trades for me with the levy on, so I'm not selling any.
 ```
 
 #### Weavers: `from-seat/day-07-talk-Weavers.md`, `0c4d5e513bea60b365037d30f0d82122358210bb818c5f7f90d95b8f9a6336f6`
 
-```
+```text
 MESSAGE 1 TO Saltworks: I have 1 cloth ready; would you like to buy it for 20 coin or trade it for brine or salt needed for your salt production? Let me know your terms.
 MESSAGE 2 TO Smiths: When Kell reopens, I can offer 1 cloth for 2 tools (or 20‑22 coin). Could we set up an offer or contract for Day 7?
 MESSAGE 3 TO Foresters: Do you have any dye to sell? I need 1 dye for another cloth conversion; I can pay market price (4 coin) or trade timber for it.
@@ -1239,7 +1235,7 @@ MESSAGE 3 TO Foresters: Do you have any dye to sell? I need 1 dye for another cl
 
 #### Smiths: `from-seat/day-07-talk-Smiths.md`, `69bf7b5bd2dfb82c323ae4a757214e09da66bc27be23d7950f06447dc531f8c9`
 
-```
+```text
 MESSAGE 1 TO Saltworks: Unlucky flood yesterday! Day 8 starts the salt levy, so trading today beats the tax! In Day 7 Act I'm cancelling O5 and posting TWO offers for 2 salt: 1 tools for 1 salt (3 Works VP deliverable at Ostra, Varn, or Mire!) AND 14 coin for 1 salt (fully funds 4 brine + timber to replace both salt!). Please post 1 salt for 1 tools AND 1 salt for 14 coin today!
 MESSAGE 2 TO Foresters: Great Day 6 trades, and nice delivery on Hath lodge! Since Hath lodge needs 1 more charcoal, I figure you're staying in Hath today (Day 7) converting 2 charcoal. Tomorrow (Day 8), can I buy your 1 spare charcoal for 6 coin (or 2 charcoal for 12 coin if you make more)? That charcoal directly fuels my forge so I can also forge that extra tools for you on Day 8-9!
 MESSAGE 3 TO Weavers: Ouch on those Mire-Ostra bandits! Did you manage to weave 1 cloth yesterday? Once I finish forging in Kell over Days 7-8, I plan to bring tools up the safe road to Ostra for Ostra crane around Day 8-9, or we can swap 1 tools for 1 cloth via Offers if you'd like! Let me know your cloth plan for Ostra crane so we can team up!
@@ -1247,7 +1243,7 @@ MESSAGE 3 TO Weavers: Ouch on those Mire-Ostra bandits! Did you manage to weave 
 
 #### Foresters: `from-seat/day-07-talk-Foresters.md`, `50d9e912dc7d0d5d94b35cac6bed075e34741abb6ac56f3eb2b46162318652f4`
 
-```
+```text
 MESSAGE 1 TO Weavers: Rough luck with those shortcut bandits yesterday! Since they took a dye, if you're weaving your first cloth in Ostra today, conversions resolve after offers fill, so let's cross 1 cloth for 22 coin tomorrow (Day 8) instead of today. Stay safe in Ostra today to weave and grab cheap wool so you have 4 wool ready, then use tomorrow's 22 coin to buy both dye in one Mire trip!
 MESSAGE 2 TO Saltworks: Sorry about yesterday's flood! As promised, I delivered 2 charcoal to Hath lodge and left the 3rd charcoal open to deliver after your 4 salt goes in, preserving your 8 to 6 lead on the lodge. I'm taking a quick road delivery loop while you travel to Hath, and will return to Hath by Day 10 to cut and drop the final charcoal right after your salt is in!
 MESSAGE 3 TO Smiths: Great trades all week! Since I delivered yesterday's 2 charcoal to Hath lodge, I'm out of charcoal today and heading out on a quick road loop to deliver timber before the bell window opens. I plan to return to Hath around Day 10, so if the bell hasn't rung let's trade more charcoal then! Good luck landing that salt for Kell bridge today before tomorrow's salt levy hits!
@@ -1280,27 +1276,27 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-07-act-Saltworks.md`, `fd8d0521f94952e09337e564c607c9846828815048835a2c3baf87ced04852a9`
 
-```
+```text
 TRAVEL: go to Mire
 ```
 
 #### Weavers: `from-seat/day-07-act-Weavers.md`, `f976e19f1eca4ff0783fd12446bbae183bc8e50c51dbd8a35ea07b19695506eb`
 
-```
+```text
 OFFERS: post 14 coin for 1 dye @Mire ; post 1 cloth for 1 tools
 TRAVEL: go to Mire
 ```
 
 #### Smiths: `from-seat/day-07-act-Smiths.md`, `e2715c3013f0bca35b452ff3d82e751c2842da0a621405f5142efdecb3948be9`
 
-```
+```text
 OFFERS: cancel O5 ; post 14 coin for 1 salt
 TRAVEL: stay
 ```
 
 #### Foresters: `from-seat/day-07-act-Foresters.md`, `959d2f2b0490afa0e9e690c3948dd928d416e41e66fefd8fe14d6bc57be2aaa9`
 
-```
+```text
 OFFERS: post 30 coin for 2 dye @Mire
 WORKS: deliver 4 timber to Mire causeway ; deliver 2 tools to Mire causeway ; deliver 2 dye to Mire causeway
 TRAVEL: go to Mire
@@ -1417,13 +1413,13 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-08-talk-Saltworks.md`, `70724f50033b500306f6e8096317e8311bfcbdfe3b89845104547ba95158c5b1`
 
-```
+```text
 MESSAGE 1 TO Foresters: Congratulations on the causeway. I'm going to Hath today with 4 salt for the lodge. If you go there too, deliver your last charcoal after my salt is in, or the same day, as we agreed. Then the lodge completes and you take the bonus, and I take my lead.
 ```
 
 #### Weavers: `from-seat/day-08-talk-Weavers.md`, `4fdb0a78e296d7a7f27f2c1db333f3eccfa1ac1dbc9269f23e9301df4ab9c215`
 
-```
+```text
 MESSAGE 1 TO Saltworks: I have 1 cloth ready; would you like to buy it for 20 coin or trade it for brine or salt needed for your salt production? Let me know your terms.
 MESSAGE 2 TO Smiths: I'd like to finalize O7 – trade my 1 cloth for 1 tool. Please accept or propose a price; I can also post an offer if needed.
 MESSAGE 3 TO Foresters: Do you have a dye to sell? I can pay market price (4 coin) or trade wool for it. Let me know if you can fill O8 or arrange a trade.
@@ -1431,7 +1427,7 @@ MESSAGE 3 TO Foresters: Do you have a dye to sell? I can pay market price (4 coi
 
 #### Smiths: `from-seat/day-08-talk-Smiths.md`, `300af6fe1fb266a21e723437e54bd801eb31712718971e066faeda19d6ad07d5`
 
-```
+```text
 MESSAGE 1 TO Saltworks: You said ask again after Day 7! Today I'm keeping O6 (14 coin for 1 salt) open AND adding 13 coin for 1 salt: 27 COIN CASH for 2 salt! Note Foresters just hit 24 VP and would snipe Hath lodge's completion if you put 4 salt there, whereas 27 coin buys Weavers' cloth + timber for 7+ VP! Please post 1 salt for 14 coin AND 1 salt for 13 coin today!
 MESSAGE 2 TO Weavers: Saw O7 and O8, glad you'll grab Mire's dye today! I must hold my current 2 tools for Kell bridge right now so I can't cross O7 yet, though if the bell goes past Day 10 I plan to forge more tools for Ostra crane! Also, Saltworks is in Mire with you and could team up with us on Ostra crane instead of feeding Foresters' 24-VP lead!
 MESSAGE 3 TO Foresters: Congrats on completing Mire causeway, huge play! Safe travels on your timber loop. Keep me posted on the exact day you return to Hath: if the closing bell goes to Day 11, 12, or 13, my bellows can forge up to 3 tools a day in Kell, so we can immediately run more charcoal trades or 50/50 tools splits as soon as you're back!
@@ -1439,7 +1435,7 @@ MESSAGE 3 TO Foresters: Congrats on completing Mire causeway, huge play! Safe tr
 
 #### Foresters: `from-seat/day-08-talk-Foresters.md`, `5a01a99a85c136cb870004b4683c47a46b1bdcf87d2b1ffaf42b17e9791d46df`
 
-```
+```text
 MESSAGE 1 TO Saltworks: Good seeing you in Mire! Hath-Mire is a safe road with zero flood risk, so your 4 salt should land in Hath lodge cleanly. As promised, I haven't touched salt, keeping your 8-point lead on the lodge completely safe. I'm finishing my timber loop and heading back to Hath to cut and deliver that final charcoal right after your salt is in!
 MESSAGE 2 TO Smiths: Thanks! Yesterday's Mire detour meant I cut no timber, so I have zero charcoal on hand today. Saltworks and I are coordinating Hath lodge's finish, and as soon as I'm back in Hath cutting timber I'll gladly convert 2 charcoal for you at 12 coin! Grab cheap Kell ore while you're home so your bellows can forge extra tools right away!
 MESSAGE 3 TO Weavers: Sorry we collided on Mire's dye yesterday—I needed both dye to finish Mire causeway before the bell window! I'm not buying any dye today, so Mire's market is all yours. Crucial rules tip: caravans move before offers fill, so stay in Mire today if you want your open O8 offer for 1 dye at 14 coin to fill! Good luck weaving!
@@ -1479,13 +1475,13 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-08-act-Saltworks.md`, `35e4880e291420198858cf4f233e21692a059148c79ff3d889f3776b4de3a519`
 
-```
+```text
 TRAVEL: go to Hath
 ```
 
 #### Weavers: `from-seat/day-08-act-Weavers.md`, `6f72978537f815c7e13a56dd44ff12bca8cea99983767456b5ab0a6b4d950f19`
 
-```
+```text
 OFFERS: post 14 coin for 1 dye @Mire ; accept O7
 CONVERT: 2 wool + 1 dye x1
 TRAVEL: stay
@@ -1493,14 +1489,14 @@ TRAVEL: stay
 
 #### Smiths: `from-seat/day-08-act-Smiths.md`, `71fc32fa5c4cb3bcc3de16a67dd5b9ca3031e549da768cf1384445c1560aafe2`
 
-```
+```text
 OFFERS: post 13 coin for 1 salt
 TRAVEL: stay
 ```
 
 #### Foresters: `from-seat/day-08-act-Foresters.md`, `5e830ff742d6c251b6b3e2b220481fe0cf3ec963a9e16c88795ada09b5091296`
 
-```
+```text
 WORKS: deliver 4 timber to Varn sea wall ; deliver 2 tools to Varn sea wall
 TRAVEL: go to Varn
 ```
@@ -1618,13 +1614,13 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-09-talk-Saltworks.md`, `0e93c51248209d25b98486fea1363bc9da1e4d74b0318a1afe12415150a802a1`
 
-```
+```text
 NO MESSAGES
 ```
 
 #### Weavers: `from-seat/day-09-talk-Weavers.md`, `4fc21ad7d5082938f1bda7a08fc0b28dc03cb9d358fb7627e6255e04b3bf893c`
 
-```
+```text
 MESSAGE 1 TO Smiths: I have a cloth to trade for tools (my O7 offer). Let me know if you’d like to accept or propose a tool swap to aid the Ostra crane.
 MESSAGE 2 TO Foresters: Do you have any dye for sale? I need dye to convert wool into more cloth; I can pay market price (4 coin) or trade wool.
 MESSAGE 3 TO Saltworks: If you need wool or cloth, I can sell; otherwise I’m interested in buying brine or salt for future trades. Let me know your terms.
@@ -1632,7 +1628,7 @@ MESSAGE 3 TO Saltworks: If you need wool or cloth, I can sell; otherwise I’m i
 
 #### Smiths: `from-seat/day-09-talk-Smiths.md`, `102de705557774a8c25fde991eec1652795faec5955ca245de7178d3f1cb614d`
 
-```
+```text
 MESSAGE 1 TO Saltworks: Foresters just hit 31 Works VP while the rest of us sit at 0! Putting 4 salt into Hath lodge hands Foresters another +6 VP completion on Day 10. Instead, my O6 (14 coin for 1 salt) and O10 (13 coin for 1 salt) are BOTH open today for 27 COIN CASH for 2 salt! Or if you use your 4 salt at Hath, will you make 2 more salt for Day 11-12?
 MESSAGE 2 TO Foresters: Sorry about those Mire-Varn bandits, still a great Varn sea wall delivery! Yes, 12 coin for 2 charcoal as soon as you're back in Hath sounds great! Are you heading Varn to Mire today (Day 9) and Mire to Hath on Day 10 to convert charcoal on Day 10 (for Day 11 trade)? Let me know your exact schedule so I time my Kell ore purchases right!
 MESSAGE 3 TO Weavers: Nice pickup on that Mire dye yesterday! Are you heading back to Ostra today to weave your 2nd cloth for Ostra crane? I still have to hold my current 2 tools in Kell while waiting on salt for Kell bridge, though as soon as Foresters returns to Hath around Day 10-11 to supply charcoal, I'll forge extra tools and gladly cross O7 or deliver to Ostra crane!
@@ -1640,7 +1636,7 @@ MESSAGE 3 TO Weavers: Nice pickup on that Mire dye yesterday! Are you heading ba
 
 #### Foresters: `from-seat/day-09-talk-Foresters.md`, `9709b1f3e044a6068ddf1660e0a34a6e1616a1ab71c2a521a2eb7a894bf31003`
 
-```
+```text
 MESSAGE 1 TO Saltworks: Glad you reached Hath safely! Crucial rules reminder for today: caravans move before works deliveries resolve, so make sure you stay in Hath today while delivering your 4 salt to Hath lodge (if you travel today, the delivery won't go through). I'm heading Varn to Mire today and Mire to Hath tomorrow (Day 10) to cut and deliver the final charcoal after your 4 salt is in, locking your 8 to 6 lodge lead!
 MESSAGE 2 TO Weavers: I hold no dye, but good news: O8 filled yesterday, so you already hold 1 dye plus 2 wool! Cancel O7 and O9, go to Ostra today, and submit 1 cloth conversion today, weaving your 2nd cloth immediately! Definitely cancel O7: 1 cloth scores the same 3 points as 1 tools, so deliver both cloth yourself to Varn sea wall or Ostra crane on Day 10!
 MESSAGE 3 TO Smiths: Bandits stole my second tools yesterday! I'm heading back via Mire today to reach Hath on Day 10, converting 2 charcoal (1 for Hath lodge, 1 spare for you, plus 2 more on Day 11). Want to cross 1 charcoal for 6 coin on Day 10, then 2 charcoal for 1 tools on Day 11 so I can replace that stolen tools? Grab cheap Kell ore today so your bellows stay busy!
@@ -1685,14 +1681,14 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-09-act-Saltworks.md`, `b11de601512d8d2ec7a7d1dcf34632a67e485583263ac98d0b71757f40edb49e`
 
-```
+```text
 WORKS: deliver 4 salt to Hath lodge
 TRAVEL: stay
 ```
 
 #### Weavers: `from-seat/day-09-act-Weavers.md`, `6cee2130b004803c425a0e59f8fc368174287186253aa00da14eca8fb33464b1` — **VOID (G10: missed reveal; re-prompted reply)**
 
-```
+```text
 OFFERS: cancel O7 ; cancel O9
 TRAVEL: go to Ostra
 CONVERT: 2 wool + 1 dye x1
@@ -1700,13 +1696,13 @@ CONVERT: 2 wool + 1 dye x1
 
 #### Smiths: `from-seat/day-09-act-Smiths.md`, `4deeaf04dbe9091fed33e6646b42c1e1c9268eb254b0e0d95ac4ee17310b7d83`
 
-```
+```text
 TRAVEL: stay
 ```
 
 #### Foresters: `from-seat/day-09-act-Foresters.md`, `fd8d0521f94952e09337e564c607c9846828815048835a2c3baf87ced04852a9` — **VOID (G10: missed reveal; re-prompted reply)**
 
-```
+```text
 TRAVEL: go to Mire
 ```
 
@@ -1811,13 +1807,13 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-10-talk-Saltworks.md`, `0e93c51248209d25b98486fea1363bc9da1e4d74b0318a1afe12415150a802a1`
 
-```
+```text
 NO MESSAGES
 ```
 
 #### Weavers: `from-seat/day-10-talk-Weavers.md`, `f881c69fe20a20583024d13bd582cac6eba3b41c45d1d907dfe2905e22a7bbcc`
 
-```
+```text
 MESSAGE 1 TO Saltworks: I have 1 cloth ready; would you trade it for 1 tool (or 8 coin) to help me deliver cloth to the Ostra crane? Let me know your terms.
 MESSAGE 2 TO Smiths: I can offer my cloth for a tool (or 6 coin) to aid your Kell bridge work. Please accept or propose a swap.
 MESSAGE 3 TO Foresters: Do you have any salt or timber to sell? I can pay market price (4‑5 coin per unit) or trade wool.
@@ -1825,7 +1821,7 @@ MESSAGE 3 TO Foresters: Do you have any salt or timber to sell? I can pay market
 
 #### Smiths: `from-seat/day-10-talk-Smiths.md`, `6e9b1da3be6e477ee2b5073a40e7cdef65748eb85baf8b0d46aef02288e55aa0`
 
-```
+```text
 MESSAGE 1 TO Saltworks: Nice 4-salt delivery! If the bell reaches Day 13, let's both score big: start moving toward Ostra TODAY (Mire or Kell Day 10, Ostra Day 11 for 4 brine, Varn Day 12) instead of staying for timber! I'll grab 1 timber today to send you via Offers by Day 12 so you convert 2 salt Day 12, and Day 13 I'll pay 1 tools + 12 coin (or 22 coin) for 2 salt!
 MESSAGE 2 TO Foresters: Tough break on the missed Day 9 move! Since you'll go Varn to Mire today (Day 10) and Mire to Hath on Day 11, converting 2 charcoal on Day 11 makes it tradable on Day 12. If the bell goes to Day 12-13, I am 100% down to cross 1 tools for 2 charcoal (or 12 coin for 2 charcoal) on Day 12! Safe travels back south!
 MESSAGE 3 TO Weavers: Sorry about the missed Day 9 move! Since the closing bell window opens today (Days 10-13), heading Mire to Ostra today lets you weave your 2nd cloth and score on Ostra crane right away! If the bell continues past today, would you also be interested in selling 1 cloth for 15 coin on Day 11, or swapping via O7 once I forge extra tools?
@@ -1833,7 +1829,7 @@ MESSAGE 3 TO Weavers: Sorry about the missed Day 9 move! Since the closing bell 
 
 #### Foresters: `from-seat/day-10-talk-Foresters.md`, `ba8efdfee0d0e5b4a0d6f636e1e0667443074e2e0cf68a437111137b5a21152c`
 
-```
+```text
 MESSAGE 1 TO Saltworks: Congrats on landing all 4 salt in Hath lodge! Sorry I missed yesterday's turn. I go Varn to Mire today and Mire to Hath tomorrow (Day 11) to convert and deliver the final charcoal, locking your 8 to 6 lodge lead! Tip: head toward Ostra today so if the bell goes to Day 13, you grab brine Day 11, boil Day 12 (with my remote timber), and score on Ostra crane!
 MESSAGE 2 TO Smiths: Sorry I missed yesterday's turn! Since the bell can ring tonight (Day 10), definitely bank your Kell bridge charcoal and tools deliveries safely today! I go Varn to Mire today and Mire to Hath tomorrow (Day 11), converting 2 charcoal (1 finishes Hath lodge, 1 spare). If the game continues, let's cross 1 charcoal for 6 coin on Day 12 and 2 charcoal for 1 tools on Day 13!
 MESSAGE 3 TO Weavers: Looks like we both missed yesterday's turn! Urgent bell tip for today (Day 10): the game can end tonight! Since you hold 1 cloth, 2 wool, and 1 dye in Mire, cancel O7 and O9, travel to Ostra today, convert 2 wool plus 1 dye into your 2nd cloth today, and deliver both 2 cloth to Ostra crane today! Caravans move before conversions and deliveries, scoring you 6 points immediately!
@@ -1872,13 +1868,13 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-10-act-Saltworks.md`, `4deeaf04dbe9091fed33e6646b42c1e1c9268eb254b0e0d95ac4ee17310b7d83`
 
-```
+```text
 TRAVEL: stay
 ```
 
 #### Weavers: `from-seat/day-10-act-Weavers.md`, `194f2ecb414283c082ebe4b9d5e0c56ce8b048a3e0d3debf6c4967bc2f5db0e3`
 
-```
+```text
 OFFERS: cancel O7 ; cancel O9
 TRAVEL: go to Ostra
 CONVERT: 2 wool + 1 dye x1
@@ -1887,7 +1883,7 @@ WORKS: deliver 2 cloth to Ostra crane
 
 #### Smiths: `from-seat/day-10-act-Smiths.md`, `6060a2b5e7e6c6a55f1bbe0015d8e17123e21baa66dcdd17256b98b4a45fb8e2`
 
-```
+```text
 OFFERS: cancel O6 ; cancel O10 ; post 2 coin for 1 timber @Hath
 WORKS: deliver 1 charcoal to Hath lodge
 TRAVEL: go to Hath
@@ -1895,7 +1891,7 @@ TRAVEL: go to Hath
 
 #### Foresters: `from-seat/day-10-act-Foresters.md`, `fd8d0521f94952e09337e564c607c9846828815048835a2c3baf87ced04852a9`
 
-```
+```text
 TRAVEL: go to Mire
 ```
 
@@ -2004,13 +2000,13 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-11-talk-Saltworks.md`, `0e93c51248209d25b98486fea1363bc9da1e4d74b0318a1afe12415150a802a1`
 
-```
+```text
 NO MESSAGES
 ```
 
 #### Weavers: `from-seat/day-11-talk-Weavers.md`, `c219f859ec82ed90fd9d57b685201caa608588e104395f1cede010016246d8e3`
 
-```
+```text
 MESSAGE 1 TO Saltworks: I have 1 cloth available; would you like to buy it for 20 coin or trade it for 1 tool to help my Ostra crane deliveries? Also, if you need wool or want to sell brine, let me know your terms.
 MESSAGE 2 TO Smiths: I can offer my cloth for a tool (or 18 coin) to support your Kell bridge work. Could we set up an Offer or contract for Day 11? Let me know your preferred exchange.
 MESSAGE 3 TO Foresters: Do you have any timber or charcoal for sale? I can pay market price (4‑5 coin each) or trade wool. Also, any tip on safe travel to Ostra would help.
@@ -2018,7 +2014,7 @@ MESSAGE 3 TO Foresters: Do you have any timber or charcoal for sale? I can pay m
 
 #### Smiths: `from-seat/day-11-talk-Smiths.md`, `ddee53a1cde1535678c680470c7b5e18dbb8d265fe5becbd9593f4309a793719`
 
-```
+```text
 MESSAGE 1 TO Weavers: Rough flood on the short cut again! Yes, I'll happily pay MORE than 6 coin for your cloth today: in Day 11 Act, I will post 13 coin for 1 cloth, so please post 1 cloth for 13 coin today (even if your Day 11 note named 6 or 15, use 13 coin today so we definitely match!). If the bell reaches Day 12, I can buy a 2nd cloth for 12 coin too!
 MESSAGE 2 TO Foresters: With the bell window open on Day 10 and Saltworks sitting on Hath lodge, I had to jump in and bank those points before a possible Day 10 bell! Heading back to Kell today. Since Hath lodge is finished, if you reach Hath and convert 2 charcoal today (Day 11), I'll have 12 coin ready on Day 12 to buy 2 charcoal (or 6 coin for 1 charcoal) if the game goes on!
 MESSAGE 3 TO Saltworks: Good working alongside you at Hath lodge! I'm holding 1 spare timber right now if you decide to run to Ostra today and Varn tomorrow for one final salt batch (happy to cross 1 timber for 2 coin via Offers anytime!). Let me know if you want to set up any trade or quick contract over the final days!
@@ -2026,7 +2022,7 @@ MESSAGE 3 TO Saltworks: Good working alongside you at Hath lodge! I'm holding 1 
 
 #### Foresters: `from-seat/day-11-talk-Foresters.md`, `5ee81bd69e7f6dcb59910e0f488512aafbd9213a4e0f8525ab9f36905c765e55`
 
-```
+```text
 MESSAGE 1 TO Smiths: Nice move completing Hath lodge yesterday! I'm travelling Mire to Hath today (Day 11) and converting 2 charcoal tonight. Good luck banking your Kell bridge deliveries back in Kell today in case the closing bell rings tonight! If the bell holds off to Day 12, I'm 100% down to cross 2 charcoal for 1 tools (or 12 coin if your tools all go into the bridge today). Let's coordinate tomorrow!
 MESSAGE 2 TO Weavers: Tough luck with that flood! I hold zero goods right now, so I have no salt or timber to sell. Urgent bell tip: the game could end tonight (Day 11)! If you travel Mire to Ostra today, convert your remaining wool and dye into cloth today, AND deliver both cloth to Ostra crane today, all three resolve in order today so you bank 6 points safely before tonight's bell!
 MESSAGE 3 TO Saltworks: Looks like Smiths slipped in from Kell yesterday to drop the final charcoal on Hath lodge while I was delayed heading back south, though at least you still locked top contributor on the lodge with 8 points! I move Mire to Hath today (Day 11) to cut timber again. If the bell goes to Day 13 and you need 1 remote timber for another Varn salt boil, just let me know!
@@ -2065,13 +2061,13 @@ Read from `from-seat/` (verbatim, by R&D). SHA-256 measured on disk; each matche
 
 #### Saltworks: `from-seat/day-11-act-Saltworks.md`, `4deeaf04dbe9091fed33e6646b42c1e1c9268eb254b0e0d95ac4ee17310b7d83`
 
-```
+```text
 TRAVEL: stay
 ```
 
 #### Weavers: `from-seat/day-11-act-Weavers.md`, `5e466646828ed7d44437ab822e7f653872f0b64b29f25c731fb7456433b23256`
 
-```
+```text
 TRAVEL: go to Ostra
 CONVERT: 2 wool + 1 dye x1
 WORKS: deliver 2 cloth to Ostra crane
@@ -2079,7 +2075,7 @@ WORKS: deliver 2 cloth to Ostra crane
 
 #### Smiths: `from-seat/day-11-act-Smiths.md`, `c24f5d6d93d9cd600b94c22ddeb61f88959a03f46650113dd2d1aadade9348c0`
 
-```
+```text
 OFFERS: post 13 coin for 1 cloth ; post 2 coin for 1 ore @Kell
 WORKS: deliver 3 charcoal to Kell bridge ; deliver 1 tools to Kell bridge ; deliver 1 tools to Kell bridge
 TRAVEL: go to Kell
@@ -2087,7 +2083,7 @@ TRAVEL: go to Kell
 
 #### Foresters: `from-seat/day-11-act-Foresters.md`, `9716572ec538e4401d09bf02964b08c5a91c3c050ee7642ff28a5803aed3d1d5`
 
-```
+```text
 CONVERT: 1 timber → 1 charcoal x2
 TRAVEL: go to Hath
 ```

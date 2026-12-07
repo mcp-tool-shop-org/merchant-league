@@ -108,7 +108,7 @@ pub fn handle_seat_key(
     viewport: ViewportSize,
     key: SeatKeyEvent,
 ) -> SeatUiStep {
-    let intent = composer::apply_seat_key(obs, &mut state, viewport, key);
+    let intent = composer::apply_seat_key(obs, &mut state, commodities, viewport, key);
     let view = render::build_turn_screen(obs, &state, pass, commodities, viewport);
     SeatUiStep {
         view,
@@ -3582,12 +3582,13 @@ mod tests {
             }],
             last_status: None,
         });
-        let collapsed_total = render::center_tab_total_rows(&obs, &st);
+        let collapsed_total =
+            render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1;
         st.set_resume_digest_open(true);
-        let prefix = render::center_tab_prefix_len(&obs, &st);
+        let prefix = render::center_tab_prefix_len(&obs, &st, None, compact_vp);
         assert!(prefix > 5);
         assert_eq!(
-            render::center_tab_total_rows(&obs, &st),
+            render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1,
             collapsed_total + prefix
         );
 
@@ -3614,7 +3615,8 @@ mod tests {
                 key(SeatKeyCode::Char(tab_key), SeatKeyModifiers::NONE),
             )
             .state;
-            let expected_total = render::center_tab_total_rows(&obs, &st);
+            let expected_total =
+                render::center_tab_active_row_and_total(&obs, &st, None, compact_vp).1;
             let mut last_off = 0usize;
             for _ in 0..expected_total + 5 {
                 let step = handle_seat_key(
@@ -4467,6 +4469,776 @@ mod tests {
         assert_eq!(
             sr_close.intent.as_ref().map(|i| i.kind),
             Some(SeatIntentKind::CloseHelpModal)
+        );
+    }
+
+    #[test]
+    fn screen_reader_accessibility_flattens_table_headers_order_and_modal_table() {
+        use league_seat_types::{
+            ScreenLayout, SeatScreenView, ViewLabel, ViewModal, ViewPanel, ViewRow, ViewTable,
+            ViewTableCell, ViewTableColumn, ViewTableRow, ViewZoneId, ViewZonePanel,
+        };
+
+        let zone_table = ViewTable {
+            columns: vec![
+                ViewTableColumn {
+                    header: ViewLabel::plain("Seat".to_owned()),
+                    width: league_seat_types::ViewSizeHint::Fixed(4),
+                    alignment: ViewAlign::Left,
+                },
+                ViewTableColumn {
+                    header: ViewLabel::plain("CRED".to_owned()),
+                    width: league_seat_types::ViewSizeHint::Fixed(6),
+                    alignment: ViewAlign::Right,
+                },
+            ],
+            rows: vec![ViewTableRow {
+                cells: vec![
+                    ViewTableCell::plain("S0".to_owned()),
+                    ViewTableCell::plain("15000".to_owned()),
+                ],
+                style: league_seat_types::ViewStyle::plain(),
+            }],
+            selected_row: None,
+        };
+        let modal_table = ViewTable {
+            columns: vec![ViewTableColumn {
+                header: ViewLabel::plain("Key".to_owned()),
+                width: league_seat_types::ViewSizeHint::Fixed(5),
+                alignment: ViewAlign::Left,
+            }],
+            rows: vec![ViewTableRow {
+                cells: vec![ViewTableCell::plain("Enter".to_owned())],
+                style: league_seat_types::ViewStyle::plain(),
+            }],
+            selected_row: None,
+        };
+        let view = SeatScreenView {
+            layout: ScreenLayout::single_panel(ViewportSize::new(80, 24)),
+            zones: vec![ViewZonePanel {
+                zone: ViewZoneId::SingleFull,
+                panel: ViewPanel {
+                    title: Some(ViewLabel::plain("Ledger".to_owned())),
+                    alignment: ViewAlign::Left,
+                    bordered: true,
+                    tabs: None,
+                    table: Some(zone_table),
+                    rows: vec![ViewRow::from_plain("Trailing footer hint".to_owned())],
+                    selected_row: None,
+                    scroll: None,
+                },
+            }],
+            status_line: None,
+            modal: Some(ViewModal {
+                panel: ViewPanel {
+                    title: Some(ViewLabel::plain("Details".to_owned())),
+                    alignment: ViewAlign::Left,
+                    bordered: true,
+                    tabs: None,
+                    table: Some(modal_table),
+                    rows: vec![ViewRow::from_plain("Modal prose".to_owned())],
+                    selected_row: None,
+                    scroll: None,
+                },
+                width_pct: 60,
+                height_pct: 60,
+            }),
+        };
+
+        let flattened = crate::apply_accessibility(view, true, true);
+        assert!(flattened.modal.is_none());
+        let lines: Vec<String> = flattened.zones[0]
+            .panel
+            .rows
+            .iter()
+            .map(ViewRow::plain_text)
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                "=== ACTIVE MODAL: Details ===".to_owned(),
+                "Key".to_owned(),
+                "Enter".to_owned(),
+                "Modal prose".to_owned(),
+                String::new(),
+                "=== LEDGER ===".to_owned(),
+                "Seat | CRED".to_owned(),
+                "S0 | 15000".to_owned(),
+                "Trailing footer hint".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn terminal_turn_32_auto_deadlines_and_increment_from_auto_sentinel() {
+        let vp = ViewportSize::new(100, 30);
+        let mut obs_t32 = sample_seat_observation();
+        obs_t32.turn = league_seat_types::HARD_TURN_CAP;
+
+        let mut st_t32 = SeatUiState::new();
+        // Advance to CreateCheck (index 2) and press Enter.
+        for _ in 0..2 {
+            st_t32 = handle_seat_key(
+                &obs_t32,
+                st_t32,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let check_view = render_turn_screen(&obs_t32, &st_t32, PassKind::SubPassA, None, vp);
+        assert!(
+            check_view
+                .plain_text()
+                .contains("cannot extend beyond Turn 32")
+        );
+        let check_step = handle_seat_key(
+            &obs_t32,
+            st_t32.clone(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+        );
+        match check_step.intent.and_then(|i| i.market_action) {
+            Some(MarketAction::CreateCheck { check, .. }) => {
+                assert_eq!(check.due_turn, 32);
+                assert!(check.expiration_turn <= league_seat_types::HARD_TURN_CAP);
+                assert_eq!(check.expiration_turn, 32);
+            }
+            other => panic!("expected CreateCheck, got {other:?}"),
+        }
+
+        // Advance to CreateEscrow (index 4) and press Enter.
+        let mut st_esc = st_t32;
+        for _ in 0..2 {
+            st_esc = handle_seat_key(
+                &obs_t32,
+                st_esc,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        let esc_step = handle_seat_key(
+            &obs_t32,
+            st_esc,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+        );
+        match esc_step.intent.and_then(|i| i.market_action) {
+            Some(MarketAction::CreateEscrow { escrow, .. }) => {
+                assert!(escrow.cancel_after_turn <= league_seat_types::HARD_TURN_CAP);
+                assert_eq!(escrow.cancel_after_turn, 32);
+            }
+            other => panic!("expected CreateEscrow, got {other:?}"),
+        }
+
+        // On Turn 10, `+` from sentinel 0 advances CreateCheck.expiration_turn and CreateEscrow.cancel_after_turn to 11.
+        let mut obs_t10 = sample_seat_observation();
+        obs_t10.turn = 10;
+        let mut st_inc = SeatUiState::new();
+        for _ in 0..2 {
+            st_inc = handle_seat_key(
+                &obs_t10,
+                st_inc,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        for _ in 0..5 {
+            st_inc = handle_seat_key(
+                &obs_t10,
+                st_inc,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        st_inc = handle_seat_key(
+            &obs_t10,
+            st_inc,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('+'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        let check_inc_step = handle_seat_key(
+            &obs_t10,
+            st_inc.clone(),
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+        );
+        match check_inc_step.intent.and_then(|i| i.market_action) {
+            Some(MarketAction::CreateCheck { check, .. }) => {
+                assert_eq!(check.expiration_turn, 11);
+            }
+            other => panic!("expected CreateCheck, got {other:?}"),
+        }
+
+        for _ in 0..2 {
+            st_inc = handle_seat_key(
+                &obs_t10,
+                st_inc,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        for _ in 0..6 {
+            st_inc = handle_seat_key(
+                &obs_t10,
+                st_inc,
+                PassKind::SubPassA,
+                None,
+                vp,
+                key(SeatKeyCode::Down, SeatKeyModifiers::NONE),
+            )
+            .state;
+        }
+        st_inc = handle_seat_key(
+            &obs_t10,
+            st_inc,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Char('+'), SeatKeyModifiers::NONE),
+        )
+        .state;
+        let esc_inc_step = handle_seat_key(
+            &obs_t10,
+            st_inc,
+            PassKind::SubPassA,
+            None,
+            vp,
+            key(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+        );
+        match esc_inc_step.intent.and_then(|i| i.market_action) {
+            Some(MarketAction::CreateEscrow { escrow, .. }) => {
+                assert_eq!(escrow.cancel_after_turn, 11);
+            }
+            other => panic!("expected CreateEscrow, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stage_c_remote_tab4_hints_status_w_clarification_and_too_small_copy() {
+        let obs = sample_seat_observation();
+
+        // 1. Too-small view avoids duplicate title clutter and keeps short, clear lines.
+        let small = render_turn_screen(
+            &obs,
+            &SeatUiState::new(),
+            PassKind::SubPassA,
+            None,
+            ViewportSize::new(34, 12),
+        );
+        assert_eq!(small.layout.mode, ViewLayoutMode::TooSmall);
+        let small_panel = &small.zones[0].panel;
+        assert_eq!(
+            small_panel.title.as_ref().map(|t| t.text.as_str()),
+            Some("Merchant League")
+        );
+        let small_txt = small.plain_text();
+        assert!(small_txt.contains("▼ Terminal too small"));
+        assert!(small_txt.contains("Minimum: 80x24 (100x30 wide)"));
+        assert!(small_txt.contains("Current: 34x12"));
+        assert!(small_txt.contains("q / Esc / Ctrl+C: Quit"));
+
+        // 2. Global status left clarifies `w` as Tab 4 whisper-only without exceeding 80/100 cols.
+        for vp in [ViewportSize::new(80, 24), ViewportSize::new(100, 30)] {
+            let view = render_turn_screen(&obs, &SeatUiState::new(), PassKind::SubPassA, None, vp);
+            let Some(st_line) = &view.status_line else {
+                panic!("missing status_line at {:?}", vp);
+            };
+            let left_s: String = st_line.left.iter().map(|s| s.text.as_str()).collect();
+            assert!(left_s.chars().count() <= usize::from(vp.width));
+            assert!(!left_s.contains("e/w:Draft"), "ambiguous e/w in {left_s}");
+            assert!(
+                left_s.contains("w(Tab4):Whisper") || left_s.contains("w(T4):Whisp"),
+                "missing Tab 4 w hint in {left_s}"
+            );
+        }
+
+        // 3. Remote Mode (`set_remote_mode(true)`) shows t:RefreshInbox on Tab 4 and Steward ticks in Help.
+        let mut st = SeatUiState::new();
+        st.active_tab = CenterTab::DiplomaticDesk;
+        let local_t4 = render_turn_screen(
+            &obs,
+            &st,
+            PassKind::SubPassA,
+            None,
+            ViewportSize::new(100, 30),
+        )
+        .plain_text();
+        assert!(local_t4.contains("t:SubRoundTick"));
+
+        st.set_remote_mode(true);
+        assert!(st.remote_mode());
+        let remote_t4 = render_turn_screen(
+            &obs,
+            &st,
+            PassKind::SubPassB,
+            None,
+            ViewportSize::new(100, 30),
+        )
+        .plain_text();
+        assert!(remote_t4.contains("t:RefreshInbox"));
+        assert!(remote_t4.contains("Steward advances ticks"));
+        assert!(!remote_t4.contains("t:SubRoundTick"));
+
+        let remote_help = handle_seat_key(
+            &obs,
+            st,
+            PassKind::SubPassB,
+            None,
+            ViewportSize::new(100, 30),
+            key(SeatKeyCode::Char('?'), SeatKeyModifiers::NONE),
+        );
+        let help_txt = remote_help.view.plain_text();
+        assert!(help_txt.contains("Tab 4 whisper"));
+        assert!(help_txt.contains("Refresh whisper inbox"));
+    }
+
+    #[test]
+    fn narrow_viewport_layouts_wrap_cleanly_within_zone_widths() {
+        use league_seat_types::{
+            EndOfSeasonData, FinalScoreboard, LedgerProofView, LobbyCliOverrides,
+            ReceivedWhisperView, ReplayExportState, SeatScoreEntry, SeatSeasonMetrics,
+            TranscriptExportState, TurnClockDisplay, WhisperDeskStatus, WhisperInboxSnapshot,
+        };
+
+        let vp_80 = ViewportSize::new(80, 24);
+        let vp_100 = ViewportSize::new(100, 30);
+
+        // 1. HeaderBar fits 80x24 (78 inner) & 100x30 (98 inner) even for ClubBot + Closing Window.
+        let mut obs_bot = sample_seat_observation();
+        obs_bot.turn = 25;
+        obs_bot.cancel_locked = true;
+        obs_bot.seats[0].identity = SeatIdentity::AiSyndicate;
+        obs_bot.active_shocks.push(ActiveShock {
+            target_seat: 0,
+            kind: ShockKind::DemandSurge,
+            magnitude_bps: 1_500,
+            expires_after_turn: 27,
+        });
+        let mut st_hdr = SeatUiState::new();
+        st_hdr.set_clock_display(TurnClockDisplay::timed(95, 157));
+        for vp in [vp_80, vp_100] {
+            let inner_w = usize::from(vp.width).saturating_sub(2);
+            let view = render_turn_screen(&obs_bot, &st_hdr, PassKind::SubPassB, None, vp);
+            let Some(hdr) = view.zone(ViewZoneId::HeaderBar) else {
+                panic!("missing HeaderBar at {vp:?}");
+            };
+            let title_text = hdr.title.as_ref().map_or("", |t| t.text.as_str());
+            assert!(
+                title_text.chars().count() <= inner_w,
+                "Header title overflow at {vp:?}: {title_text}"
+            );
+            assert!(
+                title_text.contains("ClubBot"),
+                "missing role in {title_text}"
+            );
+            for row in &hdr.rows {
+                let txt = row.plain_text();
+                assert!(
+                    txt.chars().count() <= inner_w,
+                    "Header row overflow at {vp:?} ({} > {inner_w}): {txt}",
+                    txt.chars().count()
+                );
+            }
+            let hdr_txt = hdr
+                .rows
+                .iter()
+                .map(|r| r.plain_text())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(hdr_txt.contains("35.00% roll each Sweep"));
+            assert!(hdr_txt.contains("(cap T32)"));
+            assert!(hdr_txt.contains("TM: S"));
+            assert!(hdr_txt.contains("Chair:"));
+        }
+
+        // 2. Club Mode Lobby stays <= 74 cols per line at 80x24 and 100x30.
+        let lobby_view =
+            render_lobby_screen(&LobbyState::new(), LobbyCliOverrides::default(), vp_80);
+        let Some(lobby_panel) = lobby_view.zone(ViewZoneId::SingleFull) else {
+            panic!("missing Lobby panel");
+        };
+        for row in &lobby_panel.rows {
+            let txt = row.plain_text();
+            assert!(
+                txt.chars().count() <= 74,
+                "Lobby row > 74 cols ({}): {txt}",
+                txt.chars().count()
+            );
+        }
+        assert!(
+            lobby_view
+                .plain_text()
+                .contains("Human (Regent fallback: Auto)")
+        );
+
+        // 3. Modals pre-wrap cleanly to inner widths at 80x24 (Help <= 66, Drawer <= 58).
+        let mut obs = sample_seat_observation();
+        obs.seats[0].raw = vec![500, 300, 0, 0];
+        obs.offers.insert(
+            7,
+            CredOffer {
+                offer_id: 7,
+                maker: 1,
+                side: OfferSide::Sell,
+                good: AssetId::Raw(0),
+                remaining_units: 250,
+                price_per_unit_cred: 1_200,
+                locked_cred: 0,
+                domain_id: None,
+                is_hybrid: false,
+                created_turn: 1,
+            },
+        );
+        let mut st = SeatUiState::new();
+        st.set_ledger_proof(Some(LedgerProofView {
+            validated_ledger_index: 294,
+            network_id: 21337,
+            authority_address: "rAuthorityPublic11111111111111111".to_owned(),
+            table_domain_id: "ab".repeat(32),
+            verified_batches: 2,
+            verified_inner_legs: 8,
+            last_settled_turn: 3,
+        }));
+        for remote in [false, true] {
+            let mut st_h = st.clone();
+            st_h.set_remote_mode(remote);
+            st_h.set_help_open(true);
+            let h_view = render_turn_screen(&obs, &st_h, PassKind::SubPassA, None, vp_80);
+            let Some(h_modal) = h_view.modal else {
+                panic!("missing help modal");
+            };
+            for row in &h_modal.panel.rows {
+                let txt = row.plain_text();
+                assert!(
+                    txt.chars().count() <= 66,
+                    "Help row > 66 cols ({}): {txt}",
+                    txt.chars().count()
+                );
+            }
+        }
+        let mut st_d = st.clone();
+        st_d.set_ledger_drawer_open(true);
+        let d_view = render_turn_screen(&obs, &st_d, PassKind::SubPassA, None, vp_80);
+        let Some(d_modal) = d_view.modal else {
+            panic!("missing ledger drawer modal");
+        };
+        for row in &d_modal.panel.rows {
+            let txt = row.plain_text();
+            assert!(
+                txt.chars().count() <= 58,
+                "LedgerDrawer row > 58 cols ({}): {txt}",
+                txt.chars().count()
+            );
+        }
+
+        // 4. FourZoneWide 100x30 fits PublicLedger <= 28, CenterTabs <= 42, PrivateDrawer <= 24.
+        st.whisper_draft =
+            "Sending an extended diplomatic whisper proposal across narrow columns.".to_owned();
+        st.notes_draft = "class=\"btn-bearer active\" extra note text beyond 24 cols".to_owned();
+        st.set_whisper_inbox(WhisperInboxSnapshot {
+            current_sub_round: 1,
+            pending_in_window: 0,
+            messages: vec![ReceivedWhisperView {
+                turn: 1,
+                sub_round: 1,
+                sender_seat: 1,
+                sender_guild_escaped: "Boreal Guild".to_owned(),
+                seq: 1,
+                header_kind: "SpotOffer".to_owned(),
+                header_summary_escaped: "Buy 10 Raw0 @ 1200 mCRED".to_owned(),
+                body_escaped: "Can trade refined salt after sweep if price holds steady."
+                    .to_owned(),
+                word_count: 10,
+            }],
+            last_status: Some(WhisperDeskStatus {
+                is_error: true,
+                message: "Whisper refused before sending: exceeds 120-word limit".to_owned(),
+            }),
+        });
+        for tab_ch in ['1', '2', '3', '4'] {
+            st = handle_seat_key(
+                &obs,
+                st,
+                PassKind::SubPassA,
+                None,
+                vp_100,
+                key(SeatKeyCode::Char(tab_ch), SeatKeyModifiers::NONE),
+            )
+            .state;
+            if tab_ch == '1' || tab_ch == '2' {
+                for _ in 0..3 {
+                    st = handle_seat_key(
+                        &obs,
+                        st,
+                        PassKind::SubPassA,
+                        None,
+                        vp_100,
+                        key(SeatKeyCode::Char(']'), SeatKeyModifiers::NONE),
+                    )
+                    .state;
+                }
+            }
+            let view_100 = render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp_100);
+            let Some(ledger) = view_100.zone(ViewZoneId::PublicLedger) else {
+                panic!("missing PublicLedger");
+            };
+            for row in &ledger.rows {
+                let txt = row.plain_text();
+                assert!(
+                    txt.chars().count() <= 28,
+                    "PublicLedger row > 28 cols ({}): {txt}",
+                    txt.chars().count()
+                );
+            }
+            let Some(center) = view_100.zone(ViewZoneId::CenterTabs) else {
+                panic!("missing CenterTabs");
+            };
+            let active_count = center
+                .rows
+                .iter()
+                .filter(|r| r.plain_text().starts_with("> "))
+                .count();
+            assert_eq!(active_count, 1, "tab {tab_ch} active count");
+            for row in &center.rows {
+                let txt = row.plain_text();
+                assert!(
+                    txt.chars().count() <= 42,
+                    "CenterTabs row > 42 cols on tab {tab_ch} ({}): {txt}",
+                    txt.chars().count()
+                );
+            }
+            let Some(drawer) = view_100.zone(ViewZoneId::PrivateDrawer) else {
+                panic!("missing PrivateDrawer");
+            };
+            let drawer_title = drawer.title.as_ref().map_or("", |t| t.text.as_str());
+            assert!(
+                drawer_title.chars().count() <= 24,
+                "PrivateDrawer title > 24 cols: {drawer_title}"
+            );
+            assert_eq!(
+                render::private_drawer_total_rows_for_viewport(&obs, &st, None, vp_100),
+                drawer.rows.len()
+            );
+            for row in &drawer.rows {
+                let txt = row.plain_text();
+                assert!(
+                    txt.chars().count() <= 24,
+                    "PrivateDrawer row > 24 cols ({}): {txt}",
+                    txt.chars().count()
+                );
+            }
+        }
+
+        // 5. End-of-Season Tabs 1-4 wrap prose & provenance rows at <= 74 cols.
+        let mut pred = obs.baseline_predicates.clone();
+        pred.season_end.holdings = vec![HoldingMark {
+            good: AssetId::Raw(0),
+            units: 1_500,
+            marked_value: 2_000,
+            units_marked_by_bids: 1_000,
+            units_at_floor: 500,
+            value_at_floor: 500,
+        }];
+        let eos_data = EndOfSeasonData {
+            table_id: TableId(55),
+            closed_turn: Turn(25),
+            scoreboard: FinalScoreboard {
+                table_id: TableId(55),
+                closed_turn: 25,
+                standings: vec![SeatScoreEntry {
+                    seat: 4,
+                    project_equity: 8_000,
+                    net_asset_equity: 12_000,
+                    mandate_bonus: 5_000,
+                    total_equity: 25_000,
+                    credit_tier: CreditTier::Aaa,
+                    hard_credit_defaults: 0,
+                    bond_breaches: 0,
+                    broken_promises: 0,
+                    honor_penalties: 0,
+                }],
+            },
+            revealed_mandates: vec![PrivateMandate {
+                kind: MandateKind::MinRefinedVariety {
+                    distinct_goods: 2,
+                    min_each: 1_500,
+                },
+                bonus_equity: 5_000,
+            }],
+            close_predicates: vec![pred],
+            season_metrics: vec![SeatSeasonMetrics {
+                seat: 4,
+                held_enough_but_short_turns: vec![2, 4],
+                covered_with_own_offers_but_short_turns: vec![6],
+                spoiled_units: 100,
+                stranded_units_at_close: 500,
+                stranded_value_at_close: 500,
+            }],
+            export_state: ReplayExportState::Ready,
+            transcript_export_state: TranscriptExportState::OffByDefault,
+            public_receipts: Vec::new(),
+            predicate_turns: Vec::new(),
+        };
+        for tab_ch in ['1', '2', '3', '4'] {
+            let eos_step = handle_end_of_season_key(
+                &eos_data,
+                EndOfSeasonUiState::new(),
+                None,
+                vp_80,
+                key(SeatKeyCode::Char(tab_ch), SeatKeyModifiers::NONE),
+            );
+            let Some(eos_panel) = eos_step.view.zone(ViewZoneId::SingleFull) else {
+                panic!("missing EOS panel tab {tab_ch}");
+            };
+            for row in &eos_panel.rows {
+                let txt = row.plain_text();
+                assert!(
+                    txt.chars().count() <= 74,
+                    "EOS tab {tab_ch} row > 74 cols ({}): {txt}",
+                    txt.chars().count()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resume_digest_curtain_and_neutral_standby_fit_narrow_viewports() {
+        let mut obs = sample_seat_observation();
+        obs.public_receipts = vec![PublicSweepReceipt {
+            turn: 23,
+            non_reveal_seats: vec![0],
+            regent_acted_seats: vec![0],
+            converted_to_ai: Vec::new(),
+            escrows_finished: Vec::new(),
+            escrows_cancelled_or_forfeited: Vec::new(),
+            atomic_swaps_settled: 1,
+            converter_batches_run: 2,
+            converter_orders_clamped: 0,
+            checks_cashed: Vec::new(),
+            checks_bounced: Vec::new(),
+            cartel_evictions: Vec::new(),
+            projects_completed: 1,
+            project_orders_clamped: 0,
+            total_upkeep_shortfall_debt: 120,
+            total_spoilage_clawed_back: 40,
+            broken_promises: Vec::new(),
+            elected_officers: Some((0, Some(1))),
+            charters_awarded: Vec::new(),
+            public_forecasts: Vec::new(),
+            newly_activated_shocks: vec![ActiveShock {
+                target_seat: 0,
+                kind: ShockKind::DemandSurge,
+                magnitude_bps: 1_500,
+                expires_after_turn: 26,
+            }],
+            cred_debt_repaid: 0,
+            charter_cred_burned: 0,
+            town_import_cred_spent: 0,
+            works_stipend_cred_minted: 0,
+            batch_trades_cleared: 3,
+            fills: Vec::new(),
+            wash_freeze_settlements: Vec::new(),
+            season_closed: false,
+            pbrs_deltas: vec![200, 0, 0, 0],
+        }];
+
+        let mut st = SeatUiState::default();
+        st.set_resume_digest_open(true);
+        for (vp, max_logical_w) in [
+            (ViewportSize::new(100, 30), 74_usize),
+            (ViewportSize::new(80, 24), 78_usize),
+        ] {
+            let view = render_turn_screen(&obs, &st, PassKind::SubPassA, None, vp);
+            let Some(center_panel) = view.zone(ViewZoneId::CenterTabs) else {
+                panic!("missing CenterTabs at {vp:?}");
+            };
+            for row in &center_panel.rows {
+                let txt = row.plain_text();
+                assert!(
+                    txt.chars().count() <= max_logical_w,
+                    "CenterTabs row at {vp:?} exceeded {max_logical_w} cols ({}): {txt}",
+                    txt.chars().count()
+                );
+            }
+            let prefix = render::center_tab_prefix_len(&obs, &st, None, vp);
+            assert!(prefix > 5);
+        }
+
+        let vp_80 = ViewportSize::new(80, 24);
+        let curtain_unarmed = curtain_view(
+            TableId(202_611),
+            Turn(4),
+            PassKind::SubPassB,
+            Seat(0),
+            vp_80,
+            false,
+            CurtainPinPrompt::default(),
+        );
+        let Some(curtain_panel) = curtain_unarmed.zone(ViewZoneId::SingleFull) else {
+            panic!("missing curtain panel");
+        };
+        for row in &curtain_panel.rows {
+            let txt = row.plain_text();
+            assert!(
+                txt.chars().count() <= 74,
+                "curtain row > 74 cols ({}): {txt}",
+                txt.chars().count()
+            );
+        }
+        assert!(
+            curtain_unarmed
+                .plain_text()
+                .contains("= PRIVACY CURTAIN — press [Space] then [Enter] to reveal seat screen")
+        );
+
+        let neutral = neutral_session_view(
+            TableId(202_611),
+            Turn(4),
+            TurnPhase::AwaitingMandateReveal,
+            PassKind::SubPassB,
+            false,
+            false,
+            vp_80,
+        );
+        let Some(neutral_panel) = neutral.zone(ViewZoneId::SingleFull) else {
+            panic!("missing neutral panel");
+        };
+        for row in &neutral_panel.rows {
+            let txt = row.plain_text();
+            assert!(
+                txt.chars().count() <= 78,
+                "neutral row > 78 cols ({}): {txt}",
+                txt.chars().count()
+            );
+        }
+        assert!(
+            neutral.plain_text().contains(
+                "Table #202611 | Turn 4 | Phase: AwaitingMandateReveal | Pass: Sub-Pass B"
+            )
         );
     }
 }

@@ -28,11 +28,12 @@ use league_eval::{
 use league_relay::{
     CONTROL_WORDING_ARM, GameSetupRecord, MemoryMode, MockDirTransport, NegotiationInputs,
     RawHttpResponse, Round, Transport, TransportError, UntrustedWhisper,
-    build_control_turn_orders_tool_definition, build_preview_turn_orders_tool_definition,
-    build_silent_control_turn_orders_tool_definition,
-    build_silent_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
-    execute_silent_control_tool_call, execute_silent_preview_tool_call,
-    parse_silent_preview_tool_arguments, sha256_hex,
+    build_discriminated_control_turn_orders_tool_definition,
+    build_discriminated_preview_turn_orders_tool_definition,
+    build_discriminated_silent_control_turn_orders_tool_definition,
+    build_discriminated_silent_preview_turn_orders_tool_definition,
+    canonical_tool_definition_sha256, execute_silent_control_tool_call,
+    execute_silent_preview_tool_call, parse_silent_preview_tool_arguments, sha256_hex,
 };
 use league_scorer::{BlindScoringRequest, ScorerConfig, execute_blind_request};
 use league_seat_types::FinalScoreboard;
@@ -496,10 +497,10 @@ fn silent_market_omits_talk_and_refuses_communication_actions()
                 .as_ref()
                 .ok_or("missing wording_digests")?;
             let expected_silent_control_sha = canonical_tool_definition_sha256(
-                &build_silent_control_turn_orders_tool_definition(),
+                &build_discriminated_silent_control_turn_orders_tool_definition(),
             );
             let expected_silent_preview_sha = canonical_tool_definition_sha256(
-                &build_silent_preview_turn_orders_tool_definition(),
+                &build_discriminated_silent_preview_turn_orders_tool_definition(),
             );
             assert_eq!(
                 digests.silent_control_tool_sha256.as_deref(),
@@ -520,8 +521,10 @@ fn silent_market_omits_talk_and_refuses_communication_actions()
                 let relay_setup: GameSetupRecord =
                     serde_json::from_str(&fs::read_to_string(game_dir.join("relay/setup.json"))?)?;
                 let expected_tool = match arm {
-                    EvalArm::Control => build_silent_control_turn_orders_tool_definition(),
-                    EvalArm::On => build_silent_preview_turn_orders_tool_definition(),
+                    EvalArm::Control => {
+                        build_discriminated_silent_control_turn_orders_tool_definition()
+                    }
+                    EvalArm::On => build_discriminated_silent_preview_turn_orders_tool_definition(),
                     EvalArm::Off => unreachable!(),
                 };
                 let expected_tool_sha = canonical_tool_definition_sha256(&expected_tool);
@@ -598,15 +601,18 @@ fn silent_market_omits_talk_and_refuses_communication_actions()
         }
     }
 
-    // Talk-mode wire tools JSON for both `control` and `on` remains byte-for-byte unchanged,
-    // and omits silent-only digest fields from manifests and setups.
+    // Talk-mode wire tools JSON for both `control` and `on` matches the discriminated `r3`
+    // tool definitions and omits silent-only digest fields from manifests and setups.
     let talk_wrapper = write_wrapper_for(&tmp, CommunicationMode::Talk);
     for (arm, expected_talk_tool) in [
         (
             EvalArm::Control,
-            build_control_turn_orders_tool_definition(),
+            build_discriminated_control_turn_orders_tool_definition(),
         ),
-        (EvalArm::On, build_preview_turn_orders_tool_definition()),
+        (
+            EvalArm::On,
+            build_discriminated_preview_turn_orders_tool_definition(),
+        ),
     ] {
         let game_dir = tmp.join(format!("talk_tool_{}", arm.as_str()));
         let opts = default_play_opts(

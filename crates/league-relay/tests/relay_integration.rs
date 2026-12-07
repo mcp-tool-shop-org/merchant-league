@@ -27,22 +27,29 @@ use league_relay::{
     PREVIEW_ARM_WORDING, PREVIEW_ARM_WORDING_R1, PREVIEW_ARM_WORDING_R2, PREVIEW_WORDING_ARM,
     PREVIEW_WORDING_ARM_R1, PREVIEW_WORDING_ARM_R2, PreviewToolMode, REDACTED_MARKER,
     RawHttpResponse, ReasoningEffort, RelayError, ResponseFormatConfig, Round,
-    SavedDiscardedReplyRecord, SavedHttpReplyRecord, SavedToolRoundRecord, SeatFile, SeatOutcome,
-    TranscriptEntry, Transport, TransportError, TurnConfig, UntrustedWhisper, UreqTransport,
-    WordingEntry, build_control_turn_orders_tool_definition,
+    SavedDiscardedReplyRecord, SavedHttpReplyRecord, SavedToolRoundRecord, SchemaProfile, SeatFile,
+    SeatOutcome, TranscriptEntry, Transport, TransportError, TurnConfig, UntrustedWhisper,
+    UreqTransport, WordingEntry, build_control_turn_orders_tool_definition,
+    build_discriminated_control_turn_orders_tool_definition,
+    build_discriminated_market_action_items_schema,
+    build_discriminated_preview_turn_orders_tool_definition,
+    build_discriminated_silent_control_turn_orders_tool_definition,
+    build_discriminated_silent_preview_turn_orders_tool_definition,
     build_preview_turn_orders_tool_definition, cap_utf8_bytes, cap_words_and_chars,
     control_r1_wording_slot, control_r1_wording_template, control_wording_slot,
     control_wording_template, discarded_reply_file_path, execute_control_tool_call,
     execute_preview_tool_call, extract_scratchpad_update, format_negotiation_block,
-    http_reply_file_path, install_redacting_panic_hook, json_escape_untrusted_str,
-    load_negotiation_inputs_if_present, normalize_allowed_vm_hosts, parse_preview_tool_arguments,
-    preview_r1_wording_slot, preview_seat_bundle_executions_for_table_for_test,
-    preview_wording_slot, redact_and_truncate, redact_secrets, redact_secrets_multi_with_limit,
-    render_call_limit_reached_wire_json, render_control_call_limit_reached_wire_json,
-    render_control_engine_refusal_wire_json, render_control_malformed_tool_call_wire_json,
-    render_engine_refusal_wire_json, render_json_escaped_whisper_line,
-    render_malformed_tool_call_wire_json, render_wording_slot_with,
-    reset_preview_seat_bundle_executions_for_table_for_test, run_turn,
+    http_reply_file_path, install_redacting_panic_hook, is_valid_local_wire_tool_call_id,
+    json_escape_untrusted_str, load_negotiation_inputs_if_present,
+    model_requires_9char_alnum_tool_call_id, normalize_allowed_vm_hosts,
+    normalize_local_wire_tool_call_id, normalize_local_wire_tool_call_id_unique,
+    parse_preview_tool_arguments, preview_r1_wording_slot,
+    preview_seat_bundle_executions_for_table_for_test, preview_wording_slot, redact_and_truncate,
+    redact_secrets, redact_secrets_multi_with_limit, render_call_limit_reached_wire_json,
+    render_control_call_limit_reached_wire_json, render_control_engine_refusal_wire_json,
+    render_control_malformed_tool_call_wire_json, render_engine_refusal_wire_json,
+    render_json_escaped_whisper_line, render_malformed_tool_call_wire_json,
+    render_wording_slot_with, reset_preview_seat_bundle_executions_for_table_for_test, run_turn,
     sanitize_scratchpad_for_prompt, sanitize_whisper,
     set_fail_between_from_seat_and_ok_ledger_for_test, set_fail_from_seat_write_for_test,
     set_fail_pending_temp_write_for_test, set_fail_tool_round_write_for_test, sha256_hex,
@@ -27272,6 +27279,36 @@ fn rebuild_followup_request_body_from_disk_only(
         round_records.push(rec);
     }
 
+    let is_local_seat = seat_obj["backend"].as_str() == Some("local");
+    let seat_model = seat_obj["model"].as_str().unwrap_or("");
+    let mut used_local_ids = std::collections::HashSet::new();
+    let round_wire_overrides: Vec<Vec<(String, String)>> = round_records
+        .iter()
+        .map(|rec| {
+            rec.calls
+                .iter()
+                .map(|c| {
+                    let wire_id =
+                        if is_local_seat && model_requires_9char_alnum_tool_call_id(seat_model) {
+                            normalize_local_wire_tool_call_id_unique(&c.id, &mut used_local_ids)
+                        } else {
+                            c.id.clone()
+                        };
+                    let wire_args = if is_local_seat
+                        && !matches!(
+                            serde_json::from_str::<Json>(&c.arguments),
+                            Ok(Json::Object(_))
+                        ) {
+                        "{}".to_owned()
+                    } else {
+                        c.arguments.clone()
+                    };
+                    (wire_id, wire_args)
+                })
+                .collect()
+        })
+        .collect();
+
     let mut messages = vec![
         RebuiltMessageWire {
             role: "system",
@@ -27286,16 +27323,17 @@ fn rebuild_followup_request_body_from_disk_only(
             tool_call_id: None,
         },
     ];
-    for rec in &round_records {
+    for (rec, wire_calls) in round_records.iter().zip(round_wire_overrides.iter()) {
         let calls_wire = rec
             .calls
             .iter()
-            .map(|c| RebuiltToolCallWire {
-                id: &c.id,
+            .zip(wire_calls.iter())
+            .map(|(c, (wire_id, wire_args))| RebuiltToolCallWire {
+                id: wire_id.as_str(),
                 kind: &c.kind,
                 function: RebuiltFunctionWire {
                     name: &c.name,
-                    arguments: &c.arguments,
+                    arguments: wire_args.as_str(),
                 },
             })
             .collect();
@@ -27305,7 +27343,7 @@ fn rebuild_followup_request_body_from_disk_only(
             tool_calls: Some(calls_wire),
             tool_call_id: None,
         });
-        for c in &rec.calls {
+        for (c, (wire_id, _)) in rec.calls.iter().zip(wire_calls.iter()) {
             let result_wire = if c.tool_result_sent {
                 c.result_wire_json
                     .as_deref()
@@ -27320,7 +27358,7 @@ fn rebuild_followup_request_body_from_disk_only(
                 role: "tool",
                 content: Some(result_wire),
                 tool_calls: None,
-                tool_call_id: Some(&c.id),
+                tool_call_id: Some(wire_id.as_str()),
             });
         }
     }
@@ -35082,5 +35120,1218 @@ fn control_arm_r2_fix1_all_emitted_soft_refusal_tokens_are_pinned_and_r1_unchang
 
     assert_eq!(CONTROL_WORDING_ARM_R1, "v2_control_2026_11_21_r1");
     assert_eq!(CONTROL_ARM_WORDING_R1.len(), 147);
+    Ok(())
+}
+
+#[test]
+fn local_schema_commit_recovery_no_reply_timeout_and_malformed_wire_sanitization() -> TestResult {
+    let tmp = TempDir::new()?;
+    let preview_state = standard_preview_state(0)?;
+    let wrapper = tmp.path().join("wrapper.md");
+    fs::write(&wrapper, "SCHEMA_COMMIT_STAGE_A_WRAPPER")?;
+
+    let rf = ResponseFormatConfig::from_json_str(
+        &json!({
+            "name": "stage_a_schema_commit",
+            "strict": true,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "market_actions": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    "bundle": { "type": "object" }
+                },
+                "required": ["market_actions", "bundle"],
+                "additionalProperties": false
+            }
+        })
+        .to_string(),
+        None,
+    )?;
+
+    let make_local_seat_with_model = |base_url: &str,
+                                      model: &str,
+                                      timeout_secs: f64,
+                                      max_gpu: f64|
+     -> Result<SeatFile, Box<dyn Error>> {
+        let s = SeatFile::from_json_str(
+            &json!({
+                "seats": [
+                    {
+                        "guild": "Saltworks",
+                        "backend": "local",
+                        "base_url": base_url,
+                        "model": model,
+                        "temperature": 0.2,
+                        "max_output_tokens": 256,
+                        "timeout_secs": timeout_secs,
+                        "max_gpu_secs_per_call": max_gpu,
+                        "scratchpad": false,
+                        "reasoning": {
+                            "effort": "medium",
+                            "exclude_from_transcript": false
+                        }
+                    },
+                    { "guild": "Weavers", "backend": "file" },
+                    { "guild": "Smiths", "backend": "file" },
+                    { "guild": "Dyers", "backend": "file" }
+                ]
+            })
+            .to_string(),
+            None,
+        )?;
+        Ok(s)
+    };
+    let make_local_seat =
+        |base_url: &str, timeout_secs: f64, max_gpu: f64| -> Result<SeatFile, Box<dyn Error>> {
+            make_local_seat_with_model(base_url, "Qwen/Qwen3-14B", timeout_secs, max_gpu)
+        };
+
+    // (a1) Unclosed <think> + finish_reason="length" triggers SCHEMA_COMMIT (with error: None per driver
+    // contract, discard_reason preserving reason), strips tool instructions on schema_commit system
+    // prompt, sets tools: None & response_format: Some(...), and delivers final JSON cleanly.
+    let think_len_body = json!({
+        "id": "mock-think-len",
+        "model": "Qwen/Qwen3-14B",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "length",
+            "message": {
+                "role": "assistant",
+                "content": "<think>long reasoning cut off at max_tokens"
+            }
+        }],
+        "usage": { "prompt_tokens": 20, "completion_tokens": 256, "total_tokens": 276 }
+    })
+    .to_string();
+    let srv_recover = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: think_len_body,
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: local_completion_body(
+                    r#"{"market_actions":[2],"bundle":{}}"#,
+                    "Qwen/Qwen3-14B",
+                    28,
+                    10,
+                    None,
+                    None,
+                ),
+            },
+        ],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_recover = tmp.path().join("g_recover");
+    write_to_seat(
+        &g_recover,
+        "01",
+        "act",
+        "Saltworks",
+        "STAGE A RECOVER BOARD",
+    )?;
+    write_preview_state(&g_recover, "01", "Saltworks", &preview_state)?;
+    let cfg_recover = TurnConfig::new(
+        g_recover.clone(),
+        "01".to_owned(),
+        Round::Act,
+        make_local_seat(&srv_recover.base_url, 2.0, 4.0)?,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::Control)
+    .with_response_format(Some(rf.clone()))
+    .with_eval_mode(true);
+    let tx_recover = LocalOpenAiTransport::new(LocalGate::acquire(false, Some(20.0), false, &[])?);
+    let sum_recover = run_turn(&cfg_recover, &tx_recover, None)?;
+    assert!(
+        sum_recover.all_clean(),
+        "expected clean SCHEMA_COMMIT recovery"
+    );
+
+    let recover_reqs = srv_recover.recorded_requests()?;
+    assert_eq!(recover_reqs.len(), 2);
+    let req0: Json = serde_json::from_str(&recover_reqs[0].body)?;
+    assert!(req0.get("tools").is_some());
+    assert!(req0.get("response_format").is_none());
+    let req1: Json = serde_json::from_str(&recover_reqs[1].body)?;
+    assert!(req1.get("tools").is_none());
+    assert!(req1.get("response_format").is_some());
+    let sys1 = req1["messages"][0]["content"]
+        .as_str()
+        .ok_or("schema_commit system message")?;
+    assert_eq!(sys1, "SCHEMA_COMMIT_STAGE_A_WRAPPER");
+
+    let recover_calls = read_calls_log(&g_recover)?;
+    assert_eq!(recover_calls.len(), 2);
+    assert_eq!(recover_calls[0].outcome, "SCHEMA_COMMIT");
+    assert!(recover_calls[0].error.is_none());
+    assert_eq!(recover_calls[1].trigger, "schema_commit");
+    assert_eq!(recover_calls[1].outcome, "OK");
+    let disc0: SavedDiscardedReplyRecord = serde_json::from_slice(&fs::read(
+        discarded_reply_file_path(&g_recover, "Saltworks", "01", Round::Act, 0, 1),
+    )?)?;
+    assert_eq!(disc0.outcome, "SCHEMA_COMMIT");
+    assert!(
+        (disc0
+            .discard_reason
+            .contains("structured output invalid JSON")
+            || disc0.discard_reason.contains("empty reply"))
+            && disc0.discard_reason.contains("finish_reason=length"),
+        "unexpected discard_reason: {}",
+        disc0.discard_reason
+    );
+
+    // (a2) Schema combinator/minimum violation transitions to SCHEMA_COMMIT, then second failure
+    // terminates as single-retry NO_REPLY preserving finish_reason=length in CallLogEntry::error.
+    let min_violation_body = local_completion_body(
+        r#"{"market_actions":[0],"bundle":{}}"#,
+        "Qwen/Qwen3-14B",
+        20,
+        12,
+        None,
+        None,
+    );
+    let truncated_json_body = json!({
+        "id": "mock-trunc-json",
+        "model": "Qwen/Qwen3-14B",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "length",
+            "message": {
+                "role": "assistant",
+                "content": "{\"market_actions\":[1],"
+            }
+        }],
+        "usage": { "prompt_tokens": 20, "completion_tokens": 256, "total_tokens": 276 }
+    })
+    .to_string();
+    let srv_noreply = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: min_violation_body,
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: truncated_json_body,
+            },
+        ],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_noreply = tmp.path().join("g_noreply");
+    write_to_seat(
+        &g_noreply,
+        "01",
+        "act",
+        "Saltworks",
+        "STAGE A NOREPLY BOARD",
+    )?;
+    write_preview_state(&g_noreply, "01", "Saltworks", &preview_state)?;
+    let cfg_noreply = TurnConfig::new(
+        g_noreply.clone(),
+        "01".to_owned(),
+        Round::Act,
+        make_local_seat(&srv_noreply.base_url, 2.0, 4.0)?,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::Control)
+    .with_response_format(Some(rf.clone()))
+    .with_eval_mode(true);
+    let sum_noreply = run_turn(&cfg_noreply, &tx_recover, None)?;
+    assert!(matches!(
+        sum_noreply.reports[0].outcome,
+        SeatOutcome::NoReply { .. }
+    ));
+    let noreply_calls = read_calls_log(&g_noreply)?;
+    assert_eq!(noreply_calls.len(), 2);
+    assert_eq!(noreply_calls[0].outcome, "SCHEMA_COMMIT");
+    assert_eq!(noreply_calls[1].trigger, "schema_commit");
+    assert_eq!(noreply_calls[1].outcome, "NO_REPLY");
+    assert!(
+        noreply_calls[1]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("finish_reason=length"),
+        "expected finish_reason=length in NO_REPLY error: {:?}",
+        noreply_calls[1].error
+    );
+
+    // (a3) Timed-out local tool round on exact 0.05s margin transitions cleanly into SCHEMA_COMMIT
+    // instead of misclassifying teardown overhead as COST_OVER_ESTIMATE.
+    let srv_timeout = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(400),
+                body: local_completion_body("never arrived", "Qwen/Qwen3-14B", 20, 5, None, None),
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(2),
+                body: local_completion_body(
+                    r#"{"market_actions":[3],"bundle":{}}"#,
+                    "Qwen/Qwen3-14B",
+                    24,
+                    8,
+                    None,
+                    None,
+                ),
+            },
+        ],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_timeout_recover = tmp.path().join("g_timeout_recover");
+    write_to_seat(
+        &g_timeout_recover,
+        "01",
+        "act",
+        "Saltworks",
+        "TIMEOUT RECOVER",
+    )?;
+    write_preview_state(&g_timeout_recover, "01", "Saltworks", &preview_state)?;
+    let cfg_timeout = TurnConfig::new(
+        g_timeout_recover.clone(),
+        "01".to_owned(),
+        Round::Act,
+        make_local_seat(&srv_timeout.base_url, 0.25, 0.30)?,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::Control)
+    .with_response_format(Some(rf))
+    .with_eval_mode(true);
+    let sum_timeout = run_turn(&cfg_timeout, &tx_recover, None)?;
+    assert!(sum_timeout.all_clean());
+    let timeout_calls = read_calls_log(&g_timeout_recover)?;
+    assert_eq!(timeout_calls.len(), 2);
+    assert_eq!(timeout_calls[0].outcome, "SCHEMA_COMMIT");
+    assert_eq!(timeout_calls[1].trigger, "schema_commit");
+    assert_eq!(timeout_calls[1].outcome, "OK");
+
+    // (b) Malformed/truncated local arguments echoed as "{}" with [A-Za-z0-9]{9} normalized ID,
+    // while tool-round-0.json preserves both raw id and raw truncated arguments verbatim.
+    let raw_malformed_id = "bad_tool_id_01";
+    let raw_truncated_args = r#"{"market_actions":[{"action_kind":"post_offer""#;
+    let srv_malformed = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: tool_call_response_body(
+                    raw_malformed_id,
+                    "preview_turn_orders",
+                    raw_truncated_args,
+                    None,
+                ),
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: local_completion_body(
+                    "FINAL_AFTER_MALFORMED",
+                    "mistralai/Mistral-Nemo-Instruct-2407",
+                    24,
+                    6,
+                    None,
+                    None,
+                ),
+            },
+        ],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_malformed = tmp.path().join("g_malformed");
+    write_to_seat(
+        &g_malformed,
+        "01",
+        "act",
+        "Saltworks",
+        "MALFORMED WIRE BOARD",
+    )?;
+    write_preview_state(&g_malformed, "01", "Saltworks", &preview_state)?;
+    let cfg_malformed = TurnConfig::new(
+        g_malformed.clone(),
+        "01".to_owned(),
+        Round::Act,
+        make_local_seat_with_model(
+            &srv_malformed.base_url,
+            "mistralai/Mistral-Nemo-Instruct-2407",
+            2.0,
+            4.0,
+        )?,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::On)
+    .with_eval_mode(true);
+    let sum_malformed = run_turn(&cfg_malformed, &tx_recover, None)?;
+    assert!(sum_malformed.all_clean());
+
+    let expected_wire_id = normalize_local_wire_tool_call_id(raw_malformed_id);
+    assert!(is_valid_local_wire_tool_call_id(&expected_wire_id));
+    let m_reqs = srv_malformed.recorded_requests()?;
+    assert_eq!(m_reqs.len(), 2);
+    let followup: Json = serde_json::from_str(&m_reqs[1].body)?;
+    assert_eq!(
+        followup["messages"][2]["tool_calls"][0]["id"],
+        json!(expected_wire_id)
+    );
+    assert_eq!(
+        followup["messages"][2]["tool_calls"][0]["function"]["arguments"],
+        json!("{}")
+    );
+    assert_eq!(
+        followup["messages"][3]["tool_call_id"],
+        json!(expected_wire_id)
+    );
+    assert!(
+        followup["messages"][3]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("MALFORMED_TOOL_CALL")
+    );
+    let round0_saved: SavedToolRoundRecord = serde_json::from_slice(&fs::read(
+        tool_round_file_path(&g_malformed, "Saltworks", "01", Round::Act, 0),
+    )?)?;
+    assert_eq!(round0_saved.calls[0].id, raw_malformed_id);
+    assert_eq!(round0_saved.calls[0].arguments, raw_truncated_args);
+
+    // (c) Prompt-prep HTTP failure preserves non-200 error snippet & records "PROMPT_PREP_ERROR".
+    let srv_prep_fail = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![],
+        TokenizeBehavior::HttpStatus(
+            400,
+            r#"{"error":"Tool call IDs should be alphanumeric strings with length 9!"}"#.to_owned(),
+        ),
+    )?;
+    let g_prep_fail = tmp.path().join("g_prep_fail");
+    write_to_seat(&g_prep_fail, "01", "act", "Saltworks", "PREP FAIL BOARD")?;
+    let cfg_prep_fail = TurnConfig::new(
+        g_prep_fail.clone(),
+        "01".to_owned(),
+        Round::Act,
+        make_local_seat(&srv_prep_fail.base_url, 2.0, 4.0)?,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::Off)
+    .with_eval_mode(true);
+    let sum_prep_fail = run_turn(&cfg_prep_fail, &tx_recover, None)?;
+    match &sum_prep_fail.reports[0].outcome {
+        SeatOutcome::SeatError { detail } => {
+            assert!(detail.starts_with("PROMPT_TOKENIZE_FAILED:"));
+            assert!(
+                detail.contains("Tool call IDs should be alphanumeric strings with length 9!"),
+                "missing server error snippet in SeatError detail: {detail}"
+            );
+        }
+        other => return Err(format!("expected SeatError, got {other:?}").into()),
+    }
+    let prep_calls = read_calls_log(&g_prep_fail)?;
+    assert_eq!(prep_calls.len(), 1);
+    assert_eq!(prep_calls[0].outcome, "PROMPT_PREP_ERROR");
+    assert!(prep_calls[0].wall_secs.is_some());
+
+    // (d) Bounded post-timeout late grace does not wait indefinitely past grace window.
+    let g_bounded = tmp.path().join("g_bounded");
+    write_to_seat(
+        &g_bounded,
+        "01",
+        "talk",
+        "Saltworks",
+        "BOUNDED TIMEOUT PROMPT",
+    )?;
+    let fast_seats = SeatFile::from_json_str(
+        &json!({
+            "seats": [{
+                "guild": "Saltworks",
+                "backend": "openrouter",
+                "model": "google/gemini-2.5-pro-06-05",
+                "temperature": 0.3,
+                "max_output_tokens": 128,
+                "timeout_secs": 0.03,
+                "max_cost_per_call": 0.01
+            }]
+        })
+        .to_string(),
+        None,
+    )?;
+    let tx_bounded = ScriptedTransport::new(vec![
+        ScriptStep::SleepThenRespond(
+            Duration::from_millis(350),
+            ok_completion_json(
+                "TOO_LATE_FOR_GRACE",
+                "google/gemini-2.5-pro-06-05",
+                Some(0.01),
+            ),
+        ),
+        ScriptStep::Respond(ok_completion_json(
+            "RETRY_OK",
+            "google/gemini-2.5-pro-06-05",
+            Some(0.01),
+        )),
+    ]);
+    let sum_bounded = run_turn(
+        &TurnConfig::new(
+            g_bounded.clone(),
+            "01".to_owned(),
+            Round::Talk,
+            fast_seats,
+            Some(wrapper),
+            true,
+            Some(0.05),
+        ),
+        &tx_bounded,
+        None,
+    )?;
+    assert!(sum_bounded.all_clean());
+    let bounded_calls = read_calls_log(&g_bounded)?;
+    assert_eq!(bounded_calls[0].outcome, "harness");
+    assert_eq!(bounded_calls[1].outcome, "OK");
+
+    Ok(())
+}
+
+#[test]
+fn sub_180ms_local_timeout_and_eval_prompt_prep_cost_over_estimate_refusal() -> TestResult {
+    let tmp = TempDir::new()?;
+    let preview_state = standard_preview_state(0)?;
+    let wrapper = tmp.path().join("wrapper.md");
+    fs::write(&wrapper, "SUB_180MS_LOCAL_WRAPPER")?;
+
+    let rf = ResponseFormatConfig::from_json_str(
+        &json!({
+            "name": "sub_180ms_schema_commit",
+            "strict": true,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "market_actions": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    "bundle": { "type": "object" }
+                },
+                "required": ["market_actions", "bundle"],
+                "additionalProperties": false
+            }
+        })
+        .to_string(),
+        None,
+    )?;
+
+    let make_local_seat =
+        |base_url: &str, timeout_secs: f64, max_gpu: f64| -> Result<SeatFile, Box<dyn Error>> {
+            let s = SeatFile::from_json_str(
+                &json!({
+                    "seats": [
+                        {
+                            "guild": "Saltworks",
+                            "backend": "local",
+                            "base_url": base_url,
+                            "model": "Qwen/Qwen3-14B",
+                            "temperature": 0.2,
+                            "max_output_tokens": 256,
+                            "timeout_secs": timeout_secs,
+                            "max_gpu_secs_per_call": max_gpu,
+                            "scratchpad": false,
+                            "reasoning": {
+                                "effort": "medium",
+                                "exclude_from_transcript": false
+                            }
+                        },
+                        { "guild": "Weavers", "backend": "file" },
+                        { "guild": "Smiths", "backend": "file" },
+                        { "guild": "Dyers", "backend": "file" }
+                    ]
+                })
+                .to_string(),
+                None,
+            )?;
+            Ok(s)
+        };
+
+    // (a) F-523461fa: <180ms local timeout after eval prompt-prep on exact 0.05s margin
+    // transitions cleanly to SCHEMA_COMMIT -> OK without false COST_OVER_ESTIMATE.
+    let srv_sub_180 = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(500),
+                body: local_completion_body("too late", "Qwen/Qwen3-14B", 20, 5, None, None),
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(2),
+                body: local_completion_body(
+                    r#"{"market_actions":[3],"bundle":{}}"#,
+                    "Qwen/Qwen3-14B",
+                    24,
+                    8,
+                    None,
+                    None,
+                ),
+            },
+        ],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_sub_180 = tmp.path().join("g_sub_180");
+    write_to_seat(&g_sub_180, "01", "act", "Saltworks", "SUB 180MS BOARD")?;
+    write_preview_state(&g_sub_180, "01", "Saltworks", &preview_state)?;
+    let tx_local = LocalOpenAiTransport::new(LocalGate::acquire(false, Some(20.0), false, &[])?);
+    let cfg_sub_180 = TurnConfig::new(
+        g_sub_180.clone(),
+        "01".to_owned(),
+        Round::Act,
+        make_local_seat(&srv_sub_180.base_url, 0.16, 0.21)?,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::Control)
+    .with_response_format(Some(rf))
+    .with_eval_mode(true);
+    let sum_sub_180 = run_turn(&cfg_sub_180, &tx_local, None)?;
+    assert!(
+        sum_sub_180.all_clean(),
+        "expected clean SCHEMA_COMMIT recovery under <180ms timeout, got {:?}",
+        sum_sub_180.reports
+    );
+    let calls_sub_180 = read_calls_log(&g_sub_180)?;
+    assert_eq!(calls_sub_180.len(), 2);
+    assert_eq!(calls_sub_180[0].outcome, "SCHEMA_COMMIT");
+    assert_eq!(calls_sub_180[1].trigger, "schema_commit");
+    assert_eq!(calls_sub_180[1].outcome, "OK");
+
+    // (b) F-523461fa: GpuSeconds bounded late_grace does not capture replies arriving 60ms past
+    // timeout (would have landed inside the old 250ms late_grace window).
+    let g_gpu_grace = tmp.path().join("g_gpu_grace");
+    write_to_seat(&g_gpu_grace, "01", "talk", "Saltworks", "GPU GRACE BOARD")?;
+    let tx_gpu_grace = ScriptedTransport::new(vec![
+        ScriptStep::SleepThenRespond(
+            Duration::from_millis(160),
+            ok_completion_json("TOO_LATE_FOR_GPU_GRACE", "Qwen/Qwen3-14B", None),
+        ),
+        ScriptStep::Respond(ok_completion_json(
+            "RETRY_AFTER_BOUNDED_GPU_TIMEOUT",
+            "Qwen/Qwen3-14B",
+            None,
+        )),
+    ]);
+    let cfg_gpu_grace = TurnConfig::new(
+        g_gpu_grace.clone(),
+        "01".to_owned(),
+        Round::Talk,
+        make_local_seat("http://127.0.0.1:18090/v1", 0.10, 0.25)?,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(5.0))
+    .with_preview_tool(PreviewToolMode::Off);
+    let sum_gpu_grace = run_turn(&cfg_gpu_grace, &tx_gpu_grace, None)?;
+    assert!(sum_gpu_grace.all_clean());
+    let calls_gpu_grace = read_calls_log(&g_gpu_grace)?;
+    assert_eq!(calls_gpu_grace.len(), 2);
+    assert_eq!(calls_gpu_grace[0].outcome, "harness");
+    assert_eq!(calls_gpu_grace[1].outcome, "OK");
+
+    // (c) F-052b395c: finish_eval_prompt_prep_error returns SeatOutcome::CostOverEstimateRefused
+    // when elapsed exceeds max_gpu_secs_per_call, matching CallLogEntry::outcome and ledger state.
+    struct SlowPromptPrepFailTransport;
+    impl Transport for SlowPromptPrepFailTransport {
+        fn post_chat_completions(
+            &self,
+            _url: &str,
+            _body: &str,
+            _timeout: Duration,
+        ) -> Result<RawHttpResponse, TransportError> {
+            Err(TransportError::Network(
+                "post_chat_completions must not run when prompt prep failed".to_owned(),
+            ))
+        }
+
+        fn apply_template(
+            &self,
+            _apply_template_url: &str,
+            _body: &str,
+            _timeout: Duration,
+        ) -> Result<String, TransportError> {
+            thread::sleep(Duration::from_millis(95));
+            Err(TransportError::Network(
+                "simulated slow /apply-template failure".to_owned(),
+            ))
+        }
+    }
+
+    let g_prep_coe = tmp.path().join("g_prep_coe");
+    write_to_seat(&g_prep_coe, "01", "act", "Saltworks", "PREP COE BOARD")?;
+    let seats_prep_coe = make_local_seat("http://127.0.0.1:18090/v1", 0.02, 0.08)?;
+    let cfg_prep_coe = TurnConfig::new(
+        g_prep_coe.clone(),
+        "01".to_owned(),
+        Round::Act,
+        seats_prep_coe.clone(),
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::Off)
+    .with_eval_mode(true);
+    let sum_prep_coe = run_turn(&cfg_prep_coe, &SlowPromptPrepFailTransport, None)?;
+    let expected_calls_path = g_prep_coe.join("relay").join("calls.jsonl");
+    assert!(
+        matches!(
+            &sum_prep_coe.reports[0].outcome,
+            SeatOutcome::CostOverEstimateRefused { calls_path, .. }
+                if calls_path == &expected_calls_path
+        ),
+        "expected CostOverEstimateRefused, got {:?}",
+        sum_prep_coe.reports[0].outcome
+    );
+    assert!(
+        sum_prep_coe
+            .format_paths_and_hashes()
+            .contains("outcome=COST_OVER_ESTIMATE")
+    );
+    let prep_coe_calls = read_calls_log(&g_prep_coe)?;
+    assert_eq!(prep_coe_calls.len(), 1);
+    assert_eq!(prep_coe_calls[0].outcome, "COST_OVER_ESTIMATE");
+    assert!((prep_coe_calls[0].charged_credits - 0.08).abs() < 1e-9);
+    assert!(prep_coe_calls[0].wall_secs.unwrap_or(0.0) > 0.08);
+
+    // Re-opening the same (day, round) also refuses pre-call with CostOverEstimateRefused.
+    let tx_unused = ScriptedTransport::new(vec![]);
+    let rerun_prep_coe = run_turn(
+        &TurnConfig::new(
+            g_prep_coe,
+            "01".to_owned(),
+            Round::Act,
+            seats_prep_coe,
+            Some(wrapper),
+            false,
+            None,
+        )
+        .with_cap_gpu_secs(Some(20.0))
+        .with_preview_tool(PreviewToolMode::Off)
+        .with_eval_mode(true),
+        &tx_unused,
+        None,
+    )?;
+    assert_eq!(tx_unused.call_count(), 0);
+    assert!(matches!(
+        &rerun_prep_coe.reports[0].outcome,
+        SeatOutcome::CostOverEstimateRefused { .. }
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn discriminated_schema_profile_and_per_round_local_token_caps_end_to_end() -> TestResult {
+    let tmp = TempDir::new()?;
+    let preview_state = standard_preview_state(0)?;
+    let wrapper = tmp.path().join("wrapper.md");
+    fs::write(&wrapper, "R3_AND_TOKEN_CAP_WRAPPER")?;
+
+    let make_seat_json = |base_url: &str,
+                          max_output_tokens: u32,
+                          tool_round_cap: Option<u32>,
+                          schema_commit_cap: Option<u32>|
+     -> String {
+        let mut seat0 = json!({
+            "guild": "Saltworks",
+            "backend": "local",
+            "base_url": base_url,
+            "model": "Qwen/Qwen3-14B",
+            "temperature": 0.2,
+            "max_output_tokens": max_output_tokens,
+            "timeout_secs": 2.0,
+            "max_gpu_secs_per_call": 4.0,
+            "scratchpad": false,
+            "reasoning": {
+                "effort": "medium",
+                "exclude_from_transcript": false
+            }
+        });
+        if let Some(cap) = tool_round_cap
+            && let Some(obj) = seat0.as_object_mut()
+        {
+            obj.insert("tool_round_max_output_tokens".to_owned(), json!(cap));
+        }
+        if let Some(cap) = schema_commit_cap
+            && let Some(obj) = seat0.as_object_mut()
+        {
+            obj.insert("schema_commit_max_output_tokens".to_owned(), json!(cap));
+        }
+        json!({
+            "seats": [
+                seat0,
+                { "guild": "Weavers", "backend": "file" },
+                { "guild": "Smiths", "backend": "file" },
+                { "guild": "Dyers", "backend": "file" }
+            ]
+        })
+        .to_string()
+    };
+
+    let valid_tool_args = json!({
+        "market_actions": [{
+            "action_kind": "town_import",
+            "good": { "asset_kind": "raw", "good_index": 0 },
+            "amount": 1
+        }],
+        "bundle": {}
+    })
+    .to_string();
+    let final_orders_reply = json!({
+        "market_actions": [{
+            "action_kind": "town_import",
+            "good": { "asset_kind": "raw", "good_index": 0 },
+            "amount": 2
+        }],
+        "bundle": {}
+    })
+    .to_string();
+    let think_len_body = json!({
+        "id": "mock-r3-think-len",
+        "model": "Qwen/Qwen3-14B",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "length",
+            "message": {
+                "role": "assistant",
+                "content": "<think>cut off at per-round tool cap"
+            }
+        }],
+        "usage": { "prompt_tokens": 20, "completion_tokens": 128, "total_tokens": 148 }
+    })
+    .to_string();
+
+    // (1) Flat default via CLI (`execute_cli`): omits `schema_profile` & per-round cap keys from
+    // `setup.json`, sends r2 flat tool definition, and keeps `max_tokens == seat.max_output_tokens`.
+    let srv_flat = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![MockHttpStep::Json {
+            status: 200,
+            delay: Duration::from_millis(1),
+            body: local_completion_body(&final_orders_reply, "Qwen/Qwen3-14B", 20, 10, None, None),
+        }],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_flat = tmp.path().join("g_flat");
+    write_to_seat(&g_flat, "01", "act", "Saltworks", "FLAT DEFAULT BOARD")?;
+    write_preview_state(&g_flat, "01", "Saltworks", &preview_state)?;
+    let seats_flat_path = tmp.path().join("seats_flat.json");
+    fs::write(
+        &seats_flat_path,
+        make_seat_json(&srv_flat.base_url, 256, None, None),
+    )?;
+    let mut cli_out = Vec::new();
+    let mut cli_err = Vec::new();
+    assert_eq!(
+        execute_cli(
+            [
+                "turn",
+                "--game-dir",
+                g_flat.to_str().ok_or("utf8")?,
+                "--day",
+                "01",
+                "--round",
+                "act",
+                "--seats",
+                seats_flat_path.to_str().ok_or("utf8")?,
+                "--wrapper",
+                wrapper.to_str().ok_or("utf8")?,
+                "--preview-tool",
+                "on",
+                "--cap-gpu-secs",
+                "20.0",
+            ],
+            |_| None,
+            &mut cli_out,
+            &mut cli_err,
+        ),
+        0,
+        "stderr={}",
+        String::from_utf8_lossy(&cli_err)
+    );
+    let flat_reqs = srv_flat.recorded_requests()?;
+    assert_eq!(flat_reqs.len(), 1);
+    let flat_req0: Json = serde_json::from_str(&flat_reqs[0].body)?;
+    assert_eq!(flat_req0["max_tokens"], json!(256));
+    assert_eq!(
+        flat_req0["tools"][0],
+        build_preview_turn_orders_tool_definition()
+    );
+    let flat_setup: Json =
+        serde_json::from_slice(&fs::read(g_flat.join("relay").join("setup.json"))?)?;
+    assert!(flat_setup.get("schema_profile").is_none());
+    assert!(
+        flat_setup["seats"][0]
+            .get("tool_round_max_output_tokens")
+            .is_none()
+    );
+    assert!(
+        flat_setup["seats"][0]
+            .get("schema_commit_max_output_tokens")
+            .is_none()
+    );
+
+    // (2) Discriminated (`r3`) Preview (`eval_mode`, `response_format: None`) with both per-round
+    // output caps configured:
+    // - tool round (`turn`): sends discriminated preview tool + `max_tokens == 128`
+    // - tool followup (`<think>` cutoff): sends discriminated preview tool + `max_tokens == 128`,
+    //   then transitions into `SCHEMA_COMMIT`
+    // - `schema_commit`: sends fallback r3 discriminated `response_format` (10 branches) with
+    //   `tools: None` and `max_tokens == 192`.
+    let srv_r3_talk = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: tool_call_response_body(
+                    "r3_talk_1",
+                    "preview_turn_orders",
+                    &valid_tool_args,
+                    None,
+                ),
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: think_len_body,
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: local_completion_body(
+                    &final_orders_reply,
+                    "Qwen/Qwen3-14B",
+                    30,
+                    12,
+                    None,
+                    None,
+                ),
+            },
+        ],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_r3_talk = tmp.path().join("g_r3_talk");
+    write_to_seat(&g_r3_talk, "01", "act", "Saltworks", "R3 TALK BOARD")?;
+    write_preview_state(&g_r3_talk, "01", "Saltworks", &preview_state)?;
+    let seats_r3_talk = SeatFile::from_json_str(
+        &make_seat_json(&srv_r3_talk.base_url, 256, Some(128), Some(192)),
+        None,
+    )?;
+    let tx_local = LocalOpenAiTransport::new(LocalGate::acquire(false, Some(20.0), false, &[])?);
+    let cfg_r3_talk = TurnConfig::new(
+        g_r3_talk.clone(),
+        "01".to_owned(),
+        Round::Act,
+        seats_r3_talk,
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::On)
+    .with_schema_profile(SchemaProfile::Discriminated)
+    .with_eval_mode(true);
+    let sum_r3_talk = run_turn(&cfg_r3_talk, &tx_local, None)?;
+    assert!(sum_r3_talk.all_clean());
+    let talk_reqs = srv_r3_talk.recorded_requests()?;
+    assert_eq!(talk_reqs.len(), 3);
+    let expected_talk_tool = build_discriminated_preview_turn_orders_tool_definition();
+    for idx in [0usize, 1usize] {
+        let body: Json = serde_json::from_str(&talk_reqs[idx].body)?;
+        assert_eq!(body["max_tokens"], json!(128));
+        assert_eq!(body["tools"][0], expected_talk_tool);
+        assert!(body.get("response_format").is_none());
+    }
+    let commit_req: Json = serde_json::from_str(&talk_reqs[2].body)?;
+    assert_eq!(commit_req["max_tokens"], json!(192));
+    assert!(commit_req.get("tools").is_none());
+    assert_eq!(
+        commit_req["response_format"]["json_schema"]["schema"]["properties"]["market_actions"]["items"],
+        build_discriminated_market_action_items_schema(false)
+    );
+    let talk_calls = read_calls_log(&g_r3_talk)?;
+    assert_eq!(talk_calls.len(), 3);
+    assert_eq!(talk_calls[0].outcome, "TOOL_CALL");
+    assert_eq!(talk_calls[1].outcome, "SCHEMA_COMMIT");
+    assert_eq!(talk_calls[2].trigger, "schema_commit");
+    assert_eq!(talk_calls[2].outcome, "OK");
+
+    // (3) Discriminated (`r3`) Silent Control (`eval_mode`, `silent_market: true`,
+    // `PreviewToolMode::Control`) with `tool_round_max_output_tokens = Some(96)` and
+    // `schema_commit_max_output_tokens = None`:
+    // - first 3 tool calls send discriminated silent control tool + `max_tokens == 96`
+    // - 4th round hits `MAX_PREVIEW_TOOL_CALLS_PER_TURN`: `tools` omitted, fallback r3 silent
+    //   `response_format` (9 branches) attached on wire, and `max_tokens` falls back to
+    //   `seat.max_output_tokens` (`256`)
+    // - `setup.json` records `schema_profile: "discriminated"` + `tool_schema_sha256` matching
+    //   `build_discriminated_silent_control_turn_orders_tool_definition()`, and rejects mid-game
+    //   switch to `SchemaProfile::Flat`.
+    let srv_r3_silent = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: tool_call_response_body(
+                    "r3_sc_1",
+                    "draft_turn_orders",
+                    &valid_tool_args,
+                    None,
+                ),
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: tool_call_response_body(
+                    "r3_sc_2",
+                    "draft_turn_orders",
+                    &valid_tool_args,
+                    None,
+                ),
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: tool_call_response_body(
+                    "r3_sc_3",
+                    "draft_turn_orders",
+                    &valid_tool_args,
+                    None,
+                ),
+            },
+            MockHttpStep::Json {
+                status: 200,
+                delay: Duration::from_millis(1),
+                body: local_completion_body(
+                    &final_orders_reply,
+                    "Qwen/Qwen3-14B",
+                    32,
+                    12,
+                    None,
+                    None,
+                ),
+            },
+        ],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_r3_silent = tmp.path().join("g_r3_silent");
+    write_to_seat(&g_r3_silent, "01", "act", "Saltworks", "R3 SILENT BOARD")?;
+    write_preview_state(&g_r3_silent, "01", "Saltworks", &preview_state)?;
+    let seats_r3_silent = SeatFile::from_json_str(
+        &make_seat_json(&srv_r3_silent.base_url, 256, Some(96), None),
+        None,
+    )?;
+    let cfg_r3_silent = TurnConfig::new(
+        g_r3_silent.clone(),
+        "01".to_owned(),
+        Round::Act,
+        seats_r3_silent.clone(),
+        Some(wrapper.clone()),
+        false,
+        None,
+    )
+    .with_cap_gpu_secs(Some(20.0))
+    .with_preview_tool(PreviewToolMode::Control)
+    .with_schema_profile(SchemaProfile::Discriminated)
+    .with_eval_mode(true)
+    .with_silent_market(true);
+    let sum_r3_silent = run_turn(&cfg_r3_silent, &tx_local, None)?;
+    assert!(sum_r3_silent.all_clean());
+    let silent_reqs = srv_r3_silent.recorded_requests()?;
+    assert_eq!(silent_reqs.len(), 4);
+    let expected_silent_tool = build_discriminated_silent_control_turn_orders_tool_definition();
+    for req in silent_reqs.iter().take(3) {
+        let body: Json = serde_json::from_str(&req.body)?;
+        assert_eq!(body["max_tokens"], json!(96));
+        assert_eq!(body["tools"][0], expected_silent_tool);
+        assert!(body.get("response_format").is_none());
+    }
+    let post_limit_req: Json = serde_json::from_str(&silent_reqs[3].body)?;
+    assert_eq!(post_limit_req["max_tokens"], json!(256));
+    assert!(post_limit_req.get("tools").is_none());
+    assert_eq!(
+        post_limit_req["response_format"]["json_schema"]["schema"]["properties"]["market_actions"]
+            ["items"],
+        build_discriminated_market_action_items_schema(true)
+    );
+    let silent_setup: GameSetupRecord =
+        serde_json::from_slice(&fs::read(g_r3_silent.join("relay").join("setup.json"))?)?;
+    assert_eq!(silent_setup.schema_profile, SchemaProfile::Discriminated);
+    assert_eq!(
+        silent_setup.tool_schema_sha256.as_deref(),
+        Some(sha256_hex(&serde_json::to_vec(&expected_silent_tool)?).as_str())
+    );
+
+    // Non-empty smoke check of remaining discriminated helpers (`Control` talk & `Preview` silent)
+    assert_eq!(
+        build_discriminated_control_turn_orders_tool_definition()["function"]["parameters"]["properties"]
+            ["market_actions"]["items"],
+        build_discriminated_market_action_items_schema(false)
+    );
+    assert_eq!(
+        build_discriminated_silent_preview_turn_orders_tool_definition()["function"]["parameters"]
+            ["properties"]["market_actions"]["items"],
+        build_discriminated_market_action_items_schema(true)
+    );
+
+    // Mid-game switch from Discriminated -> Flat on the same game_dir fails with IncompatibleSetup
+    // (`ensure_game_setup` checks `schema_profile` when re-opening `g_r3_silent` on day `"01"`).
+    let mismatch_err = run_turn(
+        &TurnConfig::new(
+            g_r3_silent,
+            "01".to_owned(),
+            Round::Act,
+            seats_r3_silent,
+            Some(wrapper.clone()),
+            false,
+            None,
+        )
+        .with_cap_gpu_secs(Some(20.0))
+        .with_preview_tool(PreviewToolMode::Control)
+        .with_schema_profile(SchemaProfile::Flat)
+        .with_eval_mode(true)
+        .with_silent_market(true),
+        &tx_local,
+        None,
+    )
+    .err()
+    .ok_or("expected mid-game schema_profile switch to fail")?;
+    assert!(matches!(mismatch_err, RelayError::IncompatibleSetup(_)));
+
+    // CLI `--schema-profile discriminated` wires `SchemaProfile::Discriminated` into `setup.json`
+    // and sends the discriminated tool definition on wire.
+    let srv_cli_r3 = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![MockHttpStep::Json {
+            status: 200,
+            delay: Duration::from_millis(1),
+            body: local_completion_body(&final_orders_reply, "Qwen/Qwen3-14B", 20, 10, None, None),
+        }],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_cli_r3 = tmp.path().join("g_cli_r3");
+    write_to_seat(&g_cli_r3, "01", "act", "Saltworks", "CLI R3 BOARD")?;
+    write_preview_state(&g_cli_r3, "01", "Saltworks", &preview_state)?;
+    let seats_cli_r3_path = tmp.path().join("seats_cli_r3.json");
+    fs::write(
+        &seats_cli_r3_path,
+        make_seat_json(&srv_cli_r3.base_url, 256, Some(96), Some(160)),
+    )?;
+    let mut cli_r3_out = Vec::new();
+    let mut cli_r3_err = Vec::new();
+    assert_eq!(
+        execute_cli(
+            [
+                "turn",
+                "--game-dir",
+                g_cli_r3.to_str().ok_or("utf8")?,
+                "--day",
+                "01",
+                "--round",
+                "act",
+                "--seats",
+                seats_cli_r3_path.to_str().ok_or("utf8")?,
+                "--wrapper",
+                wrapper.to_str().ok_or("utf8")?,
+                "--preview-tool",
+                "on",
+                "--schema-profile",
+                "discriminated",
+                "--cap-gpu-secs",
+                "20.0",
+            ],
+            |_| None,
+            &mut cli_r3_out,
+            &mut cli_r3_err,
+        ),
+        0,
+        "stderr={}",
+        String::from_utf8_lossy(&cli_r3_err)
+    );
+    let cli_r3_reqs = srv_cli_r3.recorded_requests()?;
+    assert_eq!(cli_r3_reqs.len(), 1);
+    let cli_r3_req0: Json = serde_json::from_str(&cli_r3_reqs[0].body)?;
+    assert_eq!(cli_r3_req0["max_tokens"], json!(96));
+    assert_eq!(cli_r3_req0["tools"][0], expected_talk_tool);
+    let cli_r3_setup: GameSetupRecord =
+        serde_json::from_slice(&fs::read(g_cli_r3.join("relay").join("setup.json"))?)?;
+    assert_eq!(cli_r3_setup.schema_profile, SchemaProfile::Discriminated);
+    assert_eq!(cli_r3_setup.seats[0].tool_round_max_output_tokens, Some(96));
+    assert_eq!(
+        cli_r3_setup.seats[0].schema_commit_max_output_tokens,
+        Some(160)
+    );
+
+    // (4) `Round::Talk` ignores per-round tool/schema_commit overrides and uses `max_output_tokens`.
+    let srv_talk_cap = LoopbackOpenAiServer::start_with_tokenizer(
+        vec![MockHttpStep::Json {
+            status: 200,
+            delay: Duration::from_millis(1),
+            body: local_completion_body("TALK_CAP_OK", "Qwen/Qwen3-14B", 16, 4, None, None),
+        }],
+        TokenizeBehavior::WordCount,
+    )?;
+    let g_talk_cap = tmp.path().join("g_talk_cap");
+    write_to_seat(&g_talk_cap, "01", "talk", "Saltworks", "TALK CAP BOARD")?;
+    let seats_talk_cap = SeatFile::from_json_str(
+        &make_seat_json(&srv_talk_cap.base_url, 256, Some(96), Some(144)),
+        None,
+    )?;
+    let sum_talk_cap = run_turn(
+        &TurnConfig::new(
+            g_talk_cap,
+            "01".to_owned(),
+            Round::Talk,
+            seats_talk_cap,
+            Some(wrapper),
+            false,
+            None,
+        )
+        .with_cap_gpu_secs(Some(20.0))
+        .with_preview_tool(PreviewToolMode::Control)
+        .with_schema_profile(SchemaProfile::Discriminated)
+        .with_eval_mode(true),
+        &tx_local,
+        None,
+    )?;
+    assert!(sum_talk_cap.all_clean());
+    let talk_cap_reqs = srv_talk_cap.recorded_requests()?;
+    assert_eq!(talk_cap_reqs.len(), 1);
+    let talk_cap_req0: Json = serde_json::from_str(&talk_cap_reqs[0].body)?;
+    assert_eq!(talk_cap_req0["max_tokens"], json!(256));
+    assert!(talk_cap_req0.get("tools").is_none());
+
     Ok(())
 }

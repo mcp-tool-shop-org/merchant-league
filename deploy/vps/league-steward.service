@@ -3,6 +3,9 @@ Description=Merchant League Game Mode Steward Daemon (XRPL Testnet)
 Documentation=https://github.com/mcp-tool-shop-org/merchant-league/blob/main/docs/vps-deployment.md
 After=network-online.target time-sync.target
 Wants=network-online.target time-sync.target
+# Cap crash-restart loops (e.g. NeedsAction halts or persistent RPC/storage failures) at 5 starts per 120s.
+StartLimitIntervalSec=120s
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -13,18 +16,25 @@ WorkingDirectory=/var/lib/merchant-league
 
 # Unit contract: this systemd unit + Caddyfile + league-steward-backup.service require
 # STEWARD_BIND_HOST=127.0.0.1 (ExecStartPost, healthcheck, and Caddyfile reverse_proxy
-# do not bracket IPv6 ::1) and STEWARD_DATA_DIR=/var/lib/merchant-league (matching
-# WorkingDirectory, ReadWritePaths, and .shutdown-requested sentinel paths).
-ExecStartPre=/bin/sh -c 'if [ "$${STEWARD_BIND_HOST:-}" != "127.0.0.1" ] || [ "$${STEWARD_DATA_DIR:-/var/lib/merchant-league}" != "/var/lib/merchant-league" ]; then echo "league-steward.service requires STEWARD_BIND_HOST=127.0.0.1 and STEWARD_DATA_DIR=/var/lib/merchant-league" >&2; exit 1; fi'
+# do not bracket IPv6 ::1), numeric STEWARD_PORT in 1..65535 (systemd EnvironmentFile
+# does not support ${VAR:-8470} fallback in ExecStartPost), STEWARD_DATA_DIR=/var/lib/merchant-league
+# (matching WorkingDirectory, ReadWritePaths, and .shutdown-requested sentinel paths), and
+# readable keyring/treasury files at their configured /etc/merchant-league paths.
+ExecStartPre=/bin/sh -c 'if [ "$${STEWARD_BIND_HOST:-}" != "127.0.0.1" ]; then echo "league-steward.service: STEWARD_BIND_HOST=$${STEWARD_BIND_HOST:-<unset>} (expected 127.0.0.1); edit /etc/merchant-league/league-steward.env and run: sudo systemctl restart league-steward.service" >&2; exit 1; fi'
+ExecStartPre=/bin/sh -c 'if [ "$${STEWARD_DATA_DIR:-/var/lib/merchant-league}" != "/var/lib/merchant-league" ]; then echo "league-steward.service: STEWARD_DATA_DIR=$${STEWARD_DATA_DIR} (expected /var/lib/merchant-league); edit /etc/merchant-league/league-steward.env and run: sudo systemctl restart league-steward.service" >&2; exit 1; fi'
+ExecStartPre=/bin/sh -c 'case "$${STEWARD_PORT:-}" in ""|*[!0-9]*) echo "league-steward.service: STEWARD_PORT=$${STEWARD_PORT:-<unset>} (expected numeric port 1..65535); update STEWARD_PORT in both /etc/merchant-league/league-steward.env and /etc/caddy/env/merchant-league.env, then run: sudo bash deploy/vps/provision-ubuntu.sh" >&2; exit 1 ;; esac; if [ "$${#STEWARD_PORT}" -gt 5 ] || [ "$$STEWARD_PORT" -lt 1 ] || [ "$$STEWARD_PORT" -gt 65535 ]; then echo "league-steward.service: STEWARD_PORT=$$STEWARD_PORT out of range (expected 1..65535); update STEWARD_PORT in both /etc/merchant-league/league-steward.env and /etc/caddy/env/merchant-league.env, then run: sudo bash deploy/vps/provision-ubuntu.sh" >&2; exit 1; fi'
+ExecStartPre=/bin/sh -c 'KEYRING="$${STEWARD_KEYRING_FILE:-/etc/merchant-league/keyring.json}"; TREASURY="$${STEWARD_TREASURY_FILE:-/etc/merchant-league/treasury.json}"; if [ ! -f "$$TREASURY" ]; then echo "league-steward.service: missing STEWARD_TREASURY_FILE ($$TREASURY); verify /etc/merchant-league/league-steward.env and create it via: sudo -u merchant-league /usr/local/bin/league-steward preflight --treasury-file $$TREASURY --prewarm-xrp 400" >&2; exit 1; fi; if [ ! -r "$$TREASURY" ]; then echo "league-steward.service: STEWARD_TREASURY_FILE ($$TREASURY) is not readable by user merchant-league; fix permissions via: sudo chown merchant-league:merchant-league $$TREASURY && sudo chmod 0600 $$TREASURY" >&2; exit 1; fi; if [ ! -f "$$KEYRING" ]; then echo "league-steward.service: missing STEWARD_KEYRING_FILE ($$KEYRING); ReadOnlyPaths=/etc/merchant-league prevents systemd from creating it — run the one-time Section 6 bootstrap in docs/vps-deployment.md as user merchant-league first" >&2; exit 1; fi; if [ ! -r "$$KEYRING" ]; then echo "league-steward.service: STEWARD_KEYRING_FILE ($$KEYRING) is not readable by user merchant-league; fix permissions via: sudo chown merchant-league:merchant-league $$KEYRING && sudo chmod 0600 $$KEYRING" >&2; exit 1; fi'
 ExecStartPre=/bin/rm -f /var/lib/merchant-league/.shutdown-requested
 ExecStart=/usr/local/bin/league-steward serve --stop-file /var/lib/merchant-league/.shutdown-requested
-ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://${STEWARD_BIND_HOST}:${STEWARD_PORT} --retries 120 --retry-delay-ms 1000
+ExecStartPost=/usr/local/bin/league-steward healthcheck --url http://${STEWARD_BIND_HOST}:${STEWARD_PORT} --retries 240 --retry-delay-ms 1000
 ExecStop=/bin/sh -c 'touch /var/lib/merchant-league/.shutdown-requested && while kill -0 "$MAINPID" 2>/dev/null; do sleep 0.2; done'
 ExecStopPost=/bin/rm -f /var/lib/merchant-league/.shutdown-requested
 
 Restart=on-failure
 RestartSec=5s
-TimeoutStartSec=180s
+# EXIT_USER_ERROR=1 (invalid CLI/environment configuration) is non-retryable.
+RestartPreventExitStatus=1
+TimeoutStartSec=300s
 TimeoutStopSec=30s
 UMask=0027
 

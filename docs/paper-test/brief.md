@@ -8,7 +8,7 @@ You are playing **Merchant League**, a trading game for 4 or 5 players. Each pla
 
 Five towns on a ring, with one short cut. Every road takes one day.
 
-```
+```text
           Varn (salt flats)
          /                 \
   Ostra (port) ---------- Mire (marsh)     the Ostra–Mire road is the short cut
@@ -88,7 +88,7 @@ You may send up to **3 private messages**, to named guilds, of at most 80 words 
 
 **2. Act.** Reply once to the referee, in this form. Leave out any line you don't use.
 
-```
+```text
 OFFERS:    post <give> for <get> | cancel <offer id>
 CONTRACTS: propose <terms> to <guild> | accept <contract id> | bond <contract id>
 PAYMENTS:  pay <amount> <good or coin> to <guild>

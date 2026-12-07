@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-06
+
+**Workspace-wide `v0.5.2` dogfood hardening (`176` resolved items across 23 waves, `1,079` workspace tests passing), Evaluation Mode `r3` discriminated `market_actions.items` (`oneOf`) schema + per-item parse-refusal isolation + per-round local output token caps + per-trigger report diagnostics, and Stages A–D Steward, Relay, TUI, Docs, and Starlight handbook hardening.** Still a source-only prototype (`publish = false`, zero published binaries or container images); live VPS Playtest 1 deployment comes next.
+
+- **Discriminated `r3` `market_actions.items` schema, per-item validation isolation, and `LocalSeat` per-round output token budgets (`crates/league-relay`, `crates/league-eval`):**
+  - **`SchemaProfile::{Flat, Discriminated}` (`wording.rs`, `relay.rs`, `cli.rs`, `schema.rs`, `driver.rs`):** added `--schema-profile <flat|discriminated>` in `league-relay` (`flat` default so `PREVIEW_ARM_WORDING`, `CONTROL_ARM_WORDING`, and `ARM_RENDER_PATH_HISTORY` `r1`/`r2` sealed wire bytes remain untouched; selected automatically as `discriminated` in `league-eval`), pulling `market_actions.items` from a shared Draft-07 per-`action_kind` `oneOf` builder (`10` variants in `talk`, `9` in `silent` omitting `record_intent_pledge` and `create_escrow.condition_hash`, keeping `bundle` byte-identical to `r2`, pinned at `566955103259b867f2c1791a9dc8a7c6c0b754c636900c67c761095d22a873d3`).
+  - **Per-item `market_actions[i]` validation isolation (`reply.rs`, `records.rs`, `driver.rs`, `report.rs`):** isolated individual malformed `market_actions[i]` entries during `act` rounds (`InvalidMarketActionDiagnostic`, `parse_refused_market_actions` in decision records and `report.json`/`report.txt`) while preserving valid sibling `market_actions` and valid `bundle` orders, and keeping all top-level JSON/schema, `bundle`, wrong-round (`ACT_REPLY_HAS_MESSAGES`, `TALK_REPLY_HAS_ORDERS`), and `silent` communication refusals strictly whole-reply.
+  - **Per-round `LocalSeat` output token budgets & per-trigger report diagnostics (`seats.rs`, `relay.rs`, `driver.rs`, `report.rs`):** added optional `tool_round_max_output_tokens` and `schema_commit_max_output_tokens` on `LocalSeat` (`seats.json`) plus per-trigger (`turn`, `tool_followup`, `schema_commit`) latency, prompt/completion token, `n_schema_commit_recoveries`, refusal/`no_reply` sub-reason, and `finish_reason == "length"` (`n_finish_reason_length`) summaries in `ReportArmSummary`.
+  - **Local `llama-server` serving compatibility (`relay.rs`, `wording.rs`, `seats.rs`, `driver.rs`):** broadened `GpuSeconds` late-grace/timeout/thinking `SCHEMA_COMMIT` eligibility, tolerated `null`-padded declared sibling keys, normalized 9-character alphanumeric `tool_call_id`s (`ToolCallIdFormat` `auto` / `9char_alnum` / `verbatim`) with startup `POST /apply-template` tool-template preflight, and added `local_reasoning_budget_key` overrides.
+
+- **Stages A–D Steward, Core, and Guard hardening (`crates/league-core`, `crates/league-steward`, `crates/league-scorer`, `crates/league-gen`, `deploy/vps/`, `scripts/`):**
+  - Hardened XRPL `tec*` batch polling classification, inclusive Phoenix `expires_turn >= current_turn` rehydration, `SeasonMode` native escrow/check deadline scaling, `MAX_MARKET_ACTIONS_PER_SEAT_PER_TURN = 64` with monotonic `market_seqs`, SQLite migration loop + post-sweep whisper window advance, full `TicketPool` invalidation census, `TransientPollRetryPolicy`, structured HTTP 422 `CoordHttpError` envelopes, and `build_conservative_turn` `cancel_locked` budgeting.
+  - Hardened `deploy/vps/` (`league-steward.service`, `backup-wal.sh`, `provision-ubuntu.sh`) and POSIX/BSD portability across `scripts/check-copy.sh`, `scripts/check-testnet-only.sh`, and `scripts/test-guards.sh`.
+
+- **TUI 80x24 / 100x30 visual polish, CLI `--help` reference parity, and Starlight site/handbook updates (`crates/league-seat-ui`, `crates/league-tui`, `crates/league-relay`, `docs/`, `site/`):**
+  - Tightened `80x24` and `100x30` `FourZoneWide` wrapping, `CommodityDisplayMap`-exact scroll totals, `BorderType::Double` active-zone and modal focus borders, top-visible `Personal Notes`, `WHISPER RELAY STALLED`/`Reconnected` banners, `5s` `poll_agent` + `flush_autosave_on_exit` guard, and CLI `--help` exit-code/example tables across all 5 binaries and 3 scripts.
+  - Refreshed the Astro + Starlight site (`404.astro`, `logo-mark.svg`, `#fbbf24` gold accent parity, zero build warnings) and documented Stage 2 `llama-server b12969 --jinja` serving profiles, `--schema-profile`, per-round token budgets, and report diagnostics triage across `docs/eval-harness.md`, `docs/paper-test/relay.md`, and `site/src/content/docs/handbook/reference.md`.
+
 ## [0.5.1] - 2026-12-03
 
 **Real `llama-server` `tools` + `response_format` compatibility fix for Evaluation Mode `branch` (`control` / `on`) and local preview-tool turns.**

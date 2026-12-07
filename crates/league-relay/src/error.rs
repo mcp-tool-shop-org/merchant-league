@@ -139,6 +139,11 @@ pub enum RelayError {
     SilentMarketEvalOnly(String),
     /// Off-ledger Game/Club whisper relay requested for Track-1 `TableMode::Eval`.
     WhisperRelayEvalForbidden(String),
+    /// One or more seats failed during `league-relay prebook-check`.
+    PrebookCheckFailed {
+        /// Redacted summary of failed seats and their outcomes/details.
+        detail: String,
+    },
 }
 
 impl RelayError {
@@ -163,6 +168,7 @@ impl RelayError {
             Self::EvalThinkStrippingForbidden(_) => "EVAL_THINK_STRIPPING_FORBIDDEN",
             Self::SilentMarketEvalOnly(_) => "SILENT_MARKET_EVAL_ONLY",
             Self::WhisperRelayEvalForbidden(_) => "WHISPER_RELAY_EVAL_FORBIDDEN",
+            Self::PrebookCheckFailed { .. } => "PREBOOK_CHECK_FAILED",
         }
     }
 
@@ -217,6 +223,9 @@ impl RelayError {
             Self::WhisperRelayEvalForbidden(_) => {
                 "TableMode::Eval stays frozen on talk_rules_v2; use TableMode::Game or opt-in TableMode::Club for signed whisper relay"
             }
+            Self::PrebookCheckFailed { .. } => {
+                "inspect the failing seat outcome details, response schema, or seat configuration and re-run prebook-check"
+            }
         }
     }
 
@@ -249,7 +258,8 @@ impl RelayError {
             Self::Io(_)
             | Self::CorruptLog(_)
             | Self::UnrecordedCharge { .. }
-            | Self::ToolRoundStoreWriteFailed { .. } => 2,
+            | Self::ToolRoundStoreWriteFailed { .. }
+            | Self::PrebookCheckFailed { .. } => 2,
             Self::TurnLocked { .. } => 4,
         }
     }
@@ -278,6 +288,9 @@ impl ToStructuredError for RelayError {
                 base.with_cause(redact_secrets_multi_with_limit(detail, &[], limit))
             }
             Self::ToolRoundStoreWriteFailed { detail } if !detail.is_empty() => {
+                base.with_cause(redact_secrets_multi_with_limit(detail, &[], limit))
+            }
+            Self::PrebookCheckFailed { detail } if !detail.is_empty() => {
                 base.with_cause(redact_secrets_multi_with_limit(detail, &[], limit))
             }
             _ => base,
@@ -357,6 +370,9 @@ impl fmt::Display for RelayError {
             }
             RelayError::WhisperRelayEvalForbidden(msg) => {
                 write!(f, "whisper relay forbidden in Eval mode: {msg}")
+            }
+            RelayError::PrebookCheckFailed { detail } => {
+                write!(f, "prebook-check failed: {detail}")
             }
         }
     }

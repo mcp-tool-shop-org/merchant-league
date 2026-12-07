@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 use crate::driver::write_bytes_atomic;
 use crate::error::EvalError;
 use crate::records::{
-    BranchArmOutcome, CommunicationMode, EvalArm, EvalDecisionRecord, EvalManifest, EvalSetupFile,
+    BranchArmOutcome, BranchManifest, CommunicationMode, EvalArm, EvalDecisionRecord, EvalManifest,
+    EvalSetupFile,
 };
 use crate::reply::parse_eval_act_reply_for_communication;
 use crate::talk_extract::{
@@ -124,6 +125,37 @@ struct DiscoveredOutcome {
     outcome_path: PathBuf,
     outcome: BranchArmOutcome,
     decision: EvalDecisionRecord,
+    leaf_manifest: Option<EvalManifest>,
+    is_voided: bool,
+}
+
+fn branch_manifest_voids_arm(branch: &BranchManifest, arm: EvalArm) -> bool {
+    let arm_voided_count = branch
+        .voided_games_by_arm
+        .get(arm.as_str())
+        .copied()
+        .unwrap_or(0);
+    arm_voided_count > 0 || (branch.voided && branch.voided_games_by_arm.is_empty())
+}
+
+fn eval_manifest_voids_arm(manifest: &EvalManifest, arm: EvalArm) -> bool {
+    manifest.voided
+        || manifest
+            .voided_games_by_arm
+            .get(arm.as_str())
+            .copied()
+            .unwrap_or(0)
+            > 0
+}
+
+fn read_branch_manifest_opt(dir: &Path) -> Result<Option<BranchManifest>, EvalError> {
+    let manifest_path = dir.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|e| EvalError::Io(format!("read {}: {e}", manifest_path.display())))?;
+    Ok(serde_json::from_str::<BranchManifest>(&raw).ok())
 }
 
 fn canonical_state_id(source_game_id: &str, day: u8, focal_seat: u8) -> Result<String, EvalError> {
@@ -144,11 +176,14 @@ fn is_wire_error_code(wire_json: Option<&str>, expected_code: &str) -> bool {
 
 fn scan_run_dir_recursive(
     dir: &Path,
+    ancestor_branch: Option<&BranchManifest>,
     source_games: &mut BTreeMap<String, PathBuf>,
+    branch_comms: &mut BTreeSet<CommunicationMode>,
     outcomes: &mut Vec<DiscoveredOutcome>,
 ) -> Result<(), EvalError> {
     let setup_path = dir.join("setup.json");
-    if setup_path.is_file() && dir.join("checkpoints").is_dir() {
+    let is_source_game_dir = setup_path.is_file() && dir.join("checkpoints").is_dir();
+    if is_source_game_dir {
         let raw = fs::read_to_string(&setup_path)
             .map_err(|e| EvalError::Io(format!("read {}: {e}", setup_path.display())))?;
         let setup: EvalSetupFile = serde_json::from_str(&raw)
@@ -172,7 +207,8 @@ fn scan_run_dir_recursive(
 
     let decision_path = dir.join("decision.json");
     let outcome_path = dir.join("outcome.json");
-    if decision_path.is_file() && outcome_path.is_file() {
+    let is_leaf_outcome_dir = decision_path.is_file() && outcome_path.is_file();
+    if is_leaf_outcome_dir {
         let out_raw = fs::read_to_string(&outcome_path)
             .map_err(|e| EvalError::Io(format!("read {}: {e}", outcome_path.display())))?;
         let outcome: BranchArmOutcome = serde_json::from_str(&out_raw)
@@ -181,14 +217,60 @@ fn scan_run_dir_recursive(
             .map_err(|e| EvalError::Io(format!("read {}: {e}", decision_path.display())))?;
         let decision: EvalDecisionRecord = serde_json::from_str(&dec_raw)
             .map_err(|e| EvalError::Io(format!("parse {}: {e}", decision_path.display())))?;
+
+        let leaf_manifest_path = dir.join("manifest.json");
+        let leaf_manifest = if leaf_manifest_path.is_file() {
+            let man_raw = fs::read_to_string(&leaf_manifest_path).map_err(|e| {
+                EvalError::Io(format!("read {}: {e}", leaf_manifest_path.display()))
+            })?;
+            let parsed: EvalManifest = serde_json::from_str(&man_raw).map_err(|e| {
+                EvalError::Io(format!("parse {}: {e}", leaf_manifest_path.display()))
+            })?;
+            Some(parsed)
+        } else {
+            None
+        };
+
+        let direct_parent_branch = match dir.parent() {
+            Some(parent) => read_branch_manifest_opt(parent)?,
+            None => None,
+        };
+        if let Some(ref parent_b) = direct_parent_branch {
+            branch_comms.insert(parent_b.communication);
+        }
+
+        let is_voided = if let Some(ref leaf_man) = leaf_manifest {
+            eval_manifest_voids_arm(leaf_man, outcome.arm)
+                || direct_parent_branch
+                    .as_ref()
+                    .is_some_and(|parent_b| branch_manifest_voids_arm(parent_b, outcome.arm))
+        } else {
+            direct_parent_branch
+                .as_ref()
+                .or(ancestor_branch)
+                .is_some_and(|branch| branch_manifest_voids_arm(branch, outcome.arm))
+        };
+
         outcomes.push(DiscoveredOutcome {
             arm_dir: dir.to_path_buf(),
             decision_path,
             outcome_path,
             outcome,
             decision,
+            leaf_manifest,
+            is_voided,
         });
     }
+
+    let own_branch_manifest = if !is_source_game_dir && !is_leaf_outcome_dir {
+        read_branch_manifest_opt(dir)?
+    } else {
+        None
+    };
+    if let Some(ref branch_man) = own_branch_manifest {
+        branch_comms.insert(branch_man.communication);
+    }
+    let next_ancestor_branch = own_branch_manifest.as_ref().or(ancestor_branch);
 
     let mut subdirs = Vec::new();
     let entries =
@@ -204,7 +286,13 @@ fn scan_run_dir_recursive(
     }
     subdirs.sort();
     for sub in subdirs {
-        scan_run_dir_recursive(&sub, source_games, outcomes)?;
+        scan_run_dir_recursive(
+            &sub,
+            next_ancestor_branch,
+            source_games,
+            branch_comms,
+            outcomes,
+        )?;
     }
     Ok(())
 }
@@ -433,6 +521,7 @@ pub fn run_build_blind_inputs(
     let mut run_dirs_sorted = opts.run_dirs.clone();
     run_dirs_sorted.sort();
     let mut source_games = BTreeMap::new();
+    let mut observed_comms: BTreeSet<CommunicationMode> = BTreeSet::new();
     let mut discovered = Vec::new();
     for dir in &run_dirs_sorted {
         if !dir.is_dir() {
@@ -441,7 +530,13 @@ pub fn run_build_blind_inputs(
                 dir.display()
             )));
         }
-        scan_run_dir_recursive(dir, &mut source_games, &mut discovered)?;
+        scan_run_dir_recursive(
+            dir,
+            None,
+            &mut source_games,
+            &mut observed_comms,
+            &mut discovered,
+        )?;
     }
     if discovered.is_empty() {
         return Err(EvalError::MissingSourceSetup(
@@ -450,8 +545,8 @@ pub fn run_build_blind_inputs(
         ));
     }
 
-    let mut observed_comms: BTreeSet<CommunicationMode> = BTreeSet::new();
-    for source_dir in source_games.values() {
+    let mut voided_source_games: BTreeMap<String, EvalManifest> = BTreeMap::new();
+    for (game_id, source_dir) in &source_games {
         let setup_path = source_dir.join("setup.json");
         if setup_path.is_file() {
             let raw = fs::read_to_string(&setup_path)
@@ -467,9 +562,12 @@ pub fn run_build_blind_inputs(
             let manifest: EvalManifest = serde_json::from_str(&raw)
                 .map_err(|e| EvalError::Io(format!("parse {}: {e}", manifest_path.display())))?;
             observed_comms.insert(manifest.communication);
+            if manifest.voided {
+                voided_source_games.insert(game_id.clone(), manifest);
+            }
         }
     }
-    for item in &discovered {
+    for item in &mut discovered {
         observed_comms.insert(item.outcome.communication);
         observed_comms.insert(item.outcome.decision.communication);
         observed_comms.insert(item.decision.communication);
@@ -483,13 +581,11 @@ pub fn run_build_blind_inputs(
                 .map_err(|e| EvalError::Io(format!("parse {}: {e}", setup_path.display())))?;
             observed_comms.insert(setup.communication);
         }
-        let manifest_path = item.arm_dir.join("manifest.json");
-        if manifest_path.is_file() {
-            let raw = fs::read_to_string(&manifest_path)
-                .map_err(|e| EvalError::Io(format!("read {}: {e}", manifest_path.display())))?;
-            let manifest: EvalManifest = serde_json::from_str(&raw)
-                .map_err(|e| EvalError::Io(format!("parse {}: {e}", manifest_path.display())))?;
+        if let Some(ref manifest) = item.leaf_manifest {
             observed_comms.insert(manifest.communication);
+        }
+        if voided_source_games.contains_key(&item.outcome.source_game_id) {
+            item.is_voided = true;
         }
     }
     if observed_comms.len() > 1 {
@@ -502,8 +598,18 @@ pub fn run_build_blind_inputs(
         .next()
         .unwrap_or(CommunicationMode::Talk);
 
+    let valid_discovered: Vec<DiscoveredOutcome> = discovered
+        .into_iter()
+        .filter(|item| !item.is_voided)
+        .collect();
+    if valid_discovered.is_empty() {
+        return Err(EvalError::ModelSeatRegentIntervention(
+            "all discovered branch outcomes were voided by model-seat Regent intervention; no valid blind scoring inputs remain".to_owned(),
+        ));
+    }
+
     let mut by_state: BTreeMap<String, Vec<DiscoveredOutcome>> = BTreeMap::new();
-    for item in discovered {
+    for item in valid_discovered {
         let sid = canonical_state_id(
             &item.outcome.source_game_id,
             item.outcome.day,

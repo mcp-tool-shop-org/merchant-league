@@ -52,7 +52,7 @@ if ! command -v caddy >/dev/null 2>&1; then
   echo "[provision] Installing Caddy 2 from official Cloudsmith Debian repository..."
   EXPECTED_CADDY_FPR="$(printf '%s' "${CADDY_EXPECTED_PGP_FPR:-65760C51EDEA2017CEA2CA15155B6D79CA56EA34}" | tr '[:lower:]' '[:upper:]')"
   if ! [[ "$EXPECTED_CADDY_FPR" =~ ^[0-9A-F]{40}$ ]]; then
-    echo "[provision] ERROR: CADDY_EXPECTED_PGP_FPR must be a 40-hex PGP fingerprint" >&2
+    echo "[provision] ERROR: CADDY_EXPECTED_PGP_FPR='$EXPECTED_CADDY_FPR' must be a 40-hex PGP fingerprint (default: 65760C51EDEA2017CEA2CA15155B6D79CA56EA34)" >&2
     exit 1
   fi
   TMP_CADDY_DIR="$(mktemp -d)"
@@ -86,15 +86,6 @@ if ! command -v caddy >/dev/null 2>&1; then
 fi
 
 install -d -m 0750 -o caddy -g caddy /var/log/caddy
-
-echo "[provision] Configuring UFW firewall (allow ONLY 22/tcp, 80/tcp, 443/tcp; deny public 8470)..."
-ufw default deny incoming
-ufw default allow outgoing
-ufw allow 22/tcp comment 'SSH'
-ufw allow 80/tcp comment 'Caddy ACME HTTP-01 + HTTPS redirect'
-ufw allow 443/tcp comment 'Caddy Auto-TLS HTTPS'
-ufw deny 8470/tcp comment 'Deny public access to loopback league-steward port'
-ufw --force enable
 
 echo "[provision] Installing environment template, WAL backup script, systemd units, and Caddyfile..."
 if [ ! -f /etc/merchant-league/league-steward.env ]; then
@@ -133,18 +124,93 @@ cat > /etc/systemd/system/caddy.service.d/merchant-league.conf <<'EOF'
 EnvironmentFile=/etc/caddy/env/merchant-league.env
 EOF
 
+read_env_var() {
+  local env_file="$1"
+  local var_name="$2"
+  (
+    set -a
+    # shellcheck disable=SC1090
+    if ! source "$env_file"; then
+      echo "[provision] ERROR: failed to source $env_file while reading $var_name (fix syntax errors and re-run: sudo bash deploy/vps/provision-ubuntu.sh)" >&2
+      exit 1
+    fi
+    printf '%s' "${!var_name:-}"
+  )
+}
+
+CADDY_PORT=""
+if [ -f /etc/caddy/env/merchant-league.env ]; then
+  if ! CADDY_PORT="$(read_env_var /etc/caddy/env/merchant-league.env STEWARD_PORT)"; then
+    echo "[provision] ERROR: could not read STEWARD_PORT from /etc/caddy/env/merchant-league.env; fix the file and re-run: sudo bash deploy/vps/provision-ubuntu.sh" >&2
+    exit 1
+  fi
+fi
+
+STEWARD_ENV_PORT=""
+if [ -f /etc/merchant-league/league-steward.env ]; then
+  if ! STEWARD_ENV_PORT="$(read_env_var /etc/merchant-league/league-steward.env STEWARD_PORT)"; then
+    echo "[provision] ERROR: could not read STEWARD_PORT from /etc/merchant-league/league-steward.env; fix the file and re-run: sudo bash deploy/vps/provision-ubuntu.sh" >&2
+    exit 1
+  fi
+fi
+
+if [ -n "$CADDY_PORT" ] && [ -n "$STEWARD_ENV_PORT" ] && [ "$CADDY_PORT" != "$STEWARD_ENV_PORT" ]; then
+  echo "[provision] ERROR: STEWARD_PORT mismatch between /etc/caddy/env/merchant-league.env ($CADDY_PORT) and /etc/merchant-league/league-steward.env ($STEWARD_ENV_PORT); align STEWARD_PORT in both files and re-run: sudo bash deploy/vps/provision-ubuntu.sh" >&2
+  exit 1
+fi
+
+PORT_SOURCE="default fallback"
+if [ -n "$CADDY_PORT" ]; then
+  EFFECTIVE_STEWARD_PORT="$CADDY_PORT"
+  PORT_SOURCE="/etc/caddy/env/merchant-league.env"
+elif [ -n "$STEWARD_ENV_PORT" ]; then
+  EFFECTIVE_STEWARD_PORT="$STEWARD_ENV_PORT"
+  PORT_SOURCE="/etc/merchant-league/league-steward.env"
+else
+  EFFECTIVE_STEWARD_PORT="8470"
+fi
+if ! [[ "$EFFECTIVE_STEWARD_PORT" =~ ^[0-9]+$ ]] || [ "${#EFFECTIVE_STEWARD_PORT}" -gt 5 ] || [ "$EFFECTIVE_STEWARD_PORT" -lt 1 ] || [ "$EFFECTIVE_STEWARD_PORT" -gt 65535 ]; then
+  echo "[provision] ERROR: STEWARD_PORT in $PORT_SOURCE must be a numeric port in 1..65535, got '$EFFECTIVE_STEWARD_PORT'; fix STEWARD_PORT and re-run: sudo bash deploy/vps/provision-ubuntu.sh" >&2
+  exit 1
+fi
+
+echo "[provision] Configuring UFW firewall (allow ONLY 22/tcp, 80/tcp, 443/tcp; deny public ${EFFECTIVE_STEWARD_PORT})..."
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow 22/tcp comment 'SSH'
+ufw allow 80/tcp comment 'Caddy ACME HTTP-01 + HTTPS redirect'
+ufw allow 443/tcp comment 'Caddy Auto-TLS HTTPS'
+ufw deny "${EFFECTIVE_STEWARD_PORT}/tcp" comment 'Deny public access to loopback league-steward port'
+ufw --force enable
+
 systemctl daemon-reload
 systemctl enable league-steward-backup.timer
 
 echo "[provision] Validating /etc/caddy/Caddyfile..."
 set -a
 # shellcheck disable=SC1091
-source /etc/caddy/env/merchant-league.env
+if ! source /etc/caddy/env/merchant-league.env; then
+  echo "[provision] ERROR: failed to source /etc/caddy/env/merchant-league.env; fix syntax errors and re-run: sudo bash deploy/vps/provision-ubuntu.sh" >&2
+  exit 1
+fi
 set +a
-caddy validate --config /etc/caddy/Caddyfile
+if ! caddy validate --config /etc/caddy/Caddyfile; then
+  echo "[provision] ERROR: 'caddy validate --config /etc/caddy/Caddyfile' failed; verify STEWARD_DOMAIN and STEWARD_PORT in /etc/caddy/env/merchant-league.env and re-run: sudo bash deploy/vps/provision-ubuntu.sh" >&2
+  exit 1
+fi
+
+if [ -z "${STEWARD_DOMAIN:-}" ] || [ "${STEWARD_DOMAIN}" = "table.example.invalid" ]; then
+  echo "[provision] WARNING: STEWARD_DOMAIN is still placeholder '${STEWARD_DOMAIN:-unset}' in /etc/caddy/env/merchant-league.env; skipping systemctl enable --now caddy.service to prevent ACME failures." >&2
+elif systemctl is-active --quiet caddy.service; then
+  echo "[provision] Reloading active caddy.service for ${STEWARD_DOMAIN}..."
+  systemctl reload caddy.service
+else
+  echo "[provision] Enabling and starting caddy.service for ${STEWARD_DOMAIN}..."
+  systemctl enable --now caddy.service
+fi
 
 echo "[provision] OK: host provisioned."
 echo "Next steps:"
-echo "  1. Edit /etc/caddy/env/merchant-league.env and /etc/merchant-league/league-steward.env with your real STEWARD_DOMAIN."
+echo "  1. Set your real STEWARD_DOMAIN in /etc/caddy/env/merchant-league.env (Caddy reads it there; league-steward does not use STEWARD_DOMAIN) and configure table settings in /etc/merchant-league/league-steward.env, then re-run: sudo bash deploy/vps/provision-ubuntu.sh"
 echo "  2. Install /usr/local/bin/league-steward (0755)."
-echo "  3. Run preflight & start services per docs/vps-deployment.md."
+echo "  3. Run preflight, one-time Section 6 bootstrap, and start services per docs/vps-deployment.md."

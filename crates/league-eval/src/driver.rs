@@ -15,12 +15,16 @@ use league_core::{
     ReplayOutcome, Seat, TableId, TurnPhase, replay_eval_season,
 };
 use league_relay::{
-    ApiKey, CallLogEntry, LocalReasoningBudgetKey, MemoryMode, PreviewToolMode, RawHttpResponse,
-    ReasoningEffort, Round, SavedDiscardedReplyRecord, SavedHttpReplyRecord, SavedToolRoundRecord,
-    SeatBackend, SeatFile, SeatOutcome, SeatSpec, TranscriptEntry, Transport, TransportError,
-    TurnConfig, TurnSummary, UntrustedWhisper, build_silent_control_turn_orders_tool_definition,
-    build_silent_preview_turn_orders_tool_definition, canonical_tool_definition_sha256,
-    parse_preview_tool_arguments, parse_silent_preview_tool_arguments, run_turn, sha256_hex,
+    ApiKey, CallLogEntry, LocalReasoningBudgetKey, LocalSeat, MAX_REDACTION_SCAN_BYTES, MemoryMode,
+    PreviewToolMode, RawHttpResponse, ReasoningEffort, Round, SavedDiscardedReplyRecord,
+    SavedHttpReplyRecord, SavedToolRoundRecord, SchemaProfile, SeatBackend, SeatFile, SeatOutcome,
+    SeatSpec, ToolCallIdFormat, TranscriptEntry, Transport, TransportError, TurnConfig,
+    TurnSummary, UntrustedWhisper, build_discriminated_control_turn_orders_tool_definition,
+    build_discriminated_preview_turn_orders_tool_definition,
+    build_discriminated_silent_control_turn_orders_tool_definition,
+    build_discriminated_silent_preview_turn_orders_tool_definition,
+    canonical_tool_definition_sha256, parse_preview_tool_arguments,
+    parse_silent_preview_tool_arguments, redact_secrets_multi_with_limit, run_turn, sha256_hex,
 };
 use serde::Serialize;
 
@@ -359,6 +363,7 @@ struct RoundAttemptDiagnostics {
     completion_tokens: u64,
     wall_secs: Option<f64>,
     tool_calls_used: u32,
+    schema_commit_rounds: u32,
     intermediate_bundle_sha256s: Vec<String>,
     prompt_token_ids_sha256s: Vec<String>,
     prompt_token_ids_source: Option<String>,
@@ -379,6 +384,7 @@ fn count_calls_lines(calls_path: &Path) -> Result<usize, EvalError> {
 fn is_relay_schema_or_json_error(reason: &str) -> bool {
     reason.starts_with("structured output invalid JSON")
         || reason.starts_with("structured output failed schema")
+        || reason.starts_with("structured output missing required")
 }
 
 fn find_discarded_reply_sidecar(
@@ -723,6 +729,9 @@ fn read_round_attempt_diagnostics(
         }
         let is_success = entry.error.is_none()
             && matches!(entry.outcome.as_str(), "OK" | "TOOL_CALL" | "SCHEMA_COMMIT");
+        if is_success && entry.outcome == "SCHEMA_COMMIT" {
+            out.schema_commit_rounds = out.schema_commit_rounds.saturating_add(1);
+        }
         if !is_success {
             let reason = entry.error.clone().unwrap_or_else(|| entry.outcome.clone());
             // Always lock the first actual failed call attempt; reconciled orphaned RESERVED rows
@@ -767,10 +776,12 @@ fn read_round_attempt_diagnostics(
         let mut http_records: Vec<SavedHttpReplyRecord> = Vec::new();
         let entries = fs::read_dir(&seats_dir)
             .map_err(|e| EvalError::Io(format!("read {}: {e}", seats_dir.display())))?;
-        for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
+        for entry_res in entries {
+            let entry = entry_res
+                .map_err(|e| EvalError::Io(format!("read {} entry: {e}", seats_dir.display())))?;
+            let ft = entry
+                .file_type()
+                .map_err(|e| EvalError::Io(format!("inspect {}: {e}", entry.path().display())))?;
             if !ft.is_file() {
                 continue;
             }
@@ -779,19 +790,23 @@ fn read_round_attempt_diagnostics(
                 continue;
             };
             if fname.starts_with(&tool_prefix) && fname.ends_with(".json") {
-                if let Ok(bytes) = fs::read(entry.path())
-                    && let Ok(rec) = serde_json::from_slice::<SavedToolRoundRecord>(&bytes)
-                    && round_resv_ids.contains(&rec.reservation_id)
-                {
+                let path = entry.path();
+                let bytes = fs::read(&path)
+                    .map_err(|e| EvalError::Io(format!("read {}: {e}", path.display())))?;
+                let rec: SavedToolRoundRecord = serde_json::from_slice(&bytes)
+                    .map_err(|e| EvalError::Io(format!("parse {}: {e}", path.display())))?;
+                if round_resv_ids.contains(&rec.reservation_id) {
                     tool_records.push(rec);
                 }
-            } else if fname.starts_with(&http_prefix)
-                && fname.ends_with(".json")
-                && let Ok(bytes) = fs::read(entry.path())
-                && let Ok(rec) = serde_json::from_slice::<SavedHttpReplyRecord>(&bytes)
-                && round_resv_ids.contains(&rec.reservation_id)
-            {
-                http_records.push(rec);
+            } else if fname.starts_with(&http_prefix) && fname.ends_with(".json") {
+                let path = entry.path();
+                let bytes = fs::read(&path)
+                    .map_err(|e| EvalError::Io(format!("read {}: {e}", path.display())))?;
+                let rec: SavedHttpReplyRecord = serde_json::from_slice(&bytes)
+                    .map_err(|e| EvalError::Io(format!("parse {}: {e}", path.display())))?;
+                if round_resv_ids.contains(&rec.reservation_id) {
+                    http_records.push(rec);
+                }
             }
         }
         tool_records.sort_by_key(|r| (r.round_index, r.attempt));
@@ -827,20 +842,24 @@ fn read_round_attempt_diagnostics(
 
         http_records.sort_by_key(|r| (r.round_index, r.attempt));
         for rec in http_records {
-            if rec.status == 200
-                && !rec.is_late
-                && let Ok(body_val) = serde_json::from_str::<serde_json::Value>(&rec.body)
-                && body_val.get("error").is_none_or(serde_json::Value::is_null)
-            {
-                collect_http_reply_telemetry(
-                    &rec,
-                    &body_val,
-                    &mut out.prompt_token_ids_sha256s,
-                    &mut out.prompt_token_ids_source,
-                    &mut out.prompt_token_ids_template_check,
-                    &mut out.reply_token_ids,
-                    &mut out.reply_top_logprobs,
-                )?;
+            if rec.status == 200 && !rec.is_late {
+                let body_val: serde_json::Value = serde_json::from_str(&rec.body).map_err(|e| {
+                    EvalError::MissingReplyTelemetry(format!(
+                        "HTTP 200 reply record (round {}, attempt {}) has non-JSON body: {e}",
+                        rec.round_index, rec.attempt
+                    ))
+                })?;
+                if body_val.get("error").is_none_or(serde_json::Value::is_null) {
+                    collect_http_reply_telemetry(
+                        &rec,
+                        &body_val,
+                        &mut out.prompt_token_ids_sha256s,
+                        &mut out.prompt_token_ids_source,
+                        &mut out.prompt_token_ids_template_check,
+                        &mut out.reply_token_ids,
+                        &mut out.reply_top_logprobs,
+                    )?;
+                }
             }
         }
     }
@@ -935,8 +954,11 @@ fn build_no_reply_record(
         completion_tokens: diag.completion_tokens,
         wall_secs: diag.wall_secs,
         tool_calls_used: diag.tool_calls_used,
+        schema_commit_recoveries: diag.schema_commit_rounds,
         parse_failure,
         refused_market_actions: 0,
+        parse_refused_market_actions: 0,
+        invalid_market_actions: Vec::new(),
         refused_bundle_legs: 0,
         cleared_non_empty_actions: false,
         intermediate_bundle_sha256s: diag.intermediate_bundle_sha256s,
@@ -970,14 +992,28 @@ fn map_prompt_prep_seat_error(detail: &str) -> Option<EvalError> {
     }
 }
 
+fn map_seat_error(guild: &str, detail: &str) -> EvalError {
+    if let Some(err) = map_prompt_prep_seat_error(detail) {
+        return err;
+    }
+    if detail.starts_with("TURN_LOCKED")
+        || detail.starts_with("per-game turn lock ")
+        || detail.starts_with("another league-relay turn is already running on this game directory")
+    {
+        return EvalError::Relay(league_relay::RelayError::TurnLocked {
+            lock_path: "relay/turn.lock".to_owned(),
+            holder: Some(format!("compromised: seat '{guild}': {detail}")),
+        });
+    }
+    EvalError::Io(format!("seat '{guild}' relay seat error: {detail}"))
+}
+
 fn check_turn_summary_prompt_telemetry(
     summary: &league_relay::TurnSummary,
 ) -> Result<(), EvalError> {
     for report in &summary.reports {
-        if let SeatOutcome::SeatError { detail } = &report.outcome
-            && let Some(err) = map_prompt_prep_seat_error(detail)
-        {
-            return Err(err);
+        if let SeatOutcome::SeatError { detail } = &report.outcome {
+            return Err(map_seat_error(&report.guild, detail));
         }
     }
     Ok(())
@@ -1000,10 +1036,8 @@ fn resolve_talk_model_round(
     refusal_by_arm: &mut BTreeMap<String, RefusalCodeCounts>,
     wrong_part_refusals: &mut WrongPartCounter,
 ) -> Result<EvalDecisionRecord, EvalError> {
-    if let Some(SeatOutcome::SeatError { detail }) = outcome
-        && let Some(err) = map_prompt_prep_seat_error(detail)
-    {
-        return Err(err);
+    if let Some(SeatOutcome::SeatError { detail }) = outcome {
+        return Err(map_seat_error(guild, detail));
     }
     if diag.first_failure.is_some() {
         return Ok(build_no_reply_record(
@@ -1075,8 +1109,11 @@ fn resolve_talk_model_round(
                 completion_tokens: diag.completion_tokens,
                 wall_secs: diag.wall_secs,
                 tool_calls_used: diag.tool_calls_used,
+                schema_commit_recoveries: diag.schema_commit_rounds,
                 parse_failure,
                 refused_market_actions: 0,
+                parse_refused_market_actions: 0,
+                invalid_market_actions: Vec::new(),
                 refused_bundle_legs: 0,
                 cleared_non_empty_actions: false,
                 intermediate_bundle_sha256s: diag.intermediate_bundle_sha256s,
@@ -1107,6 +1144,7 @@ fn resolve_talk_model_round(
                 club_bot_baseline: None,
             })
         }
+        Some(SeatOutcome::SeatError { detail }) => Err(map_seat_error(guild, detail)),
         _ => Ok(build_no_reply_record(
             CommunicationMode::Talk,
             game_id,
@@ -1141,14 +1179,12 @@ fn resolve_act_model_round(
     diag: RoundAttemptDiagnostics,
     loaded_history_sha256: BTreeMap<String, String>,
     bot_sub: EvalActSubmission,
-    refusal_by_seat: Option<&mut BTreeMap<String, RefusalCodeCounts>>,
-    refusal_by_arm: Option<&mut BTreeMap<String, RefusalCodeCounts>>,
+    mut refusal_by_seat: Option<&mut BTreeMap<String, RefusalCodeCounts>>,
+    mut refusal_by_arm: Option<&mut BTreeMap<String, RefusalCodeCounts>>,
     wrong_part_refusals: Option<&mut WrongPartCounter>,
 ) -> Result<(EvalActSubmission, EvalDecisionRecord), EvalError> {
-    if let Some(SeatOutcome::SeatError { detail }) = outcome
-        && let Some(err) = map_prompt_prep_seat_error(detail)
-    {
-        return Err(err);
+    if let Some(SeatOutcome::SeatError { detail }) = outcome {
+        return Err(map_seat_error(guild, detail));
     }
     if diag.first_failure.is_some() {
         return Ok((
@@ -1190,14 +1226,30 @@ fn resolve_act_model_round(
                 wp.record_delivered_reply(wrong_part);
             }
             if let Some(code) = parsed.refusal_code {
-                if let Some(by_seat) = refusal_by_seat {
+                if let Some(by_seat) = refusal_by_seat.as_mut() {
                     by_seat.entry(guild.to_owned()).or_default().record(code);
+                }
+                if let Some(by_arm) = refusal_by_arm.as_mut() {
+                    by_arm
+                        .entry(arm.as_str().to_owned())
+                        .or_default()
+                        .record(code);
+                }
+            }
+            let parse_refused_market_actions =
+                u32::try_from(parsed.invalid_market_actions.len()).unwrap_or(u32::MAX);
+            if parse_refused_market_actions > 0 {
+                if let Some(by_seat) = refusal_by_seat {
+                    by_seat
+                        .entry(guild.to_owned())
+                        .or_default()
+                        .market_actions_parse_refused += u64::from(parse_refused_market_actions);
                 }
                 if let Some(by_arm) = refusal_by_arm {
                     by_arm
                         .entry(arm.as_str().to_owned())
                         .or_default()
-                        .record(code);
+                        .market_actions_parse_refused += u64::from(parse_refused_market_actions);
                 }
             }
             let parse_failure = matches!(
@@ -1225,8 +1277,11 @@ fn resolve_act_model_round(
                 completion_tokens: diag.completion_tokens,
                 wall_secs: diag.wall_secs,
                 tool_calls_used: diag.tool_calls_used,
+                schema_commit_recoveries: diag.schema_commit_rounds,
                 parse_failure,
                 refused_market_actions: 0,
+                parse_refused_market_actions,
+                invalid_market_actions: parsed.invalid_market_actions,
                 refused_bundle_legs: 0,
                 cleared_non_empty_actions: false,
                 intermediate_bundle_sha256s: diag.intermediate_bundle_sha256s,
@@ -1246,6 +1301,7 @@ fn resolve_act_model_round(
             };
             Ok((parsed.submission, rec))
         }
+        Some(SeatOutcome::SeatError { detail }) => Err(map_seat_error(guild, detail)),
         _ => Ok((
             EvalActSubmission::default(),
             build_no_reply_record(
@@ -1363,6 +1419,10 @@ fn recount_manifest_counters_from_decisions(
                     seat_counts.refused_bundles += 1;
                     arm_counts.refused_bundles += 1;
                 }
+                let parse_refused = u64::from(rec.parse_refused_market_actions)
+                    .max(u64::try_from(rec.invalid_market_actions.len()).unwrap_or(u64::MAX));
+                seat_counts.market_actions_parse_refused += parse_refused;
+                arm_counts.market_actions_parse_refused += parse_refused;
                 if rec.seat_kind == "Model" {
                     let wrong_part = rec
                         .refusal_code
@@ -1445,14 +1505,14 @@ fn validate_eval_reasoning_budgets(
         };
         if i32::try_from(budget).is_err() {
             return Err(EvalError::UnenforceableReasoningBudget(format!(
-                "seat '{}' reasoning.budget_tokens={budget} exceeds llama.cpp b11433 INT32_MAX limit",
+                "seat '{}' reasoning.budget_tokens={budget} exceeds llama.cpp INT32_MAX limit",
                 seat.guild
             )));
         }
         if let Some(reasoning) = &local.reasoning {
             if reasoning.effort == Some(ReasoningEffort::None) {
                 return Err(EvalError::UnenforceableReasoningBudget(format!(
-                    "seat '{}' sets reasoning.budget_tokens={budget} with reasoning.effort=\"none\", which disables thinking in b11433",
+                    "seat '{}' sets reasoning.budget_tokens={budget} with reasoning.effort=\"none\", which disables thinking in llama-server",
                     seat.guild
                 )));
             }
@@ -1463,14 +1523,14 @@ fn validate_eval_reasoning_budgets(
                 .and_then(serde_json::Value::as_bool);
             if enable_thinking != Some(true) {
                 return Err(EvalError::UnenforceableReasoningBudget(format!(
-                    "seat '{}' sets reasoning.budget_tokens={budget} without chat_template_kwargs.enable_thinking=true, so b11433 cannot guarantee thinking is enabled",
+                    "seat '{}' sets reasoning.budget_tokens={budget} without chat_template_kwargs.enable_thinking=true, so llama-server cannot guarantee thinking is enabled",
                     seat.guild
                 )));
             }
         }
         let Some(manifest) = serving_record else {
             return Err(EvalError::UnenforceableReasoningBudget(format!(
-                "seat '{}' sets reasoning.budget_tokens={budget} without a serving manifest verifying b11433 template thinking tags",
+                "seat '{}' sets reasoning.budget_tokens={budget} without a serving manifest verifying llama-server template thinking tags",
                 seat.guild
             )));
         };
@@ -1507,7 +1567,7 @@ fn validate_eval_reasoning_budgets(
         if reasoning_mode.eq_ignore_ascii_case("off") || reasoning_mode.eq_ignore_ascii_case("none")
         {
             return Err(EvalError::UnenforceableReasoningBudget(format!(
-                "seat '{}' sets reasoning.budget_tokens={budget} while server_settings.reasoning_mode disables reasoning in b11433",
+                "seat '{}' sets reasoning.budget_tokens={budget} while server_settings.reasoning_mode disables reasoning in llama-server",
                 seat.guild
             )));
         }
@@ -1676,8 +1736,11 @@ fn empty_clubbot_decision(
         completion_tokens: 0,
         wall_secs: None,
         tool_calls_used: 0,
+        schema_commit_recoveries: 0,
         parse_failure: false,
         refused_market_actions: 0,
+        parse_refused_market_actions: 0,
+        invalid_market_actions: Vec::new(),
         refused_bundle_legs: 0,
         cleared_non_empty_actions: false,
         intermediate_bundle_sha256s: Vec::new(),
@@ -1733,8 +1796,11 @@ fn scripted_baseline_decision(
         completion_tokens: 0,
         wall_secs: None,
         tool_calls_used: 0,
+        schema_commit_recoveries: 0,
         parse_failure: false,
         refused_market_actions: 0,
+        parse_refused_market_actions: 0,
+        invalid_market_actions: Vec::new(),
         refused_bundle_legs: 0,
         cleared_non_empty_actions: false,
         intermediate_bundle_sha256s: Vec::new(),
@@ -1950,10 +2016,10 @@ fn silent_tool_schema_sha256(communication: CommunicationMode, arm: EvalArm) -> 
     match arm {
         EvalArm::Off => None,
         EvalArm::Control => Some(canonical_tool_definition_sha256(
-            &build_silent_control_turn_orders_tool_definition(),
+            &build_discriminated_silent_control_turn_orders_tool_definition(),
         )),
         EvalArm::On => Some(canonical_tool_definition_sha256(
-            &build_silent_preview_turn_orders_tool_definition(),
+            &build_discriminated_silent_preview_turn_orders_tool_definition(),
         )),
     }
 }
@@ -2010,6 +2076,384 @@ fn opt_digest_summary(digest: Option<&str>) -> String {
         Some(d) => short_digest_prefix(d),
         None => "none".to_owned(),
     }
+}
+
+const PREFLIGHT_RAW_TOOL_CALL_ID: &str = "call_preflight_1";
+
+#[derive(Serialize)]
+struct PreflightToolCallFunction<'a> {
+    name: &'a str,
+    arguments: &'a str,
+}
+
+#[derive(Serialize)]
+struct PreflightToolCall<'a> {
+    id: &'a str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: PreflightToolCallFunction<'a>,
+}
+
+#[derive(Serialize)]
+struct PreflightChatMessage<'a> {
+    role: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<&'a [PreflightToolCall<'a>]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct PreflightApplyTemplateRequest<'a> {
+    messages: &'a [PreflightChatMessage<'a>],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_token_budget: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_budget_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<&'a BTreeMap<String, serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_reasoning: Option<bool>,
+    tools: &'a [serde_json::Value],
+}
+
+fn derive_apply_template_url_for_local(local: &LocalSeat) -> Result<String, EvalError> {
+    if let Some(origin) = local.tokenize_url.strip_suffix("/tokenize") {
+        return Ok(format!("{origin}/apply-template"));
+    }
+    if let Some(origin) = local
+        .endpoint_url
+        .strip_suffix("/v1/chat/completions")
+        .or_else(|| local.endpoint_url.strip_suffix("/chat/completions"))
+    {
+        return Ok(format!("{origin}/apply-template"));
+    }
+    Err(EvalError::PromptTemplateFailed(
+        "PROMPT_TEMPLATE_FAILED: cannot derive /apply-template URL for local seat".to_owned(),
+    ))
+}
+
+fn local_reasoning_budget_key_str(key: LocalReasoningBudgetKey) -> &'static str {
+    match key {
+        LocalReasoningBudgetKey::ThinkingTokenBudget => "thinking_token_budget",
+        LocalReasoningBudgetKey::ReasoningBudgetTokens => "reasoning_budget_tokens",
+    }
+}
+
+fn resolve_preflight_budget_fields(
+    effective_reasoning_key: &str,
+    budget: Option<u32>,
+) -> (Option<u32>, Option<u32>, Option<(&str, u32)>) {
+    match effective_reasoning_key {
+        "thinking_token_budget" => (budget, None, None),
+        "reasoning_budget_tokens" => (None, budget, None),
+        custom_key => (None, None, budget.map(|b| (custom_key, b))),
+    }
+}
+
+fn encode_preflight_request_body(
+    req: &PreflightApplyTemplateRequest<'_>,
+    custom_budget: Option<(&str, u32)>,
+    context: &str,
+) -> Result<String, EvalError> {
+    let Some((key, val)) = custom_budget else {
+        return serde_json::to_string(req)
+            .map_err(|e| EvalError::SchemaValidation(format!("{context}: {e}")));
+    };
+    let mut obj = serde_json::to_value(req)
+        .map_err(|e| EvalError::SchemaValidation(format!("{context}: {e}")))?;
+    if let Some(map) = obj.as_object_mut() {
+        map.insert(key.to_owned(), serde_json::Value::from(val));
+    }
+    serde_json::to_string(&obj).map_err(|e| EvalError::SchemaValidation(format!("{context}: {e}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_local_tool_template(
+    guild: &str,
+    local: &LocalSeat,
+    arm: EvalArm,
+    communication: CommunicationMode,
+    local_budget_key: LocalReasoningBudgetKey,
+    transport: &dyn Transport,
+    redaction_keys: &[ApiKey],
+) -> Result<(), EvalError> {
+    let tool_def = match (arm, communication) {
+        (EvalArm::Control, CommunicationMode::Talk) => {
+            build_discriminated_control_turn_orders_tool_definition()
+        }
+        (EvalArm::Control, CommunicationMode::Silent) => {
+            build_discriminated_silent_control_turn_orders_tool_definition()
+        }
+        (EvalArm::On, CommunicationMode::Talk) => {
+            build_discriminated_preview_turn_orders_tool_definition()
+        }
+        (EvalArm::On, CommunicationMode::Silent) => {
+            build_discriminated_silent_preview_turn_orders_tool_definition()
+        }
+        (EvalArm::Off, _) => return Ok(()),
+    };
+    let tool_name = tool_def["function"]["name"].as_str().ok_or_else(|| {
+        EvalError::SchemaValidation("generated tool definition missing function.name".to_owned())
+    })?;
+    let tpl_url = derive_apply_template_url_for_local(local)?;
+
+    let (local_effort, local_budget, local_kwargs, local_include_reasoning) = match &local.reasoning
+    {
+        Some(r) => (
+            r.effort.map(ReasoningEffort::as_str),
+            r.budget_tokens,
+            r.chat_template_kwargs.as_ref(),
+            Some(!r.exclude_from_transcript),
+        ),
+        None => (None, None, None, None),
+    };
+    let default_reasoning_key = local_reasoning_budget_key_str(local_budget_key);
+    let effective_reasoning_key = local
+        .reasoning
+        .as_ref()
+        .and_then(|r| r.local_reasoning_budget_key.as_deref())
+        .unwrap_or(default_reasoning_key);
+    let (thinking_token_budget, reasoning_budget_tokens, custom_budget) =
+        resolve_preflight_budget_fields(effective_reasoning_key, local_budget);
+
+    let tools_slice = std::slice::from_ref(&tool_def);
+    let init_msgs = [
+        PreflightChatMessage {
+            role: "system",
+            content: Some("Evaluation startup tool-template preflight."),
+            tool_calls: None,
+            tool_call_id: None,
+        },
+        PreflightChatMessage {
+            role: "user",
+            content: Some("Verify initial tool-enabled prompt template compilation."),
+            tool_calls: None,
+            tool_call_id: None,
+        },
+    ];
+    let init_req = PreflightApplyTemplateRequest {
+        messages: &init_msgs,
+        reasoning_effort: local_effort,
+        thinking_token_budget,
+        reasoning_budget_tokens,
+        chat_template_kwargs: local_kwargs,
+        include_reasoning: local_include_reasoning,
+        tools: tools_slice,
+    };
+    let init_body = encode_preflight_request_body(
+        &init_req,
+        custom_budget,
+        "encode initial tool-template preflight body",
+    )?;
+    let init_rendered = transport
+        .apply_template(&tpl_url, &init_body, local.timeout)
+        .map_err(|e| {
+            let safe = redact_secrets_multi_with_limit(
+                &e.to_string(),
+                redaction_keys,
+                MAX_REDACTION_SCAN_BYTES,
+            );
+            EvalError::PromptTemplateFailed(format!(
+                "PROMPT_TEMPLATE_FAILED: startup tool-template preflight rejected initial tools schema for seat '{guild}' arm '{}' ({}): {safe}",
+                arm.as_str(),
+                communication.as_str()
+            ))
+        })?;
+    if init_rendered.trim().is_empty() {
+        return Err(EvalError::PromptTemplateFailed(format!(
+            "PROMPT_TEMPLATE_FAILED: startup tool-template preflight returned empty prompt for seat '{guild}' arm '{}' ({})",
+            arm.as_str(),
+            communication.as_str()
+        )));
+    }
+
+    let effective_requires_9char = match local.tool_call_id_format {
+        ToolCallIdFormat::Auto => {
+            league_relay::model_requires_9char_alnum_tool_call_id(&local.model)
+        }
+        ToolCallIdFormat::Alnum9 => true,
+        ToolCallIdFormat::Verbatim => false,
+    };
+    let probe_tool_call_id = if effective_requires_9char {
+        league_relay::normalize_local_wire_tool_call_id(PREFLIGHT_RAW_TOOL_CALL_ID)
+    } else {
+        PREFLIGHT_RAW_TOOL_CALL_ID.to_owned()
+    };
+    let encode_multi_turn_body = |call_id: &str| -> Result<String, EvalError> {
+        let synthetic_calls = [PreflightToolCall {
+            id: call_id,
+            kind: "function",
+            function: PreflightToolCallFunction {
+                name: tool_name,
+                arguments: "{\"market_actions\":[],\"bundle\":{}}",
+            },
+        }];
+        let multi_msgs = [
+            PreflightChatMessage {
+                role: "system",
+                content: Some("Evaluation startup tool-template preflight."),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+            PreflightChatMessage {
+                role: "user",
+                content: Some("Verify multi-turn tool-call and tool-result template compilation."),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+            PreflightChatMessage {
+                role: "assistant",
+                content: Some(""),
+                tool_calls: Some(&synthetic_calls),
+                tool_call_id: None,
+            },
+            PreflightChatMessage {
+                role: "tool",
+                content: Some("{\"status\":\"ok\"}"),
+                tool_calls: None,
+                tool_call_id: Some(call_id),
+            },
+        ];
+        let multi_req = PreflightApplyTemplateRequest {
+            messages: &multi_msgs,
+            reasoning_effort: local_effort,
+            thinking_token_budget,
+            reasoning_budget_tokens,
+            chat_template_kwargs: local_kwargs,
+            include_reasoning: local_include_reasoning,
+            tools: tools_slice,
+        };
+        encode_preflight_request_body(
+            &multi_req,
+            custom_budget,
+            "encode multi-turn tool-template preflight body",
+        )
+    };
+    let multi_body = encode_multi_turn_body(&probe_tool_call_id)?;
+    let multi_rendered = match transport.apply_template(&tpl_url, &multi_body, local.timeout) {
+        Ok(rendered) => rendered,
+        Err(e) => {
+            let safe = redact_secrets_multi_with_limit(
+                &e.to_string(),
+                redaction_keys,
+                MAX_REDACTION_SCAN_BYTES,
+            );
+            let mut hint = String::new();
+            if !effective_requires_9char {
+                let norm_id =
+                    league_relay::normalize_local_wire_tool_call_id(PREFLIGHT_RAW_TOOL_CALL_ID);
+                if let Ok(diag_body) = encode_multi_turn_body(&norm_id)
+                    && let Ok(diag_rendered) =
+                        transport.apply_template(&tpl_url, &diag_body, local.timeout)
+                    && !diag_rendered.trim().is_empty()
+                {
+                    hint = match local.tool_call_id_format {
+                        ToolCallIdFormat::Auto => format!(
+                            "; remediation hint: secondary probe with 9-char alphanumeric tool_call_id '{}' succeeded, indicating the local server Jinja template enforces 9-char alphanumeric tool_call_ids while model '{}' did not match league_relay::model_requires_9char_alnum_tool_call_id (configure \"tool_call_id_format\": \"9char_alnum\" in seats.json or use a recognized model slug)",
+                            norm_id, local.model
+                        ),
+                        ToolCallIdFormat::Verbatim => format!(
+                            "; remediation hint: secondary probe with 9-char alphanumeric tool_call_id '{}' succeeded, indicating the local server Jinja template enforces 9-char alphanumeric tool_call_ids while seat '{guild}' pins \"tool_call_id_format\": \"verbatim\" (switch \"tool_call_id_format\" to \"9char_alnum\" or \"auto\" in seats.json)",
+                            norm_id
+                        ),
+                        ToolCallIdFormat::Alnum9 => String::new(),
+                    };
+                }
+            }
+            return Err(EvalError::PromptTemplateFailed(format!(
+                "PROMPT_TEMPLATE_FAILED: startup multi-turn tool-call/tool-result preflight rejected tool_call_id '{}' for seat '{guild}' arm '{}' ({}): {safe}{hint}",
+                probe_tool_call_id,
+                arm.as_str(),
+                communication.as_str()
+            )));
+        }
+    };
+    if multi_rendered.trim().is_empty() {
+        return Err(EvalError::PromptTemplateFailed(format!(
+            "PROMPT_TEMPLATE_FAILED: startup multi-turn tool-template preflight returned empty prompt for seat '{guild}' arm '{}' ({})",
+            arm.as_str(),
+            communication.as_str()
+        )));
+    }
+    Ok(())
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct PreflightProbeKey {
+    tokenize_url: String,
+    endpoint_url: String,
+    model: String,
+    reasoning_key: String,
+    arm: &'static str,
+    tool_call_id_format: &'static str,
+    effective_reasoning_key: String,
+    tool_round_max_output_tokens: Option<u32>,
+    schema_commit_max_output_tokens: Option<u32>,
+}
+
+fn preflight_local_tool_templates_for_seats(
+    seats: &[SeatSpec],
+    seat_indices: &BTreeSet<usize>,
+    arms: &[EvalArm],
+    communication: CommunicationMode,
+    serving_record: Option<&ServingManifestRecord>,
+    transport: &dyn Transport,
+    redaction_key: Option<&ApiKey>,
+) -> Result<(), EvalError> {
+    let redaction_keys: Vec<ApiKey> = redaction_key.cloned().into_iter().collect();
+    let local_budget_key = local_reasoning_budget_key_for_manifest(serving_record);
+    let default_reasoning_key = local_reasoning_budget_key_str(local_budget_key);
+    let mut seen_probes: BTreeSet<PreflightProbeKey> = BTreeSet::new();
+
+    for &idx in seat_indices {
+        let Some(seat) = seats.get(idx) else {
+            continue;
+        };
+        let SeatBackend::Local(local) = &seat.backend else {
+            continue;
+        };
+        let reasoning_key = serde_json::to_string(&local.reasoning).map_err(|e| {
+            EvalError::SchemaValidation(format!("encode local reasoning config key: {e}"))
+        })?;
+        let effective_reasoning_key = local
+            .reasoning
+            .as_ref()
+            .and_then(|r| r.local_reasoning_budget_key.as_deref())
+            .unwrap_or(default_reasoning_key);
+        for &arm in arms {
+            if !matches!(arm, EvalArm::Control | EvalArm::On) {
+                continue;
+            }
+            if !seen_probes.insert(PreflightProbeKey {
+                tokenize_url: local.tokenize_url.clone(),
+                endpoint_url: local.endpoint_url.clone(),
+                model: local.model.clone(),
+                reasoning_key: reasoning_key.clone(),
+                arm: arm.as_str(),
+                tool_call_id_format: local.tool_call_id_format.as_str(),
+                effective_reasoning_key: effective_reasoning_key.to_owned(),
+                tool_round_max_output_tokens: local.tool_round_max_output_tokens,
+                schema_commit_max_output_tokens: local.schema_commit_max_output_tokens,
+            }) {
+                continue;
+            }
+            probe_local_tool_template(
+                &seat.guild,
+                local,
+                arm,
+                communication,
+                local_budget_key,
+                transport,
+                &redaction_keys,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Run an Evaluation Mode game cleanly using `transport` (`off` or `on`; offline `NoopTransport` or
@@ -2088,13 +2532,10 @@ pub fn run_play_with_communication_and_git_sha(
     let eval_reply_wording_arm = eval_reply_wording_arm_for(communication);
     let relay_wording_arm = preview_mode.wording_arm().to_owned();
 
-    fs::create_dir_all(&opts.game_dir)
-        .map_err(|e| EvalError::Io(format!("create game_dir {}: {e}", opts.game_dir.display())))?;
-
     let setup_path = opts.game_dir.join("setup.json");
     let manifest_path = opts.game_dir.join("manifest.json");
 
-    let mut host = if setup_path.exists() {
+    let (mut host, needs_persist) = if setup_path.exists() {
         let raw_setup = fs::read_to_string(&setup_path)
             .map_err(|e| EvalError::Io(format!("read {}: {e}", setup_path.display())))?;
         let existing_setup: EvalSetupFile = serde_json::from_str(&raw_setup)
@@ -2176,13 +2617,12 @@ pub fn run_play_with_communication_and_git_sha(
             )));
         }
         host.set_engine_commit(&crate_git_sha)?;
-        host
+        (host, false)
     } else if dir_has_eval_save_or_seal(&opts.game_dir)? {
         let mut host =
             EvalHost::fork_duplicate_from_game_dir(&opts.game_dir, TableId(opts.table_id))?;
         host.set_engine_commit(&crate_git_sha)?;
-        persist_eval_game_state(&host, &opts.game_dir)?;
-        host
+        (host, true)
     } else {
         let bot_tie_seed = draw_os_bot_tie_seed()?;
         let mut host = EvalHost::from_standard_setup_with_model_seats(
@@ -2193,8 +2633,7 @@ pub fn run_play_with_communication_and_git_sha(
             &suppress_regent_seats,
         )?;
         host.set_engine_commit(&crate_git_sha)?;
-        persist_eval_game_state(&host, &opts.game_dir)?;
-        host
+        (host, true)
     };
 
     let (has_regents, seat_regents) = seat_regent_flags(&host, &seats_file);
@@ -2204,6 +2643,23 @@ pub fn run_play_with_communication_and_git_sha(
         &has_regents,
         &seats_file,
     )?;
+
+    let all_seat_indices: BTreeSet<usize> = (0..seats_file.seats.len()).collect();
+    preflight_local_tool_templates_for_seats(
+        &seats_file.seats,
+        &all_seat_indices,
+        &[opts.arm],
+        communication,
+        serving_record.as_ref(),
+        transport,
+        redaction_key,
+    )?;
+
+    fs::create_dir_all(&opts.game_dir)
+        .map_err(|e| EvalError::Io(format!("create game_dir {}: {e}", opts.game_dir.display())))?;
+    if needs_persist {
+        persist_eval_game_state(&host, &opts.game_dir)?;
+    }
 
     let setup_record = EvalSetupFile {
         game_id: host.game_id().to_owned(),
@@ -2288,6 +2744,7 @@ pub fn run_play_with_communication_and_git_sha(
             .with_response_format(Some(response_format.clone()))
             .with_preview_tool(preview_mode)
             .with_eval_mode(true)
+            .with_schema_profile(SchemaProfile::Discriminated)
             .with_local_reasoning_budget_key(eval_budget_key)
             .with_allowed_vm_hosts(opts.allowed_vm_hosts.clone());
 
@@ -2439,6 +2896,7 @@ pub fn run_play_with_communication_and_git_sha(
         .with_response_format(Some(response_format.clone()))
         .with_preview_tool(preview_mode)
         .with_eval_mode(true)
+        .with_schema_profile(SchemaProfile::Discriminated)
         .with_silent_market(communication == CommunicationMode::Silent)
         .with_local_reasoning_budget_key(eval_budget_key)
         .with_allowed_vm_hosts(opts.allowed_vm_hosts.clone());
@@ -2875,8 +3333,10 @@ pub fn run_branch_with_communication_and_git_sha(
     validate_eval_reasoning_budgets(&seats_file, serving_record.as_ref())?;
     let serving_env_snapshot = capture_serving_env_snapshot()?;
 
-    for (prefix, _, target_out_dir) in &targets {
+    let mut focal_seat_indices = BTreeSet::new();
+    for (prefix, focal_spec, target_out_dir) in &targets {
         verify_branch_target_no_model_regent(prefix, &seats_file)?;
+        focal_seat_indices.insert(resolve_focal_seat(&seats_file, focal_spec)?);
         for &arm in &opts.arms {
             ensure_arm_dir_empty(&target_out_dir.join(arm.as_str()))?;
         }
@@ -2888,6 +3348,15 @@ pub fn run_branch_with_communication_and_git_sha(
             summary_path.display()
         )));
     }
+    preflight_local_tool_templates_for_seats(
+        &seats_file.seats,
+        &focal_seat_indices,
+        &opts.arms,
+        communication,
+        serving_record.as_ref(),
+        transport,
+        redaction_key,
+    )?;
 
     let mut all_outcomes = Vec::new();
     let mut seat_regents = BTreeMap::new();
@@ -3366,6 +3835,7 @@ fn branch_one_target(
                 .with_response_format(Some(response_format.clone()))
                 .with_preview_tool(preview_mode)
                 .with_eval_mode(true)
+                .with_schema_profile(SchemaProfile::Discriminated)
                 .with_silent_market(communication == CommunicationMode::Silent)
                 .with_local_reasoning_budget_key(local_reasoning_budget_key_for_manifest(
                     serving_record,
@@ -4500,15 +4970,36 @@ mod tests {
         );
         assert!(map_prompt_prep_seat_error("OTHER: q").is_none());
 
-        let summary_ok = TurnSummary {
+        let summary_other_err = TurnSummary {
             reports: vec![league_relay::SeatReport {
                 guild: "Foundry".to_owned(),
                 outcome: SeatOutcome::SeatError {
-                    detail: "OTHER: q".to_owned(),
+                    detail: "seat worker panicked: simulated panic".to_owned(),
                 },
             }],
         };
-        assert!(check_turn_summary_prompt_telemetry(&summary_ok).is_ok());
+        let other_err = match check_turn_summary_prompt_telemetry(&summary_other_err) {
+            Err(e) => e,
+            Ok(()) => panic!("non-prompt SeatError must fail closed"),
+        };
+        assert_eq!(other_err.code(), "EVAL_IO");
+        assert_eq!(other_err.exit_code(), crate::EXIT_RUNTIME_ERROR);
+
+        let summary_lock_err = TurnSummary {
+            reports: vec![league_relay::SeatReport {
+                guild: "Foundry".to_owned(),
+                outcome: SeatOutcome::SeatError {
+                    detail: "per-game turn lock relay/turn.lock was deleted or replaced while turn was running (gone); never delete relay/turn.lock".to_owned(),
+                },
+            }],
+        };
+        let lock_err = match check_turn_summary_prompt_telemetry(&summary_lock_err) {
+            Err(e) => e,
+            Ok(()) => panic!("lock-compromised SeatError must fail closed"),
+        };
+        assert_eq!(lock_err.code(), "TURN_LOCKED");
+        assert_eq!(lock_err.exit_code(), crate::EXIT_TURN_LOCKED);
+
         let summary_err = TurnSummary {
             reports: vec![league_relay::SeatReport {
                 guild: "Foundry".to_owned(),
@@ -4524,6 +5015,166 @@ mod tests {
                 .map(EvalError::code),
             Some("PROMPT_TOKENIZE_FAILED")
         );
+    }
+
+    #[test]
+    fn missing_scratchpad_schema_error_records_reply_schema_invalid_and_seat_error_fails_closed() {
+        let missing_reason = "structured output missing required string property `notes`";
+        assert!(is_relay_schema_or_json_error(missing_reason));
+
+        let diag_missing = RoundAttemptDiagnostics {
+            attempts: 2,
+            first_failure: Some(FirstAttemptFailure {
+                reason: missing_reason.to_owned(),
+                is_schema_or_json: is_relay_schema_or_json_error(missing_reason),
+                discarded_raw_reply: Some(
+                    r#"{"messages":[],"market_actions":[],"bundle":{}}"#.to_owned(),
+                ),
+                ..FirstAttemptFailure::default()
+            }),
+            ..RoundAttemptDiagnostics::default()
+        };
+        let no_reply_outcome = SeatOutcome::NoReply {
+            calls_path: PathBuf::from("relay/calls.jsonl"),
+            request_body_sha256: "00".repeat(32),
+        };
+        let mut whispers = BTreeMap::new();
+        let mut by_seat = BTreeMap::new();
+        let mut by_arm = BTreeMap::new();
+        let mut wp = WrongPartCounter::default();
+        let talk_rec = must_ok(
+            resolve_talk_model_round(
+                "g_schema",
+                1,
+                1,
+                0,
+                "Foundry",
+                EvalArm::Off,
+                true,
+                &["Foundry".to_owned()],
+                Some(&no_reply_outcome),
+                diag_missing,
+                &mut whispers,
+                &mut by_seat,
+                &mut by_arm,
+                &mut wp,
+            ),
+            "resolve talk missing scratchpad no_reply",
+        );
+        assert!(talk_rec.no_reply);
+        assert!(talk_rec.parse_failure);
+        assert_eq!(
+            talk_rec.refusal_code.as_deref(),
+            Some("REPLY_SCHEMA_INVALID")
+        );
+        assert_eq!(by_seat["Foundry"].reply_schema_invalid, 1);
+
+        let diag_missing_act = RoundAttemptDiagnostics {
+            attempts: 2,
+            first_failure: Some(FirstAttemptFailure {
+                reason: missing_reason.to_owned(),
+                is_schema_or_json: is_relay_schema_or_json_error(missing_reason),
+                discarded_raw_reply: Some(r#"{"market_actions":[],"bundle":{}}"#.to_owned()),
+                ..FirstAttemptFailure::default()
+            }),
+            ..RoundAttemptDiagnostics::default()
+        };
+        let cost_over_outcome = SeatOutcome::CostOverEstimateRefused {
+            calls_path: PathBuf::from("relay/calls.jsonl"),
+            request_body_sha256: "11".repeat(32),
+        };
+        let (act_sub, act_rec) = must_ok(
+            resolve_act_model_round(
+                CommunicationMode::Silent,
+                "g_schema",
+                1,
+                1,
+                0,
+                "Foundry",
+                EvalArm::On,
+                true,
+                Some(&cost_over_outcome),
+                diag_missing_act,
+                BTreeMap::new(),
+                EvalActSubmission::default(),
+                Some(&mut by_seat),
+                Some(&mut by_arm),
+                Some(&mut wp),
+            ),
+            "resolve act missing scratchpad no_reply",
+        );
+        assert_eq!(act_sub, EvalActSubmission::default());
+        assert!(act_rec.no_reply);
+        assert!(act_rec.parse_failure);
+        assert_eq!(
+            act_rec.refusal_code.as_deref(),
+            Some("REPLY_SCHEMA_INVALID")
+        );
+
+        // Non-prompt SeatError must fail closed in both talk and act resolution, even if
+        // `diag.first_failure.is_some()`.
+        let diag_with_prior_fail = || RoundAttemptDiagnostics {
+            attempts: 1,
+            first_failure: Some(FirstAttemptFailure {
+                reason: "timeout".to_owned(),
+                is_schema_or_json: false,
+                ..FirstAttemptFailure::default()
+            }),
+            ..RoundAttemptDiagnostics::default()
+        };
+        let lock_seat_err = SeatOutcome::SeatError {
+            detail: "TURN_LOCKED: lock relay/turn.lock held by pid=42".to_owned(),
+        };
+        let panic_seat_err = SeatOutcome::SeatError {
+            detail: "seat worker panicked: arithmetic overflow".to_owned(),
+        };
+
+        let talk_lock_res = resolve_talk_model_round(
+            "g_err",
+            1,
+            1,
+            0,
+            "Foundry",
+            EvalArm::Off,
+            false,
+            &["Foundry".to_owned()],
+            Some(&lock_seat_err),
+            diag_with_prior_fail(),
+            &mut whispers,
+            &mut by_seat,
+            &mut by_arm,
+            &mut wp,
+        );
+        let err_tl = match talk_lock_res {
+            Err(e) => e,
+            Ok(_) => panic!("talk TurnLocked SeatError must fail closed"),
+        };
+        assert_eq!(err_tl.code(), "TURN_LOCKED");
+        assert_eq!(err_tl.exit_code(), crate::EXIT_TURN_LOCKED);
+
+        let act_panic_res = resolve_act_model_round(
+            CommunicationMode::Talk,
+            "g_err",
+            1,
+            1,
+            0,
+            "Foundry",
+            EvalArm::Control,
+            false,
+            Some(&panic_seat_err),
+            diag_with_prior_fail(),
+            BTreeMap::new(),
+            EvalActSubmission::default(),
+            None,
+            None,
+            None,
+        );
+        let err_ap = match act_panic_res {
+            Err(e) => e,
+            Ok(_) => panic!("act panic SeatError must fail closed"),
+        };
+        assert_eq!(err_ap.code(), "EVAL_IO");
+        assert_eq!(err_ap.exit_code(), crate::EXIT_RUNTIME_ERROR);
     }
 
     #[test]
@@ -4594,5 +5245,732 @@ mod tests {
             "leftover seq temp files: {leftovers:?}"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_round_attempt_diagnostics_fails_closed_on_corrupt_sidecars_and_non_json_http_200() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let run_root = std::env::temp_dir().join(format!(
+            "ml_eval_sidecar_fail_closed_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&run_root);
+        let seats_dir = run_root.join("relay/seats");
+        must_ok(fs::create_dir_all(&seats_dir), "mkdir seats");
+
+        let calls_path = run_root.join("relay/calls.jsonl");
+        let row = call_log_row_for_test("01", Round::Act, "Foundry", 1, "OK", None, None, "res-1");
+        must_ok(fs::write(&calls_path, format!("{row}\n")), "write calls");
+
+        let tool_path = seats_dir.join("Foundry.day-01-act.tool-round-0.json");
+        must_ok(
+            fs::write(&tool_path, b"{corrupt"),
+            "write corrupt tool sidecar",
+        );
+        let tool_err = match read_round_attempt_diagnostics(
+            &run_root,
+            &calls_path,
+            0,
+            "01",
+            Round::Act,
+            0,
+            "Foundry",
+            CommunicationMode::Talk,
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("corrupt tool-round sidecar must fail closed"),
+        };
+        assert_eq!(tool_err.code(), "EVAL_IO");
+        must_ok(fs::remove_file(&tool_path), "remove corrupt tool sidecar");
+
+        let http_path = seats_dir.join("Foundry.day-01-act.http-reply-round-0-attempt-1.json");
+        must_ok(
+            fs::write(&http_path, b"{corrupt"),
+            "write corrupt http sidecar",
+        );
+        let http_err = match read_round_attempt_diagnostics(
+            &run_root,
+            &calls_path,
+            0,
+            "01",
+            Round::Act,
+            0,
+            "Foundry",
+            CommunicationMode::Talk,
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("corrupt http-reply sidecar must fail closed"),
+        };
+        assert_eq!(http_err.code(), "EVAL_IO");
+
+        let make_http_rec = |status: u16, is_late: bool, body: &str| SavedHttpReplyRecord {
+            day: "01".to_owned(),
+            round: Round::Act,
+            guild: "Foundry".to_owned(),
+            run_id: "r1".to_owned(),
+            reservation_id: "res-1".to_owned(),
+            request_body_sha256: "req".to_owned(),
+            round_index: 0,
+            attempt: 1,
+            status,
+            is_late,
+            body_redacted: false,
+            redacted_secret_field_paths: Vec::new(),
+            body_sha256: sha256_hex(body.as_bytes()),
+            body: body.to_owned(),
+            prompt_token_ids_sha256: Some("abc".to_owned()),
+            prompt_token_ids_count: Some(1),
+            prompt_token_ids_source: Some("server_tokenize".to_owned()),
+            prompt_token_ids_template_check: Some("double_apply_template_byte_equal".to_owned()),
+        };
+
+        let non_json_200 = make_http_rec(200, false, "<html>bad gateway</html>");
+        must_ok(
+            fs::write(
+                &http_path,
+                must_ok(serde_json::to_vec(&non_json_200), "ser non-json 200"),
+            ),
+            "write non-json 200 sidecar",
+        );
+        let body_err = match read_round_attempt_diagnostics(
+            &run_root,
+            &calls_path,
+            0,
+            "01",
+            Round::Act,
+            0,
+            "Foundry",
+            CommunicationMode::Talk,
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("non-late HTTP 200 non-JSON body must fail closed"),
+        };
+        assert_eq!(body_err.code(), "MISSING_REPLY_TELEMETRY");
+
+        let late_non_json = make_http_rec(200, true, "<html>late</html>");
+        must_ok(
+            fs::write(
+                &http_path,
+                must_ok(serde_json::to_vec(&late_non_json), "ser late non-json"),
+            ),
+            "write late non-json sidecar",
+        );
+        let _ = must_ok(
+            read_round_attempt_diagnostics(
+                &run_root,
+                &calls_path,
+                0,
+                "01",
+                Round::Act,
+                0,
+                "Foundry",
+                CommunicationMode::Talk,
+            ),
+            "late HTTP 200 sidecar should be ignored",
+        );
+
+        let err_json_200 = make_http_rec(200, false, r#"{"error":{"message":"server busy"}}"#);
+        must_ok(
+            fs::write(
+                &http_path,
+                must_ok(serde_json::to_vec(&err_json_200), "ser err json 200"),
+            ),
+            "write json error 200 sidecar",
+        );
+        let _ = must_ok(
+            read_round_attempt_diagnostics(
+                &run_root,
+                &calls_path,
+                0,
+                "01",
+                Round::Act,
+                0,
+                "Foundry",
+                CommunicationMode::Talk,
+            ),
+            "JSON error HTTP 200 payload should skip telemetry",
+        );
+
+        let _ = fs::remove_dir_all(&run_root);
+    }
+
+    #[test]
+    fn preflight_local_tool_templates_includes_model_in_key_and_emits_9char_remediation_hint() {
+        struct Secondary9CharHintTransport {
+            seen_tool_call_ids: std::sync::Mutex<Vec<String>>,
+        }
+        impl Transport for Secondary9CharHintTransport {
+            fn post_chat_completions(
+                &self,
+                _url: &str,
+                _body: &str,
+                _timeout: Duration,
+            ) -> Result<RawHttpResponse, TransportError> {
+                Err(TransportError::Network(
+                    "unused in template preflight".to_owned(),
+                ))
+            }
+
+            fn apply_template(
+                &self,
+                _apply_template_url: &str,
+                body: &str,
+                _timeout: Duration,
+            ) -> Result<String, TransportError> {
+                let v: serde_json::Value = serde_json::from_str(body)
+                    .map_err(|e| TransportError::Network(format!("invalid json: {e}")))?;
+                if let Some(cid) = v["messages"].as_array().and_then(|msgs| {
+                    msgs.iter()
+                        .find_map(|m| m.get("tool_call_id").and_then(serde_json::Value::as_str))
+                }) {
+                    must_ok(self.seen_tool_call_ids.lock(), "lock seen_tool_call_ids")
+                        .push(cid.to_owned());
+                    if !league_relay::is_valid_local_wire_tool_call_id(cid) {
+                        return Err(TransportError::Network(
+                            "HTTP 400: Tool call IDs should be alphanumeric strings with length 9"
+                                .to_owned(),
+                        ));
+                    }
+                }
+                Ok(format!("TEMPLATED:{body}"))
+            }
+        }
+
+        let make_local_seat = |guild: &str, model: &str| SeatSpec {
+            guild: guild.to_owned(),
+            backend: SeatBackend::Local(LocalSeat {
+                base_url: "http://127.0.0.1:18080/v1".to_owned(),
+                endpoint_url: "http://127.0.0.1:18080/v1/chat/completions".to_owned(),
+                tokenize_url: "http://127.0.0.1:18080/tokenize".to_owned(),
+                host: "127.0.0.1".to_owned(),
+                model: model.to_owned(),
+                temperature: 0.0,
+                max_output_tokens: 512,
+                tool_round_max_output_tokens: None,
+                schema_commit_max_output_tokens: None,
+                timeout: Duration::from_secs(5),
+                max_gpu_secs_per_call: 10.0,
+                reasoning: None,
+                tool_call_id_format: league_relay::ToolCallIdFormat::default(),
+            }),
+            scratchpad: None,
+        };
+
+        // Two distinct models behind the same shared URL must both be probed; seat 1 rejects
+        // `call_preflight_1`, succeeds on secondary 9-char check, and emits remediation hint.
+        let seats_distinct = vec![
+            make_local_seat("Foundry", "mistralai/Mistral-Nemo-Base"),
+            make_local_seat("Quarry", "custom/my-finetuned-model"),
+        ];
+        let seat_indices = BTreeSet::from([0_usize, 1_usize]);
+        let tx = Secondary9CharHintTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+        };
+        let err = match preflight_local_tool_templates_for_seats(
+            &seats_distinct,
+            &seat_indices,
+            &[EvalArm::On],
+            CommunicationMode::Talk,
+            None,
+            &tx,
+            None,
+        ) {
+            Err(e) => e,
+            Ok(()) => panic!("non-Mistral slug requiring 9-char tool_call_id must fail preflight"),
+        };
+        assert_eq!(err.code(), "PROMPT_TEMPLATE_FAILED");
+        let msg = err.to_string();
+        assert!(msg.contains("9-char alphanumeric"), "{msg}");
+        assert!(
+            msg.contains("model_requires_9char_alnum_tool_call_id"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("\"tool_call_id_format\": \"9char_alnum\""),
+            "{msg}"
+        );
+        let expected_norm =
+            league_relay::normalize_local_wire_tool_call_id(PREFLIGHT_RAW_TOOL_CALL_ID);
+        let seen = must_ok(tx.seen_tool_call_ids.lock(), "lock seen_tool_call_ids");
+        assert_eq!(
+            *seen,
+            vec![
+                expected_norm.clone(),
+                PREFLIGHT_RAW_TOOL_CALL_ID.to_owned(),
+                expected_norm.clone(),
+            ]
+        );
+        drop(seen);
+
+        // Two seats sharing the exact same URL, reasoning, AND model deduplicate to 1 probe.
+        let seats_same = vec![
+            make_local_seat("Foundry", "mistralai/Mistral-Nemo-Base"),
+            make_local_seat("Quarry", "mistralai/Mistral-Nemo-Base"),
+        ];
+        let tx_same = Secondary9CharHintTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+        };
+        must_ok(
+            preflight_local_tool_templates_for_seats(
+                &seats_same,
+                &seat_indices,
+                &[EvalArm::On],
+                CommunicationMode::Talk,
+                None,
+                &tx_same,
+                None,
+            ),
+            "identical model/url/reasoning should deduplicate cleanly",
+        );
+        let seen_same = must_ok(tx_same.seen_tool_call_ids.lock(), "lock seen_same");
+        assert_eq!(*seen_same, vec![expected_norm]);
+    }
+
+    #[test]
+    fn preflight_local_tool_templates_honors_tool_call_id_format_and_budget_key_override() {
+        struct Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex<Vec<String>>,
+            seen_bodies: std::sync::Mutex<Vec<String>>,
+        }
+        impl Transport for Recording9CharTransport {
+            fn post_chat_completions(
+                &self,
+                _url: &str,
+                _body: &str,
+                _timeout: Duration,
+            ) -> Result<RawHttpResponse, TransportError> {
+                Err(TransportError::Network(
+                    "unused in template preflight".to_owned(),
+                ))
+            }
+
+            fn apply_template(
+                &self,
+                _apply_template_url: &str,
+                body: &str,
+                _timeout: Duration,
+            ) -> Result<String, TransportError> {
+                must_ok(self.seen_bodies.lock(), "lock seen_bodies").push(body.to_owned());
+                let v: serde_json::Value = serde_json::from_str(body)
+                    .map_err(|e| TransportError::Network(format!("invalid json: {e}")))?;
+                if let Some(cid) = v["messages"].as_array().and_then(|msgs| {
+                    msgs.iter()
+                        .find_map(|m| m.get("tool_call_id").and_then(serde_json::Value::as_str))
+                }) {
+                    must_ok(self.seen_tool_call_ids.lock(), "lock seen_tool_call_ids")
+                        .push(cid.to_owned());
+                    if !league_relay::is_valid_local_wire_tool_call_id(cid) {
+                        return Err(TransportError::Network(
+                            "HTTP 400: Tool call IDs should be alphanumeric strings with length 9"
+                                .to_owned(),
+                        ));
+                    }
+                }
+                Ok(format!("TEMPLATED:{body}"))
+            }
+        }
+
+        let make_local_seat =
+            |guild: &str,
+             model: &str,
+             fmt: ToolCallIdFormat,
+             reasoning: Option<league_relay::SeatReasoningConfig>| {
+                SeatSpec {
+                    guild: guild.to_owned(),
+                    backend: SeatBackend::Local(LocalSeat {
+                        base_url: "http://127.0.0.1:18080/v1".to_owned(),
+                        endpoint_url: "http://127.0.0.1:18080/v1/chat/completions".to_owned(),
+                        tokenize_url: "http://127.0.0.1:18080/tokenize".to_owned(),
+                        host: "127.0.0.1".to_owned(),
+                        model: model.to_owned(),
+                        temperature: 0.0,
+                        max_output_tokens: 512,
+                        tool_round_max_output_tokens: None,
+                        schema_commit_max_output_tokens: None,
+                        timeout: Duration::from_secs(5),
+                        max_gpu_secs_per_call: 10.0,
+                        reasoning,
+                        tool_call_id_format: fmt,
+                    }),
+                    scratchpad: None,
+                }
+            };
+
+        let expected_norm =
+            league_relay::normalize_local_wire_tool_call_id(PREFLIGHT_RAW_TOOL_CALL_ID);
+
+        // 1. `ToolCallIdFormat::Alnum9` on an unrecognized custom slug passes preflight cleanly.
+        let alnum9_custom = vec![make_local_seat(
+            "Foundry",
+            "custom/my-finetuned-model",
+            ToolCallIdFormat::Alnum9,
+            None,
+        )];
+        let tx_alnum9 = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        must_ok(
+            preflight_local_tool_templates_for_seats(
+                &alnum9_custom,
+                &BTreeSet::from([0_usize]),
+                &[EvalArm::On],
+                CommunicationMode::Talk,
+                None,
+                &tx_alnum9,
+                None,
+            ),
+            "ToolCallIdFormat::Alnum9 on custom/my-finetuned-model must pass preflight",
+        );
+        assert_eq!(
+            *must_ok(tx_alnum9.seen_tool_call_ids.lock(), "lock alnum9 ids"),
+            vec![expected_norm.clone()]
+        );
+
+        // 2. `seen_probes` distinguishes `ToolCallIdFormat` on identical endpoint/model/reasoning.
+        let distinct_formats = vec![
+            make_local_seat(
+                "Foundry",
+                "mistralai/Mistral-Nemo-Base",
+                ToolCallIdFormat::Auto,
+                None,
+            ),
+            make_local_seat(
+                "Quarry",
+                "mistralai/Mistral-Nemo-Base",
+                ToolCallIdFormat::Alnum9,
+                None,
+            ),
+        ];
+        let tx_distinct = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        must_ok(
+            preflight_local_tool_templates_for_seats(
+                &distinct_formats,
+                &BTreeSet::from([0_usize, 1_usize]),
+                &[EvalArm::On],
+                CommunicationMode::Talk,
+                None,
+                &tx_distinct,
+                None,
+            ),
+            "distinct ToolCallIdFormat values must not collapse in seen_probes",
+        );
+        assert_eq!(
+            *must_ok(tx_distinct.seen_tool_call_ids.lock(), "lock distinct ids"),
+            vec![expected_norm.clone(), expected_norm.clone()]
+        );
+
+        // 2b. `seen_probes` also separates `Alnum9` from `Auto` on the same custom slug so seat 1
+        //     still gets probed with raw `call_preflight_1` and fails fast.
+        let custom_alnum9_then_auto = vec![
+            make_local_seat(
+                "Foundry",
+                "custom/my-finetuned-model",
+                ToolCallIdFormat::Alnum9,
+                None,
+            ),
+            make_local_seat(
+                "Quarry",
+                "custom/my-finetuned-model",
+                ToolCallIdFormat::Auto,
+                None,
+            ),
+        ];
+        let tx_mixed_custom = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        let mixed_err = match preflight_local_tool_templates_for_seats(
+            &custom_alnum9_then_auto,
+            &BTreeSet::from([0_usize, 1_usize]),
+            &[EvalArm::On],
+            CommunicationMode::Talk,
+            None,
+            &tx_mixed_custom,
+            None,
+        ) {
+            Err(e) => e,
+            Ok(()) => {
+                panic!("seat 1 with Auto on custom slug must not be deduplicated by seat 0 Alnum9")
+            }
+        };
+        assert_eq!(mixed_err.code(), "PROMPT_TEMPLATE_FAILED");
+        assert_eq!(
+            *must_ok(
+                tx_mixed_custom.seen_tool_call_ids.lock(),
+                "lock mixed custom ids"
+            ),
+            vec![
+                expected_norm.clone(),
+                PREFLIGHT_RAW_TOOL_CALL_ID.to_owned(),
+                expected_norm.clone(),
+            ]
+        );
+
+        // 3. `ToolCallIdFormat::Verbatim` forces raw tool_call_id even on a Mistral-family slug,
+        //    runs the secondary 9-char diagnostic probe, and emits a Verbatim-tailored hint.
+        let verbatim_mistral = vec![make_local_seat(
+            "Foundry",
+            "mistralai/Mistral-Nemo-Base",
+            ToolCallIdFormat::Verbatim,
+            None,
+        )];
+        let tx_verbatim = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        let verbatim_err = match preflight_local_tool_templates_for_seats(
+            &verbatim_mistral,
+            &BTreeSet::from([0_usize]),
+            &[EvalArm::On],
+            CommunicationMode::Talk,
+            None,
+            &tx_verbatim,
+            None,
+        ) {
+            Err(e) => e,
+            Ok(()) => panic!("ToolCallIdFormat::Verbatim must send raw tool_call_id and fail"),
+        };
+        let verbatim_msg = verbatim_err.to_string();
+        assert!(
+            verbatim_msg.contains("\"tool_call_id_format\": \"verbatim\""),
+            "{verbatim_msg}"
+        );
+        assert!(
+            !verbatim_msg.contains("model_requires_9char_alnum_tool_call_id"),
+            "{verbatim_msg}"
+        );
+        assert_eq!(
+            *must_ok(tx_verbatim.seen_tool_call_ids.lock(), "lock verbatim ids"),
+            vec![PREFLIGHT_RAW_TOOL_CALL_ID.to_owned(), expected_norm]
+        );
+
+        // 4. `local.reasoning.local_reasoning_budget_key` overrides the default budget key in
+        //    preflight payloads (both standard and custom key names).
+        let seats_budget_keys = vec![
+            make_local_seat(
+                "Foundry",
+                "custom/my-finetuned-model",
+                ToolCallIdFormat::Alnum9,
+                Some(league_relay::SeatReasoningConfig {
+                    effort: None,
+                    budget_tokens: Some(256),
+                    local_reasoning_budget_key: Some("custom_thinking_cap".to_owned()),
+                    chat_template_kwargs: None,
+                    exclude_from_transcript: false,
+                }),
+            ),
+            make_local_seat(
+                "Quarry",
+                "custom/my-finetuned-model",
+                ToolCallIdFormat::Alnum9,
+                Some(league_relay::SeatReasoningConfig {
+                    effort: None,
+                    budget_tokens: Some(256),
+                    local_reasoning_budget_key: Some("reasoning_budget_tokens".to_owned()),
+                    chat_template_kwargs: None,
+                    exclude_from_transcript: false,
+                }),
+            ),
+        ];
+        let tx_budget = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        must_ok(
+            preflight_local_tool_templates_for_seats(
+                &seats_budget_keys,
+                &BTreeSet::from([0_usize, 1_usize]),
+                &[EvalArm::On],
+                CommunicationMode::Talk,
+                None,
+                &tx_budget,
+                None,
+            ),
+            "budget key overrides must probe cleanly",
+        );
+        let bodies = must_ok(tx_budget.seen_bodies.lock(), "lock budget bodies");
+        assert_eq!(bodies.len(), 4);
+        for (idx, body) in bodies.iter().enumerate() {
+            let parsed: serde_json::Value = must_ok(serde_json::from_str(body), "parse body");
+            if idx < 2 {
+                assert_eq!(parsed["custom_thinking_cap"], serde_json::json!(256));
+                assert!(parsed.get("thinking_token_budget").is_none());
+                assert!(parsed.get("reasoning_budget_tokens").is_none());
+            } else {
+                assert_eq!(parsed["reasoning_budget_tokens"], serde_json::json!(256));
+                assert!(parsed.get("thinking_token_budget").is_none());
+                assert!(parsed.get("custom_thinking_cap").is_none());
+            }
+        }
+
+        // 5. Distinct `(tool_round_max_output_tokens, schema_commit_max_output_tokens)` values
+        //    produce distinct `PreflightProbeKey` entries instead of collapsing in `seen_probes`.
+        let mut seat_cap_a = make_local_seat(
+            "Foundry",
+            "mistralai/Mistral-Nemo-Base",
+            ToolCallIdFormat::Auto,
+            None,
+        );
+        let mut seat_cap_b = make_local_seat(
+            "Quarry",
+            "mistralai/Mistral-Nemo-Base",
+            ToolCallIdFormat::Auto,
+            None,
+        );
+        if let SeatBackend::Local(ref mut local) = seat_cap_a.backend {
+            local.tool_round_max_output_tokens = Some(1024);
+        }
+        if let SeatBackend::Local(ref mut local) = seat_cap_b.backend {
+            local.tool_round_max_output_tokens = Some(2048);
+            local.schema_commit_max_output_tokens = Some(512);
+        }
+        let tx_caps = Recording9CharTransport {
+            seen_tool_call_ids: std::sync::Mutex::new(Vec::new()),
+            seen_bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        must_ok(
+            preflight_local_tool_templates_for_seats(
+                &[seat_cap_a, seat_cap_b],
+                &BTreeSet::from([0_usize, 1_usize]),
+                &[EvalArm::On],
+                CommunicationMode::Talk,
+                None,
+                &tx_caps,
+                None,
+            ),
+            "distinct token-cap seats must probe cleanly",
+        );
+        assert_eq!(
+            must_ok(tx_caps.seen_bodies.lock(), "lock cap bodies").len(),
+            4
+        );
+    }
+
+    #[test]
+    fn schema_commit_rounds_persists_on_decision_and_omits_when_zero() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let run_root = std::env::temp_dir().join(format!(
+            "ml_eval_schema_commit_diag_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&run_root);
+        must_ok(fs::create_dir_all(run_root.join("relay")), "mkdir relay");
+        must_ok(
+            fs::create_dir_all(run_root.join("from-seat")),
+            "mkdir from-seat",
+        );
+
+        let calls_path = run_root.join("relay/calls.jsonl");
+        let rows = [
+            call_log_row_for_test(
+                "01",
+                Round::Act,
+                "Foundry",
+                1,
+                "TOOL_CALL",
+                None,
+                None,
+                "r0",
+            ),
+            call_log_row_for_test(
+                "01",
+                Round::Act,
+                "Foundry",
+                1,
+                "SCHEMA_COMMIT",
+                None,
+                None,
+                "r1",
+            ),
+            call_log_row_for_test("01", Round::Act, "Foundry", 1, "OK", None, None, "r2"),
+        ];
+        must_ok(
+            fs::write(
+                &calls_path,
+                format!("{}\n{}\n{}\n", rows[0], rows[1], rows[2]),
+            ),
+            "write calls",
+        );
+
+        let diag = must_ok(
+            read_round_attempt_diagnostics(
+                &run_root,
+                &calls_path,
+                0,
+                "01",
+                Round::Act,
+                0,
+                "Foundry",
+                CommunicationMode::Talk,
+            ),
+            "read diag with SCHEMA_COMMIT",
+        );
+        assert_eq!(diag.schema_commit_rounds, 1);
+
+        let from_seat = run_root.join("from-seat/day-01-act-Foundry.md");
+        must_ok(
+            fs::write(
+                &from_seat,
+                r#"{"messages":[],"market_actions":[],"bundle":{}}"#,
+            ),
+            "write from-seat",
+        );
+        let outcome = SeatOutcome::Delivered {
+            attempts: 3,
+            from_seat_path: from_seat,
+            transcript_path: run_root.join("relay/seats/Foundry.jsonl"),
+            calls_path,
+            request_body_sha256: "req".to_owned(),
+            reply_sha256: "ok".to_owned(),
+        };
+        let (_sub, rec) = must_ok(
+            resolve_act_model_round(
+                CommunicationMode::Talk,
+                "g-sc",
+                1,
+                1,
+                0,
+                "Foundry",
+                EvalArm::Control,
+                false,
+                Some(&outcome),
+                diag,
+                BTreeMap::new(),
+                EvalActSubmission::default(),
+                None,
+                None,
+                None,
+            ),
+            "resolve act with schema_commit",
+        );
+        assert_eq!(rec.schema_commit_recoveries, 1);
+        let json_non_zero = must_ok(serde_json::to_string(&rec), "ser non-zero schema_commit");
+        assert!(json_non_zero.contains("\"schema_commit_recoveries\":1"));
+
+        let bot_rec = empty_clubbot_decision(
+            CommunicationMode::Talk,
+            "g-sc",
+            1,
+            1,
+            Round::Act,
+            1,
+            "Quarry",
+            EvalArm::Control,
+            BTreeMap::new(),
+            None,
+        );
+        assert_eq!(bot_rec.schema_commit_recoveries, 0);
+        let json_zero = must_ok(serde_json::to_string(&bot_rec), "ser zero schema_commit");
+        assert!(!json_zero.contains("schema_commit_recoveries"));
+
+        let _ = fs::remove_dir_all(&run_root);
     }
 }

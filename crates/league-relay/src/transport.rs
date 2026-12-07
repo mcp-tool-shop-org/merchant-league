@@ -12,11 +12,12 @@ use crate::error::{RelayError, StructuredError, ToStructuredError};
 use crate::seats::{
     validate_local_apply_template_url, validate_local_base_url, validate_local_tokenize_url,
 };
-use crate::secret::{ApiKey, LiveGate, LocalGate, redact_secrets};
+use crate::secret::{ApiKey, LiveGate, LocalGate, redact_and_truncate, redact_secrets};
 use serde::Deserialize;
 use std::fmt;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use ureq::Agent;
 
@@ -278,15 +279,59 @@ impl Transport for UreqTransport {
 /// redirects (`max_redirects(0)`), ignores environment proxies (`proxy(None)`),
 /// and re-validates every target URL against loopback and the gate's allowed
 /// VM-local hosts before connecting.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LocalOpenAiTransport {
     gate: LocalGate,
+    agent: Arc<Agent>,
+}
+
+impl fmt::Debug for LocalOpenAiTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalOpenAiTransport")
+            .field("gate", &self.gate)
+            .finish()
+    }
+}
+
+fn format_non_200_local_error(endpoint: &str, status: u16, body: &str) -> String {
+    let snippet = redact_and_truncate(body.trim(), None, 200);
+    if snippet.is_empty() {
+        format!("{endpoint} returned HTTP {status}")
+    } else {
+        format!("{endpoint} returned HTTP {status}: {snippet}")
+    }
+}
+
+/// Compute a cooperative socket timeout for `ureq` inside [`LocalOpenAiTransport::post_local_json`]
+/// so `ureq` times out before the relay's outer wall-clock `recv_timeout(timeout)` fires.
+fn local_http_request_timeout(timeout: Duration) -> Duration {
+    if timeout >= Duration::from_millis(500) {
+        timeout.saturating_sub(Duration::from_millis(30))
+    } else if timeout >= Duration::from_millis(180) {
+        timeout.saturating_sub(Duration::from_millis(15))
+    } else if timeout > Duration::from_millis(4) {
+        let margin = (timeout / 5).max(Duration::from_millis(2));
+        timeout.saturating_sub(margin)
+    } else {
+        timeout
+    }
 }
 
 impl LocalOpenAiTransport {
     /// Build a keyless local transport from a verified [`LocalGate`].
     pub fn new(gate: LocalGate) -> Self {
-        Self { gate }
+        let agent: Agent = Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .proxy(None)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(180)))
+            .build()
+            .into();
+        Self {
+            gate,
+            agent: Arc::new(agent),
+        }
     }
 
     /// Underlying [`LocalGate`].
@@ -300,15 +345,13 @@ impl LocalOpenAiTransport {
         body: &str,
         timeout: Duration,
     ) -> Result<RawHttpResponse, TransportError> {
-        let agent: Agent = Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .proxy(None)
-            .build()
-            .into();
-        let resp = agent
+        let req_timeout = local_http_request_timeout(timeout);
+        let resp = self
+            .agent
             .post(validated_url)
+            .config()
+            .timeout_global(Some(req_timeout))
+            .build()
             .header("Content-Type", "application/json")
             .send(body)
             .map_err(map_local_ureq_error)?;
@@ -376,9 +419,10 @@ impl Transport for LocalOpenAiTransport {
         .map_err(|e| TransportError::Network(e.to_string()))?;
         let resp = self.post_local_json(&validated_url, body, timeout)?;
         if resp.status != 200 {
-            return Err(TransportError::Network(format!(
-                "POST /apply-template returned HTTP {}",
-                resp.status
+            return Err(TransportError::Network(format_non_200_local_error(
+                "POST /apply-template",
+                resp.status,
+                &resp.body,
             )));
         }
         let parsed: serde_json::Value = serde_json::from_str(&resp.body).map_err(|_| {
@@ -431,9 +475,10 @@ impl LocalOpenAiTransport {
         .to_string();
         let resp = self.post_local_json(&validated_url, &payload, timeout)?;
         if resp.status != 200 {
-            return Err(TransportError::Network(format!(
-                "POST /tokenize returned HTTP {}",
-                resp.status
+            return Err(TransportError::Network(format_non_200_local_error(
+                "POST /tokenize",
+                resp.status,
+                &resp.body,
             )));
         }
         let parsed: serde_json::Value = serde_json::from_str(&resp.body).map_err(|_| {
@@ -1011,5 +1056,123 @@ mod tests {
         target_stop.store(true, Ordering::SeqCst);
         let _ = src_th.join();
         let _ = target_th.join();
+    }
+
+    #[test]
+    fn local_transport_non_200_apply_template_and_tokenize_preserve_redacted_body_snippets() {
+        let gate = match LocalGate::acquire(false, Some(20.0), false, &[]) {
+            Ok(g) => g,
+            Err(e) => panic!("LocalGate: {e}"),
+        };
+        let tx = LocalOpenAiTransport::new(gate);
+        let timeout = Duration::from_secs(2);
+        let secret = "sk-or-v1-localSnippetSecret42";
+        let tpl_err_body = format!(
+            r#"{{"error":{{"message":"Tool call IDs should be alphanumeric strings with length 9! secret={secret} {}"}}}}"#,
+            "X".repeat(260)
+        );
+        let tok_err_body = format!("tokenize backend failed Bearer {secret} tail");
+
+        let (base, handle) = spawn_scripted_http(vec![
+            (400, tpl_err_body),
+            (502, tok_err_body),
+            (404, "   ".to_owned()),
+        ]);
+
+        let tpl_err = match tx.apply_template(&format!("{base}/apply-template"), "{}", timeout) {
+            Ok(v) => panic!("expected HTTP 400 error, got {v}"),
+            Err(e) => e.to_string(),
+        };
+        assert!(tpl_err.contains("POST /apply-template returned HTTP 400:"));
+        assert!(tpl_err.contains("Tool call IDs should be alphanumeric strings with length 9!"));
+        assert!(!tpl_err.contains(secret));
+        assert!(tpl_err.chars().count() <= 260);
+
+        let tok_err =
+            match tx.tokenize_prompt(&format!("{base}/tokenize"), "hi", true, true, timeout) {
+                Ok(v) => panic!("expected HTTP 502 error, got {v:?}"),
+                Err(e) => e.to_string(),
+            };
+        assert!(tok_err.contains("POST /tokenize returned HTTP 502:"));
+        assert!(tok_err.contains("tokenize backend failed"));
+        assert!(!tok_err.contains(secret));
+
+        let blank_err = match tx.apply_template(&format!("{base}/apply-template"), "{}", timeout) {
+            Ok(v) => panic!("expected HTTP 404 error, got {v}"),
+            Err(e) => e.to_string(),
+        };
+        assert!(blank_err.ends_with("POST /apply-template returned HTTP 404"));
+
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn local_http_request_timeout_preserves_margin_below_180ms() {
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(600)),
+            Duration::from_millis(570)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(250)),
+            Duration::from_millis(235)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(180)),
+            Duration::from_millis(165)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(150)),
+            Duration::from_millis(120)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(50)),
+            Duration::from_millis(40)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(10)),
+            Duration::from_millis(8)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(5)),
+            Duration::from_millis(3)
+        );
+        assert_eq!(
+            local_http_request_timeout(Duration::from_millis(4)),
+            Duration::from_millis(4)
+        );
+
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(e) => panic!("bind: {e}"),
+        };
+        let addr = match listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => panic!("local_addr: {e}"),
+        };
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let server_th = thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            }
+        });
+        let gate = match LocalGate::acquire(false, Some(20.0), false, &[]) {
+            Ok(g) => g,
+            Err(e) => panic!("LocalGate: {e}"),
+        };
+        let tx = LocalOpenAiTransport::new(gate);
+        let started = std::time::Instant::now();
+        let res = tx.post_chat_completions(
+            &format!("http://127.0.0.1:{}/v1/chat/completions", addr.port()),
+            "{}",
+            Duration::from_millis(120),
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(res, Err(TransportError::Timeout));
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "sub-180ms timeout must abort cooperatively: {elapsed:?}"
+        );
+        let _ = release_tx.send(());
+        let _ = server_th.join();
     }
 }

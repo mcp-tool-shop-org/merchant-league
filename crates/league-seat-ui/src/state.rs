@@ -6,11 +6,11 @@ use core::fmt;
 use league_seat_types::{
     AssetId, AtomicSwapProposal, BondProposal, BondSettlementMode, CharterBidOrder, CharterRole,
     CheckProposal, CommitmentHash, ContractDeliveryOrder, ConverterRunOrder, CouncilPlatform,
-    CouncilVoteBallot, DualEscrowProposal, EscrowFinishUnlock, EscrowProposal, IntentHeader,
-    IntentPledge, IntentTarget, LedgerProofView, MarketAction, OfferProposal, OfferSide,
-    PreimageSecret, PreviewTieMode, ProjectDeliveryOrder, SealedOrderBundle, Seat, SeatIntent,
-    SeatKeyCode, SeatKeyEvent, SeatObservation, SeatScreenView, SwapLeg, TurnClockDisplay, Units,
-    WhatIfPreview, WhisperDeskStatus, WhisperInboxSnapshot,
+    CouncilVoteBallot, DualEscrowProposal, EscrowFinishUnlock, EscrowProposal, HARD_TURN_CAP,
+    IntentHeader, IntentPledge, IntentTarget, LedgerProofView, MarketAction, OfferProposal,
+    OfferSide, PreimageSecret, PreviewTieMode, ProjectDeliveryOrder, SealedOrderBundle, Seat,
+    SeatIntent, SeatKeyCode, SeatKeyEvent, SeatObservation, SeatScreenView, SwapLeg,
+    TurnClockDisplay, Units, WhatIfPreview, WhisperDeskStatus, WhisperInboxSnapshot,
 };
 
 /// Pass label rendered inside the Curtain hand-off screen and header banner.
@@ -343,31 +343,37 @@ impl MarketComposerFields {
         };
         let good = self.selected_good(n);
         let due = if self.due_turn == 0 {
-            obs.turn
+            obs.turn.min(HARD_TURN_CAP)
         } else {
-            self.due_turn
+            self.due_turn.min(HARD_TURN_CAP)
         };
         let exp = if self.expiration_turn == 0 {
-            due.saturating_add(3).min(32).max(due.saturating_add(1))
+            due.saturating_add(3)
+                .max(due.saturating_add(1))
+                .min(HARD_TURN_CAP)
         } else {
-            self.expiration_turn
+            self.expiration_turn.min(HARD_TURN_CAP)
         };
         let cancel_after = if self.cancel_after_turn == 0 {
-            obs.turn.saturating_add(4).min(32).max(obs.turn + 1)
+            obs.turn
+                .saturating_add(4)
+                .max(obs.turn.saturating_add(1))
+                .min(HARD_TURN_CAP)
         } else {
-            self.cancel_after_turn
+            self.cancel_after_turn.min(HARD_TURN_CAP)
         };
         let bond_deadline = if self.bond_deadline_turn == 0 {
             obs.turn
                 .saturating_add(2)
                 .min(cancel_after.saturating_sub(1))
                 .max(obs.turn)
+                .min(HARD_TURN_CAP)
         } else {
-            self.bond_deadline_turn
+            self.bond_deadline_turn.min(HARD_TURN_CAP)
         };
         let next_office_turn = ((obs.turn.saturating_add(3)) / 4)
             .saturating_mul(4)
-            .clamp(4, 32);
+            .clamp(4, HARD_TURN_CAP);
         let office_turn = if self.office_turn == 0 {
             next_office_turn
         } else {
@@ -662,9 +668,9 @@ impl BundleComposerFields {
                 buyer_bond_cred: self.dual_buyer_bond_cred.max(1),
                 seller_bond_cred: self.dual_seller_bond_cred.max(1),
                 deadline_turn: if self.dual_deadline_turn == 0 {
-                    obs.turn.saturating_add(2).min(32)
+                    obs.turn.saturating_add(2).min(HARD_TURN_CAP)
                 } else {
-                    self.dual_deadline_turn
+                    self.dual_deadline_turn.min(HARD_TURN_CAP)
                 },
                 domain_id: None,
             }),
@@ -810,10 +816,12 @@ impl WhisperComposerFields {
         let g1 = (self.good_idx + 1) % n;
         let rec = self.resolved_recipient(obs);
         let t = obs.turn.max(1);
-        let cancel_turn = t.saturating_add(4).clamp(2, 32);
+        let cancel_turn = t.saturating_add(4).clamp(2, HARD_TURN_CAP);
         let finish_turn = t.saturating_add(1).min(cancel_turn - 1);
-        let exp_turn = t.saturating_add(3).clamp(1, 32);
-        let office_turn = (t.saturating_add(3) / 4).saturating_mul(4).clamp(4, 32);
+        let exp_turn = t.saturating_add(3).clamp(1, HARD_TURN_CAP);
+        let office_turn = (t.saturating_add(3) / 4)
+            .saturating_mul(4)
+            .clamp(4, HARD_TURN_CAP);
 
         match self.selected_kind() {
             DiplomaticIntentKind::SpotOffer => IntentHeader::SpotOffer {
@@ -892,6 +900,7 @@ pub struct SeatUiState {
     pub(crate) plain_codes: bool,
     pub(crate) no_color: bool,
     pub(crate) screen_reader: bool,
+    pub(crate) remote_mode: bool,
     pub(crate) resume_digest_open: bool,
     pub(crate) screen_reader_scroll: usize,
     pub(crate) composer_edit_active: bool,
@@ -931,12 +940,14 @@ impl SeatUiState {
         let selection = self.selection;
         let no_color = self.no_color;
         let screen_reader = self.screen_reader;
+        let remote_mode = self.remote_mode;
         let ledger_proof = self.ledger_proof.clone();
         *self = Self::new();
         self.active_tab = active_tab;
         self.selection = selection;
         self.no_color = no_color;
         self.screen_reader = screen_reader;
+        self.remote_mode = remote_mode;
         self.ledger_proof = ledger_proof;
     }
 
@@ -1060,6 +1071,11 @@ impl SeatUiState {
         self.screen_reader = enabled;
     }
 
+    /// Marks whether this seat UI is driven by a Remote Game Mode (`--join`) session.
+    pub fn set_remote_mode(&mut self, enabled: bool) {
+        self.remote_mode = enabled;
+    }
+
     /// Opens or collapses the deterministic `"Previously This Season"` resume digest.
     pub fn set_resume_digest_open(&mut self, open: bool) {
         self.resume_digest_open = open;
@@ -1084,6 +1100,12 @@ impl SeatUiState {
     #[must_use]
     pub const fn screen_reader(&self) -> bool {
         self.screen_reader
+    }
+
+    /// Returns `true` when running in Remote Game Mode (`--join`), where `t` refreshes the inbox.
+    #[must_use]
+    pub const fn remote_mode(&self) -> bool {
+        self.remote_mode
     }
 
     /// Returns `true` when the `"Previously This Season"` resume digest is expanded.

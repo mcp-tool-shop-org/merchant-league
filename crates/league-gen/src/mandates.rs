@@ -188,11 +188,11 @@ mod tests {
         initial_cred_milli: Units,
     ) -> league_core::TableSpec {
         use league_core::{
-            CLOSING_ROLL_WINDOW_LEN, ConverterRecipe, DEFAULT_CANCEL_LOCK_BPS,
-            DEFAULT_MANDATE_ALPHA_BPS, DEFAULT_TOWN_IMPORT_PREMIUM_BPS,
-            DEFAULT_WASH_FREEZE_BOND_CRED, DEFAULT_WASH_FREEZE_BOUNTY_CRED,
-            DEFAULT_WASH_ROUND_TRIP_MIN_UNITS, DEFAULT_WORKS_STIPEND_PER_UNIT_CRED, ProjectRecipe,
-            ScheduledShockSpec, SeatConfig, SeatIdentity, ShockKind, TableMode, TableSpec,
+            CLOSING_ROLL_WINDOW_LEN, DEFAULT_CANCEL_LOCK_BPS, DEFAULT_MANDATE_ALPHA_BPS,
+            DEFAULT_TOWN_IMPORT_PREMIUM_BPS, DEFAULT_WASH_FREEZE_BOND_CRED,
+            DEFAULT_WASH_FREEZE_BOUNTY_CRED, DEFAULT_WASH_ROUND_TRIP_MIN_UNITS,
+            DEFAULT_WORKS_STIPEND_PER_UNIT_CRED, ProjectRecipe, ScheduledShockSpec, SeatConfig,
+            SeatIdentity, ShockKind, TableMode, TableSpec,
         };
 
         let n = table.seat_count.as_u8();
@@ -223,18 +223,7 @@ mod tests {
                 converters: s
                     .converters
                     .iter()
-                    .map(|c| ConverterRecipe {
-                        owner: c.owner,
-                        inputs: c
-                            .inputs
-                            .iter()
-                            .map(|&(g, amt)| (g, ((amt * 1_000.0).round() as Units).max(1)))
-                            .collect(),
-                        output_good: c.output_good,
-                        output_amount: ((c.output_amount * 1_000.0).round() as Units).max(1),
-                        max_runs_per_turn: (c.max_runs_per_turn.ceil() as u32).max(1),
-                        is_secondary: c.is_secondary,
-                    })
+                    .map(crate::bridge::converter_spec_to_recipe_unit_preserving)
                     .collect(),
             })
             .collect();

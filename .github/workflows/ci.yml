@@ -21,6 +21,7 @@ on:
       - ".github/audit-allowlist.json"
       - "atlas/**"
       - "README.md"
+      - "LICENSE"
       - "SECURITY.md"
       - "docs/**"
       - "site/**"
@@ -152,7 +153,10 @@ jobs:
       # Never lowered to make a build green; patch coverage >= 90% via Codecov.
       - name: Coverage
         run: |
-          command -v cargo-llvm-cov >/dev/null || cargo install cargo-llvm-cov --locked --version "0.9.1"
+          if [ "$(cargo llvm-cov --version 2>/dev/null || true)" != "cargo-llvm-cov 0.9.1" ]; then
+            cargo install cargo-llvm-cov --locked --force --version "0.9.1"
+          fi
+          cargo llvm-cov --version
           cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
           cargo llvm-cov report --fail-under-lines 92
 
@@ -200,11 +204,13 @@ jobs:
         run: |
           npm ci --no-fund --no-audit
           node --test ../scripts/check-audit-allowlist.test.mjs
+          trap 'rm -f audit-report.json' EXIT
           set +e
           npm audit --audit-level=high --json > audit-report.json
           AUDIT_EXIT=$?
           set -e
           node ../scripts/check-audit-allowlist.mjs audit-report.json ../.github/audit-allowlist.json "$AUDIT_EXIT" package-lock.json
+          rm -f audit-report.json
           npm run build
 
       - name: Stand-alone xrpld harness

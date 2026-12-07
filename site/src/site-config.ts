@@ -1,11 +1,15 @@
-import type { SiteConfig } from '@mcptoolshop/site-theme';
+import type { DefaultSiteConfig } from '@mcptoolshop/site-theme';
 
-export const config: SiteConfig = {
+const base = import.meta.env.BASE_URL.endsWith('/')
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+
+export const config: DefaultSiteConfig = {
   title: 'Merchant League',
   description:
     'A slow-turn trading and politics game for four to six seats, people or AI players, on the XRP Ledger Testnet. Offline Club Mode, Evaluation Mode, and Game Mode Phases 0–4 (qualified live on public XRPL Testnet + Linux VPS Caddy 2 pack) are built from source. Tagged releases are source-only prototypes.',
   logoBadge: 'ML',
-  brandName: 'merchant-league',
+  brandName: 'Merchant League',
   repoUrl: 'https://github.com/mcp-tool-shop-org/merchant-league',
   footerText:
     'MIT Licensed — built by <a href="https://mcp-tool-shop.github.io/" style="color:var(--color-muted);text-decoration:underline">MCP Tool Shop</a>',
@@ -13,11 +17,11 @@ export const config: SiteConfig = {
   hero: {
     badge: 'Prototype · source only',
     headline: 'Merchant League',
-    headlineAccent: 'trade, bargain and vote on the XRPL Testnet.',
+    headlineAccent: '— trade, bargain and vote on the XRPL Testnet.',
     description:
-      'A slow-turn game for four to six seats. Each seat makes what its neighbours need, so every deal matters and nobody wins alone. Offline <strong>Club Mode</strong> in <code>league-tui</code>, automated <strong>Evaluation Mode</strong> (<code>league-eval</code> + <code>league-scorer</code>), and <strong>Game Mode Phases 0–4</strong> (<code>league-steward</code> daemon binary qualified live on public XRPL Testnet <code>network_id = 1</code>, live <code>drand quicknet</code> anchoring, hardened <code>hyper 1.12</code> + Ed25519 read auth, single-writer SQLite WAL + 5-step crash reconciler, 3-wave Phoenix wipe recovery, and Linux VPS + Caddy 2 Auto-TLS pack) are built and verified from source. Live VPS Playtest 1 deployment is next. Source-only prototype, with no published binaries or container image. Testnet only, with no real money.',
+      'A slow-turn trading and politics game for four to six seats on the XRPL Testnet. Each seat makes what its neighbours need, so every deal matters and nobody wins alone. Play offline hot-seat <strong>Club Mode</strong> in your terminal or host a remote <strong>Game Mode</strong> table from source. Testnet only, with no real money.',
     primaryCta: { href: 'https://github.com/mcp-tool-shop-org/merchant-league', label: 'View on GitHub' },
-    secondaryCta: { href: '/merchant-league/handbook/', label: 'Read the Handbook' },
+    secondaryCta: { href: `${base}handbook/`, label: 'Read the Handbook' },
     previews: [
       { label: 'Clone', code: 'git clone https://github.com/mcp-tool-shop-org/merchant-league.git' },
       { label: 'Play', code: 'cargo run -p league-tui --locked -- --save-dir ./saves' },
@@ -65,34 +69,30 @@ export const config: SiteConfig = {
       subtitle: 'One rules engine; a game replays exactly from its seed and its log.',
       columns: ['Mode', 'Where it runs', 'Who it’s for'],
       rows: [
-        ['Game mode', 'Public XRPL Testnet (network_id = 1, Phases 0–4 qualified live; league-steward behind Caddy 2 Auto-TLS + remote HTTPS --join)', 'People, alone or with disclosed AI seats'],
-        [
-          'Club & evaluation modes',
-          'Offline hot-seat terminal (Club Mode) or local stand-alone xrpld in Docker, closing ledgers in milliseconds (Eval Mode)',
-          'Local hot-seat play and fixed-scaffold AI benchmarks',
-        ],
+        ['Game mode', 'Public XRPL Testnet (network_id = 1) behind Caddy 2 Auto-TLS with remote HTTPS --join.', 'People, alone or with disclosed AI seats.'],
+        ['Club & evaluation modes', 'Offline hot-seat terminal (Club Mode) or local stand-alone xrpld in Docker (Eval Mode).', 'Local hot-seat play and fixed-scaffold AI benchmarks.'],
       ],
     },
     {
       kind: 'data-table',
       id: 'built',
       title: 'What is built',
-      subtitle: 'A 13-crate Rust workspace: rules engine, no_std seat UI, production Steward XRPL daemon, Evaluation Mode, and terminal host (a source-only prototype).',
+      subtitle: 'A 13-crate Rust workspace: rules engine, no_std seat UI, production Steward XRPL daemon, Evaluation Mode, and terminal host (see the Architecture handbook for full internals).',
       columns: ['Crate', 'What it does'],
       rows: [
-        ['league-core', 'Pure-state rules engine: turn phases, contracts, scoring, whole-unit close marks, exact replay, offline BLS12-381 drand quicknet verification, state predicates, and ClubHost / EvalHost'],
-        ['league-error', 'Shared #![no_std] structured error shape and credential/secret text scrubber'],
-        ['league-seat-types', '#![no_std] seat-safe observations, preview DTOs, turn intents, and terminal view models'],
-        ['league-seat-ui', '#![no_std] Lobby, composer, Diplomatic Desk, ledger drawer, accessibility (NO_COLOR, --screen-reader), reveal, and end-of-season renderers'],
-        ['league-gen', 'Table generator with LP and Shapley fairness checks, commodity glossary, and disjoint seed pools'],
-        ['league-ledger', 'XRPL Testnet client with multi-endpoint RPC failover and 8-amendment verification (network_id 1 only; refuses every other network)'],
-        ['league-standalone', 'Pinned, resource-capped stand-alone xrpld 3.4.1 Docker harness and conformance suite'],
-        ['league-steward', 'Production Game Mode Steward daemon binary (serve, preflight, status, reconcile, cleanup, healthcheck), BatchV1_1 + Clawback clearing, DelegateSet Standing Regent, MemoData firewall, live drand quicknet anchoring, hardened hyper 1.12 + Ed25519 read auth (/v1/healthz), single-writer SQLite WAL + 5-step crash reconciler, Archivist mirror, 3-wave Phoenix rehydrator, and 3-wave cleanup'],
-        ['league-season', 'Testnet reset registry and wipe detection driving Phoenix state rehydration'],
-        ['league-relay', 'AI-seat HTTP relay (local and OpenRouter), Ed25519 whisper relay with typed IntentHeaders, SSRF-safe HTTPS/loopback --join remote AI seats with --export-replay, and --preview-tool arms'],
-        ['league-eval', 'Evaluation Mode harness (play, branch, select across talk and silent arms, scripted baselines, seed-block, blind inputs, verify-checkpoints, freeze, join, and seed-clustered report)'],
-        ['league-scorer', 'Arm-blind, deterministic decision scorer for Evaluation Mode (candidates, score)'],
-        ['league-tui', 'Terminal client for offline Club Mode and remote Game Mode (--join, Diplomatic Desk, verified-on-ledger drawer, .league/ Ed25519 keystore, presets, opt-in scrubbed transcripts)'],
+        ['league-core', 'Pure-state rules engine for turn phases, contracts, scoring, drand verification, and exact replay.'],
+        ['league-error', 'Shared #![no_std] structured error shape and credential text scrubber.'],
+        ['league-seat-types', '#![no_std] seat-safe observations, preview DTOs, turn intents, and terminal view models.'],
+        ['league-seat-ui', '#![no_std] lobby, composer, Diplomatic Desk, ledger drawer, and accessible renderers.'],
+        ['league-gen', 'Table generator with LP and Shapley fairness checks, commodity glossary, and disjoint seed pools.'],
+        ['league-ledger', 'XRPL Testnet client with multi-endpoint RPC failover and 8-amendment checks (refuses non-Testnet networks).'],
+        ['league-standalone', 'Pinned, resource-capped stand-alone xrpld 3.4.1 Docker harness and conformance suite.'],
+        ['league-steward', 'Game Mode Steward daemon handling BatchV1_1/Clawback clearing, SQLite WAL recovery, and Phoenix rehydration.'],
+        ['league-season', 'Testnet reset registry and wipe detection driving Phoenix state rehydration.'],
+        ['league-relay', 'AI-seat HTTP and Ed25519 whisper relay with --join remote seats, --preview-tool arms, and --schema-profile.'],
+        ['league-eval', 'Evaluation Mode harness for branched talk/silent benchmarks, blind inputs, and per-trigger clustered reports.'],
+        ['league-scorer', 'Arm-blind, deterministic decision scorer for Evaluation Mode candidates.'],
+        ['league-tui', 'Terminal client for offline Club Mode and remote Game Mode (--join, Diplomatic Desk, keystore).'],
       ],
     },
     {

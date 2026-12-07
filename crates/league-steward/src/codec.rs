@@ -66,6 +66,7 @@ pub const REGENT_DELEGATE_PERMISSIONS: &[&str] = &[
 #[derive(Debug, Clone, Default)]
 pub struct TicketPool {
     available: VecDeque<u32>,
+    dirty: bool,
 }
 
 impl TicketPool {
@@ -73,6 +74,19 @@ impl TicketPool {
     #[must_use]
     pub fn remaining(&self) -> usize {
         self.available.len()
+    }
+
+    /// Whether a prior ledger refresh failed and the pool requires re-synchronization.
+    #[must_use]
+    pub const fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Clear cached ticket sequences and mark the pool dirty so the next operation forces a
+    /// fresh ledger synchronization.
+    pub fn invalidate(&mut self) {
+        self.available.clear();
+        self.dirty = true;
     }
 
     /// Pop the next pre-allocated ticket sequence if one is available.
@@ -108,6 +122,7 @@ impl TicketPool {
         seqs.sort_unstable();
         seqs.dedup();
         self.available = VecDeque::from(seqs);
+        self.dirty = false;
     }
 
     /// Allocate `count` new tickets via `TicketCreate` (`1..=250`) and synchronize from
@@ -172,6 +187,7 @@ impl TicketPool {
                     seqs.sort_unstable();
                     seqs.dedup();
                     self.available = VecDeque::from(seqs);
+                    self.dirty = false;
                     return Ok(());
                 }
             }
@@ -189,6 +205,9 @@ impl TicketPool {
         min_remaining: usize,
         replenish_count: u32,
     ) -> Result<(), StewardError> {
+        if self.dirty {
+            self.refresh_from_ledger(client, account.address())?;
+        }
         if self.available.len() < min_remaining {
             self.allocate(client, account, replenish_count)?;
         }
@@ -1884,8 +1903,8 @@ pub fn submit_escrow_cancel<C: StewardLedgerClient>(
     Ok(reply_transaction_result(&reply))
 }
 
-/// Submit a `CheckCreate` for an issued currency and return the created 64-hex `CheckID`.
-pub fn submit_check_create<C: StewardLedgerClient>(
+/// Submit a `CheckCreate` for an issued currency and return `(created_64_hex_check_id, tx_hash)`.
+pub(crate) fn submit_check_create_with_hash<C: StewardLedgerClient>(
     client: &C,
     drawer: &StandAloneAccount,
     destination: &str,
@@ -1893,7 +1912,7 @@ pub fn submit_check_create<C: StewardLedgerClient>(
     currency: &str,
     send_max_milli: Units,
     expiration_ripple: Option<u32>,
-) -> Result<String, StewardError> {
+) -> Result<(String, String), StewardError> {
     let val = format_milli_units(send_max_milli)?;
     let mut tx = json!({
         "TransactionType": "CheckCreate",
@@ -1908,9 +1927,32 @@ pub fn submit_check_create<C: StewardLedgerClient>(
     if let Some(exp) = expiration_ripple {
         tx["Expiration"] = Value::from(exp);
     }
-    let (_, reply) = client.submit_raw_signed_tx(drawer, tx, None, None, true)?;
+    let (tx_hash, reply) = client.submit_raw_signed_tx(drawer, tx, None, None, true)?;
     let meta = reply.get("meta").unwrap_or(&Value::Null);
-    extract_created_ledger_index(meta, "Check")
+    let check_id = extract_created_ledger_index(meta, "Check")?;
+    Ok((check_id, tx_hash))
+}
+
+/// Submit a `CheckCreate` for an issued currency and return the created 64-hex `CheckID`.
+pub fn submit_check_create<C: StewardLedgerClient>(
+    client: &C,
+    drawer: &StandAloneAccount,
+    destination: &str,
+    issuer: &str,
+    currency: &str,
+    send_max_milli: Units,
+    expiration_ripple: Option<u32>,
+) -> Result<String, StewardError> {
+    Ok(submit_check_create_with_hash(
+        client,
+        drawer,
+        destination,
+        issuer,
+        currency,
+        send_max_milli,
+        expiration_ripple,
+    )?
+    .0)
 }
 
 /// Submit a `CheckCash` (`Amount`) and return its validated `TransactionResult` (`tesSUCCESS` or
@@ -2884,5 +2926,65 @@ mod tests {
         .unwrap_or_else(|e| panic!("seq batch: {e}"));
         assert_eq!(seq_batch.outer_signed_json["Sequence"], 10);
         assert_eq!(seq_batch.inner_effective_seqs, vec![11, 12]);
+    }
+
+    #[test]
+    fn ticket_pool_invalidate_clears_stale_tickets_and_forces_refresh_on_headroom() {
+        let fail_refresh = std::rc::Rc::new(std::cell::Cell::new(false));
+        let fail_refresh_inner = std::rc::Rc::clone(&fail_refresh);
+        let t = FnTransport(RefCell::new(
+            move |method: &str, _params: &Value| match method {
+                "server_info" => Ok(json!({
+                    "result": {
+                        "status": "success",
+                        "info": {
+                            "network_id": STANDALONE_NETWORK_ID,
+                            "validation_quorum": 0,
+                            "peers": 0,
+                            "server_state": "full"
+                        }
+                    }
+                })),
+                "account_objects" => {
+                    if fail_refresh_inner.get() {
+                        Err("simulated account_objects rpc outage".to_owned())
+                    } else {
+                        Ok(json!({
+                            "result": {
+                                "status": "success",
+                                "account_objects": [
+                                    { "TicketSequence": 10 },
+                                    { "TicketSequence": 11 },
+                                    { "TicketSequence": 12 }
+                                ]
+                            }
+                        }))
+                    }
+                }
+                other => Err(format!("unexpected {other}")),
+            },
+        ));
+        let client = StandAlone::with_transport("http://127.0.0.1:5005", t)
+            .unwrap_or_else(|e| panic!("client: {e}"));
+        let acct = StandAloneAccount::generate_ed25519().unwrap_or_else(|e| panic!("gen: {e}"));
+
+        let mut pool = TicketPool::default();
+        pool.replace_tickets(vec![99, 100]);
+        assert_eq!(pool.remaining(), 2);
+        assert!(!pool.is_dirty());
+
+        fail_refresh.set(true);
+        assert!(pool.refresh_from_ledger(&client, acct.address()).is_err());
+        pool.invalidate();
+        assert!(pool.is_dirty());
+        assert_eq!(pool.remaining(), 0);
+        assert_eq!(pool.pop(), None);
+
+        fail_refresh.set(false);
+        pool.ensure_headroom(&client, &acct, 2, 1)
+            .unwrap_or_else(|e| panic!("headroom resync: {e}"));
+        assert!(!pool.is_dirty());
+        assert_eq!(pool.remaining(), 3);
+        assert_eq!(pool.pop(), Some(10));
     }
 }

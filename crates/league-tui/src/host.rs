@@ -41,8 +41,8 @@ use league_seat_types::{
     RemoteTableSnapshot, ReplayExportState, SeatIntent, SeatIntentKind, SeatKeyCode, SeatKeyEvent,
     SeatKeyModifiers, SeatScreenView, TableMode, TranscriptExportState, TurnClockDisplay,
     TurnPacePreset, ViewAlign, ViewAxis, ViewColor, ViewLayoutMode, ViewPanel, ViewRow,
-    ViewSizeHint, ViewSpan, ViewStyle, ViewTabBar, ViewTable, ViewZoneId, ViewportSize,
-    WhatIfPreview, WhisperDeskStatus, WhisperInboxSnapshot,
+    ViewSizeHint, ViewSpan, ViewStyle, ViewTabBar, ViewTable, ViewTableRow, ViewZoneId,
+    ViewportSize, WhatIfPreview, WhisperDeskStatus, WhisperInboxSnapshot,
 };
 use league_seat_ui::{
     EndOfSeasonTab, EndOfSeasonUiState, LobbyAction, LobbyState, PassKind, SeatUiState,
@@ -53,7 +53,9 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Cell, Clear, Padding, Paragraph, Row, Table, Wrap,
+};
 
 /// Input dead time enforced whenever any Privacy Curtain opens or unlocks so queued or held
 /// keystrokes during hand-off or immediately after `[Enter]` do not leak into the Curtain or seat.
@@ -862,6 +864,55 @@ fn build_tab_bar_lines(area: Rect, tab_bar: &ViewTabBar) -> Vec<Line<'static>> {
         .collect()
 }
 
+fn build_table_row<'a>(
+    row: &ViewTableRow,
+    col_widths: &[usize],
+    fallback_width: usize,
+    selected: bool,
+) -> Row<'a> {
+    let cells: Vec<Cell<'_>> = row
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(col_idx, cell)| {
+            let max_w = col_widths.get(col_idx).copied().unwrap_or(fallback_width);
+            let total_chars: usize = cell
+                .spans
+                .iter()
+                .map(|sp| strip_terminal_controls(&sp.text).chars().count())
+                .sum();
+            let spans: Vec<Span<'_>> = if total_chars <= max_w {
+                cell.spans
+                    .iter()
+                    .map(|sp| {
+                        let mut st = map_style(sp.style);
+                        if selected {
+                            st = st.add_modifier(Modifier::REVERSED);
+                        }
+                        Span::styled(strip_terminal_controls(&sp.text), st)
+                    })
+                    .collect()
+            } else {
+                let combined: String = cell.spans.iter().map(|sp| sp.text.as_str()).collect();
+                let mut st = cell
+                    .spans
+                    .first()
+                    .map_or_else(Style::default, |sp| map_style(sp.style));
+                if selected {
+                    st = st.add_modifier(Modifier::REVERSED);
+                }
+                vec![Span::styled(clip_text_right(&combined, max_w), st)]
+            };
+            Cell::from(Line::from(spans).alignment(map_align(cell.alignment)))
+        })
+        .collect();
+    let mut r = Row::new(cells);
+    if selected {
+        r = r.style(map_style(row.style).add_modifier(Modifier::BOLD));
+    }
+    r
+}
+
 fn render_view_table(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -869,14 +920,19 @@ fn render_view_table(
     skip_rows: usize,
 ) -> u16 {
     if area.width == 0
-        || area.height < 2
+        || area.height == 0
         || table.columns.is_empty()
         || skip_rows >= table.rows.len()
     {
         return 0;
     }
     let visible_rows = &table.rows[skip_rows..];
-    let desired_rows = 1_usize.saturating_add(visible_rows.len());
+    let has_header = area.height >= 2;
+    let desired_rows = if has_header {
+        1_usize.saturating_add(visible_rows.len())
+    } else {
+        1
+    };
     let allocated = u16::try_from(desired_rows)
         .unwrap_or(u16::MAX)
         .min(area.height);
@@ -897,6 +953,22 @@ fn render_view_table(
         .constraints(widths.clone())
         .split(table_rect);
     let col_widths: Vec<usize> = col_rects.iter().map(|r| usize::from(r.width)).collect();
+
+    if !has_header {
+        let target_idx = table
+            .selected_row
+            .filter(|&sel| sel >= skip_rows && sel < table.rows.len())
+            .unwrap_or(skip_rows);
+        let selected = table.selected_row == Some(target_idx);
+        let row = build_table_row(
+            &table.rows[target_idx],
+            &col_widths,
+            usize::from(area.width),
+            selected,
+        );
+        frame.render_widget(Table::new(vec![row], widths), table_rect);
+        return allocated;
+    }
 
     let header_cells: Vec<Cell<'_>> = table
         .columns
@@ -925,51 +997,7 @@ fn render_view_table(
         .take(data_limit)
         .map(|(rel_idx, row)| {
             let selected = table.selected_row == Some(skip_rows + rel_idx);
-            let cells: Vec<Cell<'_>> = row
-                .cells
-                .iter()
-                .enumerate()
-                .map(|(col_idx, cell)| {
-                    let max_w = col_widths
-                        .get(col_idx)
-                        .copied()
-                        .unwrap_or_else(|| usize::from(area.width));
-                    let total_chars: usize = cell
-                        .spans
-                        .iter()
-                        .map(|sp| strip_terminal_controls(&sp.text).chars().count())
-                        .sum();
-                    let spans: Vec<Span<'_>> = if total_chars <= max_w {
-                        cell.spans
-                            .iter()
-                            .map(|sp| {
-                                let mut st = map_style(sp.style);
-                                if selected {
-                                    st = st.add_modifier(Modifier::REVERSED);
-                                }
-                                Span::styled(strip_terminal_controls(&sp.text), st)
-                            })
-                            .collect()
-                    } else {
-                        let combined: String =
-                            cell.spans.iter().map(|sp| sp.text.as_str()).collect();
-                        let mut st = cell
-                            .spans
-                            .first()
-                            .map_or_else(Style::default, |sp| map_style(sp.style));
-                        if selected {
-                            st = st.add_modifier(Modifier::REVERSED);
-                        }
-                        vec![Span::styled(clip_text_right(&combined, max_w), st)]
-                    };
-                    Cell::from(Line::from(spans).alignment(map_align(cell.alignment)))
-                })
-                .collect();
-            let mut r = Row::new(cells);
-            if selected {
-                r = r.style(map_style(row.style).add_modifier(Modifier::BOLD));
-            }
-            r
+            build_table_row(row, &col_widths, usize::from(area.width), selected)
         })
         .collect();
     let widget = Table::new(data_rows, widths).header(header);
@@ -1005,7 +1033,14 @@ fn panel_overflow_badge(panel: &ViewPanel, content_height: usize) -> Option<Stri
     }
 }
 
-fn render_view_panel(frame: &mut Frame<'_>, area: Rect, panel: &ViewPanel) {
+fn render_view_panel_styled(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    panel: &ViewPanel,
+    wrap_lines: bool,
+    border_kind: BorderType,
+    pad_horizontal: u16,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -1013,7 +1048,10 @@ fn render_view_panel(frame: &mut Frame<'_>, area: Rect, panel: &ViewPanel) {
         if area.width < 2 || area.height < 2 {
             return;
         }
-        let mut block = Block::default().borders(Borders::ALL);
+        let mut block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(border_kind)
+            .padding(Padding::horizontal(pad_horizontal));
         if let Some(title) = &panel.title {
             block = block.title(Span::styled(
                 strip_terminal_controls(&title.text),
@@ -1106,8 +1144,60 @@ fn render_view_panel(frame: &mut Frame<'_>, area: Rect, panel: &ViewPanel) {
             Line::from(spans)
         })
         .collect();
-    let paragraph = Paragraph::new(Text::from(lines)).alignment(map_align(panel.alignment));
+    let mut paragraph = Paragraph::new(Text::from(lines)).alignment(map_align(panel.alignment));
+    if wrap_lines {
+        paragraph = paragraph.wrap(Wrap { trim: false });
+    }
     frame.render_widget(paragraph, inner);
+}
+
+fn extract_alert_right_suffix(right_spans: &[Span<'static>], max_width: usize) -> Option<String> {
+    let right_text: String = right_spans.iter().map(|sp| sp.content.as_ref()).collect();
+    let tag = if let Some(rest) = right_text.strip_prefix('[')
+        && let Some(close) = rest.find(']')
+    {
+        let raw_tag = &right_text[..=close + 1];
+        if raw_tag.starts_with("[EDIT WHISPER") {
+            "[EDIT WHISPER]"
+        } else if raw_tag.starts_with("[EDIT DRAFT") {
+            "[EDIT DRAFT]"
+        } else if raw_tag.starts_with("[EDIT NOTES") {
+            "[EDIT NOTES]"
+        } else if raw_tag.chars().count() <= 18 {
+            raw_tag
+        } else {
+            ""
+        }
+    } else {
+        ""
+    };
+    let keys = if right_text.contains("?:Help") && right_text.contains("q:Quit") {
+        "?:Help q:Quit"
+    } else if right_text.contains("t(Tab4):Tx | q/Esc:Quit") {
+        "t(Tab4):Tx | q/Esc:Quit"
+    } else if right_text.contains("q/Esc: Quit") {
+        "q/Esc: Quit"
+    } else if right_text.contains("q/Esc:Quit") {
+        "q/Esc:Quit"
+    } else if right_text.contains("q:Quit") {
+        "q:Quit"
+    } else {
+        ""
+    };
+    if !tag.is_empty() && !keys.is_empty() {
+        let with_tag = format!("{tag} {keys}");
+        if with_tag.chars().count() + 24 <= max_width {
+            Some(with_tag)
+        } else {
+            Some(keys.to_owned())
+        }
+    } else if !keys.is_empty() {
+        Some(keys.to_owned())
+    } else if !tag.is_empty() {
+        Some(tag.to_owned())
+    } else {
+        None
+    }
 }
 
 fn fit_status_line_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
@@ -1116,31 +1206,59 @@ fn fit_status_line_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<
         return spans;
     }
     let base_style = spans.first().map_or_else(Style::default, |sp| sp.style);
+    let tail_style = spans.last().map_or(base_style, |sp| sp.style);
     let combined: String = spans.iter().map(|sp| sp.content.as_ref()).collect();
-    for suffix in [
-        "Ctrl+L:Lock q:Quit",
-        "t(Tab4):Tx | q/Esc:Quit",
-        "q/Esc: Quit",
-        "q/Esc:Quit",
-        "q:Quit",
-    ] {
-        if combined.ends_with(suffix) {
-            let suffix_len = suffix.chars().count();
-            if suffix_len >= max_width {
-                return vec![Span::styled(clip_text_right(suffix, max_width), base_style)];
-            }
-            let keep_prefix = max_width.saturating_sub(suffix_len + 2);
-            let mut prefix: String = combined.chars().take(keep_prefix).collect();
-            while prefix.ends_with(' ') {
-                prefix.pop();
-            }
-            let fitted = if prefix.is_empty() {
-                suffix.to_owned()
-            } else {
-                format!("{prefix}… {suffix}")
-            };
-            return vec![Span::styled(fitted, base_style)];
+
+    let piped_suffix = if spans.len() >= 2
+        && let Some(pipe_pos) = combined.rfind(" | ")
+    {
+        let after_pipe = &combined[pipe_pos + 3..];
+        let looks_like_hint = (after_pipe.contains("?:Help")
+            || after_pipe.contains("Ctrl+L:Lock")
+            || after_pipe.contains("q/Esc"))
+            && (after_pipe.ends_with("q:Quit")
+                || after_pipe.ends_with("q/Esc:Quit")
+                || after_pipe.ends_with("q/Esc: Quit"));
+        if looks_like_hint && after_pipe.chars().count() + 14 <= max_width {
+            Some(after_pipe)
+        } else {
+            None
         }
+    } else {
+        None
+    };
+
+    let matched_suffix = piped_suffix.or_else(|| {
+        [
+            "?:Help Ctrl+L:Lock q:Quit",
+            "Ctrl+L:Lock q:Quit",
+            "?:Help q:Quit",
+            "t(Tab4):Tx | q/Esc:Quit",
+            "q/Esc: Quit",
+            "q/Esc:Quit",
+            "q:Quit",
+        ]
+        .into_iter()
+        .find(|suffix| combined.ends_with(suffix))
+    });
+
+    if let Some(suffix) = matched_suffix {
+        let suffix_len = suffix.chars().count();
+        if suffix_len >= max_width {
+            return vec![Span::styled(clip_text_right(suffix, max_width), tail_style)];
+        }
+        let keep_prefix = max_width.saturating_sub(suffix_len + 2);
+        let mut prefix: String = combined.chars().take(keep_prefix).collect();
+        while prefix.ends_with(' ') || prefix.ends_with('|') {
+            prefix.pop();
+        }
+        if prefix.is_empty() {
+            return vec![Span::styled(suffix.to_owned(), tail_style)];
+        }
+        return vec![
+            Span::styled(format!("{prefix}… "), base_style),
+            Span::styled(suffix.to_owned(), tail_style),
+        ];
     }
     vec![Span::styled(
         clip_text_right(&combined, max_width),
@@ -1173,10 +1291,15 @@ fn render_status_line(frame: &mut Frame<'_>, area: Rect, view: &SeatScreenView) 
         .map(|sp| Span::styled(strip_terminal_controls(&sp.text), map_style(sp.style)))
         .collect();
     let max_width = usize::from(area.width);
+    let plain_style = map_style(status.style);
 
     let lines = if area.height >= 2 {
-        let top = if let Some(alert) = alert_spans {
-            Line::from(alert)
+        let top = if let Some(mut alert) = alert_spans {
+            if let Some(suffix) = extract_alert_right_suffix(&right_spans, max_width) {
+                alert.push(Span::styled(" | ", plain_style));
+                alert.push(Span::styled(suffix, plain_style));
+            }
+            Line::from(fit_status_line_to_width(alert, max_width))
         } else {
             Line::from(fit_status_line_to_width(right_spans, max_width))
         };
@@ -1189,14 +1312,18 @@ fn render_status_line(frame: &mut Frame<'_>, area: Rect, view: &SeatScreenView) 
         if let Some(alert) = alert_spans {
             combined.extend(alert);
             if !left_spans.is_empty() {
-                combined.push(Span::styled(" | ", map_style(status.style)));
+                combined.push(Span::styled(" | ", plain_style));
                 combined.extend(left_spans);
+            }
+            if let Some(suffix) = extract_alert_right_suffix(&right_spans, max_width) {
+                combined.push(Span::styled(" | ", plain_style));
+                combined.push(Span::styled(suffix, plain_style));
             }
         } else {
             combined.extend(left_spans);
             if !right_spans.is_empty() {
                 if !combined.is_empty() {
-                    combined.push(Span::styled(" | ", map_style(status.style)));
+                    combined.push(Span::styled(" | ", plain_style));
                 }
                 combined.extend(right_spans);
             }
@@ -1204,10 +1331,7 @@ fn render_status_line(frame: &mut Frame<'_>, area: Rect, view: &SeatScreenView) 
         vec![Line::from(fit_status_line_to_width(combined, max_width))]
     };
 
-    frame.render_widget(
-        Paragraph::new(Text::from(lines)).style(map_style(status.style)),
-        area,
-    );
+    frame.render_widget(Paragraph::new(Text::from(lines)).style(plain_style), area);
 }
 
 /// Draws a plain [`SeatScreenView`] view model emitted by `league-seat-ui` using `ratatui`.
@@ -1217,7 +1341,14 @@ pub(crate) fn draw_screen_view(frame: &mut Frame<'_>, view: &SeatScreenView) {
 
     if view.layout.mode == ViewLayoutMode::TooSmall || view.layout.bands.is_empty() {
         if let Some(zone) = view.zones.first() {
-            render_view_panel(frame, full_area, &zone.panel);
+            render_view_panel_styled(
+                frame,
+                full_area,
+                &zone.panel,
+                view.layout.mode == ViewLayoutMode::TooSmall,
+                BorderType::Plain,
+                0,
+            );
         }
         return;
     }
@@ -1251,7 +1382,17 @@ pub(crate) fn draw_screen_view(frame: &mut Frame<'_>, view: &SeatScreenView) {
             if spec.zone == ViewZoneId::StatusLine {
                 render_status_line(frame, zone_rect, view);
             } else if let Some(panel) = view.zone(spec.zone) {
-                render_view_panel(frame, zone_rect, panel);
+                let border_kind = if matches!(
+                    spec.zone,
+                    ViewZoneId::PublicLedger | ViewZoneId::CenterTabs | ViewZoneId::PrivateDrawer
+                ) && panel.title.as_ref().is_some_and(|t| t.style.bold)
+                {
+                    BorderType::Double
+                } else {
+                    BorderType::Plain
+                };
+                let wrap_lines = spec.zone == ViewZoneId::CenterTabs;
+                render_view_panel_styled(frame, zone_rect, panel, wrap_lines, border_kind, 0);
             }
         }
     }
@@ -1270,7 +1411,7 @@ pub(crate) fn draw_screen_view(frame: &mut Frame<'_>, view: &SeatScreenView) {
             height: h,
         };
         frame.render_widget(Clear, modal_rect);
-        render_view_panel(frame, modal_rect, &modal.panel);
+        render_view_panel_styled(frame, modal_rect, &modal.panel, true, BorderType::Double, 1);
     }
 }
 
@@ -1394,7 +1535,10 @@ pub struct TuiHostSession {
     whisper_keystore: Option<LocalKeyStore>,
     whisper_client: Option<WhisperLoopbackClient>,
     last_whisper_poll_at: Option<std::time::Instant>,
+    last_whisper_poll_ok_at: Option<std::time::Instant>,
     consecutive_whisper_poll_failures: u32,
+    last_whisper_poll_error: Option<String>,
+    whisper_poll_recovered_until: Option<std::time::Instant>,
     local_whisper_relay: Option<WhisperRelayCoordinator>,
     local_delivered_whispers: BTreeMap<u8, Vec<league_relay::DeliveredWhisper>>,
     whisper_next_seq: BTreeMap<(u8, u8), u64>,
@@ -1526,7 +1670,10 @@ impl TuiHostSession {
             whisper_keystore: None,
             whisper_client: None,
             last_whisper_poll_at: None,
+            last_whisper_poll_ok_at: None,
             consecutive_whisper_poll_failures: 0,
+            last_whisper_poll_error: None,
+            whisper_poll_recovered_until: None,
             local_whisper_relay: None,
             local_delivered_whispers: BTreeMap::new(),
             whisper_next_seq: BTreeMap::new(),
@@ -1795,6 +1942,32 @@ impl TuiHostSession {
             return Err(structured);
         }
         Ok(())
+    }
+
+    /// Flushes autosave on clean exit (`quit_requested` or stream EOF) when autosave is enabled,
+    /// the session is not wedged, and post-season replay export has not already wiped `.seal`.
+    pub(crate) fn flush_autosave_on_exit(&mut self) -> Result<(), StructuredError> {
+        if self.is_wedged() || self.autosave_paths.is_none() || self.autosave_halted_info.is_some()
+        {
+            return Ok(());
+        }
+        if self.host.phase() == TurnPhase::Completed {
+            return Ok(());
+        }
+        self.maybe_autosave()
+    }
+
+    /// Returns the autosave `.save.json` path when autosave is enabled and the session is still
+    /// mid-season (`phase != Completed`) and unwedged, so exit diagnostics can print a `--resume` hint.
+    #[must_use]
+    pub(crate) fn mid_season_autosave_save_path(&self) -> Option<&Path> {
+        if self.is_wedged()
+            || self.autosave_halted_info.is_some()
+            || self.host.phase() == TurnPhase::Completed
+        {
+            return None;
+        }
+        self.autosave_paths.as_ref().map(|(save, _)| save.as_path())
     }
 
     /// Returns the CLI-level [`TuiError`] corresponding to a halted autosave, wedged pass advance,
@@ -2281,7 +2454,16 @@ impl TuiHostSession {
                             && prev.is_error
                             && prev.message.starts_with("Whisper relay unavailable")
                         {
-                            self.whisper_statuses[idx] = None;
+                            self.whisper_statuses[idx] =
+                                if self.consecutive_whisper_poll_failures > 0 {
+                                    Some(WhisperDeskStatus {
+                                        is_error: false,
+                                        message: "Reconnected to whisper relay — inbox synced."
+                                            .to_owned(),
+                                    })
+                                } else {
+                                    None
+                                };
                         }
                         self.seat_states[idx].set_whisper_inbox(WhisperInboxSnapshot {
                             current_sub_round: resp.sub_round,
@@ -2329,17 +2511,25 @@ impl TuiHostSession {
         if !polled_remote {
             return WhisperPollOutcome::NotDue;
         }
-        self.last_whisper_poll_at = Some(std::time::Instant::now());
+        let poll_now = std::time::Instant::now();
+        self.last_whisper_poll_at = Some(poll_now);
         if let Some(err) = first_err {
             self.consecutive_whisper_poll_failures =
                 self.consecutive_whisper_poll_failures.saturating_add(1);
+            self.last_whisper_poll_error = Some(err.clone());
+            self.whisper_poll_recovered_until = None;
             return WhisperPollOutcome::Failed {
                 err,
                 consecutive_failures: self.consecutive_whisper_poll_failures,
             };
         }
+        self.last_whisper_poll_ok_at = Some(poll_now);
+        self.last_whisper_poll_error = None;
         let recovered_from_failures = self.consecutive_whisper_poll_failures;
         self.consecutive_whisper_poll_failures = 0;
+        if recovered_from_failures > 0 {
+            self.whisper_poll_recovered_until = Some(poll_now + Duration::from_secs(6));
+        }
         WhisperPollOutcome::UpToDate {
             recovered_from_failures,
         }
@@ -2686,6 +2876,35 @@ impl TuiHostSession {
             status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
                 banner,
                 ViewStyle::plain().with_fg(ViewColor::Red).bold(),
+            )]));
+        } else if self.consecutive_whisper_poll_failures > 0
+            && let Some(status) = &mut view.status_line
+        {
+            let retry_lbl =
+                format_retry_interval(remote_poll_interval(self.consecutive_whisper_poll_failures));
+            let stale_suffix = self
+                .last_whisper_poll_ok_at
+                .map(|t| format!("; last sync {}s ago", t.elapsed().as_secs()))
+                .unwrap_or_default();
+            let err_detail = self
+                .last_whisper_poll_error
+                .as_deref()
+                .unwrap_or("poll failed");
+            let banner = scrub_player_alert_jargon(&format!(
+                "▼ WHISPER RELAY STALLED — retrying in {retry_lbl}{stale_suffix}: {err_detail}"
+            ));
+            status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                banner,
+                ViewStyle::plain().with_fg(ViewColor::Yellow).bold(),
+            )]));
+        } else if self
+            .whisper_poll_recovered_until
+            .is_some_and(|until| std::time::Instant::now() < until)
+            && let Some(status) = &mut view.status_line
+        {
+            status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                "▲ Reconnected — whisper relay inbox synced".to_owned(),
+                ViewStyle::plain().with_fg(ViewColor::Green).bold(),
             )]));
         }
         Ok(league_seat_ui::apply_accessibility(
@@ -3664,7 +3883,7 @@ impl TuiHostSession {
         Ok(())
     }
 
-    fn advance_bots_without_curtain(&mut self) -> Result<(), StructuredError> {
+    pub(crate) fn advance_bots_without_curtain(&mut self) -> Result<(), StructuredError> {
         let n = usize::from(self.host.seat_count());
         while self.pass_offset < n {
             let Some(seat) = self.seat_at_offset(self.pass_offset) else {
@@ -4570,6 +4789,14 @@ fn remote_poll_interval(consecutive_failures: u32) -> Duration {
         .min(REMOTE_POLL_MAX_BACKOFF)
 }
 
+fn format_retry_interval(d: Duration) -> String {
+    if d < Duration::from_secs(1) {
+        format!("{:.1}s", d.as_secs_f64())
+    } else {
+        format!("{}s", d.as_secs())
+    }
+}
+
 /// Remote Game Mode `--join` terminal host wrapping [`GameTableLoopbackClient`], `.league/`
 /// signing keys via [`LocalKeyStore`], and host-verified [`ClubHost::observe_remote_seat`].
 pub(crate) struct RemoteTuiSession {
@@ -4588,6 +4815,8 @@ pub(crate) struct RemoteTuiSession {
     whisper_events: Vec<String>,
     last_error: Option<StructuredError>,
     poll_alert_active: bool,
+    poll_recovered_until: Option<std::time::Instant>,
+    resume_status_notice: Option<(String, std::time::Instant)>,
     last_poll_at: std::time::Instant,
     last_poll_attempt_at: std::time::Instant,
     consecutive_poll_failures: u32,
@@ -4677,6 +4906,7 @@ impl RemoteTuiSession {
         let mut seat_state = SeatUiState::default();
         seat_state.set_no_color(no_color);
         seat_state.set_screen_reader(screen_reader);
+        seat_state.set_remote_mode(true);
         seat_state.set_clock_display(snapshot.clock);
         seat_state.set_whisper_inbox(snapshot.whisper_inbox.clone());
         seat_state.set_ledger_proof(Some(snapshot.ledger_proof.clone()));
@@ -4709,6 +4939,19 @@ impl RemoteTuiSession {
             .unwrap_or_default();
 
         let connected_at = std::time::Instant::now();
+        let resume_status_notice = resume.as_ref().and_then(|res| {
+            if res.vault_notes.is_empty() {
+                None
+            } else {
+                Some((
+                    format!(
+                        "= Resumed from .resume.json — restored saved vault notes ({} chars)",
+                        res.vault_notes.chars().count()
+                    ),
+                    connected_at + Duration::from_secs(8),
+                ))
+            }
+        });
         let mut session = Self {
             client,
             keystore,
@@ -4725,6 +4968,8 @@ impl RemoteTuiSession {
             whisper_events: initial_events,
             last_error: None,
             poll_alert_active: false,
+            poll_recovered_until: None,
+            resume_status_notice,
             last_poll_at: connected_at,
             last_poll_attempt_at: connected_at,
             consecutive_poll_failures: 0,
@@ -4792,6 +5037,11 @@ impl RemoteTuiSession {
         self.snapshot.seat_submitted_this_turn
     }
 
+    fn set_whisper_status(&mut self, status: WhisperDeskStatus) {
+        self.whisper_statuses = Some(status.clone());
+        self.seat_state.set_whisper_status(Some(status));
+    }
+
     fn sync_from_snapshot(&mut self, next: RemoteTableSnapshot) {
         let had_eos = self.snapshot.end_of_season.is_some();
         let prev_turn = self.snapshot.observation.as_ref().map(|e| e.preview.turn);
@@ -4817,6 +5067,7 @@ impl RemoteTuiSession {
         if self.poll_alert_active {
             self.last_error = None;
             self.poll_alert_active = false;
+            self.poll_recovered_until = Some(synced_at + Duration::from_secs(6));
         }
         if !had_eos && self.snapshot.end_of_season.is_some() {
             self.maybe_auto_export_transcript();
@@ -4873,11 +5124,11 @@ impl RemoteTuiSession {
             Err(err) => {
                 let failed_at = std::time::Instant::now();
                 self.last_poll_attempt_at = failed_at;
-                self.last_poll_at = failed_at;
                 self.consecutive_poll_failures = self.consecutive_poll_failures.saturating_add(1);
                 let structured = err.to_structured_error();
                 self.last_error = Some(structured.clone());
                 self.poll_alert_active = true;
+                self.poll_recovered_until = None;
                 Err(TuiError::SessionHalted(structured))
             }
         }
@@ -4900,12 +5151,37 @@ impl RemoteTuiSession {
         }
     }
 
-    fn attach_alert_if_err(view: &mut SeatScreenView, err: Option<&StructuredError>) {
+    fn is_poll_recovered_active(&self) -> bool {
+        self.poll_recovered_until
+            .is_some_and(|until| std::time::Instant::now() < until)
+    }
+
+    fn active_resume_notice(&self) -> Option<&str> {
+        self.resume_status_notice
+            .as_ref()
+            .and_then(|(msg, until)| (std::time::Instant::now() < *until).then_some(msg.as_str()))
+    }
+
+    fn attach_session_alert(
+        &self,
+        view: &mut SeatScreenView,
+        err: Option<&StructuredError>,
+        is_poll_err: bool,
+    ) {
         if let Some(err) = err
             && let Some(status) = &mut view.status_line
         {
-            let banner =
-                scrub_player_alert_jargon(&format!("▼ REFUSED [{}]: {}", err.code, err.message));
+            let banner = if is_poll_err {
+                let retry_lbl =
+                    format_retry_interval(remote_poll_interval(self.consecutive_poll_failures));
+                let stale_secs = self.last_poll_at.elapsed().as_secs();
+                scrub_player_alert_jargon(&format!(
+                    "▼ REFUSED [{}] (poll stalled — retrying in {retry_lbl}; last sync {stale_secs}s ago): {}",
+                    err.code, err.message
+                ))
+            } else {
+                scrub_player_alert_jargon(&format!("▼ REFUSED [{}]: {}", err.code, err.message))
+            };
             status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
                 banner,
                 ViewStyle::plain().with_fg(ViewColor::Red).bold(),
@@ -4975,13 +5251,25 @@ impl RemoteTuiSession {
                 }
                 sync_panel_scroll_total(panel);
             }
-            Self::attach_alert_if_err(
-                &mut view,
-                self.last_error
-                    .as_ref()
-                    .or(self.replay_export_error.as_ref())
-                    .or(self.transcript_export_error.as_ref()),
-            );
+            let eos_err = self
+                .last_error
+                .as_ref()
+                .or(self.replay_export_error.as_ref())
+                .or(self.transcript_export_error.as_ref());
+            if eos_err.is_some() {
+                self.attach_session_alert(
+                    &mut view,
+                    eos_err,
+                    self.poll_alert_active && self.last_error.is_some(),
+                );
+            } else if self.is_poll_recovered_active()
+                && let Some(status) = &mut view.status_line
+            {
+                status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                    "▲ Reconnected — live table state synced".to_owned(),
+                    ViewStyle::plain().with_fg(ViewColor::Green).bold(),
+                )]));
+            }
             return Ok(league_seat_ui::apply_accessibility(
                 view,
                 self.no_color || self.screen_reader,
@@ -4998,18 +5286,46 @@ impl RemoteTuiSession {
                 self.snapshot.commodities.as_ref(),
                 viewport,
             );
-            Self::attach_alert_if_err(&mut view, self.last_error.as_ref());
-            if self.last_error.is_none()
-                && self.snapshot.seat_submitted_this_turn
+            if self.last_error.is_some() {
+                self.attach_session_alert(
+                    &mut view,
+                    self.last_error.as_ref(),
+                    self.poll_alert_active,
+                );
+            } else if self.snapshot.seat_submitted_this_turn
                 && let Some(status) = &mut view.status_line
             {
                 let seat_count = obs.spec.seat_count;
                 let ready = self.snapshot.submitted_seat_count;
+                let prefix = if self.is_poll_recovered_active() {
+                    "= Reconnected — "
+                } else {
+                    "= "
+                };
+                let notes_suffix = if self.active_resume_notice().is_some() {
+                    " | vault notes restored"
+                } else {
+                    ""
+                };
                 status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
                     format!(
-                        "= Turn bundle submitted — waiting for sweep ({ready}/{seat_count} seats ready)"
+                        "{prefix}Turn bundle submitted — waiting for sweep ({ready}/{seat_count} seats ready){notes_suffix}"
                     ),
                     ViewStyle::plain().with_fg(ViewColor::Cyan).bold(),
+                )]));
+            } else if self.is_poll_recovered_active()
+                && let Some(status) = &mut view.status_line
+            {
+                status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                    "▲ Reconnected — live table state synced".to_owned(),
+                    ViewStyle::plain().with_fg(ViewColor::Green).bold(),
+                )]));
+            } else if let Some(notice) = self.active_resume_notice()
+                && let Some(status) = &mut view.status_line
+            {
+                status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                    notice.to_owned(),
+                    ViewStyle::plain().with_fg(ViewColor::Green).bold(),
                 )]));
             }
             return Ok(league_seat_ui::apply_accessibility(
@@ -5028,7 +5344,16 @@ impl RemoteTuiSession {
             false,
             viewport,
         );
-        Self::attach_alert_if_err(&mut view, self.last_error.as_ref());
+        if self.last_error.is_some() {
+            self.attach_session_alert(&mut view, self.last_error.as_ref(), self.poll_alert_active);
+        } else if self.is_poll_recovered_active()
+            && let Some(status) = &mut view.status_line
+        {
+            status.alert = Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                "▲ Reconnected — live table state synced".to_owned(),
+                ViewStyle::plain().with_fg(ViewColor::Green).bold(),
+            )]));
+        }
         Ok(league_seat_ui::apply_accessibility(
             view,
             self.no_color,
@@ -5395,7 +5720,7 @@ impl RemoteTuiSession {
                 })?;
                 if let Err(err) = payload.header.validate(obs.spec.seat_count) {
                     let msg = scrub_player_alert_jargon(&format!("Invalid whisper header: {err}"));
-                    self.whisper_statuses = Some(WhisperDeskStatus {
+                    self.set_whisper_status(WhisperDeskStatus {
                         is_error: true,
                         message: msg,
                     });
@@ -5407,7 +5732,7 @@ impl RemoteTuiSession {
                     Err(refusal) => {
                         self.whisper_events
                             .push(format!("refused_pre_send: {refusal}"));
-                        self.whisper_statuses = Some(WhisperDeskStatus {
+                        self.set_whisper_status(WhisperDeskStatus {
                             is_error: true,
                             message: scrub_player_alert_jargon(&refusal),
                         });
@@ -5422,7 +5747,7 @@ impl RemoteTuiSession {
                         structured.code, structured.message
                     ));
                     self.whisper_events.push(format!("send_aborted: {msg}"));
-                    self.whisper_statuses = Some(WhisperDeskStatus {
+                    self.set_whisper_status(WhisperDeskStatus {
                         is_error: true,
                         message: msg,
                     });
@@ -5433,7 +5758,7 @@ impl RemoteTuiSession {
                         "Cannot send whisper: remote table is no longer in TalkAndMarket phase."
                             .to_owned();
                     self.whisper_events.push(format!("send_aborted: {msg}"));
-                    self.whisper_statuses = Some(WhisperDeskStatus {
+                    self.set_whisper_status(WhisperDeskStatus {
                         is_error: true,
                         message: msg.clone(),
                     });
@@ -5469,7 +5794,7 @@ impl RemoteTuiSession {
                             payload.recipient_seat
                         );
                         self.whisper_events.push(notice.clone());
-                        self.whisper_statuses = Some(WhisperDeskStatus {
+                        self.set_whisper_status(WhisperDeskStatus {
                             is_error: false,
                             message: notice,
                         });
@@ -5477,7 +5802,7 @@ impl RemoteTuiSession {
                     Err(e) => {
                         let msg = scrub_player_alert_jargon(&e.to_string());
                         self.whisper_events.push(format!("relay_rejected: {msg}"));
-                        self.whisper_statuses = Some(WhisperDeskStatus {
+                        self.set_whisper_status(WhisperDeskStatus {
                             is_error: true,
                             message: msg,
                         });
@@ -5494,7 +5819,7 @@ impl RemoteTuiSession {
                         structured.code, structured.message
                     ));
                     self.whisper_events.push(format!("refresh_failed: {msg}"));
-                    self.whisper_statuses = Some(WhisperDeskStatus {
+                    self.set_whisper_status(WhisperDeskStatus {
                         is_error: true,
                         message: msg,
                     });
@@ -5502,7 +5827,7 @@ impl RemoteTuiSession {
                 }
                 let notice = "Whisper ticks advance automatically on Steward validated ledger milestones; refreshing inbox.".to_owned();
                 self.whisper_events.push(notice.clone());
-                self.whisper_statuses = Some(WhisperDeskStatus {
+                self.set_whisper_status(WhisperDeskStatus {
                     is_error: false,
                     message: notice,
                 });
@@ -5823,8 +6148,8 @@ mod tests {
         RefusedActionPreview, SeatConfig, SeatKeyCode, SeatKeyEvent, SeatKeyModifiers,
         SeatSpoilagePreview, SeatUpkeepPreview, Step0To7SweepSummary, ViewAxis, ViewLabel,
         ViewLayoutMode, ViewModal, ViewRow, ViewScroll, ViewSizeHint, ViewSpan, ViewStatusLine,
-        ViewTabBar, ViewTabItem, ViewZoneGroup, ViewZoneId, ViewZonePanel, ViewZoneSpec,
-        WhatIfPreview, format_numeraire_display,
+        ViewTabBar, ViewTabItem, ViewTableCell, ViewTableColumn, ViewZoneGroup, ViewZoneId,
+        ViewZonePanel, ViewZoneSpec, WhatIfPreview, format_numeraire_display,
     };
     use league_seat_ui::CenterTab;
     use ratatui::Terminal;
@@ -11850,7 +12175,7 @@ mod tests {
 
     #[test]
     fn remote_tui_session_covers_connect_views_intents_and_errors() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
         let dir =
@@ -12023,7 +12348,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path {
                             "/v1/table-info" => (200, "OK", &info_bytes),
@@ -12657,7 +12982,7 @@ mod tests {
 
     #[test]
     fn remote_poll_backoff_records_errors_recovers_cleanly_and_gates_send_whisper() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
         use std::sync::{
             Arc,
@@ -12776,7 +13101,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path.as_str() {
                             "/v1/table-info" => (200, "OK", &info_bytes),
@@ -12825,8 +13150,10 @@ mod tests {
             "connect",
         );
         state_hits.store(0, AtomicOrdering::SeqCst);
+        let initial_last_poll_at = remote.last_poll_at;
 
-        // Simulate disconnect (`503`): poll attempt fires once when due, then backs off cleanly.
+        // Simulate disconnect (`503`): poll attempt fires once when due, then backs off cleanly
+        // without overwriting `last_poll_at`.
         fail_mode.store(1, AtomicOrdering::SeqCst);
         remote.last_poll_attempt_at = std::time::Instant::now() - Duration::from_secs(1);
         assert!(matches!(
@@ -12838,6 +13165,8 @@ mod tests {
         ));
         assert_eq!(state_hits.load(AtomicOrdering::SeqCst), 1);
         assert_eq!(remote.consecutive_poll_failures, 1);
+        assert_eq!(remote.last_poll_at, initial_last_poll_at);
+        assert!(remote.last_poll_attempt_at > initial_last_poll_at);
         assert!(remote.last_error.is_some());
         assert!(remote.poll_alert_active);
 
@@ -12919,7 +13248,8 @@ mod tests {
                 .is_some_and(|s| s.is_error && s.message.contains("refresh failed"))
         );
 
-        // Server recovers (`fail_mode = 0`): next due poll clears alert & resets backoff.
+        // Server recovers (`fail_mode = 0`): next due poll clears alert, resets backoff, and
+        // updates `last_poll_at` inside `sync_from_snapshot`.
         fail_mode.store(0, AtomicOrdering::SeqCst);
         remote.last_poll_attempt_at = std::time::Instant::now() - Duration::from_secs(20);
         assert!(matches!(
@@ -12929,6 +13259,7 @@ mod tests {
             }
         ));
         assert_eq!(remote.consecutive_poll_failures, 0);
+        assert!(remote.last_poll_at > initial_last_poll_at);
         assert!(remote.last_error.is_none());
         assert!(!remote.poll_alert_active);
 
@@ -13079,7 +13410,7 @@ mod tests {
 
     #[test]
     fn transcript_export_failures_preserve_error_code_and_surface_banners() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
         use std::sync::{
             Arc,
@@ -13254,7 +13585,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path {
                             "/v1/table-info" => (200, "OK", &info_bytes),
@@ -13309,7 +13640,7 @@ mod tests {
 
     #[test]
     fn remote_session_persists_notes_and_digest_state_without_submitting_turn() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
         use std::sync::{
             Arc,
@@ -13439,7 +13770,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         if path == "/v1/submit-turn" {
                             settled_t3_bg.store(true, AtomicOrdering::SeqCst);
@@ -13538,6 +13869,17 @@ mod tests {
         );
         assert_eq!(r3.seat_state.notes_draft(), "Ok!");
         assert!(!r3.seat_state.resume_digest_open());
+        let r3_view = must_ok(r3.build_current_view(vp), "r3 same-turn resume view");
+        let r3_alert = r3_view
+            .status_line
+            .as_ref()
+            .and_then(|s| s.alert.as_ref())
+            .map(ViewRow::plain_text)
+            .unwrap_or_default();
+        assert!(
+            r3_alert.contains("saved vault notes") && !r3_alert.contains("Ok!"),
+            "expected safe non-leaking resume notes confirmation: {r3_alert}"
+        );
 
         // When submitting Turn 2 settles Turn 2 inline into Turn 3 (`2` receipts) and the seat
         // disconnects immediately (`persist_resume_state`), `last_seen_swept_turns` stays `1` so
@@ -13567,7 +13909,7 @@ mod tests {
     #[test]
     fn remote_session_propagates_screen_reader_no_color_submitted_badge_and_poll_alert_persistence()
     {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
         use std::sync::{
             Arc,
@@ -13676,7 +14018,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path {
                             "/v1/table-info" => (200, "OK", &info_bytes),
@@ -13752,6 +14094,10 @@ mod tests {
             .map(ViewRow::plain_text)
             .unwrap_or_default();
         assert!(alert_line.contains("REFUSED"), "alert={alert_line}");
+        assert!(
+            alert_line.contains("retrying in") && alert_line.contains("last sync"),
+            "expected poll stall backoff/staleness context: {alert_line}"
+        );
 
         fail_mode.store(0, AtomicOrdering::SeqCst);
         remote.last_poll_attempt_at = std::time::Instant::now() - Duration::from_secs(2);
@@ -13771,7 +14117,7 @@ mod tests {
             .map(ViewRow::plain_text)
             .unwrap_or_default();
         assert!(
-            recovered_alert.contains("3/4 seats ready"),
+            recovered_alert.contains("3/4 seats ready") && recovered_alert.contains("Reconnected"),
             "recovered_alert={recovered_alert}"
         );
 
@@ -13782,7 +14128,7 @@ mod tests {
 
     #[test]
     fn post_season_replay_and_interactive_transcript_failures_persist_separately() {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
         use std::sync::{
             Arc,
@@ -13951,7 +14297,7 @@ mod tests {
                         }
                         if cl > 0 {
                             let mut buf = vec![0u8; cl];
-                            let _ = reader.read_exact(&mut buf);
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
                         }
                         let (status, reason, body): (u16, &str, &[u8]) = match path {
                             "/v1/table-info" => (200, "OK", &info_bytes),
@@ -14323,5 +14669,623 @@ mod tests {
             session.seat_ui_state(Seat(0)).map(|s| s.notes_draft()),
             Some("?")
         );
+    }
+
+    #[test]
+    fn one_row_panel_renders_selected_table_row_without_header_drop() {
+        let mut terminal = must_ok(Terminal::new(TestBackend::new(40, 1)), "tb 40x1");
+        let vp = ViewportSize::new(40, 1);
+        let view = SeatScreenView {
+            layout: league_seat_types::ScreenLayout::layout_for_viewport(vp),
+            zones: vec![ViewZonePanel {
+                zone: ViewZoneId::SingleFull,
+                panel: ViewPanel {
+                    title: None,
+                    alignment: ViewAlign::Left,
+                    bordered: false,
+                    tabs: None,
+                    table: Some(ViewTable {
+                        columns: vec![
+                            ViewTableColumn {
+                                header: ViewLabel::plain("ColA".to_owned()),
+                                width: ViewSizeHint::Fixed(10),
+                                alignment: ViewAlign::Left,
+                            },
+                            ViewTableColumn {
+                                header: ViewLabel::plain("ColB".to_owned()),
+                                width: ViewSizeHint::Min(10),
+                                alignment: ViewAlign::Left,
+                            },
+                        ],
+                        rows: vec![
+                            ViewTableRow {
+                                cells: vec![
+                                    ViewTableCell::plain("ROW_ZERO".to_owned()),
+                                    ViewTableCell::plain("first".to_owned()),
+                                ],
+                                style: ViewStyle::plain(),
+                            },
+                            ViewTableRow {
+                                cells: vec![
+                                    ViewTableCell::plain("ROW_ONE".to_owned()),
+                                    ViewTableCell::plain("selected".to_owned()),
+                                ],
+                                style: ViewStyle::plain(),
+                            },
+                        ],
+                        selected_row: Some(1),
+                    }),
+                    rows: vec![ViewRow::from_plain("PROSE_FALLBACK".to_owned())],
+                    selected_row: None,
+                    scroll: None,
+                },
+            }],
+            status_line: None,
+            modal: None,
+        };
+        must_ok(
+            terminal.draw(|f| draw_screen_view(f, &view)),
+            "draw 1-row table",
+        );
+        let txt = screen_text(&terminal);
+        assert!(
+            txt.contains("ROW_ONE") && txt.contains("selected"),
+            "expected selected table row in 1-row area, got:\n{txt}"
+        );
+        assert!(
+            !txt.contains("PROSE_FALLBACK"),
+            "must not drop table for prose fallback at height 1:\n{txt}"
+        );
+    }
+
+    #[test]
+    fn remote_whisper_status_syncs_seat_state_when_offline_and_on_tick() {
+        use std::io::{BufRead, BufReader, Write as _};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU8, Ordering as AtomicOrdering},
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "ml_remote_whisper_seat_sync_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save0 = dir.join("s0");
+        must_ok(std::fs::create_dir_all(&save0), "mkdir s0");
+
+        let mut base_sess = must_ok(
+            TuiHostSession::from_standard_setup(TableId(98_314), 4, 1, 7),
+            "base sess",
+        );
+        must_ok(base_sess.advance_bots_without_curtain(), "advance bots");
+        let obs0 = must_ok(base_sess.host.observe_seat(Seat(0)), "observe s0");
+        let env0 = league_seat_types::RemoteSeatObservationEnvelope {
+            preview: obs0.to_public_preview_state(),
+            public_forecasts: obs0.public_forecasts.clone(),
+            auditor_hints: obs0.auditor_hints().to_vec(),
+            public_receipts: obs0.public_receipts.clone(),
+            mandate_commitment: league_seat_types::DEALT_MANDATE_COMMIT_SENTINEL,
+            own_mandate: None,
+            own_mandate_salt_hex: None,
+        };
+        let snap = RemoteTableSnapshot {
+            table_id: TableId(98_314),
+            seat: 0,
+            seat_identity: SeatIdentity::Human,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            clock: TurnClockDisplay::timed(43_200, 43_200),
+            seat_submitted_this_turn: false,
+            submitted_seat_count: 0,
+            early_advanced_turns: Vec::new(),
+            regent_timeout_turns: Vec::new(),
+            ledger_proof: LedgerProofView::default(),
+            whisper_inbox: WhisperInboxSnapshot::default(),
+            commodities: None,
+            observation: Some(env0),
+            end_of_season: None,
+        };
+        let info = league_relay::RemoteTableInfo {
+            table_id: TableId(98_314),
+            mode: TableMode::Game,
+            seat_count: 4,
+            preset: TurnPacePreset::SeasonMode,
+            clock_scale: 1,
+            turn: 1,
+            phase: TurnPhase::TalkAndMarket,
+            seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+            initial_seat_identities: vec![
+                SeatIdentity::Human,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+                SeatIdentity::AiSyndicate,
+            ],
+        };
+        let info_bytes = must_ok(
+            league_relay::encode_remote_table_info_json(&info),
+            "encode info",
+        );
+        let snap_bytes = must_ok(
+            league_relay::encode_remote_snapshot_json(&snap),
+            "encode snap",
+        );
+
+        let listener = must_ok(TcpListener::bind("127.0.0.1:0"), "bind");
+        let addr = must_ok(listener.local_addr(), "addr");
+        must_ok(listener.set_nonblocking(true), "nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let fail_state = Arc::new(AtomicU8::new(0));
+        let fail_state_bg = Arc::clone(&fail_state);
+
+        let th = std::thread::spawn(move || {
+            while !stop_bg.load(AtomicOrdering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut reader = BufReader::new(&stream);
+                        let mut req = String::new();
+                        if reader.read_line(&mut req).is_err() {
+                            continue;
+                        }
+                        let path = req.split_whitespace().nth(1).unwrap_or("").to_owned();
+                        let mut cl = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                cl = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if cl > 0 {
+                            let mut buf = vec![0u8; cl];
+                            let _ = std::io::Read::read_exact(&mut reader, &mut buf);
+                        }
+                        let (status, reason, body): (u16, &str, &[u8]) = match path.as_str() {
+                            "/v1/table-info" => (200, "OK", &info_bytes),
+                            "/v1/join" => (200, "OK", &snap_bytes),
+                            "/v1/state/0" => {
+                                if fail_state_bg.load(AtomicOrdering::SeqCst) == 1 {
+                                    (503, "Service Unavailable", br#"{"error":"offline"}"#)
+                                } else {
+                                    (200, "OK", &snap_bytes)
+                                }
+                            }
+                            _ => (404, "Not Found", b"{}"),
+                        };
+                        let hdr = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let mut remote = must_ok(
+            RemoteTuiSession::connect(&url, false, 0, &save0, None, false, None, false, false),
+            "connect",
+        );
+        let obs_ref = must_some(remote.snapshot.observation.as_ref(), "observation");
+        let obs = must_ok(ClubHost::observe_remote_seat(obs_ref), "observe");
+
+        // 1. Offline /v1/state on SendWhisper syncs seat_state immediately (not just self.whisper_statuses).
+        fail_state.store(1, AtomicOrdering::SeqCst);
+        let bad_words = "word ".repeat(130);
+        let pre_send = SeatIntent::send_whisper(league_seat_types::WhisperDraftPayload {
+            recipient_seat: 1,
+            header: league_seat_types::IntentHeader::SpotOffer {
+                side: OfferSide::Buy,
+                good: league_seat_types::AssetId::Raw(1),
+                whole_units: 1,
+                unit_price_cred: 1_000,
+                domain_id: None,
+            },
+            body: bad_words,
+        });
+        must_ok(
+            remote.apply_remote_intent(&obs, pre_send),
+            "pre-send refusal",
+        );
+        assert!(
+            remote
+                .seat_state
+                .whisper_inbox()
+                .last_status
+                .as_ref()
+                .is_some_and(|s| s.is_error),
+            "expected seat_state whisper error status after offline pre-send refusal"
+        );
+
+        // 2. Online ReleaseWhisperTick syncs the non-error notice into seat_state immediately after refresh_state().
+        fail_state.store(0, AtomicOrdering::SeqCst);
+        must_ok(
+            remote.apply_remote_intent(&obs, SeatIntent::release_whisper_tick()),
+            "release whisper tick",
+        );
+        assert!(
+            remote
+                .seat_state
+                .whisper_inbox()
+                .last_status
+                .as_ref()
+                .is_some_and(
+                    |s| !s.is_error && s.message.contains("Whisper ticks advance automatically")
+                ),
+            "expected seat_state whisper tick notice immediately after ReleaseWhisperTick"
+        );
+
+        stop.store(true, AtomicOrdering::SeqCst);
+        let _ = th.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_autosave_on_exit_preserves_mid_pass_notes_and_pending_bundle_across_resume() {
+        let dir =
+            std::env::temp_dir().join(format!("ml_flush_exit_autosave_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        must_ok(std::fs::create_dir_all(&dir), "mkdir dir");
+        let save_path = dir.join("club-88950.save.json");
+        let seal_path = dir.join("club-88950.seal");
+        let ring = dev_ring_table_for_seats(1, SeatCount::Four);
+        let vp = ViewportSize::new(100, 30);
+
+        {
+            let mut session = must_ok(
+                TuiHostSession::from_ring_table(&ring, TableId(88_950), &[0], 9),
+                "session",
+            );
+            session.enable_autosave(save_path.clone(), seal_path.clone());
+
+            // Advance into SubPassB, lift Curtain, edit notes and stage a pending bundle, then quit via `q`.
+            must_ok(
+                session.apply_seat_intent(Seat(0), SeatIntent::lock_and_hand_off()),
+                "lock pass a",
+            );
+            assert_eq!(session.pass(), PassKind::SubPassB);
+            assert!(session.is_curtain_open());
+            session.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+            must_ok(
+                session.handle_key_event(
+                    SeatKeyEvent::new(SeatKeyCode::Char(' '), SeatKeyModifiers::NONE),
+                    vp,
+                ),
+                "arm subpass b curtain",
+            );
+            must_ok(
+                session.handle_key_event(
+                    SeatKeyEvent::new(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+                    vp,
+                ),
+                "lift subpass b curtain",
+            );
+            session.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+            must_ok(
+                session.handle_key_event(
+                    SeatKeyEvent::new(SeatKeyCode::Char('n'), SeatKeyModifiers::NONE),
+                    vp,
+                ),
+                "open note",
+            );
+            for ch in "EXIT_NOTE_951".chars() {
+                must_ok(
+                    session.handle_key_event(
+                        SeatKeyEvent::new(SeatKeyCode::Char(ch), SeatKeyModifiers::NONE),
+                        vp,
+                    ),
+                    "type note",
+                );
+            }
+            must_ok(
+                session.handle_key_event(
+                    SeatKeyEvent::new(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+                    vp,
+                ),
+                "commit note",
+            );
+            must_ok(
+                session.apply_seat_intent(
+                    Seat(0),
+                    SeatIntent::update_bundle(BundleDraftAction::SetDebtRepaymentCred(555)),
+                ),
+                "stage bundle",
+            );
+            must_ok(
+                session.handle_key_event(
+                    SeatKeyEvent::new(SeatKeyCode::Char('q'), SeatKeyModifiers::NONE),
+                    vp,
+                ),
+                "quit key",
+            );
+            assert!(session.quit_requested());
+            must_ok(session.flush_autosave_on_exit(), "flush autosave on quit");
+        }
+
+        let mut resumed = must_ok(
+            TuiHostSession::read_save_and_seal(&save_path, &seal_path, None),
+            "resume after exit flush",
+        );
+        resumed.advance_clock(CURTAIN_LIFT_DEAD_TIME);
+        must_ok(
+            resumed.handle_key_event(
+                SeatKeyEvent::new(SeatKeyCode::Char(' '), SeatKeyModifiers::NONE),
+                vp,
+            ),
+            "arm curtain",
+        );
+        must_ok(
+            resumed.handle_key_event(
+                SeatKeyEvent::new(SeatKeyCode::Enter, SeatKeyModifiers::NONE),
+                vp,
+            ),
+            "lift curtain",
+        );
+        assert_eq!(resumed.pass(), PassKind::SubPassB);
+        assert_eq!(resumed.seat_notes[0], "EXIT_NOTE_951");
+        assert_eq!(
+            resumed.seat_ui_state(Seat(0)).map(|s| s.notes_draft()),
+            Some("EXIT_NOTE_951")
+        );
+        assert_eq!(
+            resumed
+                .pending_bundle(Seat(0))
+                .map(|b| b.debt_repayment_cred),
+            Some(555)
+        );
+
+        // Failure case: blocked save path records TuiError::AutosaveFailed (exit 2) into terminal_tui_error().
+        let blocker = dir.join("blocker_file");
+        must_ok(std::fs::write(&blocker, b"file"), "write blocker");
+        let mut fail_session = must_ok(
+            TuiHostSession::from_ring_table(&ring, TableId(88_951), &[0], 9),
+            "fail session",
+        );
+        fail_session.enable_autosave(
+            blocker.join("club-88951.save.json"),
+            blocker.join("club-88951.seal"),
+        );
+        let err = must_err(
+            fail_session.flush_autosave_on_exit(),
+            "blocked exit autosave",
+        );
+        assert_eq!(err.code, "TUI_AUTOSAVE_FAILED");
+        let tui_err = must_some(fail_session.terminal_tui_error(), "terminal_tui_error");
+        assert_eq!(tui_err.exit_code(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_c_status_alert_preserves_help_quit_too_small_wraps_and_whisper_poll_surfaces_across_tabs()
+     {
+        // 1. Overlong status.alert passes through fit_status_line_to_width and keeps [Focus] + ?:Help q:Quit.
+        let vp_80 = ViewportSize::new(80, 24);
+        let mut terminal = must_ok(Terminal::new(TestBackend::new(80, 24)), "tb 80x24");
+        let layout = league_seat_types::ScreenLayout::layout_for_viewport(vp_80);
+        let view = SeatScreenView {
+            layout,
+            zones: vec![ViewZonePanel {
+                zone: ViewZoneId::CenterTabs,
+                panel: ViewPanel {
+                    title: Some(ViewLabel::plain("Workspace".to_owned())),
+                    alignment: ViewAlign::Left,
+                    bordered: true,
+                    tabs: None,
+                    table: None,
+                    rows: vec![ViewRow::from_plain("Body".to_owned())],
+                    selected_row: None,
+                    scroll: None,
+                },
+            }],
+            status_line: Some(ViewStatusLine {
+                alert: Some(ViewRow::from_spans(vec![ViewSpan::styled(
+                    format!(
+                        "▼ REFUSED [RELAY_IO] poll stalled — retrying in 2s (last sync 4s ago): {}",
+                        "timeout ".repeat(12)
+                    ),
+                    ViewStyle::plain().with_fg(ViewColor::Red).bold(),
+                )])),
+                left: vec![ViewSpan::plain(
+                    "1-4:Tabs F6:Zone [/]:Item Adj:+/- e:Draft w(T4):Whisp n:Notes Enter:Ok"
+                        .to_owned(),
+                )],
+                right: vec![ViewSpan::plain(
+                    "[Focus: Center] ?:Help Ctrl+L:Lock q:Quit".to_owned(),
+                )],
+                style: ViewStyle::plain(),
+            }),
+            modal: None,
+        };
+        must_ok(
+            terminal.draw(|f| draw_screen_view(f, &view)),
+            "draw overlong status alert",
+        );
+        let alert_txt = screen_text(&terminal);
+        assert!(
+            alert_txt.contains("?:Help q:Quit"),
+            "missing ?:Help q:Quit during alert:\n{alert_txt}"
+        );
+        assert!(
+            alert_txt.contains("[Focus: Center]"),
+            "missing active focus tag during alert:\n{alert_txt}"
+        );
+        assert!(
+            alert_txt.contains("…"),
+            "expected ellipsis truncation for overlong alert:\n{alert_txt}"
+        );
+
+        // 2. Narrow too-small view wraps cleanly without clipping dimensions or quit shortcut.
+        let ring = dev_ring_table(1);
+        let mut narrow_sess = must_ok(
+            TuiHostSession::from_ring_table(&ring, TableId(88_970), &[0], 17),
+            "narrow session",
+        );
+        must_ok(narrow_sess.advance_bots_without_curtain(), "advance bots");
+        let mut narrow_term = must_ok(Terminal::new(TestBackend::new(26, 12)), "tb 26x12");
+        must_ok(
+            narrow_term.draw(|f| must_ok(narrow_sess.render_current_frame(f), "draw narrow")),
+            "draw narrow",
+        );
+        let narrow_txt = screen_text(&narrow_term);
+        assert!(narrow_txt.contains("Merchant League"));
+        assert!(narrow_txt.contains("Terminal too small"));
+        assert!(
+            narrow_txt.contains("26x12"),
+            "missing wrapped current dims:\n{narrow_txt}"
+        );
+        assert!(
+            narrow_txt.contains("Quit"),
+            "missing wrapped quit hint:\n{narrow_txt}"
+        );
+
+        // 3. TuiHostSession whisper poll stall surfaces on Tab 1..3 status.alert and recovers with Reconnected.
+        let dir =
+            std::env::temp_dir().join(format!("ml_stage_c_whisper_poll_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        must_ok(std::fs::create_dir_all(&dir), "mkdir");
+        let srv = must_ok(
+            league_relay::WhisperLoopbackServer::bind_loopback_unregistered(
+                TableId(88_971),
+                TableMode::Club,
+                vec![
+                    (0, "GuildSeat0".to_owned()),
+                    (1, "GuildSeat1".to_owned()),
+                    (2, "GuildSeat2".to_owned()),
+                    (3, "GuildSeat3".to_owned()),
+                ],
+                0,
+            ),
+            "bind whisper srv",
+        );
+        let mut ws_sess = must_ok(
+            TuiHostSession::from_ring_table(&ring, TableId(88_971), &[0], 19),
+            "ws_sess",
+        );
+        must_ok(ws_sess.advance_bots_without_curtain(), "advance ws_sess");
+        must_ok(
+            ws_sess.configure_diplomacy(Some(&dir), Some(srv.base_url()), None),
+            "configure diplomacy",
+        );
+        ws_sess.poll_whisper_inbox();
+        srv.shutdown();
+        ws_sess.poll_whisper_inbox();
+        assert!(ws_sess.consecutive_whisper_poll_failures > 0);
+        let tab1_stalled = must_ok(ws_sess.build_current_view(vp_80), "tab1 stalled view");
+        let stall_alert = tab1_stalled
+            .status_line
+            .as_ref()
+            .and_then(|s| s.alert.as_ref())
+            .map(ViewRow::plain_text)
+            .unwrap_or_default();
+        assert!(
+            stall_alert.contains("WHISPER RELAY STALLED") && stall_alert.contains("retrying in"),
+            "expected cross-tab whisper stall banner: {stall_alert}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wave17_focus_double_borders_modals_and_narrow_buffers_render_unclipped() {
+        let vp_100 = ViewportSize::new(100, 30);
+        let vp_80 = ViewportSize::new(80, 24);
+        let ring = dev_ring_table(1);
+        let mut session = must_ok(
+            TuiHostSession::from_ring_table(&ring, TableId(88_980), &[0], 21),
+            "session",
+        );
+        must_ok(session.advance_bots_without_curtain(), "lift curtain");
+        session.configure_accessibility(true, false);
+
+        let mut term_100 = must_ok(Terminal::new(TestBackend::new(100, 30)), "tb 100x30");
+        let double_top_x_coords = |term: &Terminal<TestBackend>| -> Vec<u16> {
+            let buf = term.backend().buffer();
+            (0..buf.area.width)
+                .filter(|&x| buf[(x, 5)].symbol() == "╔")
+                .collect()
+        };
+
+        // Focus starts on CenterTabs (`0 < x < 70`) under --no-color with BorderType::Double.
+        must_ok(
+            term_100.draw(|f| must_ok(session.render_current_frame(f), "draw focus center")),
+            "draw focus center",
+        );
+        assert_buffer_no_color(&term_100, "focus double border center");
+        let center_x = double_top_x_coords(&term_100);
+        assert_eq!(center_x.len(), 1);
+        assert!(center_x[0] > 0 && center_x[0] < 70);
+
+        // F6 moves focus -> PrivateDrawer (`x >= 70`), then -> PublicLedger (`x == 0`).
+        must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::F(6)), vp_100),
+            "focus private",
+        );
+        must_ok(
+            term_100.draw(|f| must_ok(session.render_current_frame(f), "draw focus private")),
+            "draw focus private",
+        );
+        assert_buffer_no_color(&term_100, "focus double border private");
+        let private_x = double_top_x_coords(&term_100);
+        assert_eq!(private_x.len(), 1);
+        assert!(private_x[0] >= 70);
+
+        must_ok(
+            session.handle_key_event(key_code(SeatKeyCode::F(6)), vp_100),
+            "focus ledger",
+        );
+        must_ok(
+            term_100.draw(|f| must_ok(session.render_current_frame(f), "draw focus ledger")),
+            "draw focus ledger",
+        );
+        assert_buffer_no_color(&term_100, "focus double border ledger");
+        assert_eq!(double_top_x_coords(&term_100), vec![0]);
+
+        // Modal overlays render BorderType::Double + horizontal padding + unclipped lines at 80x24.
+        must_ok(session.handle_key_event(key('?'), vp_80), "open help 80x24");
+        let mut term_80 = must_ok(Terminal::new(TestBackend::new(80, 24)), "tb 80x24");
+        must_ok(
+            term_80.draw(|f| must_ok(session.render_current_frame(f), "draw help top 80x24")),
+            "draw help top 80x24",
+        );
+        let help_top = screen_text(&term_80);
+        assert!(help_top.contains('╔') && help_top.contains('╗'));
+        assert!(help_top.contains('╚') && help_top.contains('╝'));
+        assert!(help_top.contains("1. TalkAndMarket (Sub-Pass A)"));
+        assert!(help_top.contains("Verified XRPL Ledger proof drawer modal"));
+
+        for _ in 0..3 {
+            must_ok(
+                session.handle_key_event(key_code(SeatKeyCode::PageDown), vp_80),
+                "scroll help 80x24",
+            );
+        }
+        must_ok(
+            term_80.draw(|f| must_ok(session.render_current_frame(f), "draw help bottom 80x24")),
+            "draw help bottom 80x24",
+        );
+        let help_bottom = screen_text(&term_80);
+        assert!(help_bottom.contains("Tab 4 whisper (w), notes (n)"));
+        assert!(help_bottom.contains("Release whisper tick"));
+        assert!(help_bottom.contains("AwaitingMandateReveal"));
     }
 }

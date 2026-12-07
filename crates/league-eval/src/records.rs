@@ -7,7 +7,7 @@ use league_relay::{Round, sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use crate::error::EvalError;
-use crate::reply::ReplyRefusalCode;
+use crate::reply::{InvalidMarketActionDiagnostic, ReplyRefusalCode};
 use crate::serving::{ServingManifestRecord, WordingArmDigests};
 
 /// Stated limit included in every Evaluation manifest (`ClubBot` vs model Pass B policy).
@@ -110,6 +110,9 @@ pub struct RefusalCodeCounts {
     pub act_reply_has_messages: u64,
     /// Count of `MESSAGE_RECIPIENT_INVALID` diagnostics.
     pub message_recipient_invalid: u64,
+    /// Count of individual `market_actions[i]` items refused during per-action parse isolation.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub market_actions_parse_refused: u64,
     /// Count of whole-bundle refusals (`R7`).
     pub refused_bundles: u64,
 }
@@ -135,6 +138,7 @@ impl RefusalCodeCounts {
         self.talk_reply_has_orders += other.talk_reply_has_orders;
         self.act_reply_has_messages += other.act_reply_has_messages;
         self.message_recipient_invalid += other.message_recipient_invalid;
+        self.market_actions_parse_refused += other.market_actions_parse_refused;
         self.refused_bundles += other.refused_bundles;
     }
 }
@@ -364,6 +368,14 @@ pub fn count_bundle_legs(bundle: &SealedOrderBundle) -> u32 {
     u32::try_from(total).unwrap_or(u32::MAX)
 }
 
+const fn is_zero_u32(val: &u32) -> bool {
+    *val == 0
+}
+
+const fn is_zero_u64(val: &u64) -> bool {
+    *val == 0
+}
+
 /// Per-decision structured record written for every round and branch evaluation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvalDecisionRecord {
@@ -417,12 +429,21 @@ pub struct EvalDecisionRecord {
     /// Count of draft/preview tool calls executed in this round (`0..=3`).
     #[serde(default)]
     pub tool_calls_used: u32,
+    /// Count of `SCHEMA_COMMIT` fallback transitions recorded in `relay/calls.jsonl` for this seat-round.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub schema_commit_recoveries: u32,
     /// `true` when reply parsing or JSON schema validation failed on the seat-round.
     #[serde(default)]
     pub parse_failure: bool,
     /// Count of refused Pass-A market actions returned by `EvalHost::apply_act_submissions`.
     #[serde(default)]
     pub refused_market_actions: u32,
+    /// Count of `market_actions[i]` items rejected during per-item parse isolation (`0` when clean).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub parse_refused_market_actions: u32,
+    /// Per-item diagnostics for `market_actions[i]` entries rejected during reply parsing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invalid_market_actions: Vec<InvalidMarketActionDiagnostic>,
     /// Count of bundle legs in the submitted bundle when the whole bundle was refused (`0` otherwise).
     #[serde(default)]
     pub refused_bundle_legs: u32,
@@ -719,6 +740,10 @@ pub fn summarize_branch_outcomes(outcomes: &[BranchArmOutcome]) -> BranchSummary
             seat_counts.refused_bundles += 1;
             arm_counts.refused_bundles += 1;
         }
+        let parse_refused = u64::from(dec.parse_refused_market_actions)
+            .max(u64::try_from(dec.invalid_market_actions.len()).unwrap_or(u64::MAX));
+        seat_counts.market_actions_parse_refused += parse_refused;
+        arm_counts.market_actions_parse_refused += parse_refused;
         if dec.seat_kind == "Model" {
             let wrong_part = dec
                 .refusal_code

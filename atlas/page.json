@@ -113,110 +113,123 @@
     "fileCounts": {
       "added": 0,
       "assigned": 0,
-      "changed": 13,
+      "changed": 52,
       "moved": 0,
-      "parts": 5,
+      "parts": 8,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
+        "kind": "sequence",
+        "sentence": "In crates/league-relay/src/cli.rs, `execute_cli` gained a step, `default`, before `SecretInForbiddenPlace`.",
+        "subjects": [
+          "crates/league-relay/src/cli.rs"
+        ]
+      },
+      {
+        "kind": "sequence",
+        "sentence": "In crates/league-relay/src/cli.rs, `execute_cli` lost a step, `SilentMarketEvalOnly`.",
+        "subjects": [
+          "crates/league-relay/src/cli.rs"
+        ]
+      },
+      {
         "kind": "counts",
-        "sentence": "Nothing structural changed since 2026-12-03; 13 files changed content.",
+        "sentence": "52 files changed content, across 8 parts.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "1ad334e27e90030048bed16e4187f7b35badae2e",
-      "generatedAt": "2026-12-03T15:19:15.197Z"
+      "commit": "c558c7a08a1182b0644610c6484b9023a7fd7a6b",
+      "generatedAt": "2026-12-07T02:44:21.983Z"
     },
-    "unchanged": true
+    "unchanged": false
   },
   "changesTogether": [
     {
-      "a": "crates/league-eval/src/driver.rs",
-      "b": "crates/league-eval/tests/play_and_branch.rs",
-      "either": 8,
-      "partLabels": [
-        "league-eval",
-        "league-eval"
-      ],
-      "parts": [
-        "league-eval",
-        "league-eval"
-      ],
-      "relation": "inside",
-      "shared": 8
-    },
-    {
-      "a": "crates/league-eval/src/cli.rs",
-      "b": "crates/league-eval/src/lib.rs",
-      "either": 7,
-      "partLabels": [
-        "league-eval",
-        "league-eval"
-      ],
-      "parts": [
-        "league-eval",
-        "league-eval"
-      ],
-      "relation": "inside",
-      "shared": 7
-    },
-    {
-      "a": "crates/league-seat-types/src/view.rs",
-      "b": "crates/league-seat-ui/src/composer.rs",
-      "either": 6,
-      "partLabels": [
-        "league-seat-types",
-        "league-seat-ui"
-      ],
-      "parts": [
-        "league-seat-types",
-        "league-seat-ui"
-      ],
-      "relation": "b-imports-a",
-      "shared": 6
-    },
-    {
-      "a": "crates/league-seat-types/src/view.rs",
-      "b": "crates/league-seat-ui/src/lib.rs",
-      "either": 6,
-      "partLabels": [
-        "league-seat-types",
-        "league-seat-ui"
-      ],
-      "parts": [
-        "league-seat-types",
-        "league-seat-ui"
-      ],
-      "relation": "b-imports-a",
-      "shared": 6
-    },
-    {
-      "a": "crates/league-seat-types/src/view.rs",
+      "a": "crates/league-seat-ui/src/lib.rs",
       "b": "crates/league-seat-ui/src/render.rs",
-      "either": 6,
+      "either": 14,
       "partLabels": [
-        "league-seat-types",
+        "league-seat-ui",
         "league-seat-ui"
       ],
       "parts": [
-        "league-seat-types",
+        "league-seat-ui",
         "league-seat-ui"
       ],
-      "relation": "b-imports-a",
-      "shared": 6
+      "relation": "inside",
+      "shared": 13
+    },
+    {
+      "a": "crates/league-seat-ui/src/composer.rs",
+      "b": "crates/league-seat-ui/src/render.rs",
+      "either": 14,
+      "partLabels": [
+        "league-seat-ui",
+        "league-seat-ui"
+      ],
+      "parts": [
+        "league-seat-ui",
+        "league-seat-ui"
+      ],
+      "relation": "inside",
+      "shared": 10
+    },
+    {
+      "a": "crates/league-relay/src/relay.rs",
+      "b": "crates/league-relay/tests/relay_integration.rs",
+      "either": 49,
+      "partLabels": [
+        "league-relay",
+        "league-relay"
+      ],
+      "parts": [
+        "league-relay",
+        "league-relay"
+      ],
+      "relation": "inside",
+      "shared": 33
+    },
+    {
+      "a": "crates/league-core/src/replay.rs",
+      "b": "crates/league-core/tests/replay_invariants.rs",
+      "either": 18,
+      "partLabels": [
+        "league-core",
+        "league-core"
+      ],
+      "parts": [
+        "league-core",
+        "league-core"
+      ],
+      "relation": "inside",
+      "shared": 12
+    },
+    {
+      "a": "crates/league-seat-ui/src/composer.rs",
+      "b": "crates/league-seat-ui/src/lib.rs",
+      "either": 15,
+      "partLabels": [
+        "league-seat-ui",
+        "league-seat-ui"
+      ],
+      "parts": [
+        "league-seat-ui",
+        "league-seat-ui"
+      ],
+      "relation": "inside",
+      "shared": 10
     }
   ],
   "changesTogetherNote": [
-    "Confidence is low: fewer than 20 source files reach 10 revisions in the window.",
-    "Window: 180 days; a pair counts from 3 shared commits, since 14 source files reach 10 revisions; the floor rises to 10 when 25 do."
+    "Window: 180 days; a pair counts from 10 shared commits, since 27 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "1bcf321c1f2f0481aa3114a2eb752aac424382f6",
+  "commit": "318644994c014739fbb91dc374f65455be7c73e5",
   "defaultBranch": "main",
-  "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), CSS (2), TypeScript (2) and Astro (1). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
+  "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), Astro (2), CSS (2) and TypeScript (2). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
   "doors": [
     {
       "checks": [
@@ -311,7 +324,7 @@
         {
           "boundary": "site",
           "depth": 0,
-          "files": 5
+          "files": 6
         }
       ],
       "runs": [
@@ -323,6 +336,7 @@
         "scripts/test-guards.sh",
         "crates/league-core/src/club/host.rs",
         "crates/league-core/src/commit.rs",
+        "crates/league-core/src/contracts.rs",
         "crates/league-core/src/engine.rs",
         "crates/league-core/src/error.rs",
         "crates/league-core/src/eval/host.rs",
@@ -362,11 +376,14 @@
         "crates/league-relay/src/keystore.rs",
         "crates/league-relay/src/relay.rs",
         "crates/league-relay/src/remote_table.rs",
+        "crates/league-relay/src/seats.rs",
         "crates/league-relay/src/secret.rs",
         "crates/league-relay/src/transport.rs",
         "crates/league-relay/src/whisper_relay.rs",
+        "crates/league-relay/src/wording.rs",
         "crates/league-relay/tests/",
         "crates/league-scorer/build.rs",
+        "crates/league-scorer/src/cli.rs",
         "crates/league-scorer/src/error.rs",
         "crates/league-scorer/src/postures.rs",
         "crates/league-scorer/tests/",
@@ -397,15 +414,15 @@
         "site/astro.config.mjs",
         "site/src/"
       ],
-      "runsCount": 81,
-      "runsMore": 114,
+      "runsCount": 85,
+      "runsMore": 118,
       "sends": [
         "uploads coverage to Codecov"
       ],
       "stages": [],
       "triggers": [
         "on a pull request",
-        "on a push to main touching 17 paths",
+        "on a push to main touching 18 paths",
         "or by hand"
       ],
       "untracked": "site/audit-report.json, which is not tracked"
@@ -423,7 +440,7 @@
         {
           "boundary": "site",
           "depth": 0,
-          "files": 5
+          "files": 6
         }
       ],
       "runs": [
@@ -949,17 +966,16 @@
   ],
   "engine": "1.28.0",
   "generated": [],
-  "generatedAt": "2026-12-05T18:18:45.340Z",
+  "generatedAt": "2026-12-07T05:35:39.702Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
-    "68 writes and 85 reads use paths built at run time and are not named here.",
+    "68 writes and 81 reads use paths built at run time and are not named here.",
     "1 write goes to places this repository does not track, so it is not listed as generated.",
-    "33 writes and 104 reads go to a path their caller passes, not to this repository.",
+    "33 writes and 113 reads go to a path their caller passes, not to this repository.",
     "3 writes and 1 read go to a temporary directory, not to this repository.",
     "4 commands are built at run time and not followed.",
-    "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
-    "Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window."
+    "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page."
   ],
   "mainDoor": ".github/workflows/ci.yml",
   "partLabels": {
@@ -1002,15 +1018,15 @@
   "startReason": "This path follows league-steward (a command people run) from its entry, since CI runs only tests, scripts that import no code here and checks.",
   "summary": "Merchant League: a slow-turn trading game for 2 to 6 players, played only on the XRPL Testnet.",
   "summaryFrom": "person",
-  "testFiles": 390,
+  "testFiles": 394,
   "testedBy": {
-    "league-core": 40,
+    "league-core": 41,
     "league-error": 15,
     "league-eval": 20,
     "league-gen": 11,
     "league-ledger": 9,
-    "league-relay": 21,
-    "league-scorer": 10,
+    "league-relay": 23,
+    "league-scorer": 11,
     "league-season": 2,
     "league-seat-types": 15,
     "league-seat-ui": 2,

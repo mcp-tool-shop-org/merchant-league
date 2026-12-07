@@ -272,7 +272,7 @@ impl StewardError {
             code: "STEWARD_PROTOCOL",
             summary: "invalid CLI argument or configuration".to_owned(),
             detail: detail.into(),
-            hint: "verify subcommand flags, STEWARD_* environment variables, and fail-closed guards; run 'league-steward --help' for usage",
+            hint: "verify subcommand flags, STEWARD_* environment variables, and fail-closed guards",
             retryable: false,
         }
     }
@@ -289,15 +289,45 @@ impl StewardError {
         }
     }
 
-    /// Constructs a startup reconciliation halt error preserving `"STEWARD_PROTOCOL"`.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn reconciliation_halt(summary: &'static str, detail: impl Into<String>) -> Self {
+        Self::reconciliation_halt_with_hint(
+            summary,
+            detail,
+            "run 'league-steward reconcile --data-dir <path>' and 'league-steward status --data-dir <path>' to inspect interrupted tx_intents and determine whether '--apply' or manual WAL recovery is required before restarting serve",
+        )
+    }
+
+    /// Constructs a startup reconciliation halt error with an outcome-specific remediation hint.
+    #[must_use]
+    pub(crate) fn reconciliation_halt_with_hint(
+        summary: &'static str,
+        detail: impl Into<String>,
+        hint: &'static str,
+    ) -> Self {
         Self::Contextual {
             code: "STEWARD_PROTOCOL",
             summary: summary.to_owned(),
             detail: detail.into(),
-            hint: "run 'league-steward reconcile --data-dir <path>' (or '--apply' to resubmit in-flight blobs) and 'league-steward status --data-dir <path>' to inspect interrupted tx_intents before restarting serve",
+            hint,
             retryable: false,
+        }
+    }
+
+    /// Wraps a transient poll-loop error after exhausting `TransientPollRetryPolicy`, preserving
+    /// the inner `code()` and `is_transient()` while reporting `attempt/max_attempts` and
+    /// operator diagnostic commands (`status` / `preflight` / `reconcile`).
+    #[must_use]
+    pub(crate) fn exhausted_poll_retry(inner: &Self, attempt: u32, max_attempts: u32) -> Self {
+        Self::Contextual {
+            code: inner.code(),
+            summary: format!(
+                "transient poll retry budget exhausted ({attempt}/{max_attempts} attempts)"
+            ),
+            detail: scrub_secret_text(&inner.to_string()),
+            hint: "run 'league-steward status --data-dir <path>', 'league-steward preflight', or 'league-steward reconcile --data-dir <path>' to inspect persisted state and Testnet/drand reachability before restarting serve",
+            retryable: inner.is_transient(),
         }
     }
 
@@ -462,7 +492,7 @@ impl ToStructuredError for StewardError {
             Self::ArchivistIntegrity(msg) => StructuredError::new(
                 self.code(),
                 "archivist mirror error",
-                "verify the event-sourced Archivist mirror hash chain and post-sweep state digests",
+                archivist_integrity_hint(msg),
                 false,
             )
             .with_cause(msg),
@@ -507,13 +537,10 @@ impl ToStructuredError for StewardError {
                 true,
             )
             .with_cause(msg),
-            Self::Storage(msg) => StructuredError::new(
-                self.code(),
-                "durable steward storage error",
-                "verify durable SQLite WAL path permissions, schema version, and ensure no secret seeds are written to SQLite",
-                false,
-            )
-            .with_cause(msg),
+            Self::Storage(msg) => {
+                let (summary, hint) = storage_summary_and_hint(msg);
+                StructuredError::new(self.code(), summary, hint, false).with_cause(msg)
+            }
             Self::Protocol(msg) => StructuredError::new(
                 self.code(),
                 "steward protocol error",
@@ -541,6 +568,37 @@ impl ToStructuredError for StewardError {
                 }
             }
         }
+    }
+}
+
+fn archivist_integrity_hint(msg: &str) -> &'static str {
+    if msg.contains("unsupported archivist format_version 0 ")
+        || msg.contains("unsupported archivist format_version 0(")
+    {
+        "inspect archivist.json for corruption or restore from a valid backup or SQLite ArchivistSnapshot in --data-dir"
+    } else if msg.contains("unsupported archivist format_version ") {
+        "upgrade league-steward to a release supporting this archivist.json format_version, or verify --data-dir"
+    } else {
+        "verify the event-sourced Archivist mirror hash chain and post-sweep state digests"
+    }
+}
+
+fn storage_summary_and_hint(msg: &str) -> (&'static str, &'static str) {
+    if msg.contains("steward store schema version ") && msg.contains("exceeds supported version") {
+        (
+            "unsupported SQLite store user_version",
+            "upgrade league-steward to a release supporting this SQLite user_version, or verify --data-dir points to a compatible table store",
+        )
+    } else if msg.contains("invalid negative steward store schema version") {
+        (
+            "corrupt SQLite store user_version",
+            "inspect or restore steward.sqlite3 from a valid SQLite WAL backup and verify --data-dir",
+        )
+    } else {
+        (
+            "durable steward storage error",
+            "verify durable SQLite WAL path permissions, schema version, and ensure no secret seeds are written to SQLite",
+        )
     }
 }
 
@@ -810,7 +868,8 @@ mod tests {
         let cli_se = cli_err.to_structured_error();
         assert_eq!(cli_se.code, "STEWARD_PROTOCOL");
         assert!(!cli_se.retryable);
-        assert!(cli_se.hint.contains("--help"));
+        assert!(cli_se.hint.contains("subcommand flags"));
+        assert!(!cli_se.hint.contains("--help"));
         assert!(!cli_se.hint.contains("transaction encoding"));
         assert!(!cli_err.is_transient());
 
@@ -842,5 +901,45 @@ mod tests {
         assert!(StewardError::DrandRelayFailed("timeout".into()).is_transient());
         assert!(StewardError::Protocol("request HTTP timeout after 5s".into()).is_transient());
         assert!(!StewardError::Protocol("bad memo encoding".into()).is_transient());
+
+        let arch_v0 = StewardError::ArchivistIntegrity(
+            "unsupported archivist format_version 0 (supported: 1); inspect or restore".into(),
+        )
+        .to_structured_error();
+        assert_eq!(arch_v0.code, "STEWARD_ARCHIVIST_INTEGRITY");
+        assert!(arch_v0.hint.contains("restore"));
+
+        let arch_v2 = StewardError::ArchivistIntegrity(
+            "unsupported archivist format_version 2 (supported: 1); upgrade league-steward".into(),
+        )
+        .to_structured_error();
+        assert_eq!(arch_v2.code, "STEWARD_ARCHIVIST_INTEGRITY");
+        assert!(arch_v2.hint.contains("upgrade league-steward"));
+
+        let store_future = StewardError::Storage(
+            "steward store schema version 99 exceeds supported version 1".into(),
+        )
+        .to_structured_error();
+        assert_eq!(store_future.code, "STEWARD_STORAGE");
+        assert!(store_future.hint.contains("upgrade league-steward"));
+        assert!(store_future.hint.contains("--data-dir"));
+
+        let exhausted = StewardError::exhausted_poll_retry(
+            &StewardError::DrandRelayFailed("timeout sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r".into()),
+            80,
+            80,
+        );
+        assert_eq!(exhausted.code(), "STEWARD_DRAND_RELAY");
+        assert!(exhausted.is_transient());
+        let exh_se = exhausted.to_structured_error();
+        assert!(exh_se.message.contains("80/80"));
+        assert!(exh_se.hint.contains("status"));
+        assert!(exh_se.hint.contains("preflight"));
+        assert!(exh_se.hint.contains("reconcile"));
+        assert!(
+            !exh_se
+                .format_text()
+                .contains("sEdSKaCy2JT7JaM7v95H9SxkhP9wS2r")
+        );
     }
 }

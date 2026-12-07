@@ -5933,10 +5933,35 @@ fn llama_server_tools_and_schema_commit_end_to_end_across_off_control_on() {
     assert_eq!(outcomes[2].decision.prompt_token_ids_sha256s.len(), 4);
     assert_eq!(outcomes[2].decision.reply_token_ids.len(), 4);
 
-    // Inspect exact wire bodies sent across all 8 branch chat calls (and 16 apply-template calls):
+    // Inspect exact wire bodies sent across all 8 branch chat calls (4 startup tool-template
+    // preflight calls + 16 per-round apply-template calls):
     let chat_bodies = branch_tx.recorded_chat_bodies();
     assert_eq!(chat_bodies.len(), 8);
-    assert_eq!(branch_tx.recorded_apply_template_bodies().len(), 16);
+    let tpl_bodies = branch_tx.recorded_apply_template_bodies();
+    assert_eq!(tpl_bodies.len(), 20);
+    for (idx, expected_tool, expect_multi_turn) in [
+        (0_usize, "draft_turn_orders", false),
+        (1_usize, "draft_turn_orders", true),
+        (2_usize, "preview_turn_orders", false),
+        (3_usize, "preview_turn_orders", true),
+    ] {
+        let req: Value = must_ok(
+            serde_json::from_str(&tpl_bodies[idx]),
+            "parse preflight tpl",
+        );
+        assert!(req.get("response_format").is_none());
+        assert_eq!(req["tools"][0]["function"]["name"], json!(expected_tool));
+        let msgs = must_some(req["messages"].as_array(), "preflight messages");
+        if expect_multi_turn {
+            assert_eq!(msgs.len(), 4);
+            assert_eq!(msgs[2]["role"], json!("assistant"));
+            assert_eq!(msgs[2]["tool_calls"][0]["id"], json!("call_preflight_1"));
+            assert_eq!(msgs[3]["role"], json!("tool"));
+            assert_eq!(msgs[3]["tool_call_id"], json!("call_preflight_1"));
+        } else {
+            assert_eq!(msgs.len(), 2);
+        }
+    }
 
     // Control round 2 (index 3, schema_commit) must omit tools, include response_format, and
     // preserve the prior assistant(tool_calls) + tool(result) history without synthetic text!
@@ -5953,6 +5978,185 @@ fn llama_server_tools_and_schema_commit_end_to_end_across_off_control_on() {
     let on_final_req: Value = must_ok(serde_json::from_str(&chat_bodies[7]), "parse on final");
     assert!(on_final_req.get("tools").is_none());
     assert!(on_final_req.get("response_format").is_some());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn startup_apply_template_tool_and_tool_call_id_preflight_fails_fast() {
+    struct PreflightRejectTransport {
+        reject_tools: bool,
+        reject_tool_call_id: bool,
+        tpl_bodies: Mutex<Vec<String>>,
+        chat_calls: AtomicUsize,
+    }
+    impl Transport for PreflightRejectTransport {
+        fn post_chat_completions(
+            &self,
+            _url: &str,
+            _body: &str,
+            _timeout: Duration,
+        ) -> Result<RawHttpResponse, TransportError> {
+            self.chat_calls.fetch_add(1, Ordering::SeqCst);
+            Err(TransportError::Network(
+                "chat must never be called when /apply-template preflight fails".to_owned(),
+            ))
+        }
+
+        fn apply_template(
+            &self,
+            _apply_template_url: &str,
+            body: &str,
+            _timeout: Duration,
+        ) -> Result<String, TransportError> {
+            must_ok(self.tpl_bodies.lock(), "lock tpl_bodies").push(body.to_owned());
+            let parsed: Value = serde_json::from_str(body)
+                .map_err(|e| TransportError::Network(format!("invalid json: {e}")))?;
+            if self.reject_tools && parsed.get("tools").is_some() {
+                return Err(TransportError::Network(
+                    "HTTP 400: chat template does not support tools".to_owned(),
+                ));
+            }
+            if self.reject_tool_call_id
+                && parsed["messages"]
+                    .as_array()
+                    .is_some_and(|msgs| msgs.iter().any(|m| m.get("tool_call_id").is_some()))
+            {
+                return Err(TransportError::Network(
+                    "HTTP 400: raise_exception(\"Tool call IDs should be alphanumeric strings with length 9!\")".to_owned(),
+                ));
+            }
+            Ok(format!("TEMPLATED:{body}"))
+        }
+    }
+
+    let tmp = fresh_tmp_dir("startup_tool_tpl_preflight");
+    let wrapper_path = write_wrapper(&tmp);
+    let seats_path = write_seats(&tmp, "seats.json", focal_local_three_clubbot_seats());
+    let serving_path = write_valid_serving_manifest(&tmp);
+
+    // 1. Seed a valid clean `off` game to supply a checkpoint for `branch`.
+    let clean_act = json!({
+        "messages": [],
+        "market_actions": [],
+        "bundle": {},
+        "notes": "clean"
+    })
+    .to_string();
+    let clean_chat =
+        mock_chat_response_value("m-clean", "Qwen/Qwen3-32B", &clean_act, 40, 15, None).to_string();
+    let src_game = tmp.join("src_game");
+    let src_tx = StrictLlamaServerQueueTransport::new(vec![clean_chat.clone(), clean_chat]);
+    let _ = must_ok(
+        run_play_with_transport(
+            &PlayOptions {
+                game_dir: src_game.clone(),
+                seats_path: seats_path.clone(),
+                wrapper_path: wrapper_path.clone(),
+                wrapper_version: None,
+                serving_manifest_path: Some(serving_path.clone()),
+                arm: EvalArm::Off,
+                table_id: 711,
+                seed: 101,
+                turns: 1,
+                memory_mode: league_relay::MemoryMode::Snapshot,
+                live: false,
+                cap_credits: None,
+                cap_gpu_secs: None,
+                allowed_vm_hosts: Vec::new(),
+            },
+            &src_tx,
+            None,
+        ),
+        "seed off source game",
+    );
+
+    // 2. `play --arm on`: passes initial tools check, fails on synthetic multi-turn `tool_call_id`
+    //    probe BEFORE creating `game_dir` or issuing any chat completion calls.
+    let play_fail_game = tmp.join("play_fail_on");
+    let play_reject_tx = PreflightRejectTransport {
+        reject_tools: false,
+        reject_tool_call_id: true,
+        tpl_bodies: Mutex::new(Vec::new()),
+        chat_calls: AtomicUsize::new(0),
+    };
+    let play_err = match run_play_with_transport(
+        &PlayOptions {
+            game_dir: play_fail_game.clone(),
+            seats_path: seats_path.clone(),
+            wrapper_path: wrapper_path.clone(),
+            wrapper_version: None,
+            serving_manifest_path: Some(serving_path.clone()),
+            arm: EvalArm::On,
+            table_id: 712,
+            seed: 101,
+            turns: 1,
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &play_reject_tx,
+        None,
+    ) {
+        Err(e) => e,
+        Ok(_) => panic!("play --arm on must fail fast when /apply-template rejects tool_call_id"),
+    };
+    assert_eq!(play_err.code(), "PROMPT_TEMPLATE_FAILED");
+    assert_eq!(play_reject_tx.chat_calls.load(Ordering::SeqCst), 0);
+    assert!(!play_fail_game.exists());
+    let play_tpl_bodies = must_ok(play_reject_tx.tpl_bodies.lock(), "lock play tpl_bodies");
+    assert_eq!(play_tpl_bodies.len(), 3);
+    let multi_req: Value = must_ok(serde_json::from_str(&play_tpl_bodies[1]), "parse multi_req");
+    assert_eq!(
+        multi_req["messages"][3]["tool_call_id"],
+        json!("call_preflight_1")
+    );
+    let diag_req: Value = must_ok(serde_json::from_str(&play_tpl_bodies[2]), "parse diag_req");
+    assert_eq!(
+        diag_req["messages"][3]["tool_call_id"],
+        json!(league_relay::normalize_local_wire_tool_call_id(
+            "call_preflight_1"
+        ))
+    );
+    drop(play_tpl_bodies);
+
+    // 3. `branch --arms off,control,on`: fails fast at startup BEFORE running `off` or writing `--out`.
+    let branch_fail_out = tmp.join("branch_fail_out");
+    let branch_reject_tx = PreflightRejectTransport {
+        reject_tools: true,
+        reject_tool_call_id: true,
+        tpl_bodies: Mutex::new(Vec::new()),
+        chat_calls: AtomicUsize::new(0),
+    };
+    let branch_err = match run_branch_with_transport(
+        &BranchOptions {
+            checkpoint_prefix: Some(src_game.join("checkpoints/day-01-pre-act")),
+            list_path: None,
+            focal_seat: Some("Foundry".to_owned()),
+            seats_path,
+            wrapper_path,
+            serving_manifest_path: Some(serving_path),
+            arms: vec![EvalArm::Off, EvalArm::Control, EvalArm::On],
+            out_dir: branch_fail_out.clone(),
+            memory_mode: league_relay::MemoryMode::Snapshot,
+            live: false,
+            cap_credits: None,
+            cap_gpu_secs: None,
+            allowed_vm_hosts: Vec::new(),
+        },
+        &branch_reject_tx,
+        None,
+    ) {
+        Err(e) => e,
+        Ok(_) => {
+            panic!("branch must fail fast before running Off when /apply-template rejects tools")
+        }
+    };
+    assert_eq!(branch_err.code(), "PROMPT_TEMPLATE_FAILED");
+    assert_eq!(branch_reject_tx.chat_calls.load(Ordering::SeqCst), 0);
+    assert!(!branch_fail_out.exists());
 
     let _ = fs::remove_dir_all(&tmp);
 }

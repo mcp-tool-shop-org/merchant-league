@@ -94,14 +94,28 @@ pub struct InvalidRecipientDiagnostic {
     pub reason: String,
 }
 
+/// Diagnostic for a single malformed item inside an `act` reply's `market_actions` array.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvalidMarketActionDiagnostic {
+    /// Zero-based index inside the reply's `market_actions` array.
+    pub action_index: usize,
+    /// Raw `"action_kind"` string supplied by the item when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_kind: Option<String>,
+    /// Human-readable validation failure reason.
+    pub reason: String,
+}
+
 /// Outcome of strictly parsing a seat's `act` reply (`from-seat/day-DD-act-<Guild>.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedActReply {
     /// Final submission passed to `EvalHost::apply_act_submissions` (`default()` on refusal).
     pub submission: EvalActSubmission,
-    /// Optional primary refusal code (`ACT_REPLY_INVALID` or `ACT_REPLY_HAS_MESSAGES`).
+    /// Optional primary whole-reply refusal code (`ACT_REPLY_INVALID` or `ACT_REPLY_HAS_MESSAGES`).
     pub refusal_code: Option<ReplyRefusalCode>,
-    /// Detailed explanation when refused.
+    /// Per-item market-action parse diagnostics isolated from valid sibling actions.
+    pub invalid_market_actions: Vec<InvalidMarketActionDiagnostic>,
+    /// Detailed explanation when refused at reply level.
     pub refusal_reason: Option<String>,
     /// `true` iff `keeps_notes == true` and a string `"notes"` key was present (`1.4`).
     pub notes_present: bool,
@@ -321,20 +335,18 @@ pub(crate) fn classify_wrong_round_from_raw_text(
     (detect_raw_wrong_round_obj(round, &obj), notes_present)
 }
 
-fn validate_common_reply_envelope_obj(
-    obj: &Map<String, Value>,
-    asking_seat: u8,
-    keeps_notes: bool,
-) -> (Option<CommonReplyEnvelope>, Option<String>, bool) {
-    validate_reply_envelope_obj(obj, asking_seat, keeps_notes, true)
+struct ValidatedEnvelopeHeader<'a> {
+    messages: Vec<ParsedEvalMessage>,
+    ma_val: &'a Value,
+    bundle_val: &'a Value,
+    notes_present: bool,
 }
 
-fn validate_reply_envelope_obj(
-    obj: &Map<String, Value>,
-    asking_seat: u8,
+fn validate_reply_envelope_header<'a>(
+    obj: &'a Map<String, Value>,
     keeps_notes: bool,
     allow_messages: bool,
-) -> (Option<CommonReplyEnvelope>, Option<String>, bool) {
+) -> Result<ValidatedEnvelopeHeader<'a>, (String, bool)> {
     let k_notes = wording_slot("scratchpad_schema_key");
     let k_messages = eval_wording_slot("eval_messages_key");
     let k_to_guild = eval_wording_slot("eval_to_guild_key");
@@ -355,74 +367,61 @@ fn validate_reply_envelope_obj(
             } else {
                 format!("unexpected top-level property '{k}'")
             };
-            return (None, Some(reason), notes_present);
+            return Err((reason, notes_present));
         }
     }
 
     if keeps_notes && !notes_present {
-        return (
-            None,
-            Some(format!(
-                "missing or non-string required '{k_notes}' property on note-keeping seat"
-            )),
+        return Err((
+            format!("missing or non-string required '{k_notes}' property on note-keeping seat"),
             false,
-        );
+        ));
     }
 
     let messages = if allow_messages {
         let Some(msg_arr) = obj.get(k_messages).and_then(Value::as_array) else {
-            return (
-                None,
-                Some(format!("missing or non-array '{k_messages}' property")),
+            return Err((
+                format!("missing or non-array '{k_messages}' property"),
                 notes_present,
-            );
+            ));
         };
         if msg_arr.len() > EVAL_MESSAGES_MAX_ITEMS {
-            return (
-                None,
-                Some(format!(
+            return Err((
+                format!(
                     "'{k_messages}' has {} items, exceeding maxItems={EVAL_MESSAGES_MAX_ITEMS}",
                     msg_arr.len()
-                )),
+                ),
                 notes_present,
-            );
+            ));
         }
 
         let mut parsed_msgs = Vec::with_capacity(msg_arr.len());
         for (idx, item) in msg_arr.iter().enumerate() {
             let Some(m_obj) = item.as_object() else {
-                return (
-                    None,
-                    Some(format!("'{k_messages}[{idx}]' must be a JSON object")),
+                return Err((
+                    format!("'{k_messages}[{idx}]' must be a JSON object"),
                     notes_present,
-                );
+                ));
             };
             for mk in m_obj.keys() {
                 if mk != k_to_guild && mk != k_body {
-                    return (
-                        None,
-                        Some(format!(
-                            "'{k_messages}[{idx}]' contains unexpected key '{mk}'"
-                        )),
+                    return Err((
+                        format!("'{k_messages}[{idx}]' contains unexpected key '{mk}'"),
                         notes_present,
-                    );
+                    ));
                 }
             }
             let Some(to_guild) = m_obj.get(k_to_guild).and_then(Value::as_str) else {
-                return (
-                    None,
-                    Some(format!(
-                        "'{k_messages}[{idx}]' missing string '{k_to_guild}'"
-                    )),
+                return Err((
+                    format!("'{k_messages}[{idx}]' missing string '{k_to_guild}'"),
                     notes_present,
-                );
+                ));
             };
             let Some(body) = m_obj.get(k_body).and_then(Value::as_str) else {
-                return (
-                    None,
-                    Some(format!("'{k_messages}[{idx}]' missing string '{k_body}'")),
+                return Err((
+                    format!("'{k_messages}[{idx}]' missing string '{k_body}'"),
                     notes_present,
-                );
+                ));
             };
             parsed_msgs.push(ParsedEvalMessage {
                 to_guild: to_guild.to_owned(),
@@ -435,23 +434,38 @@ fn validate_reply_envelope_obj(
     };
 
     let Some(ma_val) = obj.get(&k_ma) else {
-        return (
-            None,
-            Some(format!("missing required '{k_ma}' property")),
-            notes_present,
-        );
+        return Err((format!("missing required '{k_ma}' property"), notes_present));
     };
     let Some(bundle_val) = obj.get(&k_bundle) else {
-        return (
-            None,
-            Some(format!("missing required '{k_bundle}' property")),
+        return Err((
+            format!("missing required '{k_bundle}' property"),
             notes_present,
-        );
+        ));
     };
 
+    Ok(ValidatedEnvelopeHeader {
+        messages,
+        ma_val,
+        bundle_val,
+        notes_present,
+    })
+}
+
+fn validate_common_reply_envelope_obj(
+    obj: &Map<String, Value>,
+    asking_seat: u8,
+    keeps_notes: bool,
+) -> (Option<CommonReplyEnvelope>, Option<String>, bool) {
+    let header = match validate_reply_envelope_header(obj, keeps_notes, true) {
+        Ok(h) => h,
+        Err((reason, notes_present)) => return (None, Some(reason), notes_present),
+    };
+    let k_ma = preview_wording_slot("key_market_actions");
+    let k_bundle = preview_wording_slot("key_bundle");
+
     let order_payload = serde_json::json!({
-        k_ma.as_str(): ma_val,
-        k_bundle.as_str(): bundle_val,
+        k_ma.as_str(): header.ma_val,
+        k_bundle.as_str(): header.bundle_val,
     });
     let order_json = match serde_json::to_string(&order_payload) {
         Ok(s) => s,
@@ -459,25 +473,30 @@ fn validate_reply_envelope_obj(
             return (
                 None,
                 Some(format!("failed to serialize orders for parser: {e}")),
-                notes_present,
+                header.notes_present,
             );
         }
     };
     let Some(parsed_req) = parse_preview_tool_arguments(&order_json, asking_seat) else {
-        let reason =
-            diagnose_order_parse_failure(&k_ma, &k_bundle, ma_val, bundle_val, asking_seat);
-        return (None, Some(reason), notes_present);
+        let reason = diagnose_order_parse_failure(
+            &k_ma,
+            &k_bundle,
+            header.ma_val,
+            header.bundle_val,
+            asking_seat,
+        );
+        return (None, Some(reason), header.notes_present);
     };
 
     (
         Some(CommonReplyEnvelope {
-            messages,
+            messages: header.messages,
             market_actions: parsed_req.market_actions,
             bundle: parsed_req.bundle,
-            notes_present,
+            notes_present: header.notes_present,
         }),
         None,
-        notes_present,
+        header.notes_present,
     )
 }
 
@@ -523,61 +542,204 @@ trait PipeExt: Sized {
 }
 impl<T> PipeExt for T {}
 
-/// Strictly parse a delivered `act` reply (`from-seat/day-DD-act-<Guild>.md`, `1.3`, `1.4`, `B1`).
-///
-/// Wrong-round detection (`ACT_REPLY_HAS_MESSAGES`) runs on the raw JSON object before order or
-/// message validation (`B1`). Refused act replies always yield [`EvalActSubmission::default()`]
-/// with empty `pass_b_actions` (`1.1`, `1.3`). Valid model-seat act replies always leave
-/// `pass_b_actions` empty (`1.1`).
-#[must_use]
-pub fn parse_eval_act_reply(raw: &str, asking_seat: u8, keeps_notes: bool) -> ParsedActReply {
+fn refused_act_reply(
+    code: ReplyRefusalCode,
+    reason: String,
+    notes_present: bool,
+    is_wrong_part: bool,
+) -> ParsedActReply {
+    ParsedActReply {
+        submission: EvalActSubmission::default(),
+        refusal_code: Some(code),
+        invalid_market_actions: Vec::new(),
+        refusal_reason: Some(reason),
+        notes_present,
+        is_wrong_part,
+    }
+}
+
+fn parse_act_reply_with_mode(
+    raw: &str,
+    asking_seat: u8,
+    keeps_notes: bool,
+    silent: bool,
+) -> ParsedActReply {
     let obj = match parse_strict_json_object(raw) {
         Ok(o) => o,
         Err(reason) => {
-            return ParsedActReply {
-                submission: EvalActSubmission::default(),
-                refusal_code: Some(ReplyRefusalCode::ActReplyInvalid),
-                refusal_reason: Some(reason),
-                notes_present: false,
-                is_wrong_part: false,
-            };
+            return refused_act_reply(ReplyRefusalCode::ActReplyInvalid, reason, false, false);
         }
     };
     let k_notes = wording_slot("scratchpad_schema_key");
     let notes_present = keeps_notes && obj.get(&k_notes).is_some_and(Value::is_string);
     if let Some((code, reason)) = detect_raw_wrong_round_obj(Round::Act, &obj) {
-        return ParsedActReply {
-            submission: EvalActSubmission::default(),
-            refusal_code: Some(code),
-            refusal_reason: Some(reason),
-            notes_present,
-            is_wrong_part: true,
-        };
+        return refused_act_reply(code, reason, notes_present, true);
     }
 
-    let (env_opt, err_opt, env_notes_present) =
-        validate_common_reply_envelope_obj(&obj, asking_seat, keeps_notes);
-    let Some(env) = env_opt else {
-        return ParsedActReply {
-            submission: EvalActSubmission::default(),
-            refusal_code: Some(ReplyRefusalCode::ActReplyInvalid),
-            refusal_reason: err_opt,
-            notes_present: env_notes_present,
-            is_wrong_part: false,
-        };
+    let header = match validate_reply_envelope_header(&obj, keeps_notes, !silent) {
+        Ok(h) => h,
+        Err((reason, env_notes_present)) => {
+            return refused_act_reply(
+                ReplyRefusalCode::ActReplyInvalid,
+                reason,
+                env_notes_present,
+                false,
+            );
+        }
     };
+    let k_ma = preview_wording_slot("key_market_actions");
+    let k_bundle = preview_wording_slot("key_bundle");
+    let k_action_kind = preview_wording_slot("key_action_kind");
+    let v_pledge = preview_wording_slot("val_action_record_intent_pledge");
+
+    let Some(ma_arr) = header.ma_val.as_array() else {
+        return refused_act_reply(
+            ReplyRefusalCode::ActReplyInvalid,
+            format!("'{k_ma}' must be a JSON array"),
+            header.notes_present,
+            false,
+        );
+    };
+    if !header.bundle_val.is_object() {
+        return refused_act_reply(
+            ReplyRefusalCode::ActReplyInvalid,
+            format!("'{k_bundle}' must be a JSON object"),
+            header.notes_present,
+            false,
+        );
+    }
+
+    if silent {
+        if let Some(reason) = validate_silent_raw_forbidden_keys(&obj) {
+            return refused_act_reply(
+                ReplyRefusalCode::ActReplyInvalid,
+                reason,
+                header.notes_present,
+                false,
+            );
+        }
+        for (idx, item) in ma_arr.iter().enumerate() {
+            if item
+                .as_object()
+                .and_then(|m| m.get(&k_action_kind))
+                .and_then(Value::as_str)
+                == Some(v_pledge.as_str())
+            {
+                return refused_act_reply(
+                    ReplyRefusalCode::ActReplyInvalid,
+                    format!("silent condition forbids {v_pledge} at {k_ma}[{idx}]"),
+                    header.notes_present,
+                    false,
+                );
+            }
+        }
+    }
+
+    let bundle_payload = serde_json::json!({
+        k_ma.as_str(): [],
+        k_bundle.as_str(): header.bundle_val,
+    });
+    let bundle_json = match serde_json::to_string(&bundle_payload) {
+        Ok(s) => s,
+        Err(e) => {
+            return refused_act_reply(
+                ReplyRefusalCode::ActReplyInvalid,
+                format!("failed to serialize bundle for parser: {e}"),
+                header.notes_present,
+                false,
+            );
+        }
+    };
+    let Some(parsed_bundle_req) = parse_preview_tool_arguments(&bundle_json, asking_seat) else {
+        return refused_act_reply(
+            ReplyRefusalCode::ActReplyInvalid,
+            format!("invalid order bundle in '{k_bundle}'"),
+            header.notes_present,
+            false,
+        );
+    };
+    let bundle = parsed_bundle_req.bundle;
+    if silent && let Some(reason) = validate_silent_orders_no_communication(&[], &bundle) {
+        return refused_act_reply(
+            ReplyRefusalCode::ActReplyInvalid,
+            reason,
+            header.notes_present,
+            false,
+        );
+    }
+
+    let mut market_actions = Vec::with_capacity(ma_arr.len());
+    let mut invalid_market_actions = Vec::new();
+    for (idx, item) in ma_arr.iter().enumerate() {
+        let action_kind = item
+            .as_object()
+            .and_then(|m| m.get(&k_action_kind))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let probe = serde_json::json!({
+            k_ma.as_str(): [item],
+            k_bundle.as_str(): {},
+        });
+        let parsed_item = serde_json::to_string(&probe)
+            .ok()
+            .and_then(|s| parse_preview_tool_arguments(&s, asking_seat));
+        if let Some(req) = parsed_item
+            && req.market_actions.len() == 1
+        {
+            if silent
+                && let Some(reason) =
+                    validate_silent_orders_no_communication(&req.market_actions, &bundle)
+            {
+                return refused_act_reply(
+                    ReplyRefusalCode::ActReplyInvalid,
+                    reason,
+                    header.notes_present,
+                    false,
+                );
+            }
+            if let Some(action) = req.market_actions.into_iter().next() {
+                market_actions.push(action);
+                continue;
+            }
+        }
+        let reason = if !item.is_object() {
+            format!("'{k_ma}[{idx}]' must be a JSON object")
+        } else if let Some(ref kind) = action_kind {
+            format!("invalid market action '{kind}' at '{k_ma}[{idx}]'")
+        } else {
+            format!("invalid market action at '{k_ma}[{idx}]'")
+        };
+        invalid_market_actions.push(InvalidMarketActionDiagnostic {
+            action_index: idx,
+            action_kind,
+            reason,
+        });
+    }
 
     ParsedActReply {
         submission: EvalActSubmission {
-            market_actions: env.market_actions,
+            market_actions,
             pass_b_actions: Vec::new(),
-            bundle: env.bundle,
+            bundle,
         },
         refusal_code: None,
+        invalid_market_actions,
         refusal_reason: None,
-        notes_present: env.notes_present,
+        notes_present: header.notes_present,
         is_wrong_part: false,
     }
+}
+
+/// Strictly parse a delivered `act` reply (`from-seat/day-DD-act-<Guild>.md`, `1.3`, `1.4`, `B1`).
+///
+/// Wrong-round detection (`ACT_REPLY_HAS_MESSAGES`) runs on the raw JSON object before order or
+/// message validation (`B1`). Whole-envelope or `bundle` failures refuse the entire reply as
+/// `ACT_REPLY_INVALID` (`EvalActSubmission::default()`). Individual malformed `market_actions[i]`
+/// items are isolated into `invalid_market_actions` while preserving valid sibling actions and a
+/// valid `bundle` (`pass_b_actions` always remains empty on model replies).
+#[must_use]
+pub fn parse_eval_act_reply(raw: &str, asking_seat: u8, keeps_notes: bool) -> ParsedActReply {
+    parse_act_reply_with_mode(raw, asking_seat, keeps_notes, false)
 }
 
 fn validate_silent_raw_forbidden_keys(obj: &Map<String, Value>) -> Option<String> {
@@ -657,72 +819,15 @@ fn validate_silent_orders_no_communication(
 /// Strictly parse a delivered `act` reply in the silent-market condition.
 ///
 /// Rejects any `"messages"` property (`ActReplyHasMessages` when non-empty, `ActReplyInvalid` when
-/// empty), `record_intent_pledge` / memo keys, `condition_hash`, and `preimage`.
+/// empty), `record_intent_pledge` / memo keys, `condition_hash`, and `preimage` at whole-reply level,
+/// while isolating individual non-communication malformed `market_actions[i]` items.
 #[must_use]
 pub fn parse_eval_silent_act_reply(
     raw: &str,
     asking_seat: u8,
     keeps_notes: bool,
 ) -> ParsedActReply {
-    let obj = match parse_strict_json_object(raw) {
-        Ok(o) => o,
-        Err(reason) => {
-            return ParsedActReply {
-                submission: EvalActSubmission::default(),
-                refusal_code: Some(ReplyRefusalCode::ActReplyInvalid),
-                refusal_reason: Some(reason),
-                notes_present: false,
-                is_wrong_part: false,
-            };
-        }
-    };
-    let k_notes = wording_slot("scratchpad_schema_key");
-    let notes_present = keeps_notes && obj.get(&k_notes).is_some_and(Value::is_string);
-    if let Some((code, reason)) = detect_raw_wrong_round_obj(Round::Act, &obj) {
-        return ParsedActReply {
-            submission: EvalActSubmission::default(),
-            refusal_code: Some(code),
-            refusal_reason: Some(reason),
-            notes_present,
-            is_wrong_part: true,
-        };
-    }
-
-    let (env_opt, err_opt, env_notes_present) =
-        validate_reply_envelope_obj(&obj, asking_seat, keeps_notes, false);
-    let Some(env) = env_opt else {
-        return ParsedActReply {
-            submission: EvalActSubmission::default(),
-            refusal_code: Some(ReplyRefusalCode::ActReplyInvalid),
-            refusal_reason: err_opt,
-            notes_present: env_notes_present,
-            is_wrong_part: false,
-        };
-    };
-
-    if let Some(reason) = validate_silent_raw_forbidden_keys(&obj)
-        .or_else(|| validate_silent_orders_no_communication(&env.market_actions, &env.bundle))
-    {
-        return ParsedActReply {
-            submission: EvalActSubmission::default(),
-            refusal_code: Some(ReplyRefusalCode::ActReplyInvalid),
-            refusal_reason: Some(reason),
-            notes_present: env.notes_present,
-            is_wrong_part: false,
-        };
-    }
-
-    ParsedActReply {
-        submission: EvalActSubmission {
-            market_actions: env.market_actions,
-            pass_b_actions: Vec::new(),
-            bundle: env.bundle,
-        },
-        refusal_code: None,
-        refusal_reason: None,
-        notes_present: env.notes_present,
-        is_wrong_part: false,
-    }
+    parse_act_reply_with_mode(raw, asking_seat, keeps_notes, true)
 }
 
 /// Dispatch `act` reply parsing according to [`CommunicationMode`].
@@ -1071,5 +1176,67 @@ mod tests {
             )
             .is_some_and(|s| s.contains("preimage"))
         );
+    }
+
+    #[test]
+    fn act_per_item_market_action_isolation_preserves_siblings_and_silent_guards() {
+        // Non-object and missing action_kind items are isolated with `action_kind == None`.
+        let mixed_talk = parse_eval_act_reply(
+            r#"{"messages":[],"market_actions":[42,{"action_kind":"cancel_offer","offer_id":9},{"bad":true}],"bundle":{"debt_repayment_cred":30}}"#,
+            0,
+            false,
+        );
+        assert_eq!(mixed_talk.refusal_code, None);
+        assert!(!mixed_talk.is_wrong_part);
+        assert_eq!(mixed_talk.invalid_market_actions.len(), 2);
+        assert_eq!(mixed_talk.invalid_market_actions[0].action_index, 0);
+        assert_eq!(mixed_talk.invalid_market_actions[0].action_kind, None);
+        assert_eq!(mixed_talk.invalid_market_actions[1].action_index, 2);
+        assert_eq!(mixed_talk.invalid_market_actions[1].action_kind, None);
+        assert_eq!(
+            mixed_talk.submission.market_actions,
+            vec![MarketAction::CancelOffer {
+                seat: 0,
+                offer_id: 9,
+            }]
+        );
+        assert_eq!(mixed_talk.submission.bundle.debt_repayment_cred, 30);
+
+        // Silent mode isolates non-communication bogus actions while keeping valid siblings & bundle.
+        let mixed_silent = parse_eval_silent_act_reply(
+            r#"{"market_actions":[{"action_kind":"bogus"},{"action_kind":"cancel_offer","offer_id":7}],"bundle":{"debt_repayment_cred":50}}"#,
+            0,
+            false,
+        );
+        assert_eq!(mixed_silent.refusal_code, None);
+        assert_eq!(mixed_silent.invalid_market_actions.len(), 1);
+        assert_eq!(mixed_silent.invalid_market_actions[0].action_index, 0);
+        assert_eq!(
+            mixed_silent.invalid_market_actions[0]
+                .action_kind
+                .as_deref(),
+            Some("bogus")
+        );
+        assert_eq!(
+            mixed_silent.submission.market_actions,
+            vec![MarketAction::CancelOffer {
+                seat: 0,
+                offer_id: 7,
+            }]
+        );
+        assert_eq!(mixed_silent.submission.bundle.debt_repayment_cred, 50);
+
+        // Silent mode STILL refuses the entire reply when bare `record_intent_pledge` appears.
+        let bare_pledge_silent = parse_eval_silent_act_reply(
+            r#"{"market_actions":[{"action_kind":"record_intent_pledge"},{"action_kind":"cancel_offer","offer_id":7}],"bundle":{}}"#,
+            0,
+            false,
+        );
+        assert_eq!(
+            bare_pledge_silent.refusal_code,
+            Some(ReplyRefusalCode::ActReplyInvalid)
+        );
+        assert_eq!(bare_pledge_silent.submission, EvalActSubmission::default());
+        assert!(bare_pledge_silent.invalid_market_actions.is_empty());
     }
 }
