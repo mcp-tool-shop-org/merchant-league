@@ -187,9 +187,10 @@ Cleanup options (ordered 3-wave reserve reclamation; zero AccountDelete):
   --recycle-buffer-xrp <u64>   Extra liquid XRP buffer retained per recycled account (default 2)
 
 Reconcile options (5-step SQLite WAL + XRPL crash audit & recovery):
-  Default mode is read-only audit. --apply only resubmits in-flight ResubmitExistingBlob
+  Note: Default mode is read-only audit. --apply only resubmits in-flight ResubmitExistingBlob
   intents and runs Step-5 completion (ReplaceOuterTicket, ResignSameTickets, and
   StepRejectedPermanent remain halted for manual review; NeedsPhoenixRehydration runs on serve).
+
   --data-dir <path>            Durable directory containing steward.sqlite3 & archivist.json
                                (default /var/lib/merchant-league, STEWARD_DATA_DIR)
   --keyring-file <path>        Table XRPL keyring JSON strictly outside --data-dir & git repos
@@ -204,7 +205,8 @@ Reconcile options (5-step SQLite WAL + XRPL crash audit & recovery):
   --apply                      Execute idempotent in-flight blob resubmit & Step-5 turn completion
 
 Healthcheck options (loopback HTTP GET /v1/healthz probe):
-  Accepts HTTP 200 with \"status\": \"ok\" even when \"degraded\": true (e.g. during poll retries).
+  Note: Accepts HTTP 200 with \"status\": \"ok\" even when \"degraded\": true (e.g. during poll retries).
+
   --url <url>                  Plain loopback http://127.0.0.1:<port> or http://localhost:<port>
                                (default http://127.0.0.1:${STEWARD_PORT:-8470})
   --retries <u32>              Total probe attempts >= 1 (default 1)
@@ -7695,6 +7697,11 @@ mod tests {
                 stderr_txt.contains("Run 'league-steward --help' for usage."),
                 "missing --help footer in `{stderr_txt}`"
             );
+            assert_eq!(
+                stderr_txt.to_ascii_lowercase().matches("--help").count(),
+                1,
+                "duplicated --help prompt in `{stderr_txt}`"
+            );
         }
 
         // 4. Uninitialized status gives domain-accurate --data-dir / serve hint instead of WAL secret hint.
@@ -9070,6 +9077,14 @@ mod tests {
                 line.chars().count()
             );
         }
+        assert!(
+            USAGE_TEXT.contains("NeedsPhoenixRehydration runs on serve).\n\n  --data-dir"),
+            "USAGE_TEXT Reconcile options prose must be separated from --data-dir by a blank line"
+        );
+        assert!(
+            USAGE_TEXT.contains("(e.g. during poll retries).\n\n  --url"),
+            "USAGE_TEXT Healthcheck options prose must be separated from --url by a blank line"
+        );
 
         // 2. F-8c52a680: reconcile & cleanup --backend standalone skip unused --treasury-file check,
         //    while cleanup --backend testnet still enforces containment; healthcheck validates STEWARD_PORT.

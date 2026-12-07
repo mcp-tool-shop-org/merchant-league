@@ -272,7 +272,7 @@ impl StewardError {
             code: "STEWARD_PROTOCOL",
             summary: "invalid CLI argument or configuration".to_owned(),
             detail: detail.into(),
-            hint: "verify subcommand flags, STEWARD_* environment variables, and fail-closed guards; run 'league-steward --help' for usage",
+            hint: "verify subcommand flags, STEWARD_* environment variables, and fail-closed guards",
             retryable: false,
         }
     }
@@ -868,7 +868,8 @@ mod tests {
         let cli_se = cli_err.to_structured_error();
         assert_eq!(cli_se.code, "STEWARD_PROTOCOL");
         assert!(!cli_se.retryable);
-        assert!(cli_se.hint.contains("--help"));
+        assert!(cli_se.hint.contains("subcommand flags"));
+        assert!(!cli_se.hint.contains("--help"));
         assert!(!cli_se.hint.contains("transaction encoding"));
         assert!(!cli_err.is_transient());
 
