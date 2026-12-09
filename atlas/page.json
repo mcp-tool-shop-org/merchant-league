@@ -8,8 +8,9 @@
   ],
   "breaks": [
     {
-      "doors": 7,
+      "doors": 10,
       "importedBy": [
+        "fuzz",
         "league-core",
         "league-eval",
         "league-gen",
@@ -25,8 +26,9 @@
       "partLabel": "league-seat-types"
     },
     {
-      "doors": 7,
+      "doors": 9,
       "importedBy": [
+        "fuzz",
         "league-eval",
         "league-gen",
         "league-relay",
@@ -41,8 +43,9 @@
       "partLabel": "league-core"
     },
     {
-      "doors": 10,
+      "doors": 13,
       "importedBy": [
+        "fuzz",
         "league-core",
         "league-ledger",
         "league-relay",
@@ -56,7 +59,7 @@
       "partLabel": "league-error"
     },
     {
-      "doors": 6,
+      "doors": 8,
       "importedBy": [
         "league-eval",
         "league-steward",
@@ -68,7 +71,7 @@
       "partLabel": "league-relay"
     },
     {
-      "doors": 6,
+      "doors": 8,
       "importedBy": [
         "league-standalone",
         "league-steward"
@@ -79,17 +82,7 @@
       "partLabel": "league-ledger"
     },
     {
-      "doors": 3,
-      "importedBy": [
-        "league-eval"
-      ],
-      "importedByTests": [],
-      "kind": "part",
-      "name": "league-scorer",
-      "partLabel": "league-scorer"
-    },
-    {
-      "doors": 3,
+      "doors": 5,
       "importedBy": [
         "league-steward"
       ],
@@ -99,7 +92,7 @@
       "partLabel": "league-season"
     },
     {
-      "doors": 3,
+      "doors": 5,
       "importedBy": [
         "league-steward"
       ],
@@ -107,129 +100,218 @@
       "kind": "part",
       "name": "league-standalone",
       "partLabel": "league-standalone"
+    },
+    {
+      "doors": 5,
+      "importedBy": [
+        "fuzz"
+      ],
+      "importedByTests": [],
+      "kind": "part",
+      "name": "league-steward",
+      "partLabel": "league-steward"
     }
   ],
   "changes": {
     "fileCounts": {
-      "added": 0,
+      "added": 10,
       "assigned": 0,
-      "changed": 52,
+      "changed": 6,
       "moved": 0,
-      "parts": 8,
+      "parts": 3,
       "removed": 0,
       "unassigned": 0
     },
     "items": [
       {
-        "kind": "sequence",
-        "sentence": "In crates/league-relay/src/cli.rs, `execute_cli` gained a step, `default`, before `SecretInForbiddenPlace`.",
+        "kind": "import-added",
+        "sentence": "fuzz now imports league-core.",
         "subjects": [
-          "crates/league-relay/src/cli.rs"
+          "fuzz",
+          "league-core"
         ]
       },
       {
-        "kind": "sequence",
-        "sentence": "In crates/league-relay/src/cli.rs, `execute_cli` lost a step, `SilentMarketEvalOnly`.",
+        "kind": "import-added",
+        "sentence": "fuzz now imports league-error.",
         "subjects": [
-          "crates/league-relay/src/cli.rs"
+          "fuzz",
+          "league-error"
+        ]
+      },
+      {
+        "kind": "import-added",
+        "sentence": "fuzz now imports league-seat-types.",
+        "subjects": [
+          "fuzz",
+          "league-seat-types"
+        ]
+      },
+      {
+        "kind": "import-added",
+        "sentence": "And 1 more new import between parts.",
+        "subjects": []
+      },
+      {
+        "kind": "door",
+        "sentence": "CodeQL (.github/workflows/codeql.yml) is a new door. It starts on a pull request to main; on a push to main; on a schedule (`23 6 * * 1`), Monday at 06:23 UTC; or by hand. It runs no file this map can see.",
+        "subjects": [
+          ".github/workflows/codeql.yml"
+        ]
+      },
+      {
+        "kind": "door",
+        "sentence": "OpenSSF Scorecard (.github/workflows/scorecard.yml) is a new door. It starts on a `branch_protection_rule` event; on a schedule (`13 17 * * 5`), Friday at 17:13 UTC; or by hand. It runs no file this map can see.",
+        "subjects": [
+          ".github/workflows/scorecard.yml"
+        ]
+      },
+      {
+        "kind": "door",
+        "sentence": "market_action_and_bundle (fuzz/Cargo.toml) is a new command. It runs fuzz/fuzz_targets/market_action_and_bundle.rs.",
+        "subjects": [
+          "fuzz/Cargo.toml",
+          "fuzz/fuzz_targets/market_action_and_bundle.rs"
+        ]
+      },
+      {
+        "kind": "door",
+        "sentence": "And 2 more changes to doors.",
+        "subjects": []
+      },
+      {
+        "kind": "landing",
+        "sentence": "crates/league-core/ is now also read by fuzz/Cargo.toml.",
+        "subjects": [
+          "crates/league-core/",
+          "fuzz/Cargo.toml"
+        ]
+      },
+      {
+        "kind": "landing",
+        "sentence": "crates/league-error/ is now also read by fuzz/Cargo.toml.",
+        "subjects": [
+          "crates/league-error/",
+          "fuzz/Cargo.toml"
+        ]
+      },
+      {
+        "kind": "landing",
+        "sentence": "crates/league-seat-types/ is now also read by fuzz/Cargo.toml.",
+        "subjects": [
+          "crates/league-seat-types/",
+          "fuzz/Cargo.toml"
+        ]
+      },
+      {
+        "kind": "landing",
+        "sentence": "And 6 more new writers and readers of places.",
+        "subjects": []
+      },
+      {
+        "kind": "part",
+        "sentence": "fuzz is a new part, drawn from `fuzz/**`.",
+        "subjects": [
+          "fuzz"
         ]
       },
       {
         "kind": "counts",
-        "sentence": "52 files changed content, across 8 parts.",
+        "sentence": "10 files added and 6 changed content, across 3 parts.",
         "subjects": []
       }
     ],
     "since": {
-      "commit": "c558c7a08a1182b0644610c6484b9023a7fd7a6b",
-      "generatedAt": "2026-12-07T02:44:21.983Z"
+      "commit": "318644994c014739fbb91dc374f65455be7c73e5",
+      "generatedAt": "2026-12-07T05:35:39.702Z"
     },
     "unchanged": false
   },
   "changesTogether": [
     {
-      "a": "crates/league-seat-ui/src/lib.rs",
-      "b": "crates/league-seat-ui/src/render.rs",
-      "either": 14,
+      "a": "crates/league-eval/src/driver.rs",
+      "b": "crates/league-eval/tests/play_and_branch.rs",
+      "either": 8,
       "partLabels": [
-        "league-seat-ui",
+        "league-eval",
+        "league-eval"
+      ],
+      "parts": [
+        "league-eval",
+        "league-eval"
+      ],
+      "relation": "inside",
+      "shared": 8
+    },
+    {
+      "a": "crates/league-eval/src/cli.rs",
+      "b": "crates/league-eval/src/lib.rs",
+      "either": 7,
+      "partLabels": [
+        "league-eval",
+        "league-eval"
+      ],
+      "parts": [
+        "league-eval",
+        "league-eval"
+      ],
+      "relation": "inside",
+      "shared": 7
+    },
+    {
+      "a": "crates/league-seat-types/src/view.rs",
+      "b": "crates/league-seat-ui/src/composer.rs",
+      "either": 6,
+      "partLabels": [
+        "league-seat-types",
         "league-seat-ui"
       ],
       "parts": [
-        "league-seat-ui",
+        "league-seat-types",
         "league-seat-ui"
       ],
-      "relation": "inside",
-      "shared": 13
+      "relation": "b-imports-a",
+      "shared": 6
     },
     {
-      "a": "crates/league-seat-ui/src/composer.rs",
-      "b": "crates/league-seat-ui/src/render.rs",
-      "either": 14,
-      "partLabels": [
-        "league-seat-ui",
-        "league-seat-ui"
-      ],
-      "parts": [
-        "league-seat-ui",
-        "league-seat-ui"
-      ],
-      "relation": "inside",
-      "shared": 10
-    },
-    {
-      "a": "crates/league-relay/src/relay.rs",
-      "b": "crates/league-relay/tests/relay_integration.rs",
-      "either": 49,
-      "partLabels": [
-        "league-relay",
-        "league-relay"
-      ],
-      "parts": [
-        "league-relay",
-        "league-relay"
-      ],
-      "relation": "inside",
-      "shared": 33
-    },
-    {
-      "a": "crates/league-core/src/replay.rs",
-      "b": "crates/league-core/tests/replay_invariants.rs",
-      "either": 18,
-      "partLabels": [
-        "league-core",
-        "league-core"
-      ],
-      "parts": [
-        "league-core",
-        "league-core"
-      ],
-      "relation": "inside",
-      "shared": 12
-    },
-    {
-      "a": "crates/league-seat-ui/src/composer.rs",
+      "a": "crates/league-seat-types/src/view.rs",
       "b": "crates/league-seat-ui/src/lib.rs",
-      "either": 15,
+      "either": 6,
       "partLabels": [
-        "league-seat-ui",
+        "league-seat-types",
         "league-seat-ui"
       ],
       "parts": [
-        "league-seat-ui",
+        "league-seat-types",
         "league-seat-ui"
       ],
-      "relation": "inside",
-      "shared": 10
+      "relation": "b-imports-a",
+      "shared": 6
+    },
+    {
+      "a": "crates/league-seat-types/src/view.rs",
+      "b": "crates/league-seat-ui/src/render.rs",
+      "either": 6,
+      "partLabels": [
+        "league-seat-types",
+        "league-seat-ui"
+      ],
+      "parts": [
+        "league-seat-types",
+        "league-seat-ui"
+      ],
+      "relation": "b-imports-a",
+      "shared": 6
     }
   ],
   "changesTogetherNote": [
-    "Window: 180 days; a pair counts from 10 shared commits, since 27 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do."
+    "Confidence is low: fewer than 20 source files reach 10 revisions in the window.",
+    "Window: 180 days; a pair counts from 3 shared commits, since 14 source files reach 10 revisions; the floor rises to 10 when 25 do."
   ],
   "changesTogetherWithTests": 0,
-  "commit": "318644994c014739fbb91dc374f65455be7c73e5",
+  "commit": "7b4732b6c54711a60bd2d121b224817718b6286b",
   "defaultBranch": "main",
-  "derived": "20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), Astro (2), CSS (2) and TypeScript (2). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).",
+  "derived": "21 parts, mostly Rust (452 files), shell (7), JavaScript (5), Python (3), Astro (2), CSS (2) and TypeScript (2). Work enters through 17 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. market_action_and_bundle, replay_and_protocol, steward_firewall_and_scrubber and xrpl are commands built from fuzz and vendor/xrpl-rust (nothing ships them).",
   "doors": [
     {
       "checks": [
@@ -457,6 +539,189 @@
         "on a push to main touching 2 paths",
         "or by hand"
       ]
+    },
+    {
+      "checks": [],
+      "checksCount": 0,
+      "checksMore": 0,
+      "file": ".github/workflows/codeql.yml",
+      "id": ".github/workflows/codeql.yml",
+      "landings": [],
+      "name": "CodeQL",
+      "pushes": false,
+      "reach": [],
+      "runs": [],
+      "runsCount": 0,
+      "runsMore": 0,
+      "sends": [
+        "scans code with CodeQL"
+      ],
+      "stages": [],
+      "triggers": [
+        "on a pull request to main",
+        "on a push to main",
+        "on a schedule (`23 6 * * 1`), Monday at 06:23 UTC",
+        "or by hand"
+      ]
+    },
+    {
+      "checks": [],
+      "checksCount": 0,
+      "checksMore": 0,
+      "file": ".github/workflows/scorecard.yml",
+      "id": ".github/workflows/scorecard.yml",
+      "landings": [],
+      "name": "OpenSSF Scorecard",
+      "pushes": false,
+      "reach": [],
+      "runs": [],
+      "runsCount": 0,
+      "runsMore": 0,
+      "sends": [
+        "uploads a SARIF report to code scanning"
+      ],
+      "stages": [],
+      "triggers": [
+        "on a `branch_protection_rule` event",
+        "on a schedule (`13 17 * * 5`), Friday at 17:13 UTC",
+        "or by hand"
+      ]
+    },
+    {
+      "builtFrom": "fuzz",
+      "checks": [],
+      "checksCount": 0,
+      "checksMore": 0,
+      "file": "fuzz/Cargo.toml",
+      "id": "fuzz/Cargo.toml#replay_and_protocol",
+      "kind": "command",
+      "landings": [],
+      "name": "replay_and_protocol",
+      "pushes": false,
+      "reach": [
+        {
+          "boundary": "fuzz",
+          "depth": 0,
+          "files": 1
+        },
+        {
+          "boundary": "league-core",
+          "depth": 1,
+          "files": 16
+        },
+        {
+          "boundary": "league-steward",
+          "depth": 1,
+          "files": 17
+        },
+        {
+          "boundary": "league-error",
+          "depth": 2,
+          "files": 1
+        },
+        {
+          "boundary": "league-season",
+          "depth": 2,
+          "files": 1
+        },
+        {
+          "boundary": "league-standalone",
+          "depth": 2,
+          "files": 4
+        },
+        {
+          "boundary": "league-ledger",
+          "depth": 3,
+          "files": 3
+        },
+        {
+          "boundary": "league-relay",
+          "depth": 3,
+          "files": 11
+        },
+        {
+          "boundary": "league-seat-types",
+          "depth": 3,
+          "files": 12
+        }
+      ],
+      "runs": [
+        "fuzz/fuzz_targets/replay_and_protocol.rs"
+      ],
+      "runsCount": 1,
+      "runsMore": 0,
+      "sends": [],
+      "stages": [],
+      "triggers": [],
+      "unshipped": true
+    },
+    {
+      "builtFrom": "fuzz",
+      "checks": [],
+      "checksCount": 0,
+      "checksMore": 0,
+      "file": "fuzz/Cargo.toml",
+      "id": "fuzz/Cargo.toml#steward_firewall_and_scrubber",
+      "kind": "command",
+      "landings": [],
+      "name": "steward_firewall_and_scrubber",
+      "pushes": false,
+      "reach": [
+        {
+          "boundary": "fuzz",
+          "depth": 0,
+          "files": 1
+        },
+        {
+          "boundary": "league-error",
+          "depth": 1,
+          "files": 1
+        },
+        {
+          "boundary": "league-steward",
+          "depth": 1,
+          "files": 17
+        },
+        {
+          "boundary": "league-core",
+          "depth": 2,
+          "files": 16
+        },
+        {
+          "boundary": "league-ledger",
+          "depth": 2,
+          "files": 3
+        },
+        {
+          "boundary": "league-season",
+          "depth": 2,
+          "files": 1
+        },
+        {
+          "boundary": "league-standalone",
+          "depth": 2,
+          "files": 4
+        },
+        {
+          "boundary": "league-relay",
+          "depth": 3,
+          "files": 11
+        },
+        {
+          "boundary": "league-seat-types",
+          "depth": 3,
+          "files": 12
+        }
+      ],
+      "runs": [
+        "fuzz/fuzz_targets/steward_firewall_and_scrubber.rs"
+      ],
+      "runsCount": 1,
+      "runsMore": 0,
+      "sends": [],
+      "stages": [],
+      "triggers": [],
+      "unshipped": true
     },
     {
       "checks": [],
@@ -772,6 +1037,44 @@
       "triggers": []
     },
     {
+      "builtFrom": "fuzz",
+      "checks": [],
+      "checksCount": 0,
+      "checksMore": 0,
+      "file": "fuzz/Cargo.toml",
+      "id": "fuzz/Cargo.toml#market_action_and_bundle",
+      "kind": "command",
+      "landings": [],
+      "name": "market_action_and_bundle",
+      "pushes": false,
+      "reach": [
+        {
+          "boundary": "fuzz",
+          "depth": 0,
+          "files": 1
+        },
+        {
+          "boundary": "league-seat-types",
+          "depth": 1,
+          "files": 12
+        },
+        {
+          "boundary": "league-error",
+          "depth": 2,
+          "files": 1
+        }
+      ],
+      "runs": [
+        "fuzz/fuzz_targets/market_action_and_bundle.rs"
+      ],
+      "runsCount": 1,
+      "runsMore": 0,
+      "sends": [],
+      "stages": [],
+      "triggers": [],
+      "unshipped": true
+    },
+    {
       "checks": [],
       "checksCount": 0,
       "checksMore": 0,
@@ -934,16 +1237,6 @@
       "to": "league-seat-types"
     },
     {
-      "from": "league-scorer",
-      "fromTests": false,
-      "to": "league-core"
-    },
-    {
-      "from": "league-scorer",
-      "fromTests": false,
-      "to": "league-seat-types"
-    },
-    {
       "from": "league-seat-types",
       "fromTests": false,
       "to": "league-error"
@@ -962,11 +1255,46 @@
       "from": "league-standalone",
       "fromTests": false,
       "to": "league-ledger"
+    },
+    {
+      "from": "league-steward",
+      "fromTests": false,
+      "to": "league-core"
+    },
+    {
+      "from": "league-steward",
+      "fromTests": false,
+      "to": "league-error"
+    },
+    {
+      "from": "league-steward",
+      "fromTests": false,
+      "to": "league-ledger"
+    },
+    {
+      "from": "league-steward",
+      "fromTests": false,
+      "to": "league-relay"
+    },
+    {
+      "from": "league-steward",
+      "fromTests": false,
+      "to": "league-season"
+    },
+    {
+      "from": "league-steward",
+      "fromTests": false,
+      "to": "league-seat-types"
+    },
+    {
+      "from": "league-steward",
+      "fromTests": false,
+      "to": "league-standalone"
     }
   ],
   "engine": "1.28.0",
   "generated": [],
-  "generatedAt": "2026-12-07T05:35:39.702Z",
+  "generatedAt": "2026-12-09T19:15:12.159Z",
   "limits": [
     "55 imports could not be resolved: `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::Client`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::Framer`; `vendor/xrpl-rust/src/asynch/clients/websocket/_no_std.rs` imports `embedded_websocket_embedded_io::framer_async::ReadResult`; and 52 more.",
     "1 file uses syntax the parser cannot read (crates/league-ledger/tests/vectors/LICENSE-xrpl.js), so what it imports is not known.",
@@ -975,13 +1303,15 @@
     "33 writes and 113 reads go to a path their caller passes, not to this repository.",
     "3 writes and 1 read go to a temporary directory, not to this repository.",
     "4 commands are built at run time and not followed.",
-    "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page."
+    "There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.",
+    "Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window."
   ],
   "mainDoor": ".github/workflows/ci.yml",
   "partLabels": {
     ".github": ".github",
     "deploy": "deploy",
     "docs": "docs",
+    "fuzz": "fuzz",
     "league-core": "league-core",
     "league-error": "league-error",
     "league-eval": "league-eval",
@@ -1000,26 +1330,25 @@
     "site": "the site",
     "vendor": "vendor"
   },
-  "parts": 20,
+  "parts": 21,
   "readers": [],
   "repo": "mcp-tool-shop-org/merchant-league",
   "sequences": [],
-  "startDoor": "crates/league-steward/Cargo.toml#league-steward",
+  "startDoor": "fuzz/Cargo.toml#replay_and_protocol",
   "startHere": [
-    "crates/league-steward/src/bin/league-steward.rs",
+    "fuzz/fuzz_targets/replay_and_protocol.rs",
     "crates/league-steward/src/lib.rs",
-    "crates/league-steward/src/daemon.rs",
-    "crates/league-core/src/lib.rs",
-    "crates/league-core/src/bot.rs",
-    "crates/league-core/src/commit.rs",
-    "crates/league-seat-types/src/lib.rs",
+    "crates/league-standalone/src/client.rs",
+    "crates/league-ledger/src/client.rs",
+    "crates/league-ledger/src/lib.rs",
     "crates/league-error/src/lib.rs"
   ],
-  "startReason": "This path follows league-steward (a command people run) from its entry, since CI runs only tests, scripts that import no code here and checks.",
+  "startReason": "This path follows replay_and_protocol (a command built from fuzz, which nothing ships) from its entry, since CI runs only tests, scripts that import no code here and checks.",
   "summary": "Merchant League: a slow-turn trading game for 2 to 6 players, played only on the XRPL Testnet.",
   "summaryFrom": "person",
   "testFiles": 394,
   "testedBy": {
+    "fuzz": 0,
     "league-core": 41,
     "league-error": 15,
     "league-eval": 20,
@@ -1036,7 +1365,7 @@
     "scripts": 1,
     "vendor": 224
   },
-  "testedCodeParts": 15,
+  "testedCodeParts": 16,
   "testedInside": [
     "league-seat-ui",
     "league-tui"
@@ -1045,7 +1374,13 @@
   "unread": [],
   "unreadFiles": 1,
   "unreadNote": [],
-  "untested": [],
+  "untested": [
+    {
+      "part": "fuzz",
+      "partLabel": "fuzz",
+      "testedBy": 0
+    }
+  ],
   "untestedNote": [
     "league-seat-ui is tested only by the unit tests in its own files.",
     "league-tui is tested only by the unit tests in its own files."

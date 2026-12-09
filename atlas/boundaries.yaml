@@ -80,3 +80,7 @@ boundaries:
     globs:
       - vendor/**
     role: code
+  - name: fuzz
+    globs:
+      - fuzz/**
+    role: code

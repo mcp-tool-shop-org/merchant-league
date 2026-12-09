@@ -1,33 +1,49 @@
 # merchant-league: how it works
 
-Mapped at 2026-12-07 from commit 3186449 by Atlas 1.28.0.
+Mapped at 2026-12-09 from commit 7b4732b by Atlas 1.28.0.
 
 ## What this is
 
 Merchant League: a slow-turn trading game for 2 to 6 players, played only on the XRPL Testnet. (written by a person)
 
-20 parts, mostly Rust (449 files), shell (7), JavaScript (5), Python (3), Astro (2), CSS (2) and TypeScript (2). Work enters through 12 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. xrpl is a command built from vendor/xrpl-rust (nothing ships it).
+21 parts, mostly Rust (452 files), shell (7), JavaScript (5), Python (3), Astro (2), CSS (2) and TypeScript (2). Work enters through 17 doors; the busiest is CI, which reaches 15 parts. It deploys a site to GitHub Pages. People run league-eval, league-relay, league-scorer, league-steward and league-tui. market_action_and_bundle, replay_and_protocol, steward_firewall_and_scrubber and xrpl are commands built from fuzz and vendor/xrpl-rust (nothing ships them).
 
-## What changed since 2026-12-07 (c558c7a)
+## What changed since 2026-12-07 (3186449)
 
-- In crates/league-relay/src/cli.rs, `execute_cli` gained a step, `default`, before `SecretInForbiddenPlace`.
-- In crates/league-relay/src/cli.rs, `execute_cli` lost a step, `SilentMarketEvalOnly`.
-- 52 files changed content, across 8 parts.
+- fuzz now imports league-core.
+- fuzz now imports league-error.
+- fuzz now imports league-seat-types.
+- And 1 more new import between parts.
+- CodeQL (.github/workflows/codeql.yml) is a new door. It starts on a pull request to main; on a push to main; on a schedule (`23 6 * * 1`), Monday at 06:23 UTC; or by hand. It runs no file this map can see.
+- OpenSSF Scorecard (.github/workflows/scorecard.yml) is a new door. It starts on a `branch_protection_rule` event; on a schedule (`13 17 * * 5`), Friday at 17:13 UTC; or by hand. It runs no file this map can see.
+- market_action_and_bundle (fuzz/Cargo.toml) is a new command. It runs fuzz/fuzz_targets/market_action_and_bundle.rs.
+- And 2 more changes to doors.
+- crates/league-core/ is now also read by fuzz/Cargo.toml.
+- crates/league-error/ is now also read by fuzz/Cargo.toml.
+- crates/league-seat-types/ is now also read by fuzz/Cargo.toml.
+- And 6 more new writers and readers of places.
+- fuzz is a new part, drawn from `fuzz/**`.
+- 10 files added and 6 changed content, across 3 parts.
 
 ## What comes in
 
 1. **CI.** On a pull request; on a push to main touching 18 paths; or by hand. Runs scripts/check-audit-allowlist.mjs, scripts/check-audit-allowlist.test.mjs, scripts/check-copy.sh and 118 more; checks crates/league-eval/src/lib.rs, crates/league-eval/src/main.rs, crates/league-gen/src/lib.rs and 6 more.
 2. **Deploy site to GitHub Pages.** On a push to main touching 2 paths; or by hand. Runs site/astro.config.mjs and site/src/.
-3. **league-steward** (a command people run). Runs crates/league-steward/src/bin/league-steward.rs.
-4. **testnet_qualification_drills** (a command people run with `cargo run --example testnet_qualification_drills`). Runs crates/league-steward/examples/testnet_qualification_drills.rs.
-5. **league-tui** (a command people run). Runs crates/league-tui/src/main.rs.
-6. **league-eval** (a command people run). Runs crates/league-eval/src/main.rs.
-7. **league-relay** (a command people run). Runs crates/league-relay/src/main.rs.
-8. **league-scorer** (a command people run). Runs crates/league-scorer/src/main.rs.
-9. **testnet_escrow_expiry** (a command people run with `cargo run --example testnet_escrow_expiry`). Runs crates/league-ledger/examples/testnet_escrow_expiry.rs.
-10. **testnet_proof** (a command people run with `cargo run --example testnet_proof`). Runs crates/league-ledger/examples/testnet_proof.rs.
-11. **testnet_requireauth** (a command people run with `cargo run --example testnet_requireauth`). Runs crates/league-ledger/examples/testnet_requireauth.rs.
-12. **xrpl** (a command built from vendor/xrpl-rust, which nothing ships). Runs vendor/xrpl-rust/src/bin/xrpl.rs.
+3. **CodeQL.** On a pull request to main; on a push to main; on a schedule (`23 6 * * 1`), Monday at 06:23 UTC; or by hand. Runs no file this map can see.
+4. **OpenSSF Scorecard.** On a `branch_protection_rule` event; on a schedule (`13 17 * * 5`), Friday at 17:13 UTC; or by hand. Runs no file this map can see.
+5. **replay_and_protocol** (a command built from fuzz, which nothing ships). Runs fuzz/fuzz_targets/replay_and_protocol.rs.
+6. **steward_firewall_and_scrubber** (a command built from fuzz, which nothing ships). Runs fuzz/fuzz_targets/steward_firewall_and_scrubber.rs.
+7. **league-steward** (a command people run). Runs crates/league-steward/src/bin/league-steward.rs.
+8. **testnet_qualification_drills** (a command people run with `cargo run --example testnet_qualification_drills`). Runs crates/league-steward/examples/testnet_qualification_drills.rs.
+9. **league-tui** (a command people run). Runs crates/league-tui/src/main.rs.
+10. **league-eval** (a command people run). Runs crates/league-eval/src/main.rs.
+11. **league-relay** (a command people run). Runs crates/league-relay/src/main.rs.
+12. **league-scorer** (a command people run). Runs crates/league-scorer/src/main.rs.
+13. **market_action_and_bundle** (a command built from fuzz, which nothing ships). Runs fuzz/fuzz_targets/market_action_and_bundle.rs.
+14. **testnet_escrow_expiry** (a command people run with `cargo run --example testnet_escrow_expiry`). Runs crates/league-ledger/examples/testnet_escrow_expiry.rs.
+15. **testnet_proof** (a command people run with `cargo run --example testnet_proof`). Runs crates/league-ledger/examples/testnet_proof.rs.
+16. **testnet_requireauth** (a command people run with `cargo run --example testnet_requireauth`). Runs crates/league-ledger/examples/testnet_requireauth.rs.
+17. **xrpl** (a command built from vendor/xrpl-rust, which nothing ships). Runs vendor/xrpl-rust/src/bin/xrpl.rs.
 
 ## What happens through CI
 
@@ -43,6 +59,14 @@ CI writes only to site/audit-report.json, which is not tracked.
 
 **Deploy site to GitHub Pages** runs site/astro.config.mjs and site/src/, and deploys the site on main.
 
+**CodeQL** runs no file this map can see and scans code with CodeQL.
+
+**OpenSSF Scorecard** runs no file this map can see and uploads a SARIF report to code scanning.
+
+**replay_and_protocol** (a command built from fuzz, which nothing ships) runs fuzz/fuzz_targets/replay_and_protocol.rs and reaches league-core, league-error, league-ledger, league-relay, league-season, league-seat-types, league-standalone and league-steward.
+
+**steward_firewall_and_scrubber** (a command built from fuzz, which nothing ships) runs fuzz/fuzz_targets/steward_firewall_and_scrubber.rs and reaches league-core, league-error, league-ledger, league-relay, league-season, league-seat-types, league-standalone and league-steward.
+
 **league-steward** (a command people run) runs crates/league-steward/src/bin/league-steward.rs and reaches league-core, league-error, league-ledger, league-relay, league-season, league-seat-types and league-standalone.
 
 **testnet_qualification_drills** (a command people run with `cargo run --example testnet_qualification_drills`) runs crates/league-steward/examples/testnet_qualification_drills.rs and reaches league-core, league-error, league-ledger, league-relay, league-season, league-seat-types and league-standalone.
@@ -55,6 +79,8 @@ CI writes only to site/audit-report.json, which is not tracked.
 
 **league-scorer** (a command people run) runs crates/league-scorer/src/main.rs and reaches league-core, league-error and league-seat-types.
 
+**market_action_and_bundle** (a command built from fuzz, which nothing ships) runs fuzz/fuzz_targets/market_action_and_bundle.rs and reaches league-error and league-seat-types.
+
 **testnet_escrow_expiry** (a command people run with `cargo run --example testnet_escrow_expiry`) runs crates/league-ledger/examples/testnet_escrow_expiry.rs and reaches league-error.
 
 **testnet_proof** (a command people run with `cargo run --example testnet_proof`) runs crates/league-ledger/examples/testnet_proof.rs and reaches league-error.
@@ -65,28 +91,30 @@ CI writes only to site/audit-report.json, which is not tracked.
 
 ## What breaks what
 
-- **league-seat-types** is imported by 8 parts (league-core, league-eval, league-gen, league-relay, league-scorer, league-seat-ui, league-steward, league-tui) and sits on the path of 7 doors.
-- **league-core** is imported by 7 parts (league-eval, league-gen, league-relay, league-scorer, league-standalone, league-steward, league-tui) and sits on the path of 7 doors.
-- **league-error** is imported by 6 parts (league-core, league-ledger, league-relay, league-seat-types, league-standalone, league-steward) and sits on the path of 10 doors.
-- **league-relay** is imported by 3 parts (league-eval, league-steward, league-tui) and sits on the path of 6 doors.
-- **league-ledger** is imported by 2 parts (league-standalone, league-steward) and sits on the path of 6 doors.
-- **league-scorer** is imported by 1 part (league-eval) and sits on the path of 3 doors.
-- **league-season** is imported by 1 part (league-steward) and sits on the path of 3 doors.
-- **league-standalone** is imported by 1 part (league-steward) and sits on the path of 3 doors.
+- **league-seat-types** is imported by 9 parts (fuzz, league-core, league-eval, league-gen, league-relay, league-scorer, league-seat-ui, league-steward, league-tui) and sits on the path of 10 doors.
+- **league-core** is imported by 8 parts (fuzz, league-eval, league-gen, league-relay, league-scorer, league-standalone, league-steward, league-tui) and sits on the path of 9 doors.
+- **league-error** is imported by 7 parts (fuzz, league-core, league-ledger, league-relay, league-seat-types, league-standalone, league-steward) and sits on the path of 13 doors.
+- **league-relay** is imported by 3 parts (league-eval, league-steward, league-tui) and sits on the path of 8 doors.
+- **league-ledger** is imported by 2 parts (league-standalone, league-steward) and sits on the path of 8 doors.
+- **league-season** is imported by 1 part (league-steward) and sits on the path of 5 doors.
+- **league-standalone** is imported by 1 part (league-steward) and sits on the path of 5 doors.
+- **league-steward** is imported by 1 part (fuzz) and sits on the path of 5 doors.
 
 ## What tends to change together
 
-- **crates/league-seat-ui/src/lib.rs** and **crates/league-seat-ui/src/render.rs** changed together in 13 of 14 commits, inside the league-seat-ui part.
-- **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/render.rs** changed together in 10 of 14 commits, inside the league-seat-ui part.
-- **crates/league-relay/src/relay.rs** and **crates/league-relay/tests/relay_integration.rs** changed together in 33 of 49 commits, inside the league-relay part.
-- **crates/league-core/src/replay.rs** and **crates/league-core/tests/replay_invariants.rs** changed together in 12 of 18 commits, inside the league-core part.
-- **crates/league-seat-ui/src/composer.rs** and **crates/league-seat-ui/src/lib.rs** changed together in 10 of 15 commits, inside the league-seat-ui part.
+- **crates/league-eval/src/driver.rs** and **crates/league-eval/tests/play_and_branch.rs** changed together in 8 of 8 commits, inside the league-eval part.
+- **crates/league-eval/src/cli.rs** and **crates/league-eval/src/lib.rs** changed together in 7 of 7 commits, inside the league-eval part.
+- **crates/league-seat-types/src/view.rs** and **crates/league-seat-ui/src/composer.rs** changed together in 6 of 6 commits, and the league-seat-ui part imports the league-seat-types part.
+- **crates/league-seat-types/src/view.rs** and **crates/league-seat-ui/src/lib.rs** changed together in 6 of 6 commits, and the league-seat-ui part imports the league-seat-types part.
+- **crates/league-seat-types/src/view.rs** and **crates/league-seat-ui/src/render.rs** changed together in 6 of 6 commits, and the league-seat-ui part imports the league-seat-types part.
 
-Window: 180 days; a pair counts from 10 shared commits, since 27 source files reach 10 revisions; the floor falls to 3 when fewer than 20 do.
+Confidence is low: fewer than 20 source files reach 10 revisions in the window.
+
+Window: 180 days; a pair counts from 3 shared commits, since 14 source files reach 10 revisions; the floor rises to 10 when 25 do.
 
 ## What no test touches
 
-Every code part is touched by at least one test.
+- **fuzz** is imported by no test.
 
 league-seat-ui is tested only by the unit tests in its own files.
 
@@ -110,9 +138,9 @@ People write .github/, deploy/, docs/, the repository root and site/; 68 writes 
 
 ## Where to start
 
-crates/league-steward/src/bin/league-steward.rs → crates/league-steward/src/lib.rs → crates/league-steward/src/daemon.rs → crates/league-core/src/lib.rs → crates/league-core/src/bot.rs → crates/league-core/src/commit.rs → crates/league-seat-types/src/lib.rs → crates/league-error/src/lib.rs
+fuzz/fuzz_targets/replay_and_protocol.rs → crates/league-steward/src/lib.rs → crates/league-standalone/src/client.rs → crates/league-ledger/src/client.rs → crates/league-ledger/src/lib.rs → crates/league-error/src/lib.rs
 
-Read those in order to follow one run of league-steward end to end. This path follows league-steward (a command people run) from its entry, since CI runs only tests, scripts that import no code here and checks.
+Read those in order to follow one run of replay_and_protocol end to end. This path follows replay_and_protocol (a command built from fuzz, which nothing ships) from its entry, since CI runs only tests, scripts that import no code here and checks.
 
 ## What this map cannot see
 
@@ -124,5 +152,6 @@ Read those in order to follow one run of league-steward end to end. This path fo
 - 3 writes and 1 read go to a temporary directory, not to this repository.
 - 4 commands are built at run time and not followed.
 - There is a Dockerfile that no workflow runs; what deploys from it does so from outside this repository, and is not on this page.
+- Statistics confidence is low: fewer than 20 source files reach 10 revisions in the window.
 
 Regenerate with `npx --yes @dogfood-lab/atlas map`.

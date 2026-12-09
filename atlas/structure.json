@@ -13,12 +13,24 @@
           "path": ".github/audit-allowlist.json"
         },
         {
-          "hash": "f56581a969ebbf1d3cfe0b44cecec865438ee5b32f1afbcce2463771e13f4581",
+          "hash": "0bf533ea4a66bf56ebf4dd850d3caf1222dafc5427b9a366d929b036de321d89",
+          "path": ".github/dependabot.yml"
+        },
+        {
+          "hash": "6a5c7d12e6fae917efec6f0138b1e2e8b3b3a77ee7c132ceb6948e76df24215c",
           "path": ".github/workflows/ci.yml"
         },
         {
-          "hash": "8fce62922d51f0cb1e00766ff755ab59330974e24ccd3ce84bc1f279991d8c26",
+          "hash": "2050e8dea1047be1733eb7e42427d39ada691100aa6271cc5e7894d6c56373f2",
+          "path": ".github/workflows/codeql.yml"
+        },
+        {
+          "hash": "2ac2e3cf583d5adb6e7f95fca7e60fa86ecedf4cd0cca1a9a35e2ca69aff495c",
           "path": ".github/workflows/pages.yml"
+        },
+        {
+          "hash": "1849ced11f07b6347d98dbf560446b37442e2bf9e8f92471917259c8c277215f",
+          "path": ".github/workflows/scorecard.yml"
         }
       ],
       "globs": [
@@ -442,6 +454,70 @@
       "outsideReads": 3,
       "outsideWrites": 4,
       "role": "docs",
+      "testedBy": 0,
+      "unresolvedSites": 0
+    },
+    {
+      "dynamicReads": 0,
+      "dynamicSpawns": 0,
+      "dynamicSpawnsInTests": 0,
+      "dynamicWrites": 0,
+      "entryPoints": [
+        "fuzz/fuzz_targets/market_action_and_bundle.rs",
+        "fuzz/fuzz_targets/replay_and_protocol.rs",
+        "fuzz/fuzz_targets/steward_firewall_and_scrubber.rs"
+      ],
+      "externals": 0,
+      "files": [
+        {
+          "hash": "f62d203a4c5809d99028254b0985bb6ee0212aa2d9c6700a52443f796dff2943",
+          "path": "fuzz/.gitignore"
+        },
+        {
+          "hash": "f593f854dfb08d08912f70d84f2878285460cb6e74bb7ec6b18692427dc63c9f",
+          "path": "fuzz/Cargo.toml"
+        },
+        {
+          "hash": "c969a796df88e49245fb6f44b7a81731984242fa017ae5679fe666c16aaf9b48",
+          "path": "fuzz/README.md"
+        },
+        {
+          "hash": "54f6cf1fbe52bc7cfbda6e21967860f873e5b547015c024a9bfbcda2d3f48aa8",
+          "importsFiles": [
+            "crates/league-seat-types/src/lib.rs"
+          ],
+          "path": "fuzz/fuzz_targets/market_action_and_bundle.rs"
+        },
+        {
+          "hash": "f1917b05f1a9ec717c5c711bf88d0885ae11d11d01705bd87ed6667eafbd27a1",
+          "importsFiles": [
+            "crates/league-core/src/lib.rs",
+            "crates/league-steward/src/lib.rs"
+          ],
+          "path": "fuzz/fuzz_targets/replay_and_protocol.rs"
+        },
+        {
+          "hash": "eeaf785dd8297f7ad4cc1b9259eb5d38f7d8590ade275cb1a53026617e81201f",
+          "importOrder": [
+            "crates/league-error/src/lib.rs",
+            "crates/league-steward/src/lib.rs",
+            "crates/league-steward/src/codec.rs"
+          ],
+          "importsFiles": [
+            "crates/league-error/src/lib.rs",
+            "crates/league-steward/src/codec.rs",
+            "crates/league-steward/src/lib.rs"
+          ],
+          "path": "fuzz/fuzz_targets/steward_firewall_and_scrubber.rs"
+        }
+      ],
+      "globs": [
+        "fuzz/**"
+      ],
+      "importConfidence": "full",
+      "name": "fuzz",
+      "origin": "authored",
+      "role": "code",
       "testedBy": 0,
       "unresolvedSites": 0
     },
@@ -33504,11 +33580,15 @@
           "path": "CLAUDE.md"
         },
         {
-          "hash": "9f8f286ea0f695ac5d11fb756440f2a777d7dc9bf41373c3c8d386c89bd615b1",
+          "hash": "f0b4638389ff14ead9983e4c7531d72c3c9519dcb259d1e435d767a01144c4b1",
+          "path": "CONTRIBUTING.md"
+        },
+        {
+          "hash": "cf8e62379199185a897f50b11c16cdbb3c94460fb12abb8f9ff87ffb8cafadcc",
           "path": "Cargo.lock"
         },
         {
-          "hash": "2dd743c74873f5a06496a90a67c7217e0ad27c3f5cb7c9868538365541bd60a4",
+          "hash": "30769489ef3a582be4d979f364e4158a413c7ad761e5bb55bef026bc179b5e19",
           "path": "Cargo.toml"
         },
         {
@@ -33540,7 +33620,7 @@
           "path": "README.ja.md"
         },
         {
-          "hash": "43de2a81bfe9ae2610694e6e02b0c72d6313c94b63fd56b4a0bbf1b308974233",
+          "hash": "55ee568ae9afc5bbd22f6cbc21682c14ca3c64a0da3c92475643305384e47f06",
           "path": "README.md"
         },
         {
@@ -33552,7 +33632,7 @@
           "path": "README.zh.md"
         },
         {
-          "hash": "c0dec5614917188861a0e613f75459e222a77fc36a11239822b2428e7577d17e",
+          "hash": "d70dac52db24a2c2a9acbe4b3cf830749b2afb862ea4c1fe5e8618af87a08fd5",
           "path": "SECURITY.md"
         },
         {
@@ -43226,6 +43306,82 @@
     },
     {
       "checksCount": 0,
+      "commands": [],
+      "elsewhere": [],
+      "file": ".github/workflows/codeql.yml",
+      "jobs": [
+        {
+          "basis": "declared",
+          "name": "analyze",
+          "runsOn": [
+            {
+              "labels": [
+                "ubuntu-latest"
+              ],
+              "platform": {
+                "cpu": "x64",
+                "libc": "glibc",
+                "os": "linux"
+              }
+            }
+          ]
+        }
+      ],
+      "landings": [],
+      "mentions": [],
+      "name": "CodeQL",
+      "permissions": [
+        "actions:read",
+        "contents:read",
+        "security-events:write"
+      ],
+      "pushes": false,
+      "reach": [],
+      "readers": [],
+      "runs": [],
+      "runsCount": 0,
+      "secrets": [],
+      "sends": {
+        "deploysPages": false,
+        "dispatchesTo": [],
+        "opensIssues": false,
+        "opensIssuesOnFailure": false,
+        "opensPullRequests": false,
+        "publishes": false,
+        "publishesTo": [],
+        "releases": false
+      },
+      "stages": [],
+      "triggers": [
+        {
+          "branches": [
+            "main"
+          ],
+          "event": "pull_request"
+        },
+        {
+          "branches": [
+            "main"
+          ],
+          "event": "push"
+        },
+        {
+          "cron": "23 6 * * 1",
+          "event": "schedule"
+        },
+        {
+          "event": "workflow_dispatch"
+        }
+      ],
+      "uses": [
+        "actions/checkout",
+        "github/codeql-action/analyze",
+        "github/codeql-action/init"
+      ],
+      "usesWorkflowToken": false
+    },
+    {
+      "checksCount": 0,
       "commands": [
         {
           "dir": "site",
@@ -43380,6 +43536,75 @@
         "actions/deploy-pages",
         "actions/setup-node",
         "actions/upload-pages-artifact"
+      ],
+      "usesWorkflowToken": false
+    },
+    {
+      "checksCount": 0,
+      "commands": [],
+      "elsewhere": [],
+      "file": ".github/workflows/scorecard.yml",
+      "jobs": [
+        {
+          "basis": "declared",
+          "name": "analysis",
+          "runsOn": [
+            {
+              "labels": [
+                "ubuntu-latest"
+              ],
+              "platform": {
+                "cpu": "x64",
+                "libc": "glibc",
+                "os": "linux"
+              }
+            }
+          ]
+        }
+      ],
+      "landings": [],
+      "mentions": [],
+      "name": "OpenSSF Scorecard",
+      "permissions": [
+        "actions:read",
+        "contents:read",
+        "id-token:write",
+        "security-events:write"
+      ],
+      "pushes": false,
+      "reach": [],
+      "readers": [],
+      "runs": [],
+      "runsCount": 0,
+      "secrets": [],
+      "sends": {
+        "deploysPages": false,
+        "dispatchesTo": [],
+        "opensIssues": false,
+        "opensIssuesOnFailure": false,
+        "opensPullRequests": false,
+        "publishes": false,
+        "publishesTo": [],
+        "releases": false
+      },
+      "stages": [],
+      "triggers": [
+        {
+          "event": "branch_protection_rule"
+        },
+        {
+          "cron": "13 17 * * 5",
+          "event": "schedule"
+        },
+        {
+          "event": "workflow_dispatch"
+        }
+      ],
+      "uses": [
+        "actions/checkout",
+        "actions/upload-artifact",
+        "github/codeql-action/upload-sarif",
+        "ossf/scorecard-action"
       ],
       "usesWorkflowToken": false
     },
@@ -44075,6 +44300,297 @@
       "checksCount": 0,
       "commands": [],
       "elsewhere": [],
+      "file": "fuzz/Cargo.toml",
+      "kind": "command",
+      "landings": [],
+      "mentions": [],
+      "name": "market_action_and_bundle",
+      "permissions": [],
+      "pushes": false,
+      "reach": [
+        {
+          "boundary": "fuzz",
+          "depth": 0,
+          "files": 1
+        },
+        {
+          "boundary": "league-seat-types",
+          "depth": 1,
+          "enters": {
+            "file": "crates/league-seat-types/src/lib.rs",
+            "from": "fuzz/fuzz_targets/market_action_and_bundle.rs"
+          },
+          "files": 12
+        },
+        {
+          "boundary": "league-error",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-error/src/lib.rs",
+            "from": "crates/league-seat-types/src/lib.rs"
+          },
+          "files": 1
+        }
+      ],
+      "readers": [],
+      "runs": [
+        {
+          "path": "fuzz/fuzz_targets/market_action_and_bundle.rs",
+          "runKind": "executes"
+        }
+      ],
+      "runsCount": 1,
+      "secrets": [],
+      "sends": {
+        "deploysPages": false,
+        "dispatchesTo": [],
+        "opensIssues": false,
+        "opensIssuesOnFailure": false,
+        "opensPullRequests": false,
+        "publishes": false,
+        "publishesTo": [],
+        "releases": false
+      },
+      "stages": [],
+      "triggers": [],
+      "unshipped": true,
+      "uses": [],
+      "usesWorkflowToken": false
+    },
+    {
+      "checksCount": 0,
+      "commands": [],
+      "elsewhere": [],
+      "file": "fuzz/Cargo.toml",
+      "kind": "command",
+      "landings": [],
+      "mentions": [],
+      "name": "replay_and_protocol",
+      "permissions": [],
+      "pushes": false,
+      "reach": [
+        {
+          "boundary": "fuzz",
+          "depth": 0,
+          "files": 1
+        },
+        {
+          "boundary": "league-core",
+          "depth": 1,
+          "enters": {
+            "file": "crates/league-core/src/lib.rs",
+            "from": "fuzz/fuzz_targets/replay_and_protocol.rs"
+          },
+          "files": 16
+        },
+        {
+          "boundary": "league-steward",
+          "depth": 1,
+          "enters": {
+            "file": "crates/league-steward/src/lib.rs",
+            "from": "fuzz/fuzz_targets/replay_and_protocol.rs"
+          },
+          "files": 17
+        },
+        {
+          "boundary": "league-error",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-error/src/lib.rs",
+            "from": "crates/league-steward/src/lib.rs"
+          },
+          "files": 1
+        },
+        {
+          "boundary": "league-season",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-season/src/lib.rs",
+            "from": "crates/league-steward/src/lib.rs"
+          },
+          "files": 1
+        },
+        {
+          "boundary": "league-standalone",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-standalone/src/client.rs",
+            "from": "crates/league-steward/src/lib.rs"
+          },
+          "files": 4
+        },
+        {
+          "boundary": "league-ledger",
+          "depth": 3,
+          "enters": {
+            "file": "crates/league-ledger/src/client.rs",
+            "from": "crates/league-standalone/src/client.rs"
+          },
+          "files": 3
+        },
+        {
+          "boundary": "league-relay",
+          "depth": 3,
+          "enters": {
+            "file": "crates/league-relay/src/lib.rs",
+            "from": "crates/league-steward/src/daemon.rs"
+          },
+          "files": 11
+        },
+        {
+          "boundary": "league-seat-types",
+          "depth": 3,
+          "enters": {
+            "file": "crates/league-seat-types/src/lib.rs",
+            "from": "crates/league-core/src/commit.rs"
+          },
+          "files": 12
+        }
+      ],
+      "readers": [],
+      "runs": [
+        {
+          "path": "fuzz/fuzz_targets/replay_and_protocol.rs",
+          "runKind": "executes"
+        }
+      ],
+      "runsCount": 1,
+      "secrets": [],
+      "sends": {
+        "deploysPages": false,
+        "dispatchesTo": [],
+        "opensIssues": false,
+        "opensIssuesOnFailure": false,
+        "opensPullRequests": false,
+        "publishes": false,
+        "publishesTo": [],
+        "releases": false
+      },
+      "stages": [],
+      "triggers": [],
+      "unshipped": true,
+      "uses": [],
+      "usesWorkflowToken": false
+    },
+    {
+      "checksCount": 0,
+      "commands": [],
+      "elsewhere": [],
+      "file": "fuzz/Cargo.toml",
+      "kind": "command",
+      "landings": [],
+      "mentions": [],
+      "name": "steward_firewall_and_scrubber",
+      "permissions": [],
+      "pushes": false,
+      "reach": [
+        {
+          "boundary": "fuzz",
+          "depth": 0,
+          "files": 1
+        },
+        {
+          "boundary": "league-error",
+          "depth": 1,
+          "enters": {
+            "file": "crates/league-error/src/lib.rs",
+            "from": "fuzz/fuzz_targets/steward_firewall_and_scrubber.rs"
+          },
+          "files": 1
+        },
+        {
+          "boundary": "league-steward",
+          "depth": 1,
+          "enters": {
+            "file": "crates/league-steward/src/lib.rs",
+            "from": "fuzz/fuzz_targets/steward_firewall_and_scrubber.rs"
+          },
+          "files": 17
+        },
+        {
+          "boundary": "league-core",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-core/src/lib.rs",
+            "from": "crates/league-steward/src/codec.rs"
+          },
+          "files": 16
+        },
+        {
+          "boundary": "league-ledger",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-ledger/src/lib.rs",
+            "from": "crates/league-steward/src/codec.rs"
+          },
+          "files": 3
+        },
+        {
+          "boundary": "league-season",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-season/src/lib.rs",
+            "from": "crates/league-steward/src/lib.rs"
+          },
+          "files": 1
+        },
+        {
+          "boundary": "league-standalone",
+          "depth": 2,
+          "enters": {
+            "file": "crates/league-standalone/src/lib.rs",
+            "from": "crates/league-steward/src/codec.rs"
+          },
+          "files": 4
+        },
+        {
+          "boundary": "league-relay",
+          "depth": 3,
+          "enters": {
+            "file": "crates/league-relay/src/lib.rs",
+            "from": "crates/league-steward/src/daemon.rs"
+          },
+          "files": 11
+        },
+        {
+          "boundary": "league-seat-types",
+          "depth": 3,
+          "enters": {
+            "file": "crates/league-seat-types/src/lib.rs",
+            "from": "crates/league-steward/src/daemon.rs"
+          },
+          "files": 12
+        }
+      ],
+      "readers": [],
+      "runs": [
+        {
+          "path": "fuzz/fuzz_targets/steward_firewall_and_scrubber.rs",
+          "runKind": "executes"
+        }
+      ],
+      "runsCount": 1,
+      "secrets": [],
+      "sends": {
+        "deploysPages": false,
+        "dispatchesTo": [],
+        "opensIssues": false,
+        "opensIssuesOnFailure": false,
+        "opensPullRequests": false,
+        "publishes": false,
+        "publishesTo": [],
+        "releases": false
+      },
+      "stages": [],
+      "triggers": [],
+      "unshipped": true,
+      "uses": [],
+      "usesWorkflowToken": false
+    },
+    {
+      "checksCount": 0,
+      "commands": [],
+      "elsewhere": [],
       "file": "vendor/xrpl-rust/Cargo.toml",
       "kind": "command",
       "landings": [],
@@ -44116,6 +44632,26 @@
     }
   ],
   "edges": [
+    {
+      "from": "fuzz",
+      "kind": "file",
+      "to": "league-core"
+    },
+    {
+      "from": "fuzz",
+      "kind": "file",
+      "to": "league-error"
+    },
+    {
+      "from": "fuzz",
+      "kind": "file",
+      "to": "league-seat-types"
+    },
+    {
+      "from": "fuzz",
+      "kind": "file",
+      "to": "league-steward"
+    },
     {
       "from": "league-core",
       "kind": "file",
@@ -44274,8 +44810,8 @@
   ],
   "engine": "1.28.0",
   "generatedFrom": {
-    "commit": "318644994c014739fbb91dc374f65455be7c73e5",
-    "tracked": 743
+    "commit": "7b4732b6c54711a60bd2d121b224817718b6286b",
+    "tracked": 753
   },
   "landings": [
     {
@@ -44503,6 +45039,11 @@
           "by": "crates/league-tui/Cargo.toml",
           "call": "configuration",
           "confidence": "config"
+        },
+        {
+          "by": "fuzz/Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
         }
       ],
       "target": "crates/league-core",
@@ -44635,6 +45176,11 @@
         },
         {
           "by": "crates/league-tui/Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
+        },
+        {
+          "by": "fuzz/Cargo.toml",
           "call": "configuration",
           "confidence": "config"
         }
@@ -44967,6 +45513,11 @@
           "by": "crates/league-tui/Cargo.toml",
           "call": "configuration",
           "confidence": "config"
+        },
+        {
+          "by": "fuzz/Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
         }
       ],
       "target": "crates/league-seat-types",
@@ -45019,6 +45570,11 @@
       "readers": [
         {
           "by": "Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
+        },
+        {
+          "by": "fuzz/Cargo.toml",
           "call": "configuration",
           "confidence": "config"
         }
@@ -45123,6 +45679,39 @@
         }
       ],
       "target": "docs/paper-test/results.md",
+      "writers": []
+    },
+    {
+      "readers": [
+        {
+          "by": "fuzz/Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
+        }
+      ],
+      "target": "fuzz/fuzz_targets/market_action_and_bundle.rs",
+      "writers": []
+    },
+    {
+      "readers": [
+        {
+          "by": "fuzz/Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
+        }
+      ],
+      "target": "fuzz/fuzz_targets/replay_and_protocol.rs",
+      "writers": []
+    },
+    {
+      "readers": [
+        {
+          "by": "fuzz/Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
+        }
+      ],
+      "target": "fuzz/fuzz_targets/steward_firewall_and_scrubber.rs",
       "writers": []
     },
     {
@@ -45252,6 +45841,11 @@
           "by": "Cargo.toml",
           "call": "configuration",
           "confidence": "config"
+        },
+        {
+          "by": "fuzz/Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
         }
       ],
       "target": "vendor/vrf-r255",
@@ -45272,6 +45866,11 @@
       "readers": [
         {
           "by": "Cargo.toml",
+          "call": "configuration",
+          "confidence": "config"
+        },
+        {
+          "by": "fuzz/Cargo.toml",
           "call": "configuration",
           "confidence": "config"
         }
