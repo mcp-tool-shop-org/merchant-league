@@ -1,0 +1,43 @@
+[package]
+name = "merchant-league-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+league-core = { path = "../crates/league-core" }
+league-error = { path = "../crates/league-error" }
+league-seat-types = { path = "../crates/league-seat-types" }
+league-steward = { path = "../crates/league-steward" }
+serde_json = "1.0"
+
+[[bin]]
+name = "replay_and_protocol"
+path = "fuzz_targets/replay_and_protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "market_action_and_bundle"
+path = "fuzz_targets/market_action_and_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "steward_firewall_and_scrubber"
+path = "fuzz_targets/steward_firewall_and_scrubber.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+
+[patch.crates-io]
+vrf-r255 = { path = "../vendor/vrf-r255" }
+xrpl-rust = { path = "../vendor/xrpl-rust" }

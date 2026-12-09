@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # Third-party code, patched and vendored; not a workspace member (our lints do not apply).
-exclude = ["vendor"]
+exclude = ["vendor", "fuzz"]
 members = [
     "crates/league-core",
     "crates/league-error",
