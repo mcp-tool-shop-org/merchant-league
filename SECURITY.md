@@ -13,13 +13,28 @@ That still leaves things worth protecting:
 
 ## Supported versions
 
-The latest release (a source-only prototype) is the supported one. Security fixes land on `main` and ship in the next release.
+| Version | Supported |
+| --- | --- |
+| `0.5.x` (latest prototype on `main`) | Yes |
+| `< 0.5.0` | No |
+
+Security fixes land on `main` and ship in the next release.
 
 ## Reporting
 
-Please report a vulnerability privately through GitHub's security advisories for this repository ("Report a vulnerability" on the [Security tab](https://github.com/mcp-tool-shop-org/merchant-league/security)), not in a public issue.
+Please report vulnerabilities privately — **never in a public issue** — using either:
 
-Include what you found, how to reproduce it, and what it could let someone do. We aim to acknowledge reports within a week.
+- **GitHub Security Advisories:** [New Security Advisory](https://github.com/mcp-tool-shop-org/merchant-league/security/advisories/new)
+- **Email:** `64996768+mcp-tool-shop@users.noreply.github.com`
+
+Include what you found, steps to reproduce it, and its potential impact.
+
+### Response SLAs
+
+- **48 hours:** Initial acknowledgement of your report.
+- **7 days:** Triage, severity assessment, and scope confirmation.
+- **30 days:** Target remediation for confirmed critical and high-severity issues.
+- **90 days:** Coordinated public disclosure window (or earlier once a fix is published).
 
 ## Threat model, in short
 
